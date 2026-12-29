@@ -928,6 +928,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **TypeScript, JavaScript and Python**
 
 - Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`. In Python also a name used through its module: `views.index` after `from . import views`.
+- In CommonJS the names in `const { load } = require('./api')`, and those read on the module: `require('./api').load`, or `api.load` after `const api = require('./api')`. co-op looks for them in `module.exports = { load }` and `exports.load = ...`. The export can also be a function with names added to it (`module.exports = read`, `module.exports.stream = ...`), if its file only calls that function otherwise.
 - The same names when they come through an index with `export * from './format'` or `from .format import *`. co-op then asks whether another file behind that index gives the name in the merge, his new ones included. It says nothing when it cannot read one of them: a package that is not in the repository, a file that uses `module.exports`.
 - A file they import that he deleted or moved, when nothing else is at that path after the merge.
 - An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
@@ -996,7 +997,8 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **TypeScript and JavaScript**
 
 - A name that is gone from a file that became a folder's index (`cart.ts` is now `cart/index.ts`).
-- What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`. Only when the whole file is gone does co-op tell, at the end of the turn.
+- What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`, or `require('./api')` of a file whose export is one function or class. Only when the whole file is gone does co-op tell, at the end of the turn.
+- In CommonJS, a name of a file that may give more than its text says: `module.exports = { ...rest }`, `module.exports = make()`, `Object.assign(exports, more)`, `exports[name] = ...`, or a class with names added to it. Also a `require()` inside a function or an `if`, and a name that the code asks for first (`if (api.load)`, `api.load?.()`).
 - An import by a package's name (`@acme/ui/button`) whose source was moved or deleted, when the file that `package.json` names is built and not in git. Only the build says where the sources are.
 
 **TypeScript**

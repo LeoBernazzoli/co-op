@@ -179,9 +179,11 @@ const SAME_FIELDS = /^(React\.)?(Readonly|Required|Promise|PropsWithChildren)$/;
  * in a for-of loop or a direct array callback, and what a pattern or a field of
  * an object type of this file (a component's props) holds. Matching the spelling of a
  * property alone is not enough. An untyped binding shadows an outer one.
+ * Returns what is read straight on a call that always runs, by the call: `f` of `require('./a').f`.
  */
-export function importedFields(root: Node, imports: ImportInfo[]): void {
-  if (imports.length === 0) return;
+export function importedFields(root: Node, imports: ImportInfo[]): Map<number, string> {
+  const direct = new Map<number, string>();
+  if (imports.length === 0 && !/\brequire\b/.test(root.text)) return direct;
   const byName = new Map(imports.map((item) => [item.local, item]));
   /** A value of an import, or of an object type of this file, by what its fields hold. */
   type Binding = { item?: ImportInfo; fields?: Map<string, Binding | null>; array: boolean };
@@ -294,6 +296,12 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
   };
   /** What the function around each scope returns, where it says so. */
   const returns: (Binding | null)[] = [];
+  /** Of `const api = require('./api')`: `api` when it is given another value, `api.name` when the code works without it. */
+  const unsure = new Set<string>();
+  /** What `spared` gave, by its node: the expression around it comes first. */
+  const without = new Set<number>();
+  /** How deep the outermost node around is that may not run. */
+  let maybe = 0;
   /** Whether the element just begun has something between its tags. */
   let filled = false;
   const cursor = root.walk();
@@ -301,6 +309,9 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
   const scoped = new Set(['program', 'statement_block', 'catch_clause', 'function_declaration', 'function_expression', 'generator_function_declaration', 'generator_function', 'arrow_function', 'method_definition', 'for_in_statement', 'function_type', 'constructor_type', 'function_signature', 'method_signature', 'abstract_method_signature', 'call_signature', 'construct_signature']);
   walk: for (;;) {
     const kind = cursor.nodeType;
+    if (depth && !maybe && !ALWAYS.test(kind)) maybe = depth;
+    const part = SPARES.has(kind) ? spared(cursor.currentNode) : null;
+    if (part) without.add(part.id);
     if (scoped.has(kind)) {
       scopes.push(new Map());
       returns.push(/^(function|arrow|method|generator)_/.test(kind) ? typeOf(cursor.currentNode.childForFieldName('return_type')) : (returns.at(-1) ?? null));
@@ -311,10 +322,18 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       const binding = typeOf(type);
       const inferred = !type && kind === 'required_parameter' ? elements.get(node.id) : null;
       const value = node.childForFieldName('value');
-      bind(node.childForFieldName('pattern') ?? node.childForFieldName('name'), binding ?? inferred ?? (type || kind !== 'variable_declarator' ? null : valueOf(value)));
+      const whole = scopes.length === 1 ? byName.get(node.childForFieldName('name')?.text ?? '') : undefined;
+      bind(node.childForFieldName('pattern') ?? node.childForFieldName('name'), whole?.imported === '*' ? { item: whole, array: false } : binding ?? inferred ?? (type || kind !== 'variable_declarator' ? null : valueOf(value)));
       // `const [docs, setDocs] = useState<Doc[]>([])`
       if (/^(React\.)?useState$/.test(value?.childForFieldName('function')?.text ?? '')) bind(node.childForFieldName('name')?.firstNamedChild ?? null, typeOf(value?.childForFieldName('type_arguments')?.firstNamedChild));
       checked(value, binding);
+    } else if (kind === 'program') {
+      // `const api = require('./api')`: known in the functions above it too.
+      for (const item of cursor.currentNode.namedChildren.flatMap((child) => (/^(lexical|variable)_declaration$/.test(child?.type ?? '') ? child!.namedChildren : []))) {
+        const name = item?.childForFieldName('name') ?? null;
+        const whole = byName.get(name?.text ?? '');
+        if (whole?.imported === '*') bind(name, { item: whole, array: false });
+      }
     } else if (kind === 'statement_block') {
       // Known in the whole block, before it too.
       for (const child of cursor.currentNode.namedChildren) {
@@ -338,7 +357,16 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       bind(node.childForFieldName('left'), list?.array ? { ...list, array: false } : null);
     } else if (kind === 'member_expression') {
       const node = cursor.currentNode;
-      fieldOf(valueOf(node.childForFieldName('object')), node.childForFieldName('property'));
+      const [object, property] = [node.childForFieldName('object'), node.childForFieldName('property')];
+      const of = valueOf(object);
+      fieldOf(of, property);
+      const needed = () => !without.has(node.id) && !isChained(node);
+      if (of?.item?.imported === '*' && !needed()) unsure.add(`${of.item.local}.${property?.text}`);
+      if (!maybe && object?.type === 'call_expression' && property && needed()) direct.set(object.id, property.text);
+    } else if (kind === 'assignment_expression') {
+      const left = cursor.currentNode.childForFieldName('left');
+      const item = left?.type === 'identifier' ? bindings.get(left.text)?.item : null;
+      if (item) unsure.add(item.local);
     } else if (kind === 'jsx_element') filled = cursor.currentNode.namedChildCount > 2;
     else if (kind === 'jsx_self_closing_element' || kind === 'jsx_opening_element' || kind === 'call_expression') {
       // How an imported function is used: what its signature is checked against (#85).
@@ -372,6 +400,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
         values.clear();
         returns.pop();
       }
+      if (maybe === depth) maybe = 0;
       if (depth === 0) break walk;
       if (cursor.gotoNextSibling()) break;
       cursor.gotoParent();
@@ -379,6 +408,79 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
     }
   }
   cursor.delete();
+  for (const { local, from, fields } of imports.filter((item) => item.imported === '*' && !unsure.has(item.local))) {
+    for (const name of new Set(fields)) if (!unsure.has(`${local}.${name}`)) imports.push({ local, imported: name, from });
+  }
+  return direct;
+}
+
+/** The part of an expression that the code works without: it asks if that is there (`if (api.f)`, `api.f && ...`, `typeof api.f`, `api.f?.()`), or sets it. */
+function spared(node: Node): Node | null {
+  if (/^(call|member|subscript)_expression$/.test(node.type)) {
+    const on = node.childForFieldName('function') ?? node.childForFieldName('object');
+    return on?.type === 'member_expression' && isChained(node) ? on : null;
+  }
+  if (node.type === 'binary_expression' && !/^(&&|\|\||\?\?)$/.test(node.childForFieldName('operator')?.text ?? '')) return null;
+  return node.childForFieldName('left') ?? node.childForFieldName('condition') ?? node.childForFieldName('argument') ?? node.firstNamedChild;
+}
+const isChained = (node: Node): boolean => node.children.some((child) => child?.type === '?.' || child?.type === 'optional_chain');
+const SPARES = new Set(['call_expression', 'member_expression', 'subscript_expression', 'binary_expression', 'ternary_expression', 'unary_expression', 'parenthesized_expression', 'assignment_expression']);
+
+/** Where code always runs when its file is loaded: not in a function, a branch or a `try`. */
+const ALWAYS = /^((member|call|new|assignment)_expression|arguments|object|pair|array|variable_declarator|(lexical|variable)_declaration|expression_statement)$/;
+
+/** Whether `value` is a function of the file that it exports and otherwise only calls: then it has no name that `exports.name =` does not give it. */
+function isOnlyCalled(root: Node, value: Node | null | undefined): boolean {
+  const name = value?.text;
+  if (value?.type !== 'identifier' || !root.namedChildren.some((node) => /^(generator_)?function_declaration$/.test(node?.type ?? '') && node!.childForFieldName('name')?.text === name)) return false;
+  const text = root.text;
+  // Its declaration has a `(` after it, as a call has: what is left is the export.
+  return root.descendantsOfType(['identifier', 'shorthand_property_identifier', 'shorthand_property_identifier_pattern']).filter((node) => node?.text === name && !/^\s*\(/.test(text.slice(node!.endIndex, node!.endIndex + 20))).length === 1;
+}
+
+/**
+ * What a CommonJS file gives: every `exports.name` in it and the keys of `module.exports = { name }`.
+ * With `*` when anything else is done with `exports` or `module`: more names may come from there.
+ */
+export function commonNames(root: Node): Set<string> {
+  const names = new Set<string>();
+  /** The `module` and `exports` that what is around them, which comes first, accounts for. */
+  const known = new Set<number>();
+  /** What else than an object is exported whole. */
+  const whole: (Node | null | undefined)[] = [];
+  const is = (node: Node | null, name: string) => node?.type === 'identifier' && node.text === name;
+  const isExports = (node: Node | null) => is(node, 'exports') || (node?.type === 'member_expression' && is(node.childForFieldName('object'), 'module') && node.childForFieldName('property')?.text === 'exports');
+  for (const node of root.descendantsOfType(['expression_statement', 'member_expression', 'binary_expression', 'identifier', 'shorthand_property_identifier'])) {
+    if (node?.type === 'expression_statement') {
+      // `exports = module.exports = { name }`
+      const all = node.firstNamedChild;
+      let value = all;
+      for (let left = value?.childForFieldName('left'); value?.type === 'assignment_expression' && left && isExports(left); left = value?.childForFieldName('left')) {
+        known.add(left.id);
+        value = value.childForFieldName('right');
+      }
+      if (value === all) continue;
+      while (value?.type === 'assignment_expression') value = value.childForFieldName('right');
+      if (value?.type !== 'object') whole.push(value);
+      for (const member of value?.type === 'object' ? value.namedChildren : []) {
+        const key = member?.childForFieldName('key') ?? member?.childForFieldName('name') ?? member;
+        if (member?.type !== 'comment') names.add(/^(shorthand_property_identifier|property_identifier|string)$/.test(key?.type ?? '') ? key!.text.replace(/^(["'])(.*)\1$/, '$2') : '*');
+      }
+    } else if (node?.type === 'member_expression') {
+      const object = node.childForFieldName('object')!;
+      const property = node.childForFieldName('property')?.text ?? '*';
+      if (isExports(object)) names.add(property);
+      // `module.parent`
+      if (isExports(object) || (is(object, 'module') && (property !== 'exports' || known.has(node.id)))) known.add(object.id);
+    } else if (node?.type === 'binary_expression') {
+      // `require.main === module`
+      for (const side of [node.childForFieldName('left'), node.childForFieldName('right')]) if (is(side, 'module')) known.add(side!.id);
+    } else if (node && !known.has(node.id) && /^(module|exports)$/.test(node.text)) names.add('*');
+  }
+  if (whole.length > 1 || (whole.length && !isOnlyCalled(root, whole[0]))) names.add('*');
+  // Every object has `toString`, whoever writes it, and every function `call`.
+  for (const name of names) if (name in (whole.length ? Function.prototype : {})) names.delete(name);
+  return names;
 }
 
 // ---- Python ----------------------------------------------------------------------------------

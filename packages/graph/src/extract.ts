@@ -13,7 +13,7 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
 import { Language, Parser, type Node } from 'web-tree-sitter';
-import { declaredFields, freeNames, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
+import { commonNames, declaredFields, freeNames, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
@@ -406,13 +406,16 @@ function extract(root: Node, check?: Check): FileInfo {
     else if (exported !== local) info.exportAliases[exported] = local;
   }
   if (check === 'imports') {
-    importedFields(root, info.imports);
+    const direct = importedFields(root, info.imports);
     // Passed on under no name of this file: `export { a } from './b'` needs `a` as an import does.
     for (const { imported, from } of info.reexports) info.imports.push({ local: '', imported, from });
     info.modules = [];
     for (const node of root.descendantsOfType(['import_statement', 'import_require_clause', 'export_statement', 'call_expression'])) {
       const from = node && (stringValue(node.childForFieldName('source')) || requested(node));
       if (from) info.modules.push({ from, names: [] });
+      // `const f = require('./a').f`: no identifier has a space, as above.
+      const name = node && direct.get(node.id);
+      if (from && name) info.imports.push({ local: `import ${from} ${name}`, imported: name, from });
     }
   }
   if (check === 'names') info.free = freeNames(root);
@@ -427,6 +430,7 @@ function extract(root: Node, check?: Check): FileInfo {
       if (signature) info.signatures.set(name, signature);
     }
     for (const item of info.reexports) info.namedExports.set(item.exported, null);
+    if (!named(root).some((node) => node.type === 'export_statement')) for (const name of commonNames(root)) info.namedExports.set(name, null);
     info.repeated = repeated(root);
   }
   return info;

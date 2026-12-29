@@ -716,7 +716,7 @@ test('require() and import() with a literal path are imports; anything else is i
   assert.deepEqual(js.usedBy('lib/b.ts#one'), ['main.js#direct']);
   assert.deepEqual(
     extract('main.js', files['main.js'], 'imports').imports.map((i) => `${i.local}=${i.imported}@${i.from}`),
-    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs'],
+    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a'],
   );
   for (const value of ["require('./lib/a')", "import('./lib/a')"]) {
     const info = extract('m.js', `export const f = ${value};\n`, 'exports');
@@ -1532,6 +1532,80 @@ test('a name behind `export *` is gone when no file the index leads to gives it,
   for (const text of ['def total(): pass\n', 'from .a import sum as total\n', 'def __getattr__(name): ...\n', 'from package import *\n']) assert.equal(await given({ ...python, 'b.py': text }), true, text);
 });
 
+test('CommonJS: a name that no file gives any more is told, and never when one cannot tell what the file gives', async (t) => {
+  const files = { 'api.js': 'const load = () => 1;\nconst save = () => 2;\nmodule.exports = { load, save };\n', 'old.js': 'exports.load = () => 1;\nmodule.exports.save = 2;\n' };
+  const says = (file, now, use) => told(t, files, { [file]: now }, 'use.js', use);
+  const whole = (file) => `const api = require('./${file}');\nmodule.exports = () => api.load(api.save);\n`;
+  for (const [file, now] of [
+    ['api.js', files['api.js'].replace('{ load,', '{ read: load,')],
+    ['api.js', 'exports = module.exports = { save() {} };\nif (require.main === module) module.exports.save();\n'],
+    ['old.js', files['old.js'].replace('exports.load', 'exports.read')],
+    ['old.js', "module.exports = { 'save': 2, read: exports.save };\n"],
+    ['old.js', 'module.exports = open;\nmodule.exports.save = 2;\nasync function open() { return open("open"); } // open it\n'],
+  ]) {
+    assert.deepEqual(await says(file, now, whole(file)), ['load'], now);
+    assert.deepEqual(await says(file, now, `const { load: l, save } = require('./${file}');\nl(save);\n`), ['load'], now);
+    assert.deepEqual(await says(file, now, `const api = require('./${file}');\nconst { load, save } = api;\n`), ['load'], now);
+    assert.deepEqual(await says(file, now, `module.exports = () => api.load(api.save);\nvar api = require('./${file}');\n`), ['load'], `${now} required below its use`);
+  }
+  for (const now of [
+    'module.exports = { save, ...rest };\n',
+    'module.exports = { save, [name]: 1 };\n',
+    "module.exports = { save, get 'load'() {} };\n",
+    'module.exports = make({ save });\n',
+    'module.exports = Api;\nmodule.exports.save = 1;\n',
+    'module.exports = open;\nexports.save = 1;\nfunction open() {}\nopen.load = 1;\n',
+    'module.exports = open;\nexports.save = 1;\nfunction open() {}\nObject.assign(open, more);\n',
+    'module.exports = Api;\nmodule.exports.save = 1;\nclass Api { static load() {} }\n',
+    "module.exports = require('./new');\n",
+    'const api = module.exports = { save };\napi.load = 1;\n',
+    'module.exports = { save };\nObject.assign(module.exports, more);\n',
+    "exports.save = 1;\nObject.defineProperty(exports, 'load', {});\n",
+    "exports.save = 1;\nexports['load'] = 1;\n",
+    'exports.save = 1;\nadd(module);\n',
+    'exports.save = 1;\nif (old) exports.load = 1;\n',
+    'exports.save = 1;\nexports.load ||= 1;\n',
+    '(function (module, exports) { exports.save = 1; })(module, exports);\n',
+    'export const load = 1;\nexport const save = 1;\n',
+  ]) assert.deepEqual(await says('api.js', now, whole('api.js')), [], now);
+  for (const use of [
+    'function f(api) { return api.load; }\nconst g = (api) => api.load;\nconst h = api => api.load;\n',
+    'if (api.load) api.load();\n',
+    'api.load?.();\n',
+    'api?.load();\n',
+    'api.load?.name;\napi.load?.[0];\n',
+    'let other = api;\nother = { load };\nother.load();\n',
+    'const other = api;\nif (other.load) other.load();\n',
+    'api.load && api.load();\n',
+    'const l = api.load ? api.load() : 1;\n',
+    'if (typeof api.load === "function") api.load();\n',
+    'api.load = () => 1;\napi.load();\n',
+  ]) assert.deepEqual(await says('api.js', 'exports.save = 1;\n', `const api = require('./api');\n${use}`), [], use);
+  assert.deepEqual(await says('api.js', 'exports.save = 1;\n', "const f = (api) => api.load;\nif (api.load) f(api);\nconst api = require('./api');\n"), []);
+  for (const use of ["const l = require('./api').load;\nl();\n", "require('./api').load(require('./api').save);\n", "module.exports = { read: require('./api').load };\n", "exports.read = require('./api').load;\n"]) {
+    assert.deepEqual(await says('api.js', 'exports.save = 1;\n', use), ['load'], use);
+    assert.deepEqual(await says('api.js', 'exports.save = 1;\nmodule.exports = { ...rest };\n', use), [], use);
+  }
+  for (const use of [
+    "function f() {\n  return require('./api').load();\n}\n",
+    "const g = () => require('./api').load;\n",
+    "class A {\n  b = require('./api').load;\n}\n",
+    "if (x) require('./api').load();\n",
+    "try {\n  require('./api').load();\n} catch {}\n",
+    "const l = x ? require('./api').load : 1;\n",
+    "const m = x && require('./api').load;\n",
+    "const l = require('./api').load || 1;\n",
+    "if (require('./api').load) go();\n",
+    "require('./api').load?.();\n",
+    "require('./api')?.load();\n",
+    "require('./api').load = () => 1;\n",
+    "const { load } = require('./other').api;\n",
+  ]) assert.deepEqual(await says('api.js', 'exports.save = 1;\n', use), [], use);
+  assert.deepEqual(await told(t, { 'own.js': 'exports.save = 1;\nexports.hasOwnProperty(1);\n' }, { 'own.js': 'exports.save = 1;\n' }, 'use.js', "const api = require('./own');\napi.hasOwnProperty(2);\n"), [], 'every object has it');
+  assert.deepEqual(await says('api.js', 'exports.save = 1;\n', "let api = require('./api');\nif (x) api = { load };\napi.load();\n"), []);
+  assert.deepEqual(await says('api.js', 'exports.save = 1;\n', "function f() {\n  const api = require('./api');\n  return api.load();\n}\n"), [], 'in a function: only when it runs');
+});
+
 test('a file eight times as large takes about eight times as long to read, whatever is written in it', async (t) => {
   const inside = (before, open, middle, close, after = '') => (n) => before + open.repeat(n) + middle + close.repeat(n) + after;
   const lines = (before, line, after = '') => (n) => before + Array.from({ length: n }, (_, i) => line(i)).join('') + after;
@@ -1545,6 +1619,13 @@ test('a file eight times as large takes about eight times as long to read, whate
     'elements in elements': ['a.tsx', 'imports', 800, inside(`${Q}let a = `, '<Q a="1">', '', '</Q>')],
     'calls in calls': ['a.ts', 'names', 250, inside(`${Q}let a = `, 'q(', '1', ')')],
     'a require in a require': ['a.ts', undefined, 400, inside('let a = ', "f(require('./a'), ", '1', ')')],
+    'CommonJS exports set to one another': ['a.js', 'exports', 60, inside('', 'module.exports = exports = ', '{ a }', '')],
+    'CommonJS exports in functions in functions': ['a.js', 'exports', 400, inside('', 'function f() { exports.a = 1; ', '', '}')],
+    'CommonJS names on one line': ['a.js', 'exports', 400, lines('', (i) => `exports.a${i} = `, '1;')],
+    'names read on a module in one list': ['a.js', 'imports', 150, lines("const api = require('./a');\nf(", (i) => `api.x${i}, `, '1);')],
+    'calls on a module in one another': ['a.js', 'imports', 600, inside("const api = require('./a');\n", 'api.f(', '1', ')', ';')],
+    'names read on a require in one list': ['a.js', 'imports', 150, lines('f(', (i) => `require('./a').x${i}, `, '1);')],
+    'calls on a require in one another': ['a.js', 'imports', 60, inside('', "require('./a').f(", '1', ')', ';')],
     'a Python function with many imports': ['a.py', undefined, 80, lines(`def f():\n${members}`, () => ' import x\n')],
     'a Python function with many different imports': ['a.py', undefined, 60, lines(`def f():\n${members}`, (i) => ` import x${i} as x\n`)],
     'Python tuples in tuples': ['a.py', 'names', 60, inside('a = ', '(q, ', 'q', ')')],

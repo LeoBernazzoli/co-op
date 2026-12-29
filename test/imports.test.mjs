@@ -372,6 +372,23 @@ test('a name that comes through an index with `export *` is told when a teammate
   for (const said of [hers, his]) for (const name of ['formatDate', 'formatTime']) assert.match(said, new RegExp(`\`${name}\`.* packages/utils/src/date\\.ts no longer has`), said);
 });
 
+test('CommonJS: whoever finishes last hears of a name that is gone, taken by name or read on the module', async (t) => {
+  const api = 'const load = () => 1;\nconst save = () => 2;\nmodule.exports = { load, save };\n';
+  const { alice, bob, put, sees } = await goSetup(t, {}, { 'lib/api.js': api, 'lib/old.js': 'exports.open = () => 1;\n' });
+  const mine = { 'by-name.js': "const { load } = require('./lib/api');\nload();\n", 'whole.js': "const api = require('./lib/api');\nconst old = require('./lib/old');\napi.load(old.open());\n" };
+  await put(alice, mine, 90);
+  const step = async (files) => {
+    await put(bob, files, 80);
+    await Promise.all([sees(alice, files), sees(bob, mine)]);
+    return Promise.all([alice, bob].map(async (dev) => (await dev.hook('Stop')).json?.reason ?? ''));
+  };
+  assert.deepEqual(await step({ 'lib/api.js': api.replace('{ load,', '{ ...rest,') }), ['', ''], 'the rest may have it');
+  for (const said of await step({ 'lib/api.js': api.replaceAll('load', 'read'), 'lib/old.js': 'exports.start = () => 1;\n' })) {
+    assert.match(said, /by-name\.js, whole\.js use `load`, which .* lib\/api\.js no longer has/);
+    assert.match(said, /whole\.js uses `open`, which .* lib\/old\.js no longer has/);
+  }
+});
+
 test('Python: whoever finishes last is held while a renamed field or a new parameter does not fit the other side (#107)', async (t) => {
   const loan = 'from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Loan:\n    id: str\n    taken: int\n    due: int\n\n    @property\n    def late(self):\n        return self.due < 0\n';
   const fees = 'from shed.models import Loan\n\n\ndef late_fee(loan: Loan, today: int) -> int:\n    return today - loan.due\n';
