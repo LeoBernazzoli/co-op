@@ -64,25 +64,37 @@ const BINDS = /_pattern$|^(infer_type|parameters|lambda_parameters|typed_paramet
 
 const NAMES = new Set(['identifier', 'type_identifier', 'shorthand_property_identifier', 'shorthand_property_identifier_pattern']);
 
-/** The names a file uses and binds in none of its scopes, its imports aside. One that is bound anywhere is left out, wherever it is used. */
-export function freeNames(root: Node): string[] {
+/** What is around the name of a declaration of the file itself, in no function, class or block. */
+const AT_TOP = /^(program|(export|expression)_statement|\w+_declaration|function_signature|internal_module|variable_declarator)$|_pattern$/;
+
+/** `free`: the names a file uses and binds in none of its scopes, its imports aside. One that is bound anywhere is left out, wherever it is used. `declared`: TypeScript's, those it binds at the top. */
+export function freeNames(root: Node): { free: string[]; declared: string[] } {
   const used = new Set<string>();
   const bound = new Set<string>();
+  const declared = new Set<string>();
   /** The nodes around, innermost last, and for a tuple or a list what it is a part of. Not `node.parent`, which looks for it from the root down. */
   const around: { node: Node; target: Node }[] = [];
   const read = (node: Node, { node: parent, target }: { node: Node; target: Node }): void => {
     // `React.ReactNode` is a type of a global when React is not imported.
-    if (/^(import_specifier|import_clause|namespace_import|nested_type_identifier)$/.test(parent.type)) return;
+    if (/^(import_specifier|import_clause|namespace_import|nested_type_identifier|jsx_namespace_name)$/.test(parent.type)) return;
     // `<label>` is a tag of HTML, whatever is named so.
     if (/^jsx_.*_element$/.test(parent.type) && /^[a-z]/.test(node.text)) return;
     const is = (field: string) => parent.childForFieldName(field)?.id === node.id;
+    // `export { a as b }` uses `a`, and with a `from` nothing of this file.
+    if (parent.type === 'export_specifier') {
+      if (is('name') && !around.at(-3)?.node.childForFieldName('source')) used.add(node.text);
+      return;
+    }
     // Python: `f(name=1)`, `a.name`.
     if ((parent.type === 'keyword_argument' && is('name')) || is('attribute')) return;
     // Python: `with x as (a, b)`, `def f[T]`.
     const isParameter = parent.type === 'type' && around.at(-2)?.node.type === 'type_parameter' && around.at(-3)?.node.type.endsWith('_definition') === true;
+    // `typeof a === 'function'`: the file goes on without it.
+    const isAsked = parent.type === 'unary_expression' && parent.childForFieldName('operator')?.text === 'typeof';
     const binds =
-      isParameter || target.type === 'as_pattern_target' || node.type.endsWith('_pattern') || BINDS.test(parent.type) || is('pattern') || is('parameter') || (is('name') && !parent.type.startsWith('jsx_')) || (/^(for_(in_)?statement|for_in_clause|(augmented_)?assignment)$/.test(parent.type) && is('left'));
+      isAsked || isParameter || target.type === 'as_pattern_target' || node.type.endsWith('_pattern') || BINDS.test(parent.type) || is('pattern') || is('parameter') || (is('name') && !parent.type.startsWith('jsx_')) || (/^(for_(in_)?statement|for_in_clause|(augmented_)?assignment)$/.test(parent.type) && is('left'));
     (binds ? bound : used).add(node.text);
+    if (binds && around.every((one) => AT_TOP.test(one.node.type))) declared.add(node.text);
   };
   const cursor = root.walk();
   walk: for (;;) {
@@ -104,7 +116,7 @@ export function freeNames(root: Node): string[] {
     }
   }
   cursor.delete();
-  return [...used].filter((name) => !bound.has(name));
+  return { free: [...used].filter((name) => !bound.has(name)), declared: [...declared] };
 }
 
 /** The fields without `?` of an object type; null when it has anything but plain properties. */

@@ -9,6 +9,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { LocalGraph, loadAliases } from '../packages/daemon/src/codegraph.ts';
 import { parseHunks } from '../packages/daemon/src/git.ts';
+import { trialMerge } from '../packages/daemon/src/merge.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
 import * as graphModule from '../packages/graph/src/index.ts';
 import { CodeGraph, TOP_LEVEL, isSupported, loadExtractor, loadGrammars, outermost, symbolsAt } from '../packages/graph/src/index.ts';
@@ -1225,6 +1226,85 @@ test('what a file has twice, and the names it uses without binding them (#202)',
   assert.equal(extract('a.go', 'package a\n', 'names'), null);
   const python = extract('a.py', 'from b import c\n\n@d\ndef e(f: g, h=i, *j, k: l = m):\n    n, (o, p) = q\n    r += s.t(u=v)\n    for w in x:\n        with y() as z:\n            global aa\n    return [bb for bb in cc if (dd := f"{ee}")]\n\nmatch ff:\n    case {"a": gg}:\n        lambda hh: hh\n', 'names').free;
   assert.deepEqual(python.sort(), ['cc', 'd', 'ee', 'ff', 'g', 'i', 'l', 'm', 'q', 's', 'v', 'x', 'y']);
+});
+
+test('a name that one side took out of a file and the other uses anew there is told, and one that anything still gives is not (#600)', async () => {
+  const graph = new LocalGraph({ root: tmpdir() }, graphModule, extract, () => {});
+  const FAR = '\nexport const a = 1;\n\nexport const b = 2;\n\nexport const c = 3;\n';
+  /** `was` becomes `now` on their side, and here `use` is added at the end. */
+  const lost = async (was, now, use, path = 'a.tsx') => {
+    const [base, theirs] = [was, now].map((top) => `import x from 'x';\n\n${top}\n${FAR}`);
+    const mine = `${base}\n${use}\n`;
+    const { merged } = await trialMerge(mine, base, theirs);
+    assert(merged, `git merges ${use}`);
+    assert.deepEqual(graph.undeclared(path, merged, theirs, mine), [], 'theirs uses nothing that is gone here');
+    return graph.undeclared(path, merged, mine, theirs).join();
+  };
+  const LOAD = 'function load() {}';
+  for (const [was, now, use, path] of [
+    [LOAD, 'function fetchAll() {}', 'export const d = load();'],
+    [LOAD, '', 'export const d = { load };'],
+    [LOAD, '', 'module.exports = { load, d: 1 };', 'a.cjs'],
+    [LOAD, 'function fetchAll() {}\nexport { fetchAll as load };', 'load();'],
+    [LOAD, '', 'export { load };'],
+    ['const load = () => 1;', 'const other = () => 1;', 'export const d = [1].map(load);'],
+    ['let load, more;', 'let more;', 'export const d = () => load?.();'],
+    ['class load {}', 'class Loader {}', 'export class D extends load {}'],
+    ['enum load { A }', 'enum Load { A }', 'export const d = load.A;'],
+    ['type load = 1;', 'type Load = 1;', 'export const d: load = 1;'],
+    ['interface load { a: 1 }', 'interface Load { a: 1 }', 'export const d = (e: load) => e.a;'],
+    [LOAD, '', 'export type D = ReturnType<typeof load>;'],
+    ['const { load, more } = x;', 'const { load: fetchAll, more } = x;', 'export const d = load();'],
+    ['export const { more, a: { b: [load = 1] }, ...rest } = x;', 'export const { more } = x;', 'export const d = load;'],
+    ['namespace load { export const e = 1; }', '', 'export const d = load.e;', 'a.ts'],
+    ['declare function load(): void;', '', 'load();', 'a.ts'],
+  ]) assert.equal(await lost(was, now, use, path), 'load', use);
+  assert.equal(await lost('const Load = () => <i />;', 'const Other = () => <i />;', 'export const d = <Load />;'), 'Load');
+
+  for (const [use, now = '', path] of [
+    ['export const d = (load: () => void) => load();'],
+    ['export const d = load => load();', '', 'a.js'],
+    ['export const d = ({ load, ...e }) => load(e);'],
+    ['export const d = ({ e: [load = 1] }) => load;'],
+    ['export function d() { const load = 1; return load; }'],
+    ['export function d(e) { if (e) { var load = 1; } return load; }'],
+    ['export function d() { return load(); function load() {} }'],
+    ['export const d = function load() { return load; };'],
+    ['for (const load of [1]) x(load);'],
+    ['try { x(); } catch (load) { x(load); }'],
+    ['load: for (;;) { break load; }'],
+    ['export const d = { load: 1, e: x.load, f: x?.load() };'],
+    ['export class D { load() { return this.load; } }'],
+    ['export const d = <x load={1} load:e="1"><load /></x>;'],
+    ['export interface D { load: 1; e(load: 1): void; f: [load: 1]; [load: string]: 1 }'],
+    ['export type D<load> = load | { [load in "a"]: load };'],
+    ["export type D = 'load' | `load`; // load()"],
+    ["if (typeof load === 'function') load();"],
+    ["if ('load' in globalThis) load();"],
+    ['/* global load */\nload();'],
+    ['load();', "import load from './load';"],
+    ['load();', "import { fetchAll as load } from './load';"],
+    ['load();', "import * as load from './load';"],
+    ['load();', "import load = require('./load');", 'a.ts'],
+    ['load();', "const load = require('./load');"],
+    ['load();', "const { load } = x;"],
+    ['load();', "const [, load] = x;"],
+    ['load();', 'const load = () => 1;'],
+    ['load();', 'declare function load(): void;', 'a.ts'],
+    ['load();', 'window.load = () => 1;'],
+    ['load();', 'declare global { var load: () => void }', 'a.ts'],
+    ['load();', 'load();'],
+    ['load.a;', 'enum load { a }'],
+    ['load.a;', 'namespace load { export const a = 1; }', 'a.ts'],
+    ['export const d: load = 1;', 'type load = 1;'],
+    ['export const d: load = 1;', 'interface load {}'],
+    ['export const d: load = 1;', "import type { load } from './load';"],
+    ['load(;'],
+  ]) assert.equal(await lost(LOAD, now, use, path), '', `${now} ${use}`);
+  for (const [was, use] of [['const fetch = x.fetch;', 'fetch();'], ['const document = x.document;', 'document.title;'], ['const expect = x.expect;', 'expect(1);'], ['type Awaited<T> = T;', 'export type D = Awaited<1>;']]) assert.equal(await lost(was, '', use), '', use);
+  // A plain script may have it from another one.
+  const script = (more) => `${LOAD}\n\nvar a = 1;\n\nvar b = 2;\n${more}`;
+  assert.deepEqual(graph.undeclared('a.js', script('load();\n').replace(LOAD, ''), script('load();\n'), script('').replace(LOAD, '')), []);
 });
 
 test("Python: an absolute import of a standard module is Python's own, and any other name still the repository's (#217)", () => {

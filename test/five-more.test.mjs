@@ -1,4 +1,4 @@
-// #135, #202: merges that git makes cleanly and that do not build, found by the scripted runs of bench/tasks/five-people-ts
+// #135, #202, #600: merges that git makes cleanly and that do not build, found by the scripted runs of bench/tasks/five-people-ts
 // and five-people-go, each reduced to the few files it takes.
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -227,3 +227,74 @@ test('coop restack names what the merge has twice and what it uses without the i
   assert.match(good, /co-op compares names, not behavior: build and run the tests/);
   assert.doesNotMatch(good, /do not fit together/);
 });
+
+// Far enough apart for git: `load` at the top, the new use at the end.
+const STORE = "import { readFileSync } from 'node:fs';\n\nfunction load(path: string): string {\n  return readFileSync(path, 'utf8');\n}\n\nexport const one = load('one');\n\nexport function size(text: string): number {\n  return text.length;\n}\n\nexport function lines(text: string): number {\n  return text.split('\\n').length;\n}\n";
+const RENAMED = STORE.replaceAll('load(', 'fetchAll(');
+const USED = `${STORE}\nexport function both(): string {\n  return load('one') + load('two');\n}\n`;
+const GONE = /src\/store\.ts uses `load`, which bob's unmerged src\/store\.ts no longer has\. git says nothing of that/;
+
+test('a function that a teammate renamed in the file that uses it is told at the edit, and at the end of the turn when the rename came later (#600)', async () => {
+  await team({ 'src/store.ts': STORE }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(bob, { 'src/store.ts': RENAMED }, [ann]);
+    const edit = { tool: 'Write', file: 'src/store.ts', toolInput: { content: USED } };
+    const said = (await ann.hook('PreToolUse', edit)).json.hookSpecificOutput;
+    assert.equal(said.permissionDecision, undefined);
+    assert.match(said.additionalContext, GONE);
+    // What works with his version is no news.
+    assert.doesNotMatch(await writes(ann, 'src/store.ts', `${STORE}\nexport const two = size(one);\n`), /no longer has/);
+  });
+  await team({ 'src/store.ts': STORE }, ['ann', 'bob'], async ([ann, bob]) => {
+    assert.doesNotMatch(await writes(ann, 'src/store.ts', USED), /no longer has/);
+    await wrote(bob, { 'src/store.ts': RENAMED }, [ann]);
+    const { json } = await ann.hook('Stop');
+    assert.equal(json?.decision, 'block');
+    assert.match(json.reason, GONE);
+    assert.match(json.reason, /coop adopt --all --from bob/);
+  });
+});
+
+test('a function that main renamed is not told as a change of the teammate who starts from there, and one renamed in what was taken from them is (#600)', async () => {
+  await team({ 'src/store.ts': STORE }, ['ann', 'bob'], async ([ann, bob]) => {
+    writeFileSync(join(bob.clone, 'src/store.ts'), RENAMED);
+    await git(bob.clone, 'commit', '--quiet', '-am', 'main');
+    await git(bob.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+    for (const dev of [ann, bob]) await git(dev.clone, 'fetch', '--quiet');
+    await wrote(bob, { 'src/store.ts': RENAMED.replace("split('\\n')", "split('\\r')") }, [ann]);
+    assert.doesNotMatch(await writes(ann, 'src/store.ts', USED), /bob's unmerged src\/store\.ts no longer has/);
+  });
+  await team({ 'src/store.ts': STORE.replaceAll('load(', 'read(') }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(bob, { 'src/store.ts': STORE }, [ann]);
+    assert.equal((await ann.coop('adopt', '--all', '--from', 'bob')).code, 0);
+    await wrote(bob, { 'src/store.ts': RENAMED, 'src/more.ts': 'export {};\n' }, [ann]);
+    assert.match(await writes(ann, 'src/store.ts', USED), GONE);
+  });
+});
+
+test('who renamed a function is told at the end of the turn that a teammate who is done uses it in the same file (#600)', async () => {
+  await team({ 'src/store.ts': STORE }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(bob, { 'src/store.ts': USED }, [ann]);
+    assert.match(await writes(ann, 'src/store.ts', RENAMED), /bob's unmerged src\/store\.ts uses `load`, which your src\/store\.ts no longer has/);
+  });
+});
+
+for (const [who, hers, his, said] of [
+  ['here', USED, RENAMED, /\n  your src\/store\.ts uses `load`, which src\/store\.ts on origin\/main no longer has\n/],
+  ['on main', RENAMED, USED, /\n  src\/store\.ts from origin\/main uses `load`, which your src\/store\.ts no longer has\n/],
+]) {
+  test(`coop restack says that what is used ${who} has another name in the same file by now (#600)`, async () => {
+    await team({ ...GO, 'src/store.ts': STORE }, ['ann', 'bob'], async ([ann, bob]) => {
+      await wrote(bob, { 'go.mod': `${GO['go.mod']}\n` }, [ann]);
+      assert.equal((await ann.coop('adopt', '--all', '--from', 'bob')).code, 0);
+      await wrote(ann, { 'src/store.ts': hers }, [bob]);
+      await wrote(bob, { 'src/store.ts': his }, []);
+      for (const dev of [ann, bob]) {
+        await git(dev.clone, 'add', '-A');
+        await git(dev.clone, 'commit', '--quiet', '-m', dev.name);
+      }
+      await git(bob.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+      await git(ann.clone, 'fetch', '--quiet');
+      assert.match((await ann.coop('restack')).stdout, said);
+    });
+  });
+}

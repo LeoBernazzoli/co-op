@@ -26,6 +26,8 @@ const MAX_CHECKED = 512;
 const SLICE_MS = 25;
 const MAX_RELATED_SYMBOLS = 30;
 const MAX_PLAN_NAMES = 60;
+/** Names that a browser, a test runner or TypeScript may give: a file that no longer declares one can have theirs. */
+const AMBIENT = /^(document|location|history|(local|session)Storage|(request|cancel)AnimationFrame|XMLHttpRequest|Node|Element|HTML\w*|\$|jQuery|describe|it|test|expect|jest|vi|(before|after)(Each|All)?|Awaited|NoInfer|Partial|Required|Readonly|Record|Pick|Omit|Exclude|Extract|NonNullable|Parameters|ReturnType)$/;
 
 /** What one symbol being edited is connected to. */
 export interface Relations {
@@ -829,6 +831,22 @@ export class LocalGraph {
     const free = lost.length ? this.inspect(path, merged, 'names')?.free : null;
     // A side that used it without the import had it from elsewhere.
     return lost.filter((name) => free?.includes(name) && !sides.some((side, i) => !has(before[i] ?? null, name) && this.inspect(path, side, 'names')?.free?.includes(name)));
+  }
+
+  /**
+   * TypeScript, JavaScript: what `side` declares at the top of the file, `other` took out, and `merged`, made of the two, still uses (#600).
+   * An import is for `unimported`. shortcut: nothing of a plain script, whose names may be in another one; read those when one is missed.
+   */
+  undeclared(path: string, merged: string, side: string, other: string): string[] {
+    if (!/\.[cm]?[jt]sx?$/.test(path) || !/^(import|export)\b|\brequire\(|\bexports\b/m.test(merged)) return [];
+    const now = this.inspect(path, merged, 'names');
+    // `window.load = load`, `'load' in globalThis`, `/* global load */`: it may be there all the same.
+    const asGlobal = merged.split('\n').filter((line) => /\b(window|globalThis|globals?)\b|\bself[.[]|\bin self\b/.test(line)).join('\n');
+    const given = new Set([...asGlobal.split(/[^\w$]+/), ...(now?.imports ?? []).map((item) => item.local)]);
+    const names = (now?.free ?? []).filter((name) => !given.has(name) && !(name in globalThis) && !AMBIENT.test(name));
+    // Of nearly every file none is left, and its two sides need no reading.
+    const [was, there] = names.length ? [side, other].map((text) => this.inspect(path, text, 'names')) : [];
+    return names.filter((name) => there && was?.declared?.includes(name) && !was.imports.some((item) => item.local === name) && !there.free?.includes(name));
   }
 
   /** `imports` of what a merge made of a file, with those of the `sides` it was made from that it lost and still uses (#297). */

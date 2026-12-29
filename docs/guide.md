@@ -817,6 +817,7 @@ A file from `main` can use a function or a component as it was before your branc
 - **Imports of a file that the other side deleted or moved**, in TypeScript, JavaScript and Python. In Go, Java and C#, the names that went with the file. An import that another file now answers (`x.ts` became `x/index.ts`) is not reported.
 - **A name declared twice in the result**, once from each side, in TypeScript, JavaScript and Go.
 - **A name still in use that neither side's import brings any more**, in the same languages, in a file both sides changed. For example, you renamed a package and its imports, and `main` has a new call by the old name.
+- **A name of the file's own that one side renamed or removed and the other still uses**, in TypeScript and JavaScript, in a file both sides changed.
 - **A file that both sides moved**, to two names, when [the result has both](#you-both-deleted-or-moved-it).
 - **A file that he moved and you kept under its old name**, when it is still that file. One of your own at that path is not named.
 
@@ -908,6 +909,7 @@ It comes as your agent writes or edits such code, once per name and teammate. It
 - **His branch is built on yours.** Your agent is told once to keep its names: his agent has to adapt to them. Only his agent is kept from finishing.
 - **Your agent has finished by then.** Then bob's agent is kept from finishing instead, if your checkout has changed no file for a minute. co-op compares the names and signatures (what a function takes) that he changed with your unmerged files, in the same way. His agent is told to run the same command for your branch, and then to bring your new code up to date.
 - **Both of you changed the file that uses the name, or one of you moved it.** What counts is the file as git merges it, at the path where git puts it. That includes a name whose import he took out and your lines still use (TypeScript, JavaScript, Python).
+- **He renamed or removed something in the very file you are changing**, and your lines there still use it (TypeScript, JavaScript). The two changes are far enough apart for git to merge them, and the result uses a name that nothing declares.
 
 #### The same name twice
 
@@ -932,6 +934,10 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - The same names when they come through an index with `export * from './format'` or `from .format import *`. co-op then asks whether another file behind that index gives the name in the merge, his new ones included. It says nothing when it cannot read one of them: a package that is not in the repository, a file that uses `module.exports`.
 - A file they import that he deleted or moved, when nothing else is at that path after the merge.
 - An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
+
+**TypeScript and JavaScript**
+
+- The names that the file itself declares outside every function, class and block: functions, classes, types, constants, also those of a pattern (`const { load, save } = store`). co-op looks for them in the file as git merges it, when both of you changed it.
 
 **TypeScript**
 
@@ -996,6 +1002,12 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **TypeScript and JavaScript**
 
+- A name of the file's own, gone from the merged file, that the file may still have in another way:
+  - Something in it has the same name, wherever it is: a parameter, a local variable, an import.
+  - The code asks for it first (`typeof load`), or names it in a line with `window` or `globalThis`.
+  - It is one that JavaScript, a browser, a test runner or TypeScript gives (`fetch`, `document`, `expect`, `Partial`).
+  - The file has no `import`, `export` or `require`: another script can declare it.
+- An import that he took out of a file and your lines there still use, when the file it comes from has not changed. Only `coop restack` looks for it.
 - A name that is gone from a file that became a folder's index (`cart.ts` is now `cart/index.ts`).
 - What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`, or `require('./api')` of a file whose export is one function or class. Only when the whole file is gone does co-op tell, at the end of the turn.
 - In CommonJS, a name of a file that may give more than its text says: `module.exports = { ...rest }`, `module.exports = make()`, `Object.assign(exports, more)`, `exports[name] = ...`, or a class with names added to it. Also a `require()` inside a function or an `if`, and a name that the code asks for first (`if (api.load)`, `api.load?.()`).

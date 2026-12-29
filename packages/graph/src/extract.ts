@@ -418,7 +418,7 @@ function extract(root: Node, check?: Check): FileInfo {
       if (from && name) info.imports.push({ local: `import ${from} ${name}`, imported: name, from });
     }
   }
-  if (check === 'names') info.free = freeNames(root);
+  if (check === 'names') Object.assign(info, freeNames(root));
   if (info.namedExports) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);
@@ -587,6 +587,6 @@ function extractPython(root: Node, check?: Check): FileInfo {
     // shortcut: of an import in a function only whether the name is there, follow its calls and fields when they are missed.
     info.imports.push(...inner.map((item) => ({ ...item, local: `import ${item.local}` })));
   }
-  if (check === 'names') info.free = freeNames(root);
+  if (check === 'names') Object.assign(info, freeNames(root));
   return info;
 }

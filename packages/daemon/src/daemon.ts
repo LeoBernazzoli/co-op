@@ -3555,6 +3555,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return { missing: settled(missing), gained: new Map([...gained].filter(([name]) => still.has(name))) };
   };
 
+  /** `LocalGraph.undeclared`, without what was gone already where `other` started: what main took out is no change of theirs. */
+  const undeclaredBy = async (graph: LocalGraph, path: string, merged: string, side: string, other: string, start: () => Promise<string | null>): Promise<string[]> => {
+    const names = graph.undeclared(path, merged, side, other).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+    const before = names.length ? graph.undeclared(path, merged, (await start()) ?? '', other) : [];
+    return names.filter((name) => before.includes(name));
+  };
+
   /**
    * A clean text merge can still remove a name this edit needs. Check the
    * proposed text first, then recent consumers in case the rename came later.
@@ -3571,7 +3578,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (light.kind === 'edit' && light.path !== edit?.path) sources.add(light.path);
       }
     }
-    if (!sources.size) return [];
+    if (!sources.size && !(edit && sharingOn(edit.path).length)) return [];
     const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
     // `sources` has the files here that a teammate moved: from their new place, what they import may be elsewhere.
     const names = (path: string) => graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
@@ -3610,6 +3617,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const text = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
       if (!text || Buffer.byteLength(text) > LIMITS.maxCodeBytes) continue;
       if (consumer === edit?.path) next = { path: consumer, text };
+      // Of its own names, those that their version of this very file has no more (#600).
+      for (const { peer, light } of sharingOn(consumer)) {
+        checks.push(Promise.race([theirVersion(peer, light), deadline]).then(async (reply) => {
+          if (!reply?.ok || reply.truncated || reply.status === 'deleted') return [];
+          const { merged } = await tryMerge(consumer, text, reply, peer, undefined, deadline);
+          const missing = merged === undefined ? [] : await undeclaredBy(graph, consumer, merged, text, reply.text, async () => sharedSnapshot(consumer, peer) ?? (reply.base ? fileAt(repo.root, reply.base, consumer) : null));
+          return missing.length ? [{ consumer, source: consumer, peer, missing, adoptable: canAdoptFrom(peer, consumer), ...((await comesAfter(peer)) ? { follows: true as const } : {}) }] : [];
+        }));
+      }
       const uses = graph.imports(consumer, text);
       // One it takes no name of matters only if they deleted it: during an edit nobody is asked for that, and these are counted apart (#368).
       if (!edit) for (const source of graph.lost(consumer, text, new Set(sources.keys()), [consumer])) if (!uses.has(source) && !movesFreely(source)) uses.set(source, []);
@@ -3807,6 +3823,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const placed = moves && all ? inMerge(all, light.path) : undefined;
           if (placed) ({ text, sides } = placed);
           const at = placed?.at ?? light.path;
+          const how = { adoptable: true, ...(apart ? { apart } : {}) };
+          const [here = '', other] = sides;
+          const gone = other !== undefined && mine.has(light.path) ? await undeclaredBy(graph, at, text, other, here, () => fileAt(repo.root, base, light.path)) : [];
+          if (gone.length) hits.push({ consumer: light.path, source: light.path, peer, missing: gone, ...how });
           for (const [source, imports] of graph.mergedImports(at, text, sides, mine)) {
             if (!mine.has(source)) continue;
             const here = readOwn(source);
@@ -3816,7 +3836,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             if (was == null) continue;
             const fits = await misfit(graph, { path: at, text }, source, was, here.text ?? '', imports, peer, deadline);
             const missing = fits.missing.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-            const how = { adoptable: true, ...(apart ? { apart } : {}) };
             if (missing.length) hits.push({ consumer: light.path, source, peer, missing, ...how });
             for (const [of, parts] of fits.gained) {
               const asked = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));

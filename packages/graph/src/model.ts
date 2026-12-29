@@ -155,6 +155,8 @@ export interface FileInfo {
   repeated?: string[];
   /** TypeScript, Python, only for a `names` check: the names it uses and binds nowhere, its imports aside. */
   free?: string[];
+  /** TypeScript, only for a `names` check: the names it declares at the top, also in a pattern (`const { a } = b`). */
+  declared?: string[];
   /** Go: its `//go:build` lines, when it has any. */
   build?: string;
   /** Only for an export check. The exported functions whose signature could be read. */

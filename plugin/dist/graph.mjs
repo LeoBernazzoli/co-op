@@ -4080,18 +4080,26 @@ function repeated(root) {
 }
 var BINDS = /_pattern$|^(infer_type|parameters|lambda_parameters|typed_parameter|pattern_list|as_pattern_target|dotted_name|aliased_import|global_statement|nonlocal_statement)$/;
 var NAMES = /* @__PURE__ */ new Set(["identifier", "type_identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern"]);
+var AT_TOP = /^(program|(export|expression)_statement|\w+_declaration|function_signature|internal_module|variable_declarator)$|_pattern$/;
 function freeNames(root) {
   const used = /* @__PURE__ */ new Set();
   const bound = /* @__PURE__ */ new Set();
+  const declared = /* @__PURE__ */ new Set();
   const around = [];
   const read = (node, { node: parent, target }) => {
-    if (/^(import_specifier|import_clause|namespace_import|nested_type_identifier)$/.test(parent.type)) return;
+    if (/^(import_specifier|import_clause|namespace_import|nested_type_identifier|jsx_namespace_name)$/.test(parent.type)) return;
     if (/^jsx_.*_element$/.test(parent.type) && /^[a-z]/.test(node.text)) return;
     const is = (field2) => parent.childForFieldName(field2)?.id === node.id;
+    if (parent.type === "export_specifier") {
+      if (is("name") && !around.at(-3)?.node.childForFieldName("source")) used.add(node.text);
+      return;
+    }
     if (parent.type === "keyword_argument" && is("name") || is("attribute")) return;
     const isParameter = parent.type === "type" && around.at(-2)?.node.type === "type_parameter" && around.at(-3)?.node.type.endsWith("_definition") === true;
-    const binds = isParameter || target.type === "as_pattern_target" || node.type.endsWith("_pattern") || BINDS.test(parent.type) || is("pattern") || is("parameter") || is("name") && !parent.type.startsWith("jsx_") || /^(for_(in_)?statement|for_in_clause|(augmented_)?assignment)$/.test(parent.type) && is("left");
+    const isAsked = parent.type === "unary_expression" && parent.childForFieldName("operator")?.text === "typeof";
+    const binds = isAsked || isParameter || target.type === "as_pattern_target" || node.type.endsWith("_pattern") || BINDS.test(parent.type) || is("pattern") || is("parameter") || is("name") && !parent.type.startsWith("jsx_") || /^(for_(in_)?statement|for_in_clause|(augmented_)?assignment)$/.test(parent.type) && is("left");
     (binds ? bound : used).add(node.text);
+    if (binds && around.every((one) => AT_TOP.test(one.node.type))) declared.add(node.text);
   };
   const cursor = root.walk();
   walk: for (; ; ) {
@@ -4113,7 +4121,7 @@ function freeNames(root) {
     }
   }
   cursor.delete();
-  return [...used].filter((name2) => !bound.has(name2));
+  return { free: [...used].filter((name2) => !bound.has(name2)), declared: [...declared] };
 }
 function requiredFields(body2) {
   if (!body2) return null;
@@ -6238,7 +6246,7 @@ function extract(root, check) {
       if (from && name2) info2.imports.push({ local: `import ${from} ${name2}`, imported: name2, from });
     }
   }
-  if (check === "names") info2.free = freeNames(root);
+  if (check === "names") Object.assign(info2, freeNames(root));
   if (info2.namedExports) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);
@@ -6379,7 +6387,7 @@ function extractPython(root, check) {
     for (const item of handled) item.indirect = true;
     info2.imports.push(...inner.map((item) => ({ ...item, local: `import ${item.local}` })));
   }
-  if (check === "names") info2.free = freeNames(root);
+  if (check === "names") Object.assign(info2, freeNames(root));
   return info2;
 }
 

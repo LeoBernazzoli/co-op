@@ -198,6 +198,11 @@ async function checkMerged({ repo, code: graph, readOwn, misfit }: Checkout, tre
       const [twice, unimported] = [graph.doubled(path, text, sides), graph.unimported(path, text, sides)];
       if (twice.length) misfits.push({ path, own: true, source: path, missing: twice, why: 'twice' });
       if (unimported.length) misfits.push({ path, own: true, source: path, missing: unimported, why: 'unimported' });
+      const [ours, main] = sides as [string, string];
+      for (const own of [true, false]) {
+        const missing = own ? graph.undeclared(path, text, ours, main) : graph.undeclared(path, text, main, ours);
+        if (missing.length) misfits.push({ path, own, source: path, missing });
+      }
     }
     if (!path.endsWith('.go')) continue;
     const had = new Set(graph.declares(path, (await fileAt(repo.root, theirs, path)) ?? ''));
