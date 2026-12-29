@@ -180,6 +180,7 @@ function requireInto(declarator: Node, info: FileInfo): boolean {
 function references(node: Node, self: string, info: FileInfo): { refs: string[]; memberRefs: string[] } {
   const refs = new Set<string>();
   const memberRefs = new Set<string>();
+  const nested: ImportInfo[] = [];
   const cursor = node.walk();
   let depth = 0;
   walk: for (;;) {
@@ -192,7 +193,8 @@ function references(node: Node, self: string, info: FileInfo): { refs: string[];
         if (!refs.has(local) && !info.imports.some((item) => item.local === local)) info.imports.push({ local, imported: '*', from });
         refs.add(local);
       }
-    } else if (REFERENCE_TYPES.has(type)) {
+    } else if (type === 'import_from_statement' || type === 'import_statement') nested.push(...pythonImports(cursor.currentNode));
+    else if (REFERENCE_TYPES.has(type)) {
       if (refs.size < MAX_REFS) refs.add(cursor.nodeText);
     } else if (type === 'member_expression' || type === 'attribute' || type === 'nested_type_identifier' || type === 'nested_identifier') {
       // `ns.thing`, as a value or as a type: only meaningful when `ns` is a namespace import.
@@ -214,6 +216,13 @@ function references(node: Node, self: string, info: FileInfo): { refs: string[];
   }
   cursor.delete();
   refs.delete(self);
+  for (const item of nested) {
+    // Python: an import in a function binds the name there only, so it gets one that no other code can have.
+    const local = `import ${info.imports.length} ${item.local}`;
+    info.imports.push({ ...item, local });
+    refs.add(local);
+    for (const member of [...memberRefs]) if (member.startsWith(`${item.local}.`)) memberRefs.add(local + member.slice(item.local.length));
+  }
   return { refs: [...refs], memberRefs: [...memberRefs] };
 }
 
@@ -433,6 +442,24 @@ function isHandled(node: Node, then = false): boolean {
   return false;
 }
 
+/** What an import statement of Python binds, `*` aside. `import a.b` binds `a`; what is used through it is in `a/b`. */
+function pythonImports(node: Node): ImportInfo[] {
+  const module = node.childForFieldName('module_name');
+  return node.childrenForFieldName('name').flatMap((item): ImportInfo[] => {
+    if (!item) return [];
+    const name = item.childForFieldName('name')?.text ?? item.text;
+    const alias = item.childForFieldName('alias')?.text;
+    return [module ? { local: alias ?? name, imported: name, from: pythonModule(module.text) } : { local: alias ?? (name.split('.', 1)[0] as string), imported: '*', from: pythonModule(name) }];
+  });
+}
+
+/** Whether a node is inside a function or a class: what it binds is not the module's. */
+function isInner(node: Node): boolean {
+  let around = node.parent;
+  while (around && !/^(function|class)_definition$/.test(around.type)) around = around.parent;
+  return around !== null;
+}
+
 /**
  * A Python module: every top-level function, class and assignment is a declaration,
  * and every name bound at module level, imports included, can be imported from it.
@@ -459,20 +486,14 @@ function extractPython(root: Node, check?: Check): FileInfo {
       if (!node) continue;
       if (node.type === 'import_statement' || node.type === 'import_from_statement') {
         if (owner) continue;
-        const module = node.childForFieldName('module_name');
-        if (!module && node.type === 'import_from_statement') continue;
-        const from = module ? pythonModule(module.text) : '';
-        for (const item of node.childrenForFieldName('name')) {
-          if (!item) continue;
-          const name = item.childForFieldName('name')?.text ?? item.text;
-          const alias = item.childForFieldName('alias')?.text;
-          // `import a.b` binds `a`; what is used through it is in `a/b`.
+        for (const item of pythonImports(node)) {
+          info.imports.push(item);
           // A name imported at module level can be imported from here in turn.
-          if (module) info.imports.push({ local: alias ?? name, imported: name, from }), info.reexports.push({ exported: alias ?? name, imported: name, from });
-          else info.imports.push({ local: alias ?? (name.split('.', 1)[0] as string), imported: '*', from: pythonModule(name) });
-          bind(info.imports.at(-1)!.local);
-          if (check === 'imports' && isHandled(node)) handled.add(info.imports.at(-1)!);
+          if (item.imported !== '*') info.reexports.push({ exported: item.local, imported: item.imported, from: item.from });
+          bind(item.local);
+          if (check === 'imports' && isHandled(node)) handled.add(item);
         }
+        const from = pythonModule(node.childForFieldName('module_name')?.text ?? '');
         if (named(node).some((child) => child.type === 'wildcard_import')) {
           info.imports.push({ local: '*', imported: '*', from });
           info.reexports.push({ exported: '*', imported: '*', from });
@@ -515,13 +536,13 @@ function extractPython(root: Node, check?: Check): FileInfo {
   visit(root, null, true);
   // What a loop, a `with ... as` and a `:=` bind outside every function and class.
   for (const node of check === 'exports' ? root.descendantsOfType(['for_statement', 'as_pattern_target', 'named_expression']) : []) {
-    let around = node?.parent;
-    while (around && !/^(function|class)_definition$/.test(around.type)) around = around.parent;
-    if (node && !around) targetNames(node.childForFieldName('left') ?? node.childForFieldName('name') ?? node).forEach((name) => bind(name));
+    if (node && !isInner(node)) targetNames(node.childForFieldName('left') ?? node.childForFieldName('name') ?? node).forEach((name) => bind(name));
   }
   if (check === 'imports') {
     info.modules = [];
+    const inner: ImportInfo[] = [];
     for (const node of root.descendantsOfType(['import_statement', 'import_from_statement'])) {
+      if (node && isInner(node) && !isHandled(node)) inner.push(...pythonImports(node));
       if (!node || isHandled(node, true)) continue;
       const module = node.childForFieldName('module_name');
       const names = node.childrenForFieldName('name').flatMap((item) => (item ? [item.childForFieldName('name')?.text ?? item.text] : []));
@@ -530,6 +551,8 @@ function extractPython(root: Node, check?: Check): FileInfo {
     }
     importedPythonFields(root, info.imports);
     for (const item of handled) item.indirect = true;
+    // shortcut: of an import in a function only whether the name is there, follow its calls and fields when they are missed.
+    info.imports.push(...inner.map((item) => ({ ...item, local: `import ${item.local}` })));
   }
   if (check === 'names') info.free = freeNames(root);
   return info;

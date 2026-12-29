@@ -1405,3 +1405,42 @@ test('Python: an import whose absence the file handles is no break', async (t) =
   const modules = extract('app/u.py', 'try:\n    from ._version import version\nexcept ImportError:\n    version = "dev"\nfrom .a import b\n', 'imports').modules;
   assert.deepEqual(modules.map((item) => item.from), ['./a']);
 });
+
+test('Python: an import inside a function counts for that function, and is told when a teammate removed the name', async (t) => {
+  const files = {
+    'shop/cart.py': 'def total():\n    return 1\n\ndef empty():\n    return 0\n',
+    'shop/tax.py': 'def rate():\n    return 2\n',
+    'shop/view.py': [
+      'def show():',
+      '    from .cart import total as sum_up',
+      '    from . import tax',
+      '    return sum_up() + tax.rate()',
+      '',
+      'def other(total, tax):',
+      '    return total + tax.rate',
+      '',
+      'class Page:',
+      '    def body(self):',
+      '        import shop.cart as cart',
+      '        return cart.empty()',
+      '',
+    ].join('\n'),
+  };
+  const py = new CodeGraph();
+  py.setUniverse(Object.keys(files));
+  for (const [path, source] of Object.entries(files)) py.set(path, extract(path, source));
+  assert.deepEqual(py.uses('shop/view.py#show'), ['shop/cart.py#total', 'shop/tax.py#rate']);
+  assert.deepEqual(py.uses('shop/view.py#other'), [], 'the name is of that function only');
+  assert.deepEqual(py.uses('shop/view.py#Page.body'), ['shop/cart.py#empty']);
+  assert.deepEqual(py.usedBy('shop/cart.py#total'), ['shop/view.py#show']);
+
+  const use = (code) => told(t, files, { 'shop/cart.py': 'def amount():\n    return 1\n' }, 'shop/new.py', `${code}\n`);
+  assert.deepEqual(await use('def f():\n    from .cart import total\n    return total()'), ['total']);
+  assert.deepEqual(await use('class A:\n    def f(self):\n        if self.x:\n            from shop.cart import total as t, amount'), ['total']);
+  for (const code of [
+    'def f():\n    try:\n        from .cart import total\n    except ImportError:\n        total = None',
+    'def f():\n    from .cart import amount',
+    'def f():\n    from other.cart import total',
+    'def f():\n    from . import cart',
+  ]) assert.deepEqual(await use(code), [], code);
+});
