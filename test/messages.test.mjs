@@ -110,7 +110,7 @@ test('of one who has another change in the file by then, it is said that the one
     await goesOn();
     await bob.put({ 'src/cart.ts': CART.replace('return 2', 'return 3') });
     await sees(alice, 'src/cart.ts');
-    assert.equal(await alice.said(), "coop: bob's checkout on feat/bob no longer has the changes to src/cart.ts that yours conflicted with. That conflict is gone, unless they went to main or are still committed on that branch: then your branch meets it at the merge.", ends.name);
+    assert.equal(await alice.said(), "coop: bob's checkout on feat/bob no longer has the changes to src/cart.ts that yours conflicted with. That conflict is gone, unless they went to main or are only put aside, on a branch or in a stash: then your branch meets it at the merge.", ends.name);
     assert.equal(await alice.said(), '', 'once');
   }
 });

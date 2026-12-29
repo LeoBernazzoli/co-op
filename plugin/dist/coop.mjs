@@ -1362,7 +1362,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+128d57d5fd" : "dev";
+var BUILD = true ? "2.0.3+0bf5e7c3e5" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5577,7 +5577,8 @@ async function runDaemon(repo, origin) {
         shared: 2,
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
-        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen }))
+        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
+        conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200)
       };
       writeFileSync5(memoryPath, JSON.stringify(saved), { mode: 384 });
     } catch (error) {
@@ -5596,6 +5597,7 @@ async function runDaemon(repo, origin) {
         if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks));
       }
       for (const [id, tasks] of saved.tasks ?? []) lists.set(id, new Map(tasks));
+      for (const [key3, told] of saved.conflicts ?? []) toldTrial.set(key3, { ...told, ours: -1 });
       const plan2 = saved.plan ? sanitizePlanUpdate(saved.plan) : null;
       if (plan2 && saved.plan && (plan2.title || plan2.text || plan2.tasks.length)) {
         const symbols = /* @__PURE__ */ new Map();
@@ -5916,7 +5918,10 @@ ${state2}`;
       scannedAt = started;
       for (const { path } of changed) queueTrial(path);
       queueMoved();
-      if (switched) for (const peer of peers.values()) noteBuilder(peer);
+      if (switched) for (const peer of peers.values()) {
+        noteBuilder(peer);
+        noteTakenBack(peer);
+      }
       if (switched) for (const { from, path } of stack.adopted(branch)) {
         if (peers.get(from)?.online) forgetTaken(from, path);
         queueAdoptedCheck(from, path);
@@ -6009,6 +6014,23 @@ ${state2}`;
     }
     return [...named3].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(b.online) - Number(a.online))[0];
   };
+  const noteTakenBack = (peer, previous = peer) => {
+    if (!own.branch) return;
+    const edits = ({ lights }) => new Map(lights.filter((l) => l.kind === "edit").map((l) => [l.path, l.touchedAt]));
+    const [mine, theirs] = [edits(own), edits(peer)];
+    for (const [key3, told] of toldTrial) {
+      const [id, ...rest] = key3.split("|");
+      const path = rest.join("|");
+      if (id === peer.clientId && previous.branch === told.branch && !isDetached(peer.branch) && previous.lights.some((l) => l.kind === "edit" && l.path === path && !l.commit && l.touchedAt === theirs.get(path))) told.branch = peer.branch;
+      if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
+        toldTrial.delete(key3);
+        triedAt.delete(key3);
+        if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
+          addNotice(`trial|${key3}|${++trialSeq}`, `coop: ${peer.user}'s checkout on ${peer.branch} no longer has the changes to ${path} that yours conflicted with. That conflict is gone, unless they went to main or are only put aside, on a branch or in a stash: then your branch meets it at the merge.`, false, { tried: { of: `${told.on}|${key3}`, state: "" } });
+        }
+      }
+    }
+  };
   const acceptPeer = (raw) => {
     if (!raw || raw.clientId === clientId) return;
     const update = sanitizePresenceUpdate(raw);
@@ -6038,17 +6060,7 @@ ${state2}`;
     const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     const undone = previous?.branch === peer.branch ? previous.lights.filter((l) => l.kind === "edit" && !theirs.has(l.path)) : [];
     notices = notices.filter((n) => !undone.some((l) => n.id.startsWith(`overlap|${l.path}|${peer.clientId}|`)));
-    for (const [key3, told] of toldTrial) {
-      const [id, ...rest] = key3.split("|");
-      const path = rest.join("|");
-      if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
-        toldTrial.delete(key3);
-        triedAt.delete(key3);
-        if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
-          addNotice(`trial|${key3}|${++trialSeq}`, `coop: ${peer.user}'s checkout on ${peer.branch} no longer has the changes to ${path} that yours conflicted with. That conflict is gone, unless they went to main or are still committed on that branch: then your branch meets it at the merge.`, false, { tried: { of: `${told.on}|${key3}`, state: "" } });
-        }
-      }
-    }
+    noteTakenBack(peer, previous);
     const by = peer.lights.find((l) => l.kind === "intent")?.by;
     const about = `intent|${peer.clientId}|${by}|`;
     const planned = peer.lights.filter((l) => l.kind === "intent" && mine.has(l.path) && !noticeIds.has(about + l.path)).map((l) => l.path);
@@ -6400,6 +6412,7 @@ ${state2}`;
       s.seen.add(`notice|${n.id}`);
       if (n.tried) (s.heard ??= /* @__PURE__ */ new Map()).set(n.tried.of, n.tried.state);
     }
+    if (some.some((n) => n.tried)) remember();
   };
   const unheardBy = (s) => {
     const endedBefore = (n) => n.at < s.began && !n.hold && n.id.startsWith("trial|") && !toldTrial.has(n.id.slice("trial|".length, n.id.lastIndexOf("|")));
