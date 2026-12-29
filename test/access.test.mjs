@@ -117,14 +117,16 @@ test('a port in use, an old Node.js and the warning about SQLite do not get in t
   const refused = `coop-server: port ${port} is in use, perhaps by a relay that already runs: stop it, or choose another --port\n`;
   // The other address too: macOS lets both listen, and the board would be split. The last one starts at the same
   // moment as the first: nothing answers it yet when it looks.
-  for (const second of [
-    () => run(process.execPath, [SERVER, '--port', port, '--db', db], { env }),
-    () => run(process.execPath, [SERVER, '--port', port, '--db', db, '--host', '0.0.0.0'], { env }),
-    () => preloaded('race.cjs', "const net = require('node:net'); const { connect } = net; net.connect = (to, ...rest) => connect({ ...to, port: 1 }, ...rest);", '--port', port, '--db', db),
+  const race = (file) => preloaded('race.cjs', "const net = require('node:net'); const { connect } = net; net.connect = (to, ...rest) => connect({ ...to, port: 1 }, ...rest);", '--port', port, '--db', file);
+  for (const [second, said] of [
+    [() => run(process.execPath, [SERVER, '--port', port, '--db', db], { env }), refused],
+    [() => run(process.execPath, [SERVER, '--port', port, '--db', db, '--host', '0.0.0.0'], { env }), refused],
+    [() => race(join(dir, 'other.db')), refused],
+    [() => race(db), `coop-server: another relay already runs on ${db}: stop that one, or give this one a database of its own with --db\n`],
   ]) {
     const busy = await second();
     assert.equal(busy.code, 1);
-    assert.equal(busy.stdout + busy.stderr, refused);
+    assert.equal(busy.stdout + busy.stderr, said);
     const { peers } = (await join1x(t, running, { token: '', user: 'carol' })).first;
     assert.equal(peers.find((peer) => peer.clientId === alice.clientId).online, true, 'who is connected to the first relay stays online');
   }
@@ -343,6 +345,7 @@ test('open on loopback until someone is invited; on a network it does not start 
   assert.match(refused.stderr, /refusing to listen on 0\.0\.0\.0 without a team token or anyone invited/);
   await invite('maya', SHOP);
   await waitFor(() => a.closed, { what: 'who was not invited to be disconnected', timeoutMs: 4000 });
+  await relay.stop();
 
   const child = spawn(process.execPath, [SERVER, '--host', '0.0.0.0', '--port', '0', '--db', db], { env: { ...process.env, ...env } });
   running.push({ stop: () => new Promise((resolve) => (child.once('exit', resolve), child.kill())) });
@@ -535,6 +538,23 @@ test('a failure in the database ends neither the relay nor its timers', async (t
   broken.exec('ALTER TABLE elsewhere RENAME TO presence; ALTER TABLE people RENAME TO access');
   broken.close();
   assert.equal((await join1x(t, relay, { token: await invite('zoe', SHOP) })).first.t, 'welcome');
+});
+
+test('a second relay does not start on the database of one that runs, and one that was killed leaves it free', async (t) => {
+  const { db, invite, relay: start } = folder(t);
+  const maya = await invite('maya', SHOP);
+  const first = await start();
+  const a = await join1x(t, first, { token: maya });
+  const second = await run(process.execPath, [SERVER, '--port', '0', '--db', db], { env });
+  assert.equal(second.code, 1);
+  assert.equal(second.stderr.trim(), `coop-server: another relay already runs on ${db}: stop that one, or give this one a database of its own with --db`);
+  // The commands go on beside it, and nobody was marked as gone.
+  const zoe = await join1x(t, first, { token: await invite('zoe', SHOP) });
+  assert.deepEqual(zoe.first.peers.map(({ clientId, online }) => [clientId, online]), [[a.clientId, true]]);
+
+  first.child.kill('SIGKILL');
+  await first.stop();
+  assert.equal((await join1x(t, await start(), { token: maya })).first.t, 'welcome');
 });
 
 test('whoever left while the database could not be written is on the board as gone once it can', async (t) => {

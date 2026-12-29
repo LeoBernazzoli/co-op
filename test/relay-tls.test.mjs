@@ -93,7 +93,7 @@ test('status says why a wss:// relay cannot be reached, in fixed words', { skip:
   );
 
   // A trusted certificate, for another name.
-  const other = await startRelay(world.dir, TOKEN, { tls: pki.elsewhere });
+  const other = await startRelay(join(world.dir, 'other'), TOKEN, { tls: pki.elsewhere });
   try {
     const misnamed = developer('bob', world.clones.bob, other, TOKEN, { NODE_EXTRA_CA_CERTS: pki.elsewhere.cert });
     await misnamed.hook('SessionStart');
@@ -109,7 +109,7 @@ test('status says why a wss:// relay cannot be reached, in fixed words', { skip:
   await waitFor(async () => /speaks TLS/.test(await relayLine(plain)), { what: 'a ws:// address to a TLS relay to be reported' });
   assert.equal(await relayLine(plain), `NOT connected to ws://127.0.0.1:${relay.port}: it speaks TLS: should the address start with wss:// instead of ws://? (retrying)`);
 
-  const cleartext = await startRelay(world.dir, TOKEN);
+  const cleartext = await startRelay(join(world.dir, 'cleartext'), TOKEN);
   try {
     const secure = developer('bob', world.clones.bob, { url: `wss://localhost:${cleartext.port}` }, TOKEN, { NODE_EXTRA_CA_CERTS: pki.relay.cert });
     await secure.hook('SessionStart');
@@ -176,7 +176,7 @@ test('a plain relay on a network interface warns that the token and code travel 
 
 test('the relay stops at once, whatever connections are open that never became a checkout', { skip: !hasOpenssl && 'needs openssl' }, async () => {
   for (const tls of [undefined, pki.relay]) {
-    const stopping = await startRelay(world.dir, TOKEN, { tls });
+    const stopping = await startRelay(join(world.dir, 'stopping'), TOKEN, { tls });
     const sockets = [];
     for (const text of ['', 'GET /health HTTP/1.1\r\n']) {
       const socket = connectTcp(Number(stopping.port), '127.0.0.1').on('error', () => {});

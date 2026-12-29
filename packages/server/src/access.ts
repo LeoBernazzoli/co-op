@@ -18,6 +18,21 @@ export function openDatabase(path: string): DatabaseSync {
   return db;
 }
 
+/** Held by the relay that runs on this database: a second one splits the team in two, and shows everyone on the first as gone. The system lets go of it however that process ends. */
+export function holdDatabase(path: string): DatabaseSync | null {
+  if (path === ':memory:') return null;
+  closeSync(openSync(`${path}-lock`, 'a', 0o600));
+  const held = new DatabaseSync(`${path}-lock`);
+  try {
+    // For the one before it to finish, when a relay is started again.
+    held.exec('PRAGMA busy_timeout = 5000; BEGIN EXCLUSIVE');
+  } catch (error) {
+    held.close();
+    throw (error as { errcode?: number }).errcode === 5 ? new Error(`another relay already runs on ${path}: stop that one, or give this one a database of its own with --db`) : error;
+  }
+  return held;
+}
+
 /** What makes two spellings of a name one person. */
 export const nameKey = (name: string): string => name.normalize('NFKC').toLowerCase();
 

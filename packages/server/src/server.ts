@@ -23,7 +23,7 @@ import {
   type Presence,
   type ServerMessage,
 } from '@coop/protocol';
-import { nameKey, openDatabase, People, refusal, secretHash } from './access.ts';
+import { holdDatabase, nameKey, openDatabase, People, refusal, secretHash } from './access.ts';
 
 export interface ServerOptions {
   port: number;
@@ -402,10 +402,12 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const secure = options.tls ? createTlsServer({ cert: options.tls.cert, key: options.tls.key }, respond) : null;
   const http = secure ?? createServer(respond);
   const db = openDatabase(options.dbPath);
+  const held = holdDatabase(options.dbPath);
   const people = new People(db);
   const closed = () => options.invitedOnly || people.any();
   if (!options.token && !options.invitedOnly && !isLoopback(options.host) && people.list().length === 0) {
     db.close();
+    held?.close();
     throw new Error(`refusing to listen on ${options.host} without a team token or anyone invited: run coop-server invite first (with the same --db), or set COOP_TOKEN`);
   }
   const store = new Store(db);
@@ -821,6 +823,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       http.close();
       http.closeAllConnections();
       store.close();
+      held?.close();
     },
   };
 }
