@@ -73,3 +73,15 @@ test('to who opens it alone the page says how others come to it, and not while i
   await poll(board({ connected: false, server: null }));
   assert.match($('status').textContent, /No relay configured.*ask your agent for “coop status”/);
 });
+
+test('a page whose daemon stopped says from when what it shows is, and what to do', async () => {
+  const { $, poll } = open();
+  await poll(null);
+  assert.match($('banner').textContent, /not answering/);
+  assert.doesNotMatch($('banner').textContent, /What you see/, 'it shows nothing yet');
+  await poll(board());
+  assert.equal($('banner').textContent, '');
+  await poll(null);
+  // `coop` is not a command of a person's own terminal when it comes with Claude Code.
+  assert.match($('banner').textContent, /not answering.* What you see is from .*\d.* Ask your agent for “coop view” again\./);
+});

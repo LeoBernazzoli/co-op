@@ -770,6 +770,7 @@ function banner(text) {
 
 let timer = 0;
 let lastRender = 0;
+let lastState = 0;
 async function poll() {
   clearTimeout(timer);
   try {
@@ -779,6 +780,7 @@ async function poll() {
     const nextShape = JSON.stringify(next, (k, v) => (k === 'now' || k === 'updatedAt' ? 0 : v));
     const changed = nextShape !== shape;
     state = next;
+    lastState = Date.now();
     shape = nextShape;
     // Times are shown as "N min ago": redraw now and then even when nothing changed.
     if (changed || Date.now() - lastRender > 30000) { lastRender = Date.now(); render(); }
@@ -788,9 +790,11 @@ async function poll() {
       row?.scrollIntoView({ block: 'center', inline: 'center' });
     }
   } catch (error) {
-    banner(error.message === '403'
-      ? 'This page lost its key: the daemon restarted, or the page was opened without one. Run “coop view” again in this checkout.'
-      : 'The coop daemon of this checkout is not answering. Run “coop view” again in this checkout.');
+    const why = error.message === '403'
+      ? 'This page lost its key: the daemon restarted, or the page was opened without one.'
+      : 'The coop daemon of this checkout is not answering. It stops when no agent works here for 30 minutes.';
+    const from = state ? ` What you see is from ${new Date(lastState).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.` : '';
+    banner(`${why}${from} Ask your agent for “coop view” again.`);
   }
   timer = setTimeout(poll, document.hidden ? 20000 : 2000);
 }

@@ -1241,7 +1241,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 
 The page refreshes every two seconds and never writes: the key in its address opens three read-only routes of the daemon and nothing else. It is one self-contained file with no external requests, and everything that was typed on another machine is put on it as text.
 
-An open page does not keep the checkout online. When no agent works in the checkout and no `coop` command is run there for 30 minutes, its daemon stops, and teammates see the checkout as offline. The page then says that the daemon is not answering; `coop view` opens it again.
+An open page does not keep the checkout online. When no agent works in the checkout and no `coop` command is run there for 30 minutes, its daemon stops, and teammates see the checkout as offline. The page then says that the daemon is not answering, and from when what it shows is; `coop view` opens a new one.
 
 #### How to read the picture
 
