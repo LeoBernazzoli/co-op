@@ -71,10 +71,10 @@ export async function waitFor(check, { timeoutMs = 20_000, what = 'condition' } 
   }
 }
 
-/** Start the relay on a free port; with `tls: { cert, key }` (two PEM files) it speaks wss:// on `localhost`. */
-export async function startRelay(dir, token, { tls } = {}) {
+/** Start the relay on a free port, or on `port`; with `tls: { cert, key }` (two PEM files) it speaks wss:// on `localhost`. */
+export async function startRelay(dir, token, { tls, port: wanted = 0 } = {}) {
   const extra = tls ? ['--tls-cert', tls.cert, '--tls-key', tls.key] : [];
-  const child = spawn(process.execPath, [SERVER, '--port', '0', '--token', token, '--db', join(dir, 'relay.db'), ...extra], {
+  const child = spawn(process.execPath, [SERVER, '--port', String(wanted), '--token', token, '--db', join(dir, 'relay.db'), ...extra], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';

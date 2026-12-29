@@ -746,7 +746,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const awaitingDecided = new Map<string, (error?: string) => void>();
   const changesSince = new Map<string, number | null>();
   /** Requests for a teammate's code that are waiting for their answer. */
-  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void; late?: true }>();
+  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void; late?: true; lost?: () => void }>();
   /** Answers made up here because none came: never kept. */
   const unanswered = new WeakSet<CodeReply>();
   /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
@@ -2636,14 +2636,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
         resolve(failed(`${peer.user}'s checkout did not answer in time`));
       }, limit);
-      awaitingCode.set(id, {
-        from: peer.clientId,
-        done: (answer) => {
-          clearTimeout(timer);
-          awaitingCode.delete(id);
-          resolve(read(answer));
-        },
-      });
+      const done = (answer: CodeReply): void => {
+        clearTimeout(timer);
+        awaitingCode.delete(id);
+        resolve(read(answer));
+      };
+      awaitingCode.set(id, { from: peer.clientId, done, lost: () => done(failed('the relay link went down meanwhile: try again')) });
     });
   };
 
@@ -4883,6 +4881,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             peers.clear();
             plans.clear();
             lostLink = true;
+            // What was asked over this link gets no answer any more: nobody waits for one, or takes the teammate for silent.
+            for (const { lost } of awaitingCode.values()) lost?.();
+            for (const done of awaitingSent.values()) done({ ok: false, online: 0, error: 'the relay did not answer' });
+            for (const done of awaitingDecided.values()) done('the relay did not answer');
           },
           log,
         },

@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { Relay } from '../packages/daemon/src/relay.ts';
 import { LIMITS, PROTOCOL_VERSION } from '../packages/protocol/src/index.ts';
-import { removeTree, waitFor } from './helpers.mjs';
+import { removeTree, startRelay, waitFor } from './helpers.mjs';
 import { FILE, setup, START, told, TOKEN } from './many-people.mjs';
 
 test('after an edit, slow teammates are tried in the time of one, and one who does not answer hides nobody', async (t) => {
@@ -49,6 +49,26 @@ test('when the relay refuses more code requests, the agent is told once that edi
   writeFileSync(join(alice.clone, FILE), START.replace('  row10,', '  mine,'));
   const told = JSON.stringify([(await alice.hook('PostToolUse', { tool: 'Edit', file: FILE })).json, (await alice.hook('PreToolUse', { tool: 'Read', file: FILE })).json]);
   assert.equal(told.split('hourly limit').length, 2, told);
+});
+
+test('nobody waits for a relay that went away with the question, and the teammate who was asked is not taken for silent', async (t) => {
+  // Longer than this test takes, and six times that for a teammate who is silent.
+  const { alice, teammate, relay } = await setup(t, { [FILE]: START }, { COOP_CODE_TIMEOUT_MS: '30000' });
+  let asked = 0;
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  bob,') }, { answer: () => (++asked > 1 ? {} : (relay.child.kill('SIGKILL'), null)) });
+  const from = Date.now();
+  const shown = await alice.coop('show', FILE, '--from', 'bob');
+  assert.equal(shown.stderr, 'coop: the relay link went down meanwhile: try again\n');
+  assert.ok(Date.now() - from < 15_000, `${Date.now() - from} ms`);
+
+  await relay.stop();
+  const again = await startRelay(dirname(alice.clone), TOKEN, { port: relay.port });
+  try {
+    writeFileSync(join(alice.clone, FILE), START.replace('  row10,', '  mine,'));
+    await waitFor(async () => /would not merge/.test(await told(alice, { tool: 'Edit', file: FILE })), { timeoutMs: 15_000, what: 'the conflict to be told once the relay is back' });
+  } finally {
+    await again.stop();
+  }
 });
 
 test('a refusal that ends by itself is asked about again, though nobody changes the file', async (t) => {
