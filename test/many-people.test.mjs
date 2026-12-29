@@ -638,9 +638,12 @@ test("a checkout puts a teammate's board together from what changed", async (t) 
 test('a client that stops reading is dropped, not queued for, and can come back', async (t) => {
   const { relay } = await relayAlone(t);
   const [bob, stuck] = [await speak(relay, 'bob'), await speak(relay, 'stuck')];
+  for (let i = 0; i < 250; i++) stuck.send({ t: 'code-request', to: 'client-bob', id: `request-${i}`, path: 'a.ts', symbol: '', want: 'text' });
+  const requests = () => bob.heard.filter((message) => message.t === 'code-request');
+  await waitFor(() => requests().length === 250, { what: 'the requests' });
   stuck.ws.pause();
   const text = Array.from({ length: 20_000 }, () => Math.random().toString(36).slice(2, 11)).join('');
-  for (let i = 0; i < 250; i++) bob.send({ t: 'code-reply', to: 'client-stuck', id: 'request-1', ok: true, path: 'a.ts', text });
+  for (const { from, id } of requests()) bob.send({ t: 'code-reply', to: from, id, ok: true, path: 'a.ts', text });
   await waitFor(() => bob.heard.some((message) => message.t === 'presence' && message.peer.user === 'stuck' && !message.peer.online), { what: 'the relay to drop it' });
   stuck.ws.terminate();
   assert.equal((await speak(relay, 'stuck')).welcome.peers[0].user, 'bob');

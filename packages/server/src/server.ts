@@ -412,7 +412,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   }
   const store = new Store(db);
   /** room -> clientId -> live connection */
-  const rooms = new Map<string, Map<string, { ws: WebSocket; user: string; access?: string; changes: boolean }>>();
+  const rooms = new Map<string, Map<string, { ws: WebSocket; user: string; access?: string; changes: boolean; asked: Map<string, string> }>>();
   const alive = new WeakSet<WebSocket>();
   /** `room|clientId` -> when its recent notes were sent, for the hourly limit. */
   const noteTimes = new Map<string, number[]>();
@@ -487,6 +487,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     ws.on('pong', () => alive.add(ws));
     let second = 0;
     let said = 0;
+    /** Its requests for code that wait for an answer: the id, and the checkout that was asked. */
+    const asked = new Map<string, string>();
     /**
      * A client that says too much is read more slowly, so that its own connection holds it back:
      * nothing is lost or overtaken, and the others get their turn.
@@ -541,7 +543,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       let sockets = rooms.get(member.room);
       if (!sockets) rooms.set(member.room, (sockets = new Map()));
       sockets.get(member.clientId)?.ws.close(4002, 'replaced by a newer connection');
-      sockets.set(member.clientId, { ws, user, access, changes: msg.changes === true });
+      sockets.set(member.clientId, { ws, user, access, changes: msg.changes === true, asked });
 
       const now = Date.now();
       const previous = store.getPresence(member.room, member.clientId);
@@ -694,13 +696,21 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
           codeTimes.set(limitKey, [...recent, now]);
           const peer = rooms.get(member.room)?.get(String(msg.to));
           if (!peer || msg.to === member.clientId) refuse('that checkout is not connected right now');
-          else send(peer.ws, { t: 'code-request', from: member.clientId, user: member.user, ...request });
+          else {
+            asked.set(request.id, String(msg.to));
+            // Those never answered: no more than can be asked in an hour are kept.
+            if (asked.size > LIMITS.maxCodeRequestsPerHour) asked.delete(asked.keys().next().value ?? '');
+            send(peer.ws, { t: 'code-request', from: member.clientId, user: member.user, ...request });
+          }
           break;
         }
         case 'code-reply': {
           const reply = sanitizeCodeReply(msg);
           const peer = rooms.get(member.room)?.get(String(msg.to));
-          if (reply && peer) send(peer.ws, { t: 'code-reply', from: member.clientId, user: member.user, ...reply });
+          // One answer to each request, from the checkout that was asked.
+          if (!reply || peer?.asked.get(reply.id) !== member.clientId) break;
+          peer.asked.delete(reply.id);
+          send(peer.ws, { t: 'code-reply', from: member.clientId, user: member.user, ...reply });
           break;
         }
         case 'undecide': {

@@ -277,6 +277,21 @@ test('nobody takes over a checkout, reads its notes, or puts a name on work that
   assert.deepEqual([asked.from, asked.user], [m.clientId, 'mallory']);
 });
 
+test('the relay passes on one answer to each request for code, from the checkout that was asked', async (t) => {
+  const { relay: start } = folder(t);
+  const relay = await start('team');
+  const [a, b, c] = [await join1x(t, relay, { token: 'team' }), await join1x(t, relay, { token: 'team' }), await join1x(t, relay, { token: 'team' })];
+  const answer = (id, text) => ({ t: 'code-reply', to: a.clientId, id, ok: true, error: '', path: 'a.ts', symbol: '', status: 'modified', base: '', text, lines: null, truncated: false });
+  a.send({ t: 'code-request', to: b.clientId, id: 'request-0001', path: 'a.ts', symbol: '', want: 'text' });
+  await b.next('code-request');
+  c.send(answer('request-0001', 'of one who was not asked'));
+  await c.settled();
+  for (const message of [answer('request-0002', 'to no request'), answer('request-0001', 'hers'), answer('request-0001', 'hers again')]) b.send(message);
+  await b.settled();
+  await a.settled();
+  assert.deepEqual(a.got.filter((m) => m.t === 'code-reply').map((m) => [m.from, m.text]), [[b.clientId, 'hers']]);
+});
+
 test('a removed person is disconnected within seconds, and stays on the board as one who left', async (t) => {
   const { dir, db, command, invite, relay: start } = folder(t);
   const maya = await invite('maya', SHOP);
