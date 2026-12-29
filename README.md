@@ -191,7 +191,7 @@ claude plugin marketplace update coop
 claude plugin update coop@coop
 ```
 
-To remove it, run these and quit Claude Code:
+To remove it, ask Claude Code for `coop stop` in each clone it is open in, or your changes are shared for up to 30 minutes more. Then quit it and run:
 
 ```bash
 claude plugin uninstall coop@coop
