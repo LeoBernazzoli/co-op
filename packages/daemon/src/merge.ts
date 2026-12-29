@@ -265,6 +265,13 @@ export async function trialMerge(mine: string | null, base: string | null, their
     return { conflicts: (await trialMerge(next, base, rest)).conflicts, base, theirs: rest };
   };
   const alike: Trial['beside'] = async (next) => {
+    if (!base) {
+      // Both created the file, or filled an empty one, so each of its lines is a change of theirs: `next` adds a conflict where git's reaches beyond the lines of theirs that one had before (#425).
+      const [was = [], now = []] = (await Promise.all([mine, next].map((text) => trialMerge(theirs, null, text)))).map((trial) => trial.conflicts);
+      const span = ({ lines, ours }: TrialConflict): [number, number] => [(lines?.[0] ?? 0) - (ours.length ? 1 : 0), lines?.[1] ?? 0];
+      const had = (one: TrialConflict): boolean => was.some((open) => span(open)[0] <= span(one)[0] && span(one)[1] <= span(open)[1]);
+      return { conflicts: now.filter((one) => !had(one)).map((one) => ({ lines: null, ours: one.theirs, theirs: one.ours })), base, theirs };
+    }
     const [{ merged: hers }, { merged: his }] = await Promise.all([ours(), mergeTexts(mine, base ?? '', theirs, ['--theirs'])]);
     // shortcut: a line both changed alike, right against one of these, counts as part of it, as for git; look at the lines alone if agents run into it.
     const { merged: below } = await mergeTexts(base ?? '', hers, his, ['--theirs']);

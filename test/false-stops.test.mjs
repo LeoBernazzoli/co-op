@@ -523,6 +523,20 @@ test('beside an open conflict, a function of her own with the same lines as his 
   assert.equal(await told(alice, A, own, ''), '');
 });
 
+test('in a file that both created, a line they have alike beside the open conflict is stopped, and her own lines there are not (#425)', async (t) => {
+  const rows = Array.from({ length: 12 }, (_, i) => `row${i}\n`).join('');
+  const { alice, bob } = await start(t);
+  writeFileSync(join(bob.clone, 'new.txt'), rows.replace('row4\n', 'his4\n'));
+  for (const ends of ['\n', '\r\n']) {
+    writeFileSync(join(alice.clone, 'new.txt'), rows.replace('row4\n', 'hers4\n').replaceAll('\n', ends));
+    await settled(alice, bob);
+    const tell = (from, to) => told(alice, 'new.txt', from, to);
+    for (const row of ['row3', 'row6']) assert.match(await tell(row, 'hers'), new RegExp(`: 1 conflict added\\.\\n[^]*\\n {4}${row}\\n[^]*no placement of this edit merges`), row);
+    assert.match(await tell('row6', 'row6\nhers'), /: 1 conflict added\.\n/, 'a line put among those they have alike');
+    for (const to of ['hers4 again', 'hers4\nmore', 'more\nhers4', 'his4', 'his4\nmore']) assert.equal(await tell('hers4', to), '', to);
+  }
+});
+
 test('main rewritten with the same content: what it holds is not her change', async (t) => {
   const { world, alice } = await start(t);
   await onMain(world, { [B]: FILES[B].replace('return 1', 'return 9') });
