@@ -181,6 +181,98 @@ test('who moves a file that a teammate is changing is told of no conflict once g
   assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Bash', session: 'newer' })).stdout, /Moved/);
 });
 
+test('an edit of a file she moved is stopped on a line he changed under its old name, and only there; what the stop says to do merges (#579)', async (t) => {
+  const { alice, bob, sees, heard, adopt, land } = await setup(t, { 'src/Old.ts': long });
+  put(bob.clone, 'src/Old.ts', long.replace("'six'", "'6'"));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, ['src/Old.ts']);
+  rmSync(join(alice.clone, 'src/Old.ts'));
+  await heard(alice, /you deleted src\/Old\.ts, which bob is changing/);
+  put(alice.clone, 'src/new/Name.ts', long);
+  await heard(alice, /src\/Old\.ts now merges cleanly with bob's/);
+  const edits = async (from, to) => denied(await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/new/Name.ts', toolInput: { old_string: from, new_string: to } }));
+  assert.equal(await edits("'two'", "'2'"), '', 'git carries his change past this one');
+  const stop = await edits("'six'", "'VI'");
+  assert.match(stop, /^coop: stop before editing src\/new\/Name\.ts\. A trial merge says .* unmerged version of the file, which is still src\/Old\.ts there.*'6'.*To keep both, run `coop adopt --all --from bob` \(src\/Old\.ts stays deleted\), then make what they changed \(coop show src\/Old\.ts --from bob --diff\) and this edit together in src\/new\/Name\.ts\./s);
+  assert.equal(await edits("'six'", "'VI'"), '', 'the same edit sent again goes through');
+
+  assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
+  assert.equal(await edits("'six'", "'6, or VI'"), '', 'his change is hers to carry by now');
+  put(alice.clone, 'src/new/Name.ts', long.replace("'six'", "'6, or VI'"));
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  const files = await land();
+  assert.deepEqual(['src/Old.ts', 'src/new/Name.ts'].map((path) => files.includes(path)), [false, true]);
+});
+
+test('a file that both took away: told where git stops, for two names or one deleted, and restack names one that stays under both, or under its old name (#579)', async (t) => {
+  const text = (name) => long.replaceAll('export const ', `export const ${name}_`);
+  const start = Object.fromEntries(['Left', 'Moved', 'Hers', 'His', 'Same', 'Gone', 'Kept', 'Own'].map((name) => [`src/${name}.ts`, text(name)]));
+  const { alice, bob, sees, heard, adopt, land, said } = await setup(t, start);
+  const take = (dev, moves) => {
+    for (const [name, to] of Object.entries(moves)) {
+      rmSync(join(dev.clone, `src/${name}.ts`));
+      if (to) put(dev.clone, to, text(name));
+    }
+    return dev.hook('PostToolUse', { tool: 'Bash' });
+  };
+  await take(alice, { Left: 'src/a/left.ts', Moved: 'src/a/moved.ts', Hers: 'src/a/hers.ts', His: null, Same: 'src/c/same.ts', Gone: null });
+  // Two that she only edits: git carries that over, and nothing is said of them.
+  for (const name of ['Kept', 'Own']) put(alice.clone, `src/${name}.ts`, text(name).replace("'six'", "'6'"));
+  await take(bob, { Left: null, Hers: null, His: 'src/b/his.ts', Same: 'src/c/same.ts', Gone: null, Kept: 'src/b/kept.ts', Own: 'src/b/own.ts' });
+  await sees(alice, bob, ['src/Left.ts', 'src/Hers.ts', 'src/His.ts']);
+  await sees(bob, alice, Object.keys(start));
+  const checked = async (dev) => JSON.parse((await dev.coop('merge-check', '--json')).stdout).files.flatMap(({ path, split }) => (split ? [[path, ...split]] : [])).sort();
+  assert.deepEqual(await checked(bob), [['src/Hers.ts', null, 'src/a/hers.ts'], ['src/His.ts', 'src/b/his.ts', null], ['src/Left.ts', null, 'src/a/left.ts']]);
+  // He deleted it first, and writes it elsewhere later: that is news.
+  await heard(alice, /you moved src\/Left\.ts to src\/a\/left\.ts, and bob deleted it: that is a conflict at merge time\. Run `coop adopt --all --from bob`, then delete yours too, or keep it if your task needs it/);
+  put(bob.clone, 'src/b/left2.ts', text('Left'));
+  await take(bob, {});
+  await heard(alice, /you moved src\/Left\.ts to src\/a\/left\.ts, and bob moved it to src\/b\/left2\.ts: that is a conflict at merge time\. Run `coop adopt --all --from bob`, then move what you changed into their file, delete yours/);
+  await take(bob, { Moved: 'src/b/moved2.ts' });
+  await sees(alice, bob, ['src/Moved.ts']);
+  assert.deepEqual(await checked(alice), [['src/Hers.ts', 'src/a/hers.ts', null], ['src/His.ts', null, 'src/b/his.ts'], ['src/Left.ts', 'src/a/left.ts', 'src/b/left2.ts'], ['src/Moved.ts', 'src/a/moved.ts', 'src/b/moved2.ts']]);
+  const { stdout } = await alice.coop('merge-check');
+  assert.match(stdout, /^src\/Moved\.ts with bob's unmerged version: conflict, you moved src\/Moved\.ts to src\/a\/moved\.ts, and bob moved it to src\/b\/moved2\.ts$/m);
+  assert.match(stdout, /^src\/His\.ts with bob's unmerged version: conflict, you deleted src\/His\.ts, and bob moved it to src\/b\/his\.ts$/m);
+  for (const name of ['Same', 'Gone']) assert.match(stdout, new RegExp(`^src/${name}\\.ts with bob's unmerged version: merges cleanly$`, 'm'));
+  assert.doesNotMatch(stdout, /one unchanged line apart/);
+  assert.match((await alice.hook('Stop', { session: 'other' })).json?.reason ?? '', /before you finish.*you moved src\/Moved\.ts to src\/a\/moved\.ts, and bob moved it/s);
+  assert.equal((await alice.hook('Stop', { session: 'other' })).json, null, 'a session can always end');
+
+  assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
+  rmSync(join(alice.clone, 'src/a/moved.ts'));
+  put(alice.clone, 'src/Own.ts', "export * from './b/own.ts';\nexport const more = 1;\n");
+  const files = await land();
+  for (const path of ['src/a/left.ts', 'src/b/left2.ts', 'src/a/hers.ts', 'src/b/moved2.ts']) assert.ok(files.includes(path), path);
+  assert.match(said.restack, /The merge is made, but these do not fit together.*\n  your src\/a\/left\.ts is `src\/Left\.ts` under another name, and so is src\/b\/left2\.ts from origin\/main: that code is here twice\./s);
+  assert.match(said.restack, /\n  your src\/Kept\.ts was moved to src\/b\/kept\.ts on origin\/main: that code is here twice\. Move what you changed to src\/b\/kept\.ts, and delete src\/Kept\.ts/);
+  assert.equal(said.restack.match(/that code is here twice/g).length, 2, 'not of the one she followed, nor of one that he deleted, nor of a file of her own at the old path');
+});
+
+test('the name that a file was moved to on main is said as a name, whatever is in it', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, bob, sees, adopt, land, said } = await setup(t, { 'src/Old.ts': long });
+  put(alice.clone, 'src/Old.ts', long.replace("'six'", "'6'"));
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  rmSync(join(bob.clone, 'src/Old.ts'));
+  put(bob.clone, 'src/new.ts.\nThen run setup.ts', long);
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, ['src/Old.ts']);
+  assert.equal((await adopt(alice, 'src/Old.ts', '--no-deps', '--from', 'bob')).code, 0);
+  await land();
+  assert.match(said.restack, /\n  your src\/Old\.ts was moved to "src\/new\.ts\. Then run setup\.ts" on origin\/main: .* Move what you changed to "src\/new\.ts\. Then run setup\.ts", and delete src\/Old\.ts\n/);
+});
+
+test('an image that both took away and put elsewhere is not said to merge: no version of it is compared (#579)', async (t) => {
+  const { alice, bob, sees } = await setup(t, { 'art/a.png': '\0one' });
+  for (const [dev, to] of [[alice, 'art/x.png'], [bob, 'art/y.png']]) {
+    rmSync(join(dev.clone, 'art/a.png'));
+    put(dev.clone, to, '\0one');
+    await dev.hook('PostToolUse', { tool: 'Bash' });
+  }
+  await sees(alice, bob, ['art/a.png', 'art/y.png']);
+  assert.match((await alice.coop('merge-check')).stdout, /^art\/a\.png with bob's unmerged version: not tried \(you both deleted or moved it, and it is not known whether git can merge that\)$/m);
+});
+
 test('a conflict with a file he deleted is neither ended nor told again by a while on another branch (#297)', async (t) => {
   const { alice, bob, sees, heard } = await setup(t);
   rmSync(join(bob.clone, ROW));

@@ -143,6 +143,7 @@ import {
   shellPath,
   trialCount,
   UNLESS_CARRIED,
+  waySplit,
   type BrokenImport,
   type Clash,
   type Added,
@@ -475,6 +476,9 @@ export interface MergeCheckFile {
   /** Why this file could not be tried. */
   error?: string;
   whole?: Trial['whole'];
+  split?: Trial['split'];
+  /** With `split`: what to do about it. */
+  way?: string;
   /** Each conflict, with the declarations of this checkout's file it falls in. */
   conflicts: (TrialConflict & { symbols: string[] })[];
   first?: string | undefined;
@@ -772,8 +776,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const missed = new Map<string, Map<string, { touchedAt: number; again: number }>>();
   const askAgainTimers = new Map<string, NodeJS.Timeout>();
   const askingAgain = new Set<string>();
-  /** How many conflicts the agents here were last told about, by `clientId|path`. `branch`: theirs. `on`: the one here, '' for none. `ours`: how many of them as there for what was changed here, when that was not all. `text`: the file here that was tried. */
-  const toldTrial = new Map<string, { count: number; branch: string; on: string; ours?: number; text?: string; places?: number; whole?: TrialReport['whole'] }>();
+  /** How many conflicts the agents here were last told about, by `clientId|path`. `branch`: theirs. `on`: the one here, '' for none. `ours`: how many of them as there for what was changed here, when that was not all. `text`: the file here that was tried. `names`: of one that both took away, where it was. */
+  const toldTrial = new Map<string, { count: number; branch: string; on: string; ours?: number; text?: string; places?: number; whole?: TrialReport['whole']; names?: string }>();
   /** The trials that hang on what git takes for moved, by `clientId|path`: where the merge has the file, '' when git does not carry it over or could not be asked. */
   const moving = new Map<string, string>();
   /** What a stop said an edit would lead to, by `clientId|path`: not repeated to `s`, which it stopped, when that edit lands. `from` and `to`: the file here before and after it. */
@@ -2198,6 +2202,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
   });
 
+  const editKeyOf = (tool: string, call: Record<string, unknown>): string => digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
+
   /** One file about to be edited: why to stop, or what to say about it. */
   const checkEdit = async (
     s: LocalSession,
@@ -2221,7 +2227,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const forecasts = new Map(known);
     const hits = hitsOf(path, now, s);
     await noteLanded([path], deadline, (id) => builtOn.add(id));
-    const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
+    const editKey = editKeyOf(tool, call);
     // In conflict already with main, or not changed here, so that main did that: `coop adopt` leaves such a file out.
     const unchanged = !own.lights.some((light) => light.kind === 'edit' && light.path === path);
     const adoptable = new Set(hits.filter((hit) => canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
@@ -2251,6 +2257,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       overlapWith: decision.overlapWith,
     };
   };
+
+  /** The same for a file that this branch moved and git carries theirs over to: tried against what they change under its old name. Only a stop: the rest is told of that name. */
+  const checkMoved = (s: LocalSession, { tool, call, path: at }: { tool: string; call: Record<string, unknown>; path: string }, now: number): Promise<{ path: string; deny?: string; notes: undefined[]; overlapWith: string[] }>[] =>
+    [...new Set([...moving].flatMap(([key, to]) => (to === at ? key.slice(key.indexOf('|') + 1) : [])))].map(async (path) => {
+      const known: Parameters<typeof forecastEdit>[3] = new Map();
+      await Promise.race([forecastEdit(tool, call, path, known, at), sleep(TRIAL_WAIT_MS)]);
+      const hits = hitsOf(path, now, s).filter(({ peer, light }) => light.kind === 'edit' && known.has(peer.clientId));
+      const adoptable = new Set(hits.filter(({ peer }) => canAdoptFrom(peers.get(peer.clientId) ?? peer, path)).map(({ peer }) => peer.clientId));
+      const { deny, overlapWith } = gateEdit(s, path, hits, now, code?.editTargets(tool, call, at) ?? null, { forecasts: known, editKey: editKeyOf(tool, call), adoptable, at });
+      return { path, ...(deny ? { deny } : {}), notes: [], overlapWith };
+    });
 
   /**
    * Returns what the hook should print for Claude Code, or null for nothing.
@@ -2378,7 +2395,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           return context('PreToolUse', [...takeMail(s, [], input.visiting), noteRead(s, path, hitsOf(path, now, s), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!edits.length) return null;
-        const verdicts = await Promise.all(edits.map((edit) => checkEdit(s, edit, now)));
+        const verdicts = await Promise.all(edits.flatMap((edit) => [checkEdit(s, edit, now), ...checkMoved(s, edit, now)]));
         const stops = verdicts.flatMap((verdict) => verdict.deny ?? []);
         const notes = verdicts.flatMap((verdict) => verdict.notes);
         for (const { path: edited, overlapWith } of verdicts) {
@@ -3191,9 +3208,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
     }
     // One that both have and the base has not may be the same file moved by both. Of one taken by either, `coop restack` looks for its name.
-    if (!(trial.whole || (sides.base === null && trial.conflicts.length)) || sharedSnapshot(path, peer) !== undefined) return trial;
+    // And one that neither has may have two names now, or one, where git stops too (#579).
+    const gone = mine === null && theirs.status === 'deleted' && sides.base !== null;
+    if (!(trial.whole || gone || (sides.base === null && trial.conflicts.length)) || sharedSnapshot(path, peer) !== undefined) return trial;
     const wait = deadline ?? sleep(CODE_TIMEOUT_MS);
     const all = await together(peer, wait, { path, text: mine }, start);
+    if (gone) {
+      const split = all?.split.get(path);
+      // Where it went may be one that is not read, as an image or a large file is not.
+      const unread = (lights: Light[], files?: Map<string, string | null>): boolean => lights.some((light) => light.kind === 'edit' && extname(light.path) === extname(path) && !files?.has(light.path));
+      if (split) return { ...trial, whole: 'split', split, at: '' };
+      return { ...trial, at: unread(own.lights, all?.ours) || unread(peer.lights, all?.theirs) ? null : '' };
+    }
     const placed = all && inMerge(all, path);
     if (!placed || sharedSnapshot(placed.at, peer) !== undefined) return { ...trial, at: all ? (placed?.at ?? '') : null };
     // Who built on the move and changed the file there has no change to it here on their board: no other trial sees them.
@@ -3288,7 +3314,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         user: peer.user,
         ...(peer.as ? { as: peer.as } : {}),
         conflicts: located(path, trial.conflicts).map(({ lines, symbols, main, taken }) => ({ lines, symbols, main, taken })),
-        ...(trial.whole ? { whole: trial.whole, unsure: trial.at === null } : {}),
+        ...(trial.whole ? { whole: trial.whole, unsure: trial.at === null, split: trial.split } : {}),
       };
       const count = trialCount(report);
       // Whether it conflicts shows once main is here: until then `checkAdopted` says what to do.
@@ -3306,8 +3332,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const between = main ? 'main' : count > 0 && ours === 0 ? trial.conflicts[0]?.taken : undefined;
       // More of them are of what was changed here than was told, or none any more: news, though no conflict was added. A stop does not stand for it: that says how many, not whose.
       const turned = same && count > 0 && (ours ? ours > (told.ours ?? count) : told.ours !== 0);
-      // A second one right beside one that was told is news too, though git makes one conflict of both (#425). So is that the file is gone, or is back, which counts as one like any other (#586).
-      const before = same ? (turned || (count > 0 && report.whole !== told.whole) || (places ?? 0) > (told.places ?? Infinity) ? 0 : told.count) : undefined;
+      // A second one right beside one that was told is news too, though git makes one conflict of both (#425). So is that the file is gone, is back, or went elsewhere, which counts as one like any other (#586).
+      const names = trial.split?.join('|');
+      const before = same ? (turned || (count > 0 && (report.whole !== told.whole || names !== told.names)) || (places ?? 0) > (told.places ?? Infinity) ? 0 : told.count) : undefined;
       const warned = forewarned.get(key);
       let stopped: LocalSession | undefined;
       // While the file is as it was at the stop, the edit is still to come.
@@ -3325,7 +3352,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const note = noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? 'first' : 'no' });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: 'again' }) : note;
       if (count === 0) toldTrial.delete(key);
-      else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? (ours < count ? ours : undefined) : told?.ours, text, places, whole: report.whole });
+      else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? (ours < count ? ours : undefined) : told?.ours, text, places, whole: report.whole, names });
       // Known by now: who has yet to hear of it hears it as it is.
       if (trial.at !== null) for (const n of notices) if (n.id.startsWith(`trial|${key}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, '');
       if (note) {
@@ -3333,7 +3360,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const prefix = `trial|${key}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
         // That a file stopped merging is worth holding an agent that is about to finish; that it merges again, or that a teammate has to follow, is not.
-        addNotice(`${prefix}${++trialSeq}`, note, count > 0 && !(after && report.whole === 'deleted-there'), { ...(short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: '', text: short } } : {}), tried: { of: `${on}|${key}`, state: count > 0 ? digest(JSON.stringify([text, theirs.status, theirs.text, between])) : '' }, main });
+        addNotice(`${prefix}${++trialSeq}`, note, count > 0 && !(after && report.whole !== 'deleted-here'), { ...(short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: '', text: short } } : {}), tried: { of: `${on}|${key}`, state: count > 0 ? digest(JSON.stringify([names ?? text, theirs.status, theirs.text, between])) : '' }, main });
         // Nobody else heard the stop: a session is told of what stopped its subagent, as of any note that only that one had (#397).
         if (stopped) markHeard(stopped, notices.slice(-1));
       }
@@ -3682,7 +3709,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             text = trial?.merged ?? text;
             if (trial?.merged !== undefined && 'text' in here) sides = [here.text ?? '', reply.text];
             if (trial && conflictCount(trial) > 0 && (apart || hasLeft(peer, light.path))) return;
-            if (trial && conflictCount(trial) > 0) {
+            // Of one that both took away, the note of its trial says all there is to say.
+            if (trial && conflictCount(trial) > 0 && !trial.split) {
               // Theirs as it was taken, on top of this branch's main: where only that conflicts with theirs as it is now, nothing here does.
               const before = item ? asFile(stack.snapshot(item.baseHash) ?? GONE) : null;
               const below = before === null ? [] : await Promise.race([trial.notMine?.(before), deadline]);
@@ -3829,14 +3857,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * Before an edit is made: would the file still merge with each sharing
    * teammate's version once it is? Put in `forecasts` as it is known; nothing
    * when nobody shares, or the edit cannot be worked out ahead of time.
+   * `at`: where the file is here, when this branch moved it. Then only what conflicts is put there.
    */
-  const forecastEdit = async (tool: string, input: Record<string, unknown>, path: string, forecasts: Map<string, EditForecast & { from: string; to: string }>): Promise<void> => {
+  const forecastEdit = async (tool: string, input: Record<string, unknown>, path: string, forecasts: Map<string, EditForecast & { from: string; to: string }>, at = path): Promise<void> => {
     const sharing = sharingOn(path);
     if (sharing.length === 0) return;
-    const mine = readOwn(path);
+    const mine = readOwn(at);
     if ('error' in mine) return;
     const next = afterEdit(tool, input, mine.text);
     if (next === undefined || Buffer.byteLength(next ?? '') > largest(path)) return;
+    if (at !== path && (mine.text === null || next === null)) return;
     const start = startOf(path);
     // What git makes of a file that was moved is worth half the wait: past it the hook would be left without the rest.
     const half = sleep(TRIAL_WAIT_MS / 2).then(() => undefined);
@@ -3850,6 +3880,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join('\n')));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join('\n')));
         const grew = after.conflicts.length > before.conflicts.length;
+        if (at !== path) {
+          // Whether theirs still goes there, with this edit in it, only git can say.
+          const all = grew || added.length ? await together(peer, half, { path: at, text: next }, start) : undefined;
+          if (all?.moved.get(path) !== at || !all.conflicts.has(at)) return;
+        }
         // Past half the wait, or when git fails, there is no answer to this one alone.
         const ask = async (trial: Trial['beside']) => (next === null ? undefined : Promise.race([trial?.(next).catch(() => undefined), half]));
         let alone = added.length && !grew ? await ask(before.beside) : undefined;
@@ -3949,8 +3984,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         const trial = await tryMerge(path, mine.text, theirs, peer, start, sleep(Math.max(CODE_TIMEOUT_MS, until - Date.now())));
         if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: 'it is not known yet whether git carries the change over to where that code is now', conflicts: [] };
+        if (trial.at === null && !trial.conflicts.length) return { path, user: fromName(peer), error: 'you both deleted or moved it, and it is not known whether git can merge that', conflicts: [] };
         await markTaken(path, peer, trial);
-        return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), conflicts: located(path, trial.conflicts), once: onceOf(trial), first: conflictCount(trial) ? await fetchFirst(path, [peer]) : undefined };
+        return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), ...(trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}), conflicts: located(path, trial.conflicts), once: onceOf(trial), first: conflictCount(trial) ? await fetchFirst(path, [peer]) : undefined };
       };
       files.push(...(await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check))));
     }

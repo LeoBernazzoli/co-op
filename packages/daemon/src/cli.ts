@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { visible, type Light, type PlanTask } from '@coop/protocol';
+import { text, visible, type Light, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, ping, request, serves, type Origin } from './client.ts';
 import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
 import { TOP_LEVEL } from '@coop/graph/model';
@@ -33,7 +33,7 @@ import {
 } from './daemon.ts';
 import { fetchMain, forkNote } from './git.ts';
 import { isPlanFile } from './plan.ts';
-import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
+import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import type { RestackResult } from './restack.ts';
 import { findRepo, logPath, makeStateDir, realPath, repoRelative, stoppedPath, type Repo } from './repo.ts';
@@ -686,6 +686,7 @@ async function mergeCheck(args: string[]): Promise<void> {
   for (const file of r.files) {
     const head = `${file.path} with ${file.user}'s unmerged version`;
     if (file.error) lines.push(`${head}: not tried (${file.error})`);
+    else if (file.split) lines.push(`${head}: conflict, ${saidSplit(file.path, file.user, file.split)}`);
     else if (file.whole) {
       conflicting = true;
       lines.push(`${head}: conflict, ${file.whole === 'deleted-here' ? `you deleted the file and ${file.user} changed it` : `${file.user} deleted the file and you changed it`}`);
@@ -707,6 +708,8 @@ async function mergeCheck(args: string[]): Promise<void> {
   }
   if (r.clean) lines.push(`and ${r.clean} more merge cleanly`);
   lines.push(...new Set(r.files.flatMap(({ first }) => (first ? ['', first] : []))));
+  const ways = new Set(r.files.flatMap(({ way }) => way ?? []));
+  if (ways.size) lines.push('', ...ways);
   if (conflicting) lines.push('', `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   if (mains) lines.push('', "Where it says main's, the conflict is not with your change: it is between main and their version, and theirs to solve when they merge main. Leave main's lines as they are, since copying theirs would undo that work.");
   if (taken) lines.push('', 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
@@ -960,7 +963,10 @@ async function restack(args: string[]): Promise<void> {
         ...(r.misfits.length
           ? [
               'The merge is made, but these do not fit together in the result, which git cannot see:',
-              ...r.misfits.map(({ path, own, source, missing, of, why }) => {
+              ...r.misfits.map(({ path: here, own, source: there, missing, of, why }) => {
+                // A file on main has the name that whoever pushed it gave it.
+                const [path, source] = [here, there].map((name) => safeName(text(name, 1_000))) as [string, string];
+                if (why === 'moved') return `  your ${path} ${missing.includes(here) ? `was moved to ${source} on ${r.onto}` : `is ${nameList(missing)} under another name, and so is ${source} from ${r.onto}`}: that code is here twice. Move what you changed to ${source}, and delete ${path}`;
                 if (why === 'unimported') return `  your ${path} uses ${nameList(missing)}, which it does not import any more`;
                 if (why) return `  ${source === path ? `your ${path} has ${nameList(missing)} twice, once from each side` : `your ${path} and ${source} from ${r.onto} both declare ${nameList(missing)}`}`;
                 const [user, provider] = own ? [`your ${path}`, `${source} on ${r.onto}`] : [`${path} from ${r.onto}`, `your ${source}`];

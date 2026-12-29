@@ -9,7 +9,7 @@
 import { TOP_LEVEL, splitNodeId, symbolsOverlap } from '@coop/graph/model';
 import { LIMITS, visible, type BuiltOn, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
 import { secretFile } from './git.ts';
-import type { TrialConflict } from './merge.ts';
+import type { Trial, TrialConflict } from './merge.ts';
 import type { PushedBranch } from './pushed.ts';
 
 /** A teammate's words, in quotes that nothing in them closes. */
@@ -350,13 +350,15 @@ export function gateEdit(
    * `adoptable`: the teammates whose version of a file this checkout could build
    * on right now, which is the way out when both changes need the same lines.
    * `builtOn`: the teammates whose version of this file the copy here was built on.
+   * `at`: the file that is edited, when this branch moved it there and they change it as `path`.
    */
   {
     forecasts,
     editKey,
     adoptable = new Set(),
     builtOn = new Set(),
-  }: { forecasts: ReadonlyMap<string, EditForecast>; editKey: string; adoptable?: ReadonlySet<string>; builtOn?: ReadonlySet<string> } = { forecasts: new Map(), editKey: '' },
+    at = path,
+  }: { forecasts: ReadonlyMap<string, EditForecast>; editKey: string; adoptable?: ReadonlySet<string>; builtOn?: ReadonlySet<string>; at?: string } = { forecasts: new Map(), editKey: '' },
 ): Verdict {
   const forecast = (hit: Hit): EditForecast | undefined => (hit.light.kind === 'edit' ? forecasts.get(hit.peer.clientId) : undefined);
   const pair = (hit: Hit) => `${path}|${hit.peer.clientId}`;
@@ -456,12 +458,21 @@ export function gateEdit(
       return theirs.length > 0 && theirs.length <= MAX_CODE_LINES && theirs.every((line) => line.length <= MAX_CODE_WIDTH);
     };
     const see = [...new Set(measured.filter((hit) => !allShown(hit)).map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
-    const head = `coop: stop before editing ${path}. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file${targets?.length ? ` (in ${nameList(targets)})` : ''}:\n${who}\n`;
+    const head = `coop: stop before editing ${at}. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file${at === path ? '' : `, which is still ${path} there`}${targets?.length ? ` (in ${nameList(targets)})` : ''}:\n${who}\n`;
     const open = (hit: Hit): number => forecast(hit)?.before ?? 0;
     // `coop adopt` takes nothing of a file that conflicts already.
     const undoFirst = (hit: Hit): string => (open(hit) ? ' Before `coop adopt`, undo your change that conflicts here already, and make it again after it: else nothing is taken.' : '');
     const able = measured.filter((hit) => adoptable.has(hit.peer.clientId)).sort((a, b) => open(a) - open(b));
     const onTop = able.find(sameLines) ?? able[0];
+    if (onTop && at !== path && sameLines(onTop)) {
+      const from = `--from ${shellName(fromName(onTop.peer))}`;
+      return {
+        deny:
+          `${head}Both of you change the same lines, so no placement of this edit merges. To keep both, run \`coop adopt --all ${from}\` (${path} stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) and this edit together in ${at}. ` +
+          `Your branch is then merged after theirs: say so in your final answer.${ONLY_IF_NOT}${also(measured)}`,
+        overlapWith: [],
+      };
+    }
     if (onTop && sameLines(onTop)) {
       const told = `ontop|${onTop.peer.clientId}`;
       const again = session.seen.has(told);
@@ -479,7 +490,7 @@ export function gateEdit(
     // Asked before `tight` is noted below: the first stop still gives the advice about placing it.
     const stuck = measured.some(sameLines);
     // Two additions at the same place: moving one is all it takes, and nothing else needs saying.
-    const hint = onTop && forecast(onTop)?.rewrite !== 'apart' ? onTop : undefined;
+    const hint = onTop && at === path && forecast(onTop)?.rewrite !== 'apart' ? onTop : undefined;
     for (const hit of measured) if (forecast(hit)?.rewrite === 'theirs') session.seen.add(tight(hit));
     return {
       deny:
@@ -757,7 +768,7 @@ const unlessCarried = (unsure: number, count: number): string => (unsure ? UNLES
 export interface Unfit {
   peer: Presence;
   path: string;
-  whole?: 'deleted-here' | 'deleted-there';
+  whole?: Trial['whole'];
   count: number;
   /** Set on a file they deleted when neither branch is built on the other (#224). */
   apart?: true;
@@ -1136,9 +1147,26 @@ export interface TrialReport {
   as?: string;
   /** Each conflict: the lines of this checkout's file, and the declarations there, when known. */
   conflicts: { lines: [number, number] | null; symbols: string[]; main?: true; taken?: string }[];
-  whole?: 'deleted-here' | 'deleted-there';
+  whole?: Trial['whole'];
+  split?: Trial['split'];
   /** With `whole`: see UNLESS_CARRIED. */
   unsure?: boolean;
+}
+
+/** What happened to a file that both sides took away, where git stops (#579). */
+export const saidSplit = (path: string, user: string, [here, there]: NonNullable<Trial['split']>): string =>
+  `you ${here === null ? `deleted ${safeName(path)}` : `moved ${safeName(path)} to ${safeName(here)}`}, and ${user} ${there === null ? 'deleted it' : `moved it to ${safeName(there)}`}`;
+
+/** And the way out. `adopt`, `after`: as for `noteTrial`. */
+export function waySplit({ user, as }: { user: string; as?: string }, [here, there]: NonNullable<Trial['split']>, adopt: boolean, after: boolean): string {
+  const tell = `coop msg send ${shellName(user)} "..."`;
+  if (after) return `Their branch is built on yours, so yours is merged first and this is theirs to settle: tell them (${tell}).`;
+  if (!adopt) return `Tell your user, or settle it with: ${tell}`;
+  const then =
+    here === null ? 'which brings their file, and delete that one too if your task needs it gone.'
+    : there === null ? 'then delete yours too, or keep it if your task needs it: it then counts as a new file of yours, and merges.'
+    : 'then move what you changed into their file, delete yours, and correct what still imports it here.';
+  return `Run \`${adoptAll(fromName({ user, as }))}\`, ${then} Your branch is then merged after theirs: say so in your final answer.`;
 }
 
 /** How many conflicts a report stands for. */
@@ -1292,6 +1320,7 @@ export function noteTrial(
     if (adopt === 'again') return `${said} Same way out: ${adoptAll(user)}.`;
     return `${said} ${adopt === 'first' ? `${buildOnRestructure(user)} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(report.user)} "..."`;
   }
+  if (report.split) return `coop: ${saidSplit(path, user, report.split)}: ${atMerge} ${waySplit(report, report.split, adopt !== 'no', after)}`;
   if (isLockFile(path) && !main) return noteLock(path, user, manifests, adopt !== 'no');
   const where = [...report.conflicts].sort((a, b) => Number(Boolean(a.main || a.taken)) - Number(Boolean(b.main || b.taken))).slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? linesOf(conflict.lines) : '';

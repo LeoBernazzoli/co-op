@@ -646,7 +646,7 @@ The files both sides changed are tried once more when an agent is about to finis
 
 - Whole files travel. Normally a file is sent again only when her copy of it has changed, or when what she built on has landed. Once a conflict in it was told, it is also sent again when her branch has a new commit. A checkout may ask 3,000 times an hour ([what happens past that](#many-teammates-at-once)).
 - Her version of a file is asked for when an agent here reads that file, as well as when it edits it. So the trial is ready at the edit, also over a slow link.
-- A file she changed is not asked for while no agent here opens it or writes code that imports it. The exception is a file that one of you deleted and the other changes or imports, or that she deleted and an agent here reads. Where its code went can only be told from all that both of you changed, so all her changed files are asked for, up to 100.
+- A file she changed is not asked for while no agent here opens it or writes code that imports it. The exception is a file that one of you deleted and the other changes, imports or deleted too, or that she deleted and an agent here reads. Where its code went can only be told from all that both of you changed, so all her changed files are asked for, up to 100.
 
 ## Building on a teammate's unmerged work
 
@@ -817,6 +817,8 @@ A file from `main` can use a function or a component as it was before your branc
 - **Imports of a file that the other side deleted or moved**, in TypeScript, JavaScript and Python. In Go, Java and C#, the names that went with the file. An import that another file now answers (`x.ts` became `x/index.ts`) is not reported.
 - **A name declared twice in the result**, once from each side, in TypeScript, JavaScript and Go.
 - **A name still in use that neither side's import brings any more**, in the same languages, in a file both sides changed. For example, you renamed a package and its imports, and `main` has a new call by the old name.
+- **A file that both sides moved**, to two names, when [the result has both](#you-both-deleted-or-moved-it).
+- **A file that he moved and you kept under its old name**, when it is still that file. One of your own at that path is not named.
 
 ### What to know before relying on it
 
@@ -1079,10 +1081,23 @@ If git carries his change over to where you moved the file, co-op says nothing o
 - `coop adopt` tells the agent to name those files, and where his changes went, in its final answer.
 - `coop restack` names every file it merged as deleted that he had changed. With it comes the `git diff` that shows what he changed there, for you to check.
 
+**An edit in the moved file, on a line he changed under the old name,** is stopped like an edit of one file you both have, with his lines and the way out. An edit that git merges is not. Once the file conflicts, further edits there are no longer stopped: your agent has the note by then.
+
 Rarer cases:
 
 - **Several teammates are changing the file.** Run the command once for each. A deletion can be built on all of them, since there is no text of theirs to keep apart.
 - **His branch is built on yours.** Do not wait for him. His agent is told to follow, and yours to tell him where the code went.
+
+#### You both deleted or moved it
+
+git merges that when the file is gone on both sides, or has the same new name. It stops when you moved the file to `x.ts` and bob moved it to `y.ts`, and when one of you moved it and the other deleted it. No edit is stopped for it. Both agents get a note, `coop merge-check` says the same, and an agent that has not heard it yet is kept from finishing, once:
+
+```
+coop: you moved a.ts to x.ts, and bob moved it to y.ts: that is a conflict at merge time. Run `coop adopt --all --from bob`, then move what you changed into their file, delete yours, and correct what still imports it here. Your branch is then merged after theirs: say so in your final answer.
+```
+
+- **Your file is still there after `coop adopt`.** git then sees no conflict any more, and the code is there twice. `coop restack` makes the merge and names the two files, for you to keep one.
+- **An image, or a file too large to compare.** co-op cannot tell where it went. When either of you added or changed such a file with the same ending (`.png`), `coop merge-check` says "not tried", and no note comes.
 
 #### You restructure on top of his branch, and he goes on
 

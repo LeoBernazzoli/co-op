@@ -30,7 +30,7 @@ import {
   tooOldGit,
   untrackedFiles,
 } from './git.ts';
-import { joinTouching, mergeFile } from './merge.ts';
+import { joinTouching, mergeBranches, mergeFile } from './merge.ts';
 import { nameList, restackLanded, safeName, shellName } from './policy.ts';
 import { stateDir, type Repo } from './repo.ts';
 import {
@@ -101,9 +101,9 @@ export interface RestackResult {
   /**
    * What git cannot see in the merge it made (#87): a file one side brought uses names the other side's `source`
    * removed or, with `of`, that function without the props or parameters it now requires. Nothing in `missing`: `source` itself is gone (#93). `why`: `missing` is in `path` and
-   * in `source` (which may be the same file), or is what `path` uses and imports no more (#202). `own`: the file is this branch's.
+   * in `source` (which may be the same file), or is what `path` uses and imports no more (#202), or is the file that both are, each under the name one side gave it (#579). `own`: the file is this branch's.
    */
-  misfits: { path: string; own: boolean; source: string; missing: string[]; of?: string; why?: 'twice' | 'unimported' }[];
+  misfits: { path: string; own: boolean; source: string; missing: string[]; of?: string; why?: 'twice' | 'unimported' | 'moved' }[];
 }
 
 /** What a restack needs of the daemon it runs in. */
@@ -586,9 +586,25 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
   // This command often starts the daemon: the graph may still be loading, and the rescan fills it.
   await checkout.graphLoad;
   await rescan();
-  const misfits = await checkMerged(checkout, tree, head, theirs).catch((error) => {
+  const misfits: RestackResult['misfits'] = await checkMerged(checkout, tree, head, theirs).catch((error) => {
     log(`could not check that the merged files fit together: ${String(error)}`);
     return [];
   });
+  // One that both moved is a deletion to git once theirs was taken. Without what was taken, it still says where each has it.
+  if (taken.some(({ path }) => bases.get(path) === null)) {
+    const files = new Map<string, string | null>();
+    const kept = (path: string): string => `${path}~kept`;
+    for (const { path } of taken) {
+      const mine = bases.get(path) === null ? await fileAt(repo.root, head, path) : null;
+      // The old one, kept beside theirs: under another name git says whether it is still that file, or one of this branch's own at its path.
+      if (mine !== null) files.set(kept(path), mine);
+      if (mine !== null || (await fileAt(repo.root, fork, path)) === null) files.set(path, null);
+    }
+    const both = await mergeBranches(repo.root, { parents: [head], files }, { parents: [theirs], files: new Map() }).catch(() => undefined);
+    for (const [path, [to, there]] of both?.split ?? []) {
+      const here = to === kept(path) ? path : to;
+      if (bases.get(path) === null && here && there && [here, there].every((name) => existsSync(join(repo.root, name)))) misfits.push({ path: here, own: true, source: there, missing: [path], why: 'moved' });
+    }
+  }
   return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined, missing, fork, misfits });
 }

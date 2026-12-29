@@ -39,7 +39,9 @@ export interface Trial {
   /** In how many places the two changes meet: git makes one conflict of two within three lines, and here they are two (#425). Always 1 without a base. */
   places?: () => Promise<number>;
   /** A conflict that is not about lines: one side deleted the file the other changed. */
-  whole?: 'deleted-here' | 'deleted-there';
+  whole?: 'deleted-here' | 'deleted-there' | 'split';
+  /** With `split`, a file that is gone on both sides: where this side and the other have it now, null for one that deleted it (#579). */
+  split?: [string | null, string | null];
   /** The result, when both sides changed the file and it merges. */
   merged?: string;
   /** Set when git takes the file for one that a side moved: where the merge has it, and what each side has there. */
@@ -448,6 +450,8 @@ export interface Together {
   /** Where the merge has a file that one side changed or added and the other moved, alone or with its folder. */
   moved: Map<string, string>;
   conflicts: Set<string>;
+  /** The files that both sides took away and git stops at, as in `Trial`. */
+  split: Map<string, [string | null, string | null]>;
   /** What was merged. */
   ours: Branch['files'];
   theirs: Branch['files'];
@@ -531,13 +535,22 @@ async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise
     const end = said.indexOf('');
     const conflicts = new Set(said.slice(0, end));
     const moved = new Map<string, string>();
+    const split: Together['split'] = new Map();
     // Then, for each message: how many paths, the paths, its kind, its text.
     for (let at = end + 1, count: number; (count = Number(said[at])); at += count + 3) {
       const paths = said.slice(at + 1, at + 1 + count);
       const kind = said[at + 1 + count] ?? '';
       if (kind.startsWith('CONFLICT')) for (const path of paths) conflicts.add(path);
       if (kind.includes('directory rename') && count === 2) moved.set(paths[1] as string, paths[0] as string);
+      const [to, other, third] = paths as [string, string, string];
+      if (kind === 'CONFLICT (rename/rename)') split.set(to, [other, third]);
+      // Its text names first the side that has the new name.
+      const text = said[at + 2 + count] ?? '';
+      if (kind === 'CONFLICT (rename/delete)') split.set(other, text.indexOf(hash('ours')) < text.indexOf(hash('theirs')) ? [to, null] : [null, to]);
     }
+    // In a folder that the other side renamed: said as that side has it, not as git would.
+    const before = new Map([...moved].map(([from, at]) => [at, from]));
+    for (const names of split.values()) names.forEach((name, i) => name && (names[i] = before.get(name) ?? name));
     const paths = [...new Set([...ours.files.keys(), ...theirs.files.keys(), ...moved.values()])];
     const texts = await filesAt(root, [tree, ...(treeMarked ? [treeMarked] : [])].flatMap((from) => paths.map((path) => `${from}:${path}`)), env);
     if (!texts) return undefined;
@@ -545,7 +558,7 @@ async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise
       const to = paths[texts.slice(paths.length).findIndex((text) => text?.includes(`${mark} ${i + 1};`))];
       if (to && to !== path) moved.set(path, to);
     }
-    return { files: new Map(paths.map((path, i) => [path, texts[i] ?? null])), moved, conflicts, ours: ours.files, theirs: theirs.files };
+    return { files: new Map(paths.map((path, i) => [path, texts[i] ?? null])), moved, conflicts, split, ours: ours.files, theirs: theirs.files };
   } finally {
     dropFolder(dir);
   }
