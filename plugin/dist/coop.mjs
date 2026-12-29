@@ -1010,6 +1010,7 @@ async function gitVersion(root) {
   const match = /(\d+)\.(\d+)/.exec(await tryGit(root, ["version"]) ?? "");
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
+var tooOldGit = ([major, minor]) => major < 2 || major === 2 && minor < 40;
 async function signsCommits(root) {
   return (await tryGit(root, ["config", "--type=bool", "--get", "commit.gpgsign"]))?.trim() === "true";
 }
@@ -1339,7 +1340,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+1ab6685065" : "dev";
+var BUILD = true ? "2.0.3+d24f152447" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1495,7 +1496,7 @@ async function ping(repo, timeoutMs) {
   const state = readState(repo);
   if (!state) return null;
   const pong = await request(state, "GET", "/ping", void 0, timeoutMs).catch(() => null);
-  return pong?.ok ? { state, build: pong.build, settings: pong.settings ?? "", origin: ORIGINS.includes(pong.origin) ? pong.origin : "start" } : null;
+  return pong?.ok ? { state, build: pong.build, settings: pong.settings ?? "", origin: ORIGINS.includes(pong.origin) ? pong.origin : "start", oldGit: Boolean(pong.oldGit) } : null;
 }
 var sleep = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms));
 function versionOf(build) {
@@ -1535,7 +1536,9 @@ async function ensureDaemon(repo, options) {
     await sleep(40);
     running2 = await ping(repo, 200);
   }
-  const fits = (found) => (starting ? found.build === BUILD && found.settings === options.settings : serves(found.build)) && (options.origin === "command" || found.origin !== "command");
+  const version2 = starting && running2?.oldGit ? await gitVersion(repo.root) : null;
+  const newerGit = version2 !== null && !tooOldGit(version2);
+  const fits = (found) => (starting ? found.build === BUILD && found.settings === options.settings && !(newerGit && found.oldGit) : serves(found.build)) && (options.origin === "command" || found.origin !== "command");
   if (running2 && fits(running2)) return running2.state;
   if (!options.start) return running2?.state ?? null;
   const script = process.argv[1];
@@ -4950,6 +4953,7 @@ var isDetached = (branch) => branch.startsWith("detached@");
 var NOT_YOURS = "If another session in this folder is doing it, leave it to that one, and run this once it is done";
 var duringRebase = (branch) => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
 var duringMerge = (branch) => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
+var needsGit = (version2) => `coop restack, the last step for a branch built on a teammate's work, needs git 2.40 or newer, and co-op found ${version2 ? `git ${version2.join(".")}` : "none"}: install a newer one, then start a new session`;
 var restackInstead = (doing) => `. If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work`;
 var MAX_TOGETHER = 100;
 var NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
@@ -5052,6 +5056,7 @@ async function runDaemon(repo, origin) {
   }
   const secret = randomBytes(24).toString("hex");
   let settings2 = null;
+  let oldGit = null;
   const viewKey = randomBytes(18).toString("hex");
   const place = placeOf(repo);
   const clientId = loadClientId(repo, place);
@@ -5317,7 +5322,7 @@ async function runDaemon(repo, origin) {
     const branch = branchOnDisk(repo.gitDir);
     const tip = `${rebasedBranch(repo.gitDir)}|${branch}@${at}`;
     [ownCommits, made] = await Promise.all([
-      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((read) => ({ range, ...read })) : { range, commits: [], last: /* @__PURE__ */ new Map() },
+      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((read2) => ({ range, ...read2 })) : { range, commits: [], last: /* @__PURE__ */ new Map() },
       tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits }))
     ]);
     if (fork !== mainCommits.fork) mainCommits = { fork, commits: fork ? await commitsUpTo(repo.root, fork) : /* @__PURE__ */ new Set() };
@@ -5400,10 +5405,10 @@ ${state2}`;
         files = timed.sort((a, b) => rank(a) - rank(b) || changedAt2.get(b) - changedAt2.get(a)).slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
-      const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
+      const { hunks: read2, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && complete && !cut && !existsSync4(join9(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, hunks: read } : null;
-      const hunks = new Map(read);
+      diffed = tracked && complete && !cut && !existsSync4(join9(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, hunks: read2 } : null;
+      const hunks = new Map(read2);
       if (taken2.length > 0) {
         const loose = new Set(untracked);
         for (const item of taken2) {
@@ -6075,6 +6080,7 @@ ${state2}`;
     const tell = (key3, line) => void (s.seen.has(key3) || (s.seen.add(key3), said.push(line)));
     const alien = problem?.includes("does not open") ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : "";
     if (problem) tell("not-connected", `co-op is not connected to your team's relay: ${problem}${alien}. See: coop status`);
+    if (config?.server && oldGit) tell("old-git", `co-op: ${oldGit}.`);
     if (config?.server && config.notApplied) tell("not-applied", `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join("\n") } : output;
   };
@@ -6479,12 +6485,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (secretFile(path)) return Promise.resolve(failed(`${path} looks like it holds secrets: coop never sends it`));
     if (limit === CODE_TIMEOUT_MS && (quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: "code-request", to: peer.clientId, id, path, symbol, want, ...want === "adopt" ? { gone: true, stack: true } : {}, ...have ? { have } : {} })) return Promise.resolve(failed("not connected to the relay"));
-    const read = async (answer) => have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer;
+    const read2 = async (answer) => have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer;
     return new Promise((resolve5) => {
       const timer = setTimeout(() => {
         awaitingCode.delete(id);
         if (late) {
-          awaitingCode.set(id, { from: peer.clientId, late: true, done: (answer) => (awaitingCode.delete(id), void read(answer).then(late)) });
+          awaitingCode.set(id, { from: peer.clientId, late: true, done: (answer) => (awaitingCode.delete(id), void read2(answer).then(late)) });
           setTimeout(() => awaitingCode.delete(id), QUIET_AFTER_TIMEOUT_MS);
         }
         quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
@@ -6495,7 +6501,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         done: (answer) => {
           clearTimeout(timer);
           awaitingCode.delete(id);
-          resolve5(read(answer));
+          resolve5(read2(answer));
         }
       });
     });
@@ -7759,11 +7765,11 @@ ${toLf(theirs.text)}
       let conflicts = [];
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
       const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
-      const read = /* @__PURE__ */ new Map();
+      const read2 = /* @__PURE__ */ new Map();
       const adoptionFile = (commit, path) => {
         const key3 = `${commit}:${path}`;
-        const text2 = read.get(key3) ?? readAt(commit, path);
-        read.set(key3, text2);
+        const text2 = read2.get(key3) ?? readAt(commit, path);
+        read2.set(key3, text2);
         return text2;
       };
       const commits = [fork, common, sharedCommit(peer) ?? fork, common === fork ? peerFork : fork];
@@ -8150,7 +8156,7 @@ ${toLf(theirs.text)}
     await rescan();
     const branch = own.branch;
     const version3 = await gitVersion(repo.root);
-    if (!version3 || version3[0] < 2 || version3[0] === 2 && version3[1] < 40) return refuse("coop restack needs git 2.40 or later (git merge-tree --merge-base)");
+    if (!version3 || tooOldGit(version3)) return refuse(needsGit(version3));
     if (!branch || branch === "no-commits" || isDetached(branch)) return refuse("check out the branch to restack first");
     const latest = (item) => stack.recorded(branch).find((entry) => entry.path === item.path && entry.from === item.from);
     const taken2 = stack.current(branch).map((item) => ({ ...last.has(item.path) && latest(item) || item, role: "taken" }));
@@ -8478,6 +8484,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     decisions: decisions.size,
     notApplied: config?.notApplied ?? null,
     switchedOff,
+    oldGit,
     shareCode: config?.shareCode ?? false
   });
   const activityOn = (path, symbol) => {
@@ -8647,7 +8654,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
           await firstBoard(key3 === secret ? COMMAND_BOARD_MS : 0);
           loadGraph();
         }
-        if (route === "GET /ping") reply(res, { ok: true, build: BUILD, settings: settings2, origin });
+        if (route === "GET /ping") reply(res, { ok: true, build: BUILD, settings: settings2, origin, oldGit });
         else if (route === "POST /hook") reply(res, { output: await answerHook(JSON.parse(await readBody(req))) });
         else if (route === "GET /board") reply(res, board2());
         else if (route === "GET /view/key") reply(res, { key: viewKey });
@@ -8734,7 +8741,9 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === "start" ? "a session starting" : `a ${origin}`})`);
   void findGit();
   recall();
-  config = await resolveConfig(repo);
+  const [read, itsGit] = await Promise.all([resolveConfig(repo), gitVersion(repo.root)]);
+  oldGit = itsGit && tooOldGit(itsGit) ? needsGit(itsGit) : null;
+  config = read;
   settings2 = settingsDigest(config);
   remember();
   await joinBoard();
@@ -9937,6 +9946,7 @@ async function status2(args) {
       `code:    ${r.shareCode ? "teammates may read your unmerged version of the files you changed" : `not shared: your files stay on this machine, teammates see their paths and the names of what changed (to share: ${option2}, or COOP_SHARE_CODE=true)`}`,
       ...r.notApplied ? [`setting: NOT applied: ${r.notApplied}`] : [],
       ...r.switchedOff?.length ? [`setting: switched off by a settings file, ~/.coop/config.json or .coop.json (it said so, no longer asked for it, was not on that branch, or was not valid JSON): ${r.switchedOff.join(", ")}. To switch it on again, correct the file, run coop stop, then start a new session of an agent that has the relay in its settings`] : [],
+      ...r.oldGit ? [`git:     ${r.oldGit}`] : [],
       `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ""}` : r.graph.loading ? "loading" : "off (lights work per file)"}`,
       `build:   ${r.build}`
     ].join("\n")

@@ -1033,6 +1033,7 @@ async function status(args: string[]): Promise<void> {
       ...(r.switchedOff?.length
         ? [`setting: switched off by a settings file, ~/.coop/config.json or .coop.json (it said so, no longer asked for it, was not on that branch, or was not valid JSON): ${r.switchedOff.join(', ')}. To switch it on again, correct the file, run coop stop, then start a new session of an agent that has the relay in its settings`]
         : []),
+      ...(r.oldGit ? [`git:     ${r.oldGit}`] : []),
       `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ''}` : r.graph.loading ? 'loading' : 'off (lights work per file)'}`,
       `build:   ${r.build}`,
     ].join('\n'),

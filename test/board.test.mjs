@@ -20,7 +20,7 @@ const dev = (...args) => {
 };
 
 before(async () => {
-  world = await makeWorld({ 'a.txt': 'a\n' }, ['dana', 'erin', 'finn', 'gina', 'hugo']);
+  world = await makeWorld({ 'a.txt': 'a\n' }, ['dana', 'erin', 'finn', 'gina', 'hugo', 'dave']);
   relay = await startRelay(world.dir, TOKEN);
   empty = mkdtempSync(join(realpathSync(tmpdir()), 'coop-empty-'));
   await git(empty, 'init', '--quiet');
@@ -83,6 +83,40 @@ test('an address without ws://, and a Node.js without WebSocket, are named as th
   const env = { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, NODE_OPTIONS: '--no-experimental-websocket' };
   let said = '';
   await waitFor(async () => /this Node\.js has no WebSocket/.test((said = (await run(process.execPath, [COOP, 'status'], { cwd: world.clones.finn, env })).stdout)), { what: 'the missing WebSocket' }).catch((error) => assert.fail(`${error.message}, status said:\n${said}`));
+});
+
+test('#516: a git too old for coop restack is told at once, and a session with a newer one brings it', { skip: process.platform === 'win32' && 'the stand-ins for git are shell scripts' }, async () => {
+  const [old, brew] = ['git-2.39', 'brew'].map((name) => join(world.dir, name));
+  mkdirSync(old);
+  mkdirSync(brew);
+  writeFileSync(join(old, 'git'), `#!/bin/sh\nfor a; do [ "$a" = version ] && { echo "git version 2.39.5 (Apple Git-154)"; exit 0; }; done\nPATH="$REAL_PATH" exec git "$@"\n`, { mode: 0o755 });
+  const env = { REAL_PATH: process.env.PATH, PATH: [old, process.env.PATH].join(delimiter) };
+  const dave = dev('dave', world.clones.dave, relay, TOKEN, { ...env, PATH: brew + delimiter + env.PATH });
+  await dave.hook('SessionStart');
+  await connected(dave);
+  const said = "coop restack, the last step for a branch built on a teammate's work, needs git 2.40 or newer, and co-op found git 2.39: install a newer one, then start a new session";
+  assert.deepEqual((await dave.hook('UserPromptSubmit', { prompt: 'hello' })).json, { systemMessage: `co-op: ${said}.` });
+  assert.equal((await dave.hook('UserPromptSubmit', { prompt: 'again' })).stdout, '');
+  assert.equal(await line(dave, 'git'), said);
+  assert.equal((await dave.coop('restack')).stderr, `coop: ${said}.\n`);
+
+  const { pid } = stateOf(dave.clone);
+  await dave.hook('SessionStart', { session: 'same-git' });
+  assert.equal(stateOf(dave.clone).pid, pid, 'nothing to gain from another daemon');
+
+  // As Homebrew does: a newer git, first on the same PATH.
+  writeFileSync(join(brew, 'git'), '#!/bin/sh\nPATH="$REAL_PATH" exec git "$@"\n', { mode: 0o755 });
+  await dave.hook('SessionStart', { session: 'new-git' });
+  const newer = stateOf(dave.clone).pid;
+  assert.notEqual(newer, pid);
+  assert.equal(await line(dave, 'git'), '');
+  assert.match((await dave.coop('restack')).stderr, /not built on a teammate's unmerged work/);
+  assert.equal((await dave.hook('UserPromptSubmit', { session: 'new-git', prompt: 'hello' })).stdout, '');
+
+  // Two sessions with two gits do not take the daemon from each other.
+  await dev('dave', dave.clone, relay, TOKEN, env).hook('SessionStart', { session: 'old-git' });
+  await dave.hook('SessionStart', { session: 'newer-git' });
+  assert.equal(stateOf(dave.clone).pid, newer);
 });
 
 test('a repository with no origin and no commit joins once it has one', async () => {

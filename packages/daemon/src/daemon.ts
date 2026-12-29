@@ -91,6 +91,7 @@ import {
   roomFor,
   secretFile,
   signsCommits,
+  tooOldGit,
   treeDiff,
   treeStatus,
   trunkOf,
@@ -245,6 +246,7 @@ const isDetached = (branch: string): boolean => branch.startsWith('detached@');
 const NOT_YOURS = 'If another session in this folder is doing it, leave it to that one, and run this once it is done';
 const duringRebase = (branch: string): string => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
 const duringMerge = (branch: string): string => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
+const needsGit = (version: [number, number] | null): string => `coop restack, the last step for a branch built on a teammate's work, needs git 2.40 or newer, and co-op found ${version ? `git ${version.join('.')}` : 'none'}: install a newer one, then start a new session`;
 /** But of main, once the shared work is on it, `coop restack` makes that merge without the conflicts git stopped at: solved by hand, they were solved for nothing. */
 const restackInstead = (doing: 'merge' | 'rebase'): string =>
   `. If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work`;
@@ -337,6 +339,8 @@ export interface BoardReport {
   notApplied: string | null;
   /** What the settings files switched off since this daemon began, by its key in them. */
   switchedOff: string[];
+  /** What the git found is too old for, and what to do; null when it is not. */
+  oldGit: string | null;
   /** The version of the relay last connected to, as `1.4.1`; null when it did not say one. */
   relayVersion: string | null;
   /** Server clock now, to turn timestamps into "N min ago". */
@@ -760,6 +764,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const secret = randomBytes(24).toString('hex');
   /** The settings this daemon runs with, as a digest once read: a session that starts with others replaces it. */
   let settings: string | null = null;
+  /** What is said of the git this daemon started with, when it is too old. */
+  let oldGit: string | null = null;
   /** Given to the web page: it opens the read-only routes and nothing else. */
   const viewKey = randomBytes(18).toString('hex');
   const place = placeOf(repo);
@@ -2105,6 +2111,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // The plugin is on in all of a person's repositories, their own ones too (#448).
     const alien = problem?.includes('does not open') ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : '';
     if (problem) tell('not-connected', `co-op is not connected to your team's relay: ${problem}${alien}. See: coop status`);
+    if (config?.server && oldGit) tell('old-git', `co-op: ${oldGit}.`);
     if (config?.server && config.notApplied) tell('not-applied', `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join('\n') } : output;
   };
@@ -4727,7 +4734,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     await rescan();
     const branch = own.branch;
     const version = await gitVersion(repo.root);
-    if (!version || version[0] < 2 || (version[0] === 2 && version[1] < 40)) return refuse('coop restack needs git 2.40 or later (git merge-tree --merge-base)');
+    if (!version || tooOldGit(version)) return refuse(needsGit(version));
     if (!branch || branch === 'no-commits' || isDetached(branch)) return refuse('check out the branch to restack first');
     const latest = (item: Adopted): Adopted | undefined => stack.recorded(branch).find((entry) => entry.path === item.path && entry.from === item.from);
     const taken = stack.current(branch).map((item) => ({ ...((last.has(item.path) && latest(item)) || item), role: 'taken' as const }));
@@ -5123,6 +5130,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     decisions: decisions.size,
     notApplied: config?.notApplied ?? null,
     switchedOff,
+    oldGit,
     shareCode: config?.shareCode ?? false,
   });
 
@@ -5328,7 +5336,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           await firstBoard(key === secret ? COMMAND_BOARD_MS : 0);
           loadGraph();
         }
-        if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin });
+        if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin, oldGit });
         else if (route === 'POST /hook') reply(res, { output: await answerHook(JSON.parse(await readBody(req)) as HookInput) });
         else if (route === 'GET /board') reply(res, board());
         else if (route === 'GET /view/key') reply(res, { key: viewKey });
@@ -5426,7 +5434,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   void findGit();
   recall();
-  config = await resolveConfig(repo);
+  const [read, itsGit] = await Promise.all([resolveConfig(repo), gitVersion(repo.root)]);
+  oldGit = itsGit && tooOldGit(itsGit) ? needsGit(itsGit) : null;
+  config = read;
   settings = settingsDigest(config);
   remember();
   await joinBoard();

@@ -1120,6 +1120,9 @@ export async function gitVersion(root: string): Promise<[number, number] | null>
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
 
+/** Whether a git is too old for `coop restack`: `merge-tree --merge-base` came with 2.40. */
+export const tooOldGit = ([major, minor]: [number, number]): boolean => major < 2 || (major === 2 && minor < 40);
+
 /** Whether this developer's git signs the commits it makes (`commit.gpgsign`). */
 export async function signsCommits(root: string): Promise<boolean> {
   return (await tryGit(root, ['config', '--type=bool', '--get', 'commit.gpgsign']))?.trim() === 'true';
