@@ -169,6 +169,37 @@ test('git took a newer version back, and he had taken out before it a line that 
   assert.doesNotMatch(w.read(bob, LIST), /extra/);
   await git(bob.clone, 'reset', '-q', '--hard');
   assert.deepEqual(await w.own(bob), ['-  fifth,']);
+  // Also when that commit gets another id, and when he goes on from there (#517).
+  await git(bob.clone, 'commit', '-q', '--amend', '-m', 'said better');
+  assert.deepEqual(await w.own(bob), ['-  fifth,'], 'amended');
+  writeFileSync(join(w.seed, NOTE), 'export const note = 2\n');
+  await git(w.seed, 'commit', '-qam', 'main');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(bob.clone, 'pull', '-q', '--rebase', 'origin', 'main');
+  assert.deepEqual(await w.own(bob), ['-  fifth,'], 'rebased');
+  await w.write(bob, LIST, w.read(bob, LIST).replace('  first,\n', '  firstOfBob,\n'));
+  assert.deepEqual(await w.own(bob), ['-  first,', '+  firstOfBob,', '-  fifth,'], 'changed');
+  await w.commit(bob);
+  assert.deepEqual(await w.own(bob), ['-  first,', '+  firstOfBob,', '-  fifth,'], 'committed');
+  // What she took out goes out of his branch with her merge.
+  await w.commit(alice);
+  await w.land(alice);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.equal(w.read(bob, LIST), FILES[LIST].replace('  first,\n', '  firstOfBob,\n').replace('  second,\n', '  second,\n  another,\n').replace('  fifth,\n', ''));
+});
+
+test('git took both versions back at once, and he had taken out before them a line that the second takes out too (#517)', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  await w.write(bob, LIST, FILES[LIST].replace('  fifth,\n', ''));
+  await w.commit(bob);
+  for (const text of [LONG, FILES[LIST].replace('  second,\n', '').replace('  fifth,\n', '')]) {
+    await w.write(alice, LIST, text);
+    await w.adopt(bob, LIST, '--from', 'alice');
+  }
+  assert.doesNotMatch(w.read(bob, LIST), /second/);
+  await git(bob.clone, 'reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), ['-  fifth,']);
 });
 
 test('git took a newer version back, and an earlier commit of his, reverted since, had taken out the same line', async (t) => {
@@ -241,4 +272,15 @@ test('she goes back to an earlier version of hers: what he had taken out himself
   await w.commit(bob);
   await take(more);
   assert.deepEqual(await w.own(bob), ['-  first,', '-  more,']);
+
+  // The one in between not committed, and without the line that he took out too: git goes back to his last commit, which has hers (#517).
+  await git(bob.clone, 'checkout', '-q', '-f', '-b', 'feat/third', 'main');
+  await w.write(bob, LIST, FILES[LIST].replace('  fifth,\n', ''));
+  await take(LONG);
+  await w.commit(bob);
+  await take(LONG.replace('  extra,\n', '  extraMore,\n').replace('  fifth,\n', ''));
+  await take(LONG);
+  assert.deepEqual(await w.own(bob), []);
+  await git(bob.clone, 'reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), ['-  fifth,']);
 });

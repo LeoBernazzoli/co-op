@@ -4031,26 +4031,34 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         let asked: string | null = null;
         let guess = false;
         let proof: boolean | undefined;
-        const undoneTo = (before: string | null, taken: string, reset = false): boolean => isUndone(before, taken, text, reset, at.was !== '');
+        const undoneTo = (before: string | null, taken: string, reset = false, into?: string): boolean => isUndone(before, taken, text, reset, at.was !== '', into);
         /**
          * Whether git took `taken` out of the file and `before`, which `since` replaced, is back. `guess` is set when only the text says so.
          * Whoever changes a line back leaves the same text as git, so `proof` takes a commit without it that git went to: see `others` in `restack`.
          */
         const wentBack = async (before: string | null, taken: string, since: Adopted, version = ''): Promise<boolean> => {
-          const exact = is !== '' && since.was === is;
-          if (!exact && !undoneTo(before, taken, true)) return false;
-          const seen = version !== '' && (exact || item.seen === version);
-          asked = head;
-          const has = (text: string | null): boolean => holds(before, taken, text);
-          // A version that a commit of this branch has was built on, and what is gone of it since was taken out here; also when that commit was amended or squashed since.
-          // Where the file was seen exactly as it was right before the version was taken, a commit older than that does not have it: it lacks the same lines for a reason of its own (#281).
+          const asBefore = is !== '' && since.was === is;
+          // All of it is there, as after most adoptions: git is not asked.
+          if (!asBefore && landedScore(before, taken, text) === 1) return false;
           // Over one version only: of one further back, an equal one may have been taken before, and taken out here.
-          const older = seen && since === at && since.mark ? await resolveCommit(repo.root, since.mark.split('\t', 1)[0] as string) : null;
+          const mark = version !== '' && since === at ? since.mark?.split('\t', 1)[0] : undefined;
+          const then = mark ? await fileAt(repo.root, mark, item.path) : null;
+          // As in the commit HEAD was on, and with something back that `taken` had replaced: else they only went back to a version which that commit has.
+          const exact = asBefore || (then !== null && text === then && undoneTo(before, taken, false, then));
+          const seen = version !== '' && (exact || item.seen === version);
+          // Where the file was seen exactly as it was right before the version was taken, or as in the commit HEAD was on, a commit older than that does not have it: it lacks the same lines for a reason of its own (#281).
+          const older = seen && mark ? await resolveCommit(repo.root, mark) : null;
+          // Nor does one made since that lacks no more of them than that commit: it amended or rebased, or what he went on to from there (#517).
+          const into = (seen && then) || undefined;
+          if (!exact && !undoneTo(before, taken, true, into)) return false;
+          asked = head;
+          const has = (text: string | null): boolean => holds(before, taken, text, into);
+          // A version that a commit of this branch has was built on, and what is gone of it since was taken out here; also when that commit was amended or squashed since.
           if ((await fileSteps(repo.root, fork, 'HEAD', item.path, undefined, older)).some(({ after }) => has(after))) return false;
           const out = tookOut(await headMoves(repo.root, item.path, at.mark, at.at), has);
           if (out?.by === 'hand') return false;
           const sure = exact || seen || out?.by === 'git' || (out?.by === 'reset' && out.text === text);
-          if (!sure && !out && !undoneTo(before, taken)) return false;
+          if (!sure && !out && !undoneTo(before, taken, false, into)) return false;
           guess ||= !sure;
           proof = proof !== false && out?.by === 'git';
           return true;

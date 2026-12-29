@@ -243,4 +243,9 @@ test('who took a version out: git, a reset that may have, or a commit without it
   assert.equal(by(['commit: b', 'new'], ['reset: moving to HEAD~1', 'old'], ['cherry-pick: c', 'old, later']), 'reset', 'the stash may have come back in between');
   assert.equal(by(['commit: b', 'old, later'], ['reset: moving to HEAD', 'old, later']), null, 'rewritten before it was committed');
   assert.equal(by(['commit: other files', 'old'], ['reset: moving to HEAD', 'old']), 'reset');
+  // An older commit of his own that lacks the same line, on the way of a rebase (#517).
+  for (const how of ['rebase', 'pull --rebase origin main:refs/remotes/origin/main']) {
+    assert.equal(by([`${how} (start): checkout origin/main`, 'old'], [`${how} (pick): fix (a thing): b`, 'new'], [`${how} (pick): c`, 'old, later'], [`${how} (finish): returning to refs/heads/x`, 'old, later']), null, how);
+    assert.equal(by(['commit: b', 'new'], [`${how} (start): checkout origin/main`, 'old'], [`${how} (finish): returning to refs/heads/x`, 'old, later']), 'hand', `${how}, without that commit`);
+  }
 });

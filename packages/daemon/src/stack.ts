@@ -583,7 +583,8 @@ const more = (from: Map<string, number>, to: Map<string, number>): Map<string, n
 };
 
 const size = (counts: Map<string, number>): number => [...counts.values()].reduce((sum, count) => sum + count, 0);
-const shared = (a: Map<string, number>, b: Map<string, number>): number => [...a].reduce((sum, [line, count]) => sum + Math.min(count, b.get(line) ?? 0), 0);
+const both = (a: Map<string, number>, b: Map<string, number>): Map<string, number> => new Map([...a].flatMap(([line, count]) => (b.has(line) ? [[line, Math.min(count, b.get(line) as number)] as const] : [])));
+const shared = (a: Map<string, number>, b: Map<string, number>): number => size(both(a, b));
 
 /**
  * How much of what a snapshot changed in a file, against `fork`, is also in
@@ -712,22 +713,23 @@ export async function landedAlone(fork: string | null, versions: readonly string
  * Whether nothing of what `taken` made of `fork` is left in `text`, and what it had replaced is back. Where it only added lines,
  * the text says as much of someone who rewrote them all: then it takes that git was seen to go back (`reset`).
  * `away`: a deletion had taken the file from this disk. One that stayed beside it was never away, and nothing brought it back.
+ * `into`: see `remains`.
  */
-export function isUndone(fork: string | null, taken: string, text: string | null, reset = false, away = false): boolean {
+export function isUndone(fork: string | null, taken: string, text: string | null, reset = false, away = false, into?: string): boolean {
   if (text === asFile(taken)) return false;
   if (text === fork) return true;
   if (text === null || fork === null) return false;
   // With more than half of its lines back it is that file, changed since: of a new one under its name there are fewer (#283).
   if (taken === GONE) return away && shared(lineCounts(fork), lineCounts(text)) * 2 > size(lineCounts(fork));
-  const { replaced, back, kept } = remains(fork, taken, text);
+  const { replaced, back, kept } = remains(fork, taken, text, into);
   return (replaced > 0 || reset) && back === replaced && kept === 0;
 }
 
-/** Whether `text` has something of what `taken` made of `before`: a line it added or, where it added none, one it removed gone. */
-export function holds(before: string | null, taken: string, text: string | null): boolean {
+/** Whether `text` has something of what `taken` made of `before`: a line it added or, where it added none, one it removed gone. `into`: see `remains`. */
+export function holds(before: string | null, taken: string, text: string | null, into?: string): boolean {
   if (text === asFile(taken)) return true;
   if (text === null || taken === GONE) return false;
-  const { replaced, back, kept } = remains(before ?? '', taken, text);
+  const { replaced, back, kept } = remains(before ?? '', taken, text, into);
   return kept > 0 || (back < replaced && size(more(lineCounts(before), lineCounts(taken))) === 0);
 }
 
@@ -740,6 +742,8 @@ export function tookOut(moves: readonly { what: string; text: string | null }[],
   let at: 'disk' | 'commit' | 'gone' = 'disk';
   let out: ReturnType<typeof tookOut> = null;
   for (const [i, { what, text }] of moves.entries()) {
+    // On the way of a rebase HEAD is on main, and then on each commit of the branch: only where it ends counts.
+    if (/^(rebase|pull) .*?\((?!finish)\w+\): /.test(what)) continue;
     if (has(text)) [at, out] = ['commit', null];
     // The first says where HEAD was.
     else if (!i || at === 'gone' || out) continue;
@@ -753,10 +757,7 @@ export function tookOut(moves: readonly { what: string; text: string | null }[],
 }
 
 /** The lines that `side` added to `fork` and `result` lacks. */
-const lostLines = (fork: string | null, side: string, result: string): Map<string, number> => {
-  const [added, missing] = [more(lineCounts(fork), lineCounts(side)), more(lineCounts(result), lineCounts(side))];
-  return new Map([...added].flatMap(([line, count]) => (missing.has(line) ? [[line, Math.min(count, missing.get(line) as number)] as const] : [])));
-};
+const lostLines = (fork: string | null, side: string, result: string): Map<string, number> => both(more(lineCounts(fork), lineCounts(side)), more(lineCounts(result), lineCounts(side)));
 
 /** Whether `result` lacks lines that `side` added to `fork`. */
 export const lacks = (fork: string | null, side: string, result: string): boolean => size(lostLines(fork, side, result)) > 0;
@@ -801,11 +802,14 @@ export async function droppedByBase(fork: string | null, mine: string, main: str
   return dropped.some(([line]) => !had.some((lines) => lines.has(line)));
 }
 
-/** Of what `taken` made of `fork`: the lines it replaced or removed, how many of them `text` has again, and how many it added that are still there. */
-const remains = (fork: string, taken: string, text: string): { replaced: number; back: number; kept: number } => {
-  const [before, theirs, now] = [lineCounts(fork), lineCounts(taken), lineCounts(text)];
-  const removed = more(theirs, before);
-  return { replaced: size(removed), back: shared(removed, more(theirs, now)), kept: shared(more(before, theirs), more(before, now)) };
+/**
+ * Of what `taken` made of `fork`: the lines it replaced or removed, how many of them `text` has again, and how many it added that are still there.
+ * `into`: the file here as `taken` came into it. What that one lacked already, or had, `taken` did not do here (#517).
+ */
+const remains = (fork: string, taken: string, text: string, into = fork): { replaced: number; back: number; kept: number } => {
+  const [before, theirs, now, then] = [lineCounts(fork), lineCounts(taken), lineCounts(text), lineCounts(into)];
+  const [removed, added] = [both(more(theirs, before), more(theirs, then)), both(more(before, theirs), more(then, theirs))];
+  return { replaced: size(removed), back: shared(removed, more(theirs, now)), kept: shared(added, more(then, now)) };
 };
 
 /** Whether most of the lines of `text` that `without` lacks are among `elsewhere`, what this branch added to other files: they were moved there. */
