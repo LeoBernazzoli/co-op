@@ -214,7 +214,7 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     if (process.env.GROK_HOOK_EVENT && !('cursor_version' in sent)) return;
     sent.hook_event_name ??= eventFromArgv;
     // As Codex sends it for a call that the model made with `null` for its arguments.
-    sent.tool_input ??= {};
+    if (sent.tool_input === null) delete sent.tool_input;
     const antigravity = 'conversationId' in sent;
     // Antigravity wants an answer even when there is nothing to say.
     if (antigravity) output = {};

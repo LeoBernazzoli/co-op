@@ -440,7 +440,14 @@ async function headMoves(root, path, mark, at) {
 }
 var branchNow = async (root) => (await tryGit(root, ["symbolic-ref", "--quiet", "HEAD"]))?.trim().replace(/^refs\/heads\//, "") ?? "";
 var isDetached = (branch) => branch.startsWith("detached@");
-var isFile = (root) => (path) => !statSync2(join2(root, path), { throwIfNoEntry: false })?.isDirectory();
+function statOf(path) {
+  try {
+    return statSync2(path);
+  } catch {
+    return void 0;
+  }
+}
+var isFile = (root) => (path) => !statOf(join2(root, path))?.isDirectory();
 async function treeStatus(root) {
   const out = await git(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
   const untracked = [];
@@ -460,7 +467,7 @@ async function treeStatus(root) {
     if (rebased) [branch, rebasing] = [rebased, branch];
   }
   const stamps = tracked.map((path) => {
-    const stat = statSync2(join2(root, path), { throwIfNoEntry: false });
+    const stat = statOf(join2(root, path));
     return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : "";
   });
   return { branch, rebasing, head, untracked: untracked.filter(isFile(root)), state: [out, ...stamps].join("\n") };
@@ -1380,7 +1387,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+1b96a2722e" : "dev";
+var BUILD = true ? "2.0.3+e96c16dce2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -9439,6 +9446,7 @@ async function hook(eventFromArgv) {
     const sent = JSON.parse((await readStdin()).replace(/^[^{]+/, ""));
     if (process.env.GROK_HOOK_EVENT && !("cursor_version" in sent)) return;
     sent.hook_event_name ??= eventFromArgv;
+    if (sent.tool_input === null) delete sent.tool_input;
     const antigravity = "conversationId" in sent;
     if (antigravity) output = {};
     const kiro = eventFromArgv === "kiro" ? fromKiro(sent) : void 0;
