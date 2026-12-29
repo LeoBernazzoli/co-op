@@ -50,6 +50,9 @@
   h2 { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); margin: 0 0 8px; }
   .muted { color: var(--text-2); }
   .faint { color: var(--text-3); }
+  /* What people wrote reads in the direction of its own script, and does not turn what stands beside it. */
+  .what, .quote, .tasks .txt, .plan-text { unicode-bidi: plaintext; }
+  .card-h .dir, .card-h .base { unicode-bidi: isolate; }
 
   header.top { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
   .brand { font-weight: 700; letter-spacing: -0.01em; font-size: 15px; }
@@ -71,7 +74,7 @@
   #banner.on { display: block; }
   #banner .mark { color: var(--critical); margin-right: 6px; }
 
-  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr) 312px; }
+  main { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / 264px minmax(0, 1fr) 312px; }
   aside { overflow: auto; padding: 14px; background: var(--surface); }
   #people { border-right: 1px solid var(--border); }
   #side { border-left: 1px solid var(--border); }
@@ -117,6 +120,7 @@
   /* Diagram */
   #center { position: relative; min-width: 0; display: flex; flex-direction: column; }
   #scroll { flex: 1; overflow: auto; position: relative; }
+  @media (prefers-reduced-motion: no-preference) { #scroll { scroll-behavior: smooth; } }
   #stage { position: relative; min-width: 100%; min-height: 100%; }
   #edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
   #edges path { fill: none; stroke: var(--edge); stroke-width: 1.25; }
@@ -132,9 +136,10 @@
   .card-h bdi { direction: ltr; }
   .card-h .base { font-weight: 600; color: var(--text); }
   .card-h .dir { color: var(--text-2); }
-  .row { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--border); background: none; padding: 4px 10px 5px; cursor: pointer; }
+  .row { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--border); background: none; padding: 4px 10px 5px; cursor: pointer; scroll-margin: 44px 20px; }
   .card-h + .row { border-top: 0; }
   .row:hover, .row.hov { background: var(--wash); }
+  .row:focus-visible { outline-offset: -2px; }
   .row.sel { box-shadow: inset 3px 0 0 var(--text); background: var(--wash); }
   .row.dim { opacity: 0.4; }
   .row .first { display: flex; align-items: baseline; gap: 7px; min-height: 18px; }
@@ -203,7 +208,7 @@
     </div>
     <div id="legend" class="legend"></div>
   </div>
-  <aside id="side" aria-label="Overlaps, decisions and notes"></aside>
+  <aside id="side" tabindex="-1" aria-label="Overlaps, decisions and notes"></aside>
 </main>
 <script>
 'use strict';
@@ -318,13 +323,13 @@ function renderHeader() {
   $('branch').textContent = state.branch;
   document.title = `co-op · ${state.repo}`;
   const items = [];
-  if (!state.server) items.push(['warn', '▲', 'No relay configured: only this checkout is shown']);
+  if (!state.server) items.push(['warn', '▲', 'No relay configured: only this checkout is shown. To set one, ask your agent for “coop status”']);
   else if (state.connected) items.push(['good', '●', 'Connected to the relay']);
   else items.push(['bad', '✕', state.relayProblem ? `Not connected to the relay, and nothing current is known about the others: ${state.relayProblem}` : 'Relay unreachable: nothing current is known about the others']);
   const g = state.graph;
   if (g.available) items.push(['', '', g.indexing ? `Reading the code: ${g.indexed} of ${g.total} files` : `${g.indexed} files in the code graph`]);
   else items.push(['', '', g.loading ? 'Reading the code…' : 'Code graph off: shown per file']);
-  $('status').replaceChildren(...items.map(([cls, mark, text]) => h('span', { class: cls }, mark && h('span', { class: 'mark', 'aria-hidden': 'true' }, mark), text)));
+  patch($('status'), items.map(([cls, mark, text]) => h('span', { class: cls }, mark && h('span', { class: 'mark', 'aria-hidden': 'true' }, mark), text)));
 }
 
 // ---- people ---------------------------------------------------------------------------------
@@ -364,7 +369,7 @@ function renderPeople() {
       el.append(
         keepOpen(
           `plan|${person.id}`,
-          `Plan: ${person.plan.title || 'untitled'}${progress}`,
+          ['Plan: ', h('bdi', {}, person.plan.title || 'untitled'), progress],
           person.plan.tasks.length > 0 &&
             h('ul', { class: 'tasks' }, person.plan.tasks.map((t) =>
               h('li', { class: t.status }, h('span', { class: 'box', 'aria-hidden': 'true' }, t.status === 'completed' ? '[x]' : t.status === 'in_progress' ? '[~]' : '[ ]'), h('span', { class: 'txt' }, t.text, t.status === 'in_progress' ? ' (in progress)' : '')))),
@@ -389,7 +394,8 @@ function renderPeople() {
     } else el.append(h('div', { class: 'line muted' }, 'Nothing differs from main.'));
     return el;
   });
-  patch($('people'), [h('h2', {}, 'People'), ...cards]);
+  const alone = state.connected && cards.length === 1;
+  patch($('people'), [h('h2', {}, 'People'), ...cards, ...(alone ? [h('div', { class: 'muted' }, 'Nobody else is here now. Teammates appear when their agents work in this repository with co-op.')] : [])]);
 }
 
 // ---- the picture ----------------------------------------------------------------------------
@@ -469,7 +475,7 @@ function renderDiagram() {
 
   if (nodes.length === 0) {
     stage.style.width = stage.style.height = '';
-    stage.append(h('div', { class: 'empty' }, h('div', {}, h('b', {}, 'Nothing is happening yet'), 'No checkout differs from main, nobody has a plan and no decision is recorded. Changes, plans and decisions appear here as they happen.')));
+    stage.append(h('div', { class: 'empty' }, h('div', {}, h('b', {}, 'Nothing is happening yet'), 'The files that you and your teammates change or plan to change appear here, with who is on each and which use one another.')));
     renderLegend();
     return;
   }
@@ -637,7 +643,7 @@ function renderSide() {
   if (selected !== null) {
     const node = state.nodes.find((n) => n.id === selected);
     const full = detail?.id === selected ? detail : null;
-    const box = h('section', {}, h('button', { class: 'close', title: 'Close', 'aria-label': 'Close the selection', onclick: () => select(null) }, '✕'), h('h2', {}, 'Selected'), h('div', { class: 'sel-id' }, selected));
+    const box = h('section', {}, h('button', { class: 'close', title: 'Close', 'aria-label': 'Close the selection', onclick: () => { select(null); $('side').focus(); } }, '✕'), h('h2', {}, 'Selected'), h('div', { class: 'sel-id' }, selected));
     const facts = [full?.kind ?? node?.kind, full?.lines ? `lines ${full.lines[0]}–${full.lines[1]}` : node?.lines ? `lines ${node.lines[0]}–${node.lines[1]}` : '', node?.missing ? 'not in your copy' : ''].filter((f) => f && f !== 'unknown');
     if (facts.length) box.append(h('div', { class: 'meta' }, facts.join(' · ')));
     if (node?.lights.length) {
@@ -679,7 +685,7 @@ function renderSide() {
     notes.length === 0
       ? h('div', { class: 'muted' }, 'None.')
       : notes.map((n) => h('div', { class: 'item' },
-          h('div', { class: 'meta' }, `${n.from} → ${n.to} · ${ago(now - n.at)}${n.shown ? '' : ' · not yet seen by an agent here'}`),
+          h('div', { class: 'meta' }, h('bdi', {}, n.from), ' → ', h('bdi', {}, n.to), ` · ${ago(now - n.at)}${n.shown ? '' : ' · not yet seen by an agent here'}`),
           h('div', { class: 'quote' }, n.text),
           n.about && h('div', { class: 'meta mono' }, `about ${n.about}`)))));
 
@@ -699,7 +705,8 @@ async function select(id) {
   selected = id;
   detail = null;
   pendingSelect = null;
-  if (id !== null && !state.nodes.some((n) => n.id === id)) {
+  const at = state.nodes.findIndex((n) => n.id === id);
+  if (id !== null && at < 0) {
     // Not in the picture: ask for it, with what is around it.
     focus = [...focus.filter((f) => f !== id), id].slice(-6);
     pendingSelect = id;
@@ -707,7 +714,11 @@ async function select(id) {
   }
   renderSide();
   paint();
-  if (id === null || !state.graph.available) return;
+  if (id === null) return;
+  // A click in the list or low in the picture: both places show what it chose.
+  $('side').scrollTop = 0;
+  rowEls[at]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (!state.graph.available) return;
   try {
     const report = await api(`/graph?q=${encodeURIComponent(id)}`);
     // A path the graph does not know can find another file that ends the same way.
@@ -718,6 +729,8 @@ async function select(id) {
 
 let searchTimer = 0;
 function hideResults() { $('results').hidden = true; }
+/** The keyboard stays in the box: the result it was on goes away. */
+function closeSearch() { hideResults(); $('search').value = ''; $('search').focus(); }
 async function search(q) {
   const box = $('results');
   if (!q.trim()) return hideResults();
@@ -727,7 +740,7 @@ async function search(q) {
   box.hidden = false;
   if (!report.available) box.replaceChildren(h('div', { class: 'none' }, report.loading ? 'The code graph is still being read.' : 'The code graph is off for this checkout.'));
   else if (report.matches.length === 0) box.replaceChildren(h('div', { class: 'none' }, 'Nothing with that name in the code graph, which reads TypeScript, JavaScript, Python, Go, Java, C# and Rust files. Type a path, a name, or path#Name.'));
-  else box.replaceChildren(...report.matches.map((id) => h('button', { onclick: () => { hideResults(); $('search').value = ''; select(id); } }, id)));
+  else box.replaceChildren(...report.matches.map((id) => h('button', { onclick: () => { closeSearch(); select(id); } }, id)));
 }
 $('search').addEventListener('input', (event) => {
   clearTimeout(searchTimer);
@@ -735,7 +748,6 @@ $('search').addEventListener('input', (event) => {
   searchTimer = setTimeout(() => search(q), 220);
 });
 $('search').addEventListener('keydown', async (event) => {
-  if (event.key === 'Escape') { event.target.value = ''; hideResults(); }
   if (event.key === 'Enter') {
     // The list may still be the one of the previous search.
     clearTimeout(searchTimer);
@@ -744,7 +756,8 @@ $('search').addEventListener('keydown', async (event) => {
     if ($('search').value === q && !$('results').hidden) $('results').querySelector('button')?.click();
   }
 });
-document.addEventListener('click', (event) => { if (!event.target.closest('.search')) hideResults(); });
+$('search').parentElement.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeSearch(); });
+for (const left of ['click', 'focusin']) document.addEventListener(left, (event) => { if (!event.target.closest('.search')) hideResults(); });
 
 // ---- the loop -------------------------------------------------------------------------------
 
@@ -758,11 +771,13 @@ function render() {
 function banner(text) {
   const el = $('banner');
   el.classList.toggle('on', Boolean(text));
-  el.replaceChildren(...(text ? [h('span', { class: 'mark', 'aria-hidden': 'true' }, '✕'), text] : []));
+  // Patched, not written again: a screen reader reads an alert out each time it is written.
+  patch(el, text ? [h('div', {}, h('span', { class: 'mark', 'aria-hidden': 'true' }, '✕'), text)] : []);
 }
 
 let timer = 0;
 let lastRender = 0;
+let lastState = 0;
 async function poll() {
   clearTimeout(timer);
   try {
@@ -772,18 +787,21 @@ async function poll() {
     const nextShape = JSON.stringify(next, (k, v) => (k === 'now' || k === 'updatedAt' ? 0 : v));
     const changed = nextShape !== shape;
     state = next;
+    lastState = Date.now();
     shape = nextShape;
     // Times are shown as "N min ago": redraw now and then even when nothing changed.
     if (changed || Date.now() - lastRender > 30000) { lastRender = Date.now(); render(); }
     if (pendingSelect && state.nodes.some((n) => n.id === pendingSelect)) {
       const row = rowEls[state.nodes.findIndex((n) => n.id === pendingSelect)];
       pendingSelect = null;
-      row?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+      row?.scrollIntoView({ block: 'center', inline: 'center' });
     }
   } catch (error) {
-    banner(error.message === '403'
-      ? 'This page lost its key: the daemon restarted, or the page was opened without one. Run “coop view” again in this checkout.'
-      : 'The coop daemon of this checkout is not answering. Run “coop view” again in this checkout.');
+    const why = error.message === '403'
+      ? 'This page lost its key: the daemon restarted, or the page was opened without one.'
+      : 'The coop daemon of this checkout is not answering. It stops when no agent works here for 30 minutes.';
+    const from = state ? ` What you see is from ${new Date(lastState).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.` : '';
+    banner(`${why}${from} Ask your agent for “coop view” again.`);
   }
   timer = setTimeout(poll, document.hidden ? 20000 : 2000);
 }

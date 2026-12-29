@@ -50,6 +50,9 @@
   h2 { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); margin: 0 0 8px; }
   .muted { color: var(--text-2); }
   .faint { color: var(--text-3); }
+  /* What people wrote reads in the direction of its own script, and does not turn what stands beside it. */
+  .what, .quote, .tasks .txt, .plan-text { unicode-bidi: plaintext; }
+  .card-h .dir, .card-h .base { unicode-bidi: isolate; }
 
   header.top { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
   .brand { font-weight: 700; letter-spacing: -0.01em; font-size: 15px; }
@@ -366,7 +369,7 @@ function renderPeople() {
       el.append(
         keepOpen(
           `plan|${person.id}`,
-          `Plan: ${person.plan.title || 'untitled'}${progress}`,
+          ['Plan: ', h('bdi', {}, person.plan.title || 'untitled'), progress],
           person.plan.tasks.length > 0 &&
             h('ul', { class: 'tasks' }, person.plan.tasks.map((t) =>
               h('li', { class: t.status }, h('span', { class: 'box', 'aria-hidden': 'true' }, t.status === 'completed' ? '[x]' : t.status === 'in_progress' ? '[~]' : '[ ]'), h('span', { class: 'txt' }, t.text, t.status === 'in_progress' ? ' (in progress)' : '')))),
@@ -682,7 +685,7 @@ function renderSide() {
     notes.length === 0
       ? h('div', { class: 'muted' }, 'None.')
       : notes.map((n) => h('div', { class: 'item' },
-          h('div', { class: 'meta' }, `${n.from} → ${n.to} · ${ago(now - n.at)}${n.shown ? '' : ' · not yet seen by an agent here'}`),
+          h('div', { class: 'meta' }, h('bdi', {}, n.from), ' → ', h('bdi', {}, n.to), ` · ${ago(now - n.at)}${n.shown ? '' : ' · not yet seen by an agent here'}`),
           h('div', { class: 'quote' }, n.text),
           n.about && h('div', { class: 'meta mono' }, `about ${n.about}`)))));
 
