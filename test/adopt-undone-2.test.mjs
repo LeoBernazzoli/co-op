@@ -233,6 +233,8 @@ test('a file taken from another branch of the same teammate stays, and is named 
   assert.equal(w.read(bob, LIST), TWO.replace('fifthOfAll', 'lastOfAll').replace('third,', 'thirdOfAll,'));
 });
 
+const ANOTHER = /src\/list\.ts is here from another branch of theirs/;
+
 /** bob builds on alice's list; she reworks all of it, and changes another file, in two commits. */
 async function reworked(t, env) {
   const w = await setup(t, ['alice', 'bob'], FILES, env);
@@ -264,8 +266,12 @@ test('a branch squashed onto a new one after a rework is the same work, also whe
   await w.commit(alice);
   await g('branch', '-q', '-D', 'feat/alice');
   await on('feat/squashed');
-  const { code, stdout, stderr } = await bob.coop('adopt', LIST, '--from', 'alice');
-  assert.equal(code, 0, stderr);
+  // Where git is slow her answer can come too late: she is asked again once it is there, or after half a minute.
+  const { stdout } = await waitFor(async () => {
+    const result = await bob.coop('adopt', LIST, '--from', 'alice');
+    if (result.code) assert.match(result.stderr, /not answering/);
+    return !result.code && result;
+  }, { timeoutMs: 40_000, what: 'bob to take the rework' });
   assert.match(stdout, /their branch feat\/squashed/);
   assert.match(w.read(bob, LIST), /firstOfEach,[^]*fifthOfEach,/);
   await w.commit(bob);
@@ -278,7 +284,11 @@ test('after a rework, a branch with other work, or with a part of that one, is a
   const { alice, bob, g, on, ...w } = await reworked(t);
   const stays = async (branch) => {
     await on(branch);
-    assert.match((await bob.coop('adopt', LIST, '--from', 'alice')).stderr, ANOTHER, branch);
+    await waitFor(async () => {
+      const { code, stderr } = await bob.coop('adopt', LIST, '--from', 'alice');
+      assert.equal(code, 1, branch);
+      return ANOTHER.test(stderr);
+    }, { timeoutMs: 40_000, what: `bob to be told of ${branch}` });
     assert.equal(w.read(bob, LIST), TWO, branch);
   };
   await g('checkout', '-q', '-b', 'feat/other', 'origin/main');
@@ -291,8 +301,6 @@ test('after a rework, a branch with other work, or with a part of that one, is a
   await w.commit(alice);
   await stays('feat/part');
 });
-
-const ANOTHER = /src\/list\.ts is here from another branch of theirs/;
 
 test('a teammate who is on another branch since the last look at their checkout is not taken for being on the old one (#399)', { skip: process.platform === 'win32' && 'the stand-in for git is a shell script' }, async (t) => {
   // While `diff` is there, a look at alice's checkout waits after it read the branch; while `status` is, before.

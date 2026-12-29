@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { baseCommit, cameFrom, changedFiles, commitWithFiles, commonBase, fileAt, fileSteps, findGit, gitResult, hasFilter, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, repoKey, roomFor, treeDiff, treeStatus, untrackedFiles } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
+import { FILES, LIST, setup, TWO } from './three.mjs';
 
 const FILE = 'src/a.ts';
 const START = 'export function one() {\n  return 1\n}\nexport function two() {\n  return 2\n}\n';
@@ -322,6 +323,36 @@ test('a teammate who asks for many files is answered by one git more for all tha
   await waitFor(() => answers().length === names.length + 1, { what: 'the files' });
   assert.deepEqual(answers().slice(1).map(({ path, text }) => [path, /return 5/.test(text)]).sort(), names.map((name) => [name, true]));
   assert.ok(asked() - before <= 2, `${asked() - before} git processes for ${names.length} files`);
+});
+
+test('whether a branch has all of the one that teammates built on is asked once a commit, not for each file and each of them (#399)', async (t) => {
+  const paths = Array.from({ length: 8 }, (_, i) => `src/part${i}.ts`);
+  const trace = join(mkdtempSync(join(tmpdir(), 'coop-trace-')), 'trace');
+  t.after(() => rmSync(join(trace, '..'), { recursive: true, force: true }));
+  const w = await setup(t, ['alice', 'bob', 'carol'], Object.fromEntries(paths.map((path) => [path, FILES[LIST]])), { alice: { GIT_TRACE2: trace } });
+  const { alice, bob, carol } = w;
+  const commit = async (text) => {
+    for (const path of paths) writeFileSync(join(alice.clone, path), text);
+    await w.commit(alice);
+  };
+  const sees = (dev, branch) => waitFor(async () => (await alice.who()) && (await dev.who()).peers.some((p) => p.branch === branch && p.lights.length === paths.length), { what: `${dev.name} to see ${branch}` });
+  await commit(TWO);
+  for (const dev of [bob, carol]) {
+    await sees(dev, 'feat/alice');
+    await w.adopt(dev, '--all', '--from', 'alice');
+    await w.commit(dev);
+  }
+  await commit(TWO.replaceAll('OfAll', 'OfEach'));
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/other', 'origin/main');
+  await commit(FILES[LIST].replace('third,', 'thirdOfAll,'));
+  for (const dev of [bob, carol]) await sees(dev, 'feat/other');
+  const log = () => readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8');
+  const [from, before] = [readFileSync(trace, 'utf8').length, log().length];
+  await commit(FILES[LIST].replace('third,', 'thirdOfThem,'));
+  await waitFor(async () => (await alice.who()) && ['bob', 'carol'].every((name) => paths.every((path) => log().slice(before).includes(`code: sent ${path} (text) to ${name}`))), { what: 'both to ask for every file' });
+  const asked = readFileSync(trace, 'utf8').slice(from).split('\n').flatMap((line) => / start .*?( (?:--literal-pathspecs )?(?:log .*(?:--first-parent| -g )|merge-tree |diff .*\.\.\.).*)/.exec(line)?.[1] ?? []);
+  assert.ok(paths.every((path) => asked.some((line) => / log /.test(line) && line.endsWith(` ${path}`))), asked.join('\n'));
+  assert.deepEqual(asked.filter((line, i) => asked.indexOf(line) !== i), []);
 });
 
 test('git is asked once which files are in conflict for all who ask before it is, and again for who asks later (#327)', async (t) => {

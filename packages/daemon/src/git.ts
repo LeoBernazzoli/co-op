@@ -4,7 +4,7 @@ import { existsSync, lstatSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
-import { findRepo } from './repo.ts';
+import { findRepo, type Repo } from './repo.ts';
 
 /** The git that is run: the one on PATH, or the one behind Apple's launcher once `findGit` knows it. */
 let program = 'git';
@@ -214,17 +214,33 @@ const headLog = async (root: string, most: number): Promise<string[]> => ((await
 /** HEAD's newest reflog entry: what `headMoves` counts from. Empty without a reflog. */
 export const headMark = async (root: string): Promise<string> => (await headLog(root, 1))[0] ?? '';
 
-/** The commit `branch` was at when HEAD last left it, also when it was deleted since. */
-export async function leftAt(root: string, branch: string): Promise<string | undefined> {
-  const log = await headLog(root, 500);
-  const left = log.findIndex((line) => line.includes(`\tcheckout: moving from ${branch} to `));
-  return left < 0 ? undefined : log[left + 1]?.split('\t')[0];
-}
-
-/** Whether `commit` is what git makes of its parent and all of `tip`: merged or squashed there, with nothing left out or added. */
-export async function bringsAll(root: string, commit: string, tip: string): Promise<boolean> {
-  const [made, tree] = await Promise.all([tryGit(root, ['merge-tree', '--write-tree', `${commit}^`, tip]), tryGit(root, ['rev-parse', `${commit}^{tree}`])]);
-  return made !== null && made === tree;
+/**
+ * Of `branches`, those that a commit of `base..head` brought whole: the commit each was at when HEAD last left it (`tip`), deleted since or not, and the files it changed.
+ * Such a commit is what git makes of its parent and that one, merged or squashed, with nothing left out or added.
+ * shortcut: the oldest five that changed the very files of the branch are tried, and none is found where part of its work was on main before, or in the reftable format, whose log only git can read.
+ */
+export async function broughtWhole({ root, gitDir }: Repo, base: string, head: string, branches: string[]): Promise<{ tip: string; files: string[] }[]> {
+  const names = ['--no-renames', '--name-only'];
+  let left: string[] = [];
+  try {
+    left = readFileSync(join(gitDir, 'logs', 'HEAD'), 'utf8').split('\n');
+  } catch {
+    // No log is kept here.
+  }
+  const tips = new Set(branches.flatMap((branch) => left.findLast((line) => line.includes(`\tcheckout: moving from ${branch} to `))?.split(' ')[0] ?? []));
+  if (!tips.size) return [];
+  const own = tryGit(root, ['log', '--first-parent', '-n', '50', ...names, '--format=%x00%H %T', `${base}..${head}`, '--']);
+  const found = [...tips].map(async (tip) => {
+    const [log, changed] = await Promise.all([own, tryGit(root, ['diff', ...names, `${base}...${tip}`, '--'])]);
+    const files = (changed ?? '').split('\n').filter(Boolean);
+    const commits = splitNul(log).map((entry) => entry.split('\n').filter(Boolean)).filter(([, ...theirs]) => files.length && theirs.join('\n') === files.join('\n'));
+    const whole = await Promise.all(commits.slice(-5).map(async ([name = '']) => {
+      const [commit, tree] = name.split(' ');
+      return (await tryGit(root, ['merge-tree', '--write-tree', `${commit}^`, tip]))?.trim() === tree;
+    }));
+    return whole.includes(true) ? [{ tip, files }] : [];
+  });
+  return (await Promise.all(found)).flat();
 }
 
 /**
