@@ -280,7 +280,7 @@ export class Relay {
         this.handlers.log(silent ? 'relay: no answer to a ping, dropping the link' : 'relay: connection lost');
         this.handlers.onDown();
       }
-      this.retryLater();
+      this.retryLater(refused);
     };
     this.dropSilent = () => {
       down(true);
@@ -333,9 +333,10 @@ export class Relay {
     this.problem = problem ?? UNREACHABLE;
   }
 
-  private retryLater(): void {
+  private retryLater(refused: boolean): void {
     if (this.stopped || this.timer) return;
-    const delay = Math.min(30_000, 500 * 2 ** Math.min(this.attempts++, 6));
+    // Refused, it waits for a person to change something. A relay that is away, or a network, can be back at any moment.
+    const delay = Math.min(refused ? 30_000 : 8_000, 500 * 2 ** Math.min(this.attempts++, 6));
     this.timer = setTimeout(() => {
       this.timer = null;
       this.open();
