@@ -208,6 +208,7 @@ test('git took a deletion back and he goes on in the file: only his line is his,
   const deletes = async () => {
     rmSync(join(alice.clone, LIST), { force: true });
     await alice.who();
+    await waitFor(async () => (await bob.who()).peers[0].lights.some((light) => light.path === LIST), { what: 'the deletion on the board' });
     await w.adopt(bob, LIST, '--from', 'alice');
     assert.equal(existsSync(join(bob.clone, LIST)), false);
   };
