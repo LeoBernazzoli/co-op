@@ -4,6 +4,9 @@ import { LIMITS, type PlanTask } from '@coop/protocol';
 
 const status = (value: unknown): PlanTask['status'] => (value === 'completed' || value === 'in_progress' ? value : 'pending');
 
+/** An invite in what an agent or its user writes goes on without its secret: to the team, and into the files co-op keeps. */
+export const withoutSecret = (text: string): string => text.replace(/#[\w-]{43}(?![\w-])/g, '#…');
+
 /** A whole task list in one call, as the TodoWrite tool sends it. */
 export function tasksFromTodos(todos: unknown): PlanTask[] | null {
   if (!Array.isArray(todos)) return null;
@@ -12,7 +15,7 @@ export function tasksFromTodos(todos: unknown): PlanTask[] | null {
     if (typeof item !== 'object' || item === null) continue;
     const todo = item as Record<string, unknown>;
     const text = typeof todo.content === 'string' ? todo.content : typeof todo.subject === 'string' ? todo.subject : '';
-    if (text) tasks.push({ text, status: status(todo.status) });
+    if (text) tasks.push({ text: withoutSecret(text), status: status(todo.status) });
   }
   return tasks;
 }
@@ -42,7 +45,7 @@ export function createdTaskId(response: unknown): string | null {
  * in the session.
  */
 export function applyTaskCall(tasks: Map<string, PlanTask>, tool: string, input: Record<string, unknown>, response: unknown): boolean {
-  const subject = typeof input.subject === 'string' ? input.subject.trim() : '';
+  const subject = typeof input.subject === 'string' ? withoutSecret(input.subject.trim()) : '';
   if (tool === 'TaskCreate') {
     if (!subject) return false;
     tasks.set(createdTaskId(response) ?? String(tasks.size + 1), { text: subject, status: 'pending' });

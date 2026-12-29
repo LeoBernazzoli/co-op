@@ -35,7 +35,7 @@ import {
   type Presence,
   type ServerMessage,
 } from '@coop/protocol';
-import { ping, readState, type Origin } from './client.ts';
+import { ping, proofOf, readState, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
 import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap, type ImportInfo } from '@coop/graph/model';
 import { besideScript, byNamespace, holdsModule, movesFreely, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
@@ -100,7 +100,7 @@ import {
 import { pack, unpack } from './delta.ts';
 import { collision, inMerge, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, landedWhole, isUndone, onNewerMain, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds } from './stack.ts';
-import { applyTaskCall, createdTaskId, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
+import { applyTaskCall, createdTaskId, isPlanFile, mentionedFiles, planTitle, tasksFromTodos, withoutSecret } from './plan.ts';
 import {
   branchName,
   buildsOn,
@@ -297,6 +297,8 @@ export interface DaemonState {
   build: string;
   /** The checkout it serves (see placeOf); absent from an older version's daemon. */
   root?: string;
+  /** It answers `GET /proof`; absent from an older version's daemon. */
+  proves?: true;
 }
 
 export interface OwnPlan {
@@ -1364,7 +1366,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const at = typeof file === 'string' ? findRepo(file) : null;
     const name = at && repoRelative(at, file as string);
     if (name && (await withFilter(at.root, [name]))?.length !== 0) return;
-    const clean = text.slice(0, LIMITS.maxPlanText);
+    const clean = withoutSecret(text).slice(0, LIMITS.maxPlanText);
     // Files the plan names, plus the files of the declarations it names in code spans.
     const symbols = code?.namedIn(clean) ?? new Map<string, string[]>();
     const nodes = [...new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
@@ -2247,8 +2249,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return null;
       case 'UserPromptSubmit': {
         if (typeof input.prompt === 'string' && !isSystemPrompt(input.prompt)) {
-          // An invite pasted into a prompt does not go on to the team.
-          s.prompt = input.prompt.replace(/#[\w-]{43}(?![\w-])/g, '#…').replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
+          s.prompt = withoutSecret(input.prompt).replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           // The limit is there for a turn to end. In some agents a hold comes back as a prompt: that one is still the same turn.
           if (!input.prompt.trimStart().startsWith('coop:')) s.holds = 0;
@@ -4276,6 +4277,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           unsafe ??
           (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ??
           (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ??
+          // Git does not say it of a file in a submodule, where neither a diff nor a commit of this repository would show what is written.
+          (ignored === null ? 'is in a submodule, or git cannot say whether it ignores it: coop only writes files that are part of the repository' : null) ??
           (away ? 'is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it' : null) ??
           takenElsewhere(peer, path);
         // Not before one came: having given one keeps their checkout from building on this one for a while.
@@ -4984,6 +4987,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       return;
     }
+    // Asked before the secret is given: see `ping`.
+    if (route === 'GET /proof') return void reply(res, proofOf(secret, url.search.slice(1)));
     const key = req.headers['x-coop-secret'];
     if (key !== secret && !(key === viewKey && VIEW_ROUTES.has(route))) {
       res.writeHead(403).end();
@@ -5088,7 +5093,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     http.once('error', reject);
     http.listen(0, '127.0.0.1', () => resolve());
   });
-  const state: DaemonState = { pid: process.pid, port: (http.address() as AddressInfo).port, secret, build: BUILD, root: place };
+  const state: DaemonState = { pid: process.pid, port: (http.address() as AddressInfo).port, secret, build: BUILD, root: place, proves: true };
   writeFileSync(statePath(repo), JSON.stringify(state), { mode: 0o600 });
   process.off('exit', unlock);
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === 'start' ? 'a session starting' : `a ${origin}`})`);

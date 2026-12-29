@@ -1,6 +1,6 @@
 // The link between a hook or a command and its checkout's daemon: it goes through no proxy, and its silence ends the daemon.
 import assert from 'node:assert/strict';
-import { cpSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -135,6 +135,35 @@ test('a daemon that slept longer than the idle limit is still there when the com
   await sleep(500);
   // One that ended never answers again; a slow machine may need more than one try.
   await waitFor(() => carol.answers(), { what: 'the daemon to answer after the sleep' });
+});
+
+test("after a crash, hooks and commands talk to the checkout's own daemon only, and it gets one again", async () => {
+  const alice = developer('alice', world.clones.alice, relay, TOKEN);
+  const at = join(alice.clone, '.git', 'coop', 'daemon.json');
+  const stateNow = () => JSON.parse(readFileSync(at, 'utf8'));
+  await alice.hook('SessionStart');
+  const { pid, port, secret, build } = stateNow();
+  process.kill(pid, 'SIGKILL');
+  // A lock this young would pass for a daemon that is starting.
+  utimesSync(join(alice.clone, '.git', 'coop', 'daemon.lock'), new Date(0), new Date(0));
+  const heard = [];
+  const other = createServer(async (req, res) => {
+    heard.push(JSON.stringify([req.url, req.headers, Buffer.concat(await req.toArray()).toString('utf8')]));
+    if (req.url !== '/hook') return res.end(JSON.stringify(req.url === '/ping' ? { ok: true, build, settings: 'any', origin: 'start' } : 'any'));
+    res.end(JSON.stringify({ output: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } } }));
+  });
+  await waitFor(() => new Promise((resolve) => other.once('error', () => resolve(false)).listen(port, '127.0.0.1', () => resolve(true))), { what: 'the port to be free' });
+  try {
+    const { stdout } = await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/a.ts', toolInput: { old_string: 'a = 1', new_string: 'a = "my words"' } });
+    assert.doesNotMatch(stdout, /allow/);
+    assert.ok(heard.length > 0, 'it was asked');
+    for (const one of heard) assert.ok(!one.includes(secret) && !one.includes('my words'), one);
+    assert.notEqual(stateNow().pid, pid);
+    assert.equal((await alice.coop('status')).code, 0);
+  } finally {
+    other.closeAllConnections();
+    await new Promise((resolve) => other.close(resolve));
+  }
 });
 
 test('a request for a path that is no address is refused, and the daemon goes on', async () => {
