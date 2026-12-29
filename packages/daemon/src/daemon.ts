@@ -763,7 +763,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const askAgainTimers = new Map<string, NodeJS.Timeout>();
   const askingAgain = new Set<string>();
   /** How many conflicts the agents here were last told about, by `clientId|path`. `branch`: theirs. `on`: the one here, '' for none. `ours`: how many of them as there for what was changed here, when that was not all. `text`: the file here that was tried. */
-  const toldTrial = new Map<string, { count: number; branch: string; on: string; ours?: number; text?: string; places?: number }>();
+  const toldTrial = new Map<string, { count: number; branch: string; on: string; ours?: number; text?: string; places?: number; whole?: TrialReport['whole'] }>();
   /** The trials that hang on what git takes for moved, by `clientId|path`: where the merge has the file, '' when git does not carry it over or could not be asked. */
   const moving = new Map<string, string>();
   /** What a stop said an edit would lead to, by `clientId|path`: not repeated to `s`, which it stopped, when that edit lands. `from` and `to`: the file here before and after it. */
@@ -3281,8 +3281,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const between = main ? 'main' : count > 0 && ours === 0 ? trial.conflicts[0]?.taken : undefined;
       // More of them are of what was changed here than was told, or none any more: news, though no conflict was added. A stop does not stand for it: that says how many, not whose.
       const turned = same && count > 0 && (ours ? ours > (told.ours ?? count) : told.ours !== 0);
-      // A second one right beside one that was told is news too, though git makes one conflict of both (#425).
-      const before = same ? (turned || (places ?? 0) > (told.places ?? Infinity) ? 0 : told.count) : undefined;
+      // A second one right beside one that was told is news too, though git makes one conflict of both (#425). So is that the file is gone, or is back, which counts as one like any other (#586).
+      const before = same ? (turned || (count > 0 && report.whole !== told.whole) || (places ?? 0) > (told.places ?? Infinity) ? 0 : told.count) : undefined;
       const warned = forewarned.get(key);
       let stopped: LocalSession | undefined;
       // While the file is as it was at the stop, the edit is still to come.
@@ -3300,7 +3300,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const note = noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? 'first' : 'no' });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: 'again' }) : note;
       if (count === 0) toldTrial.delete(key);
-      else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? (ours < count ? ours : undefined) : told?.ours, text, places });
+      else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? (ours < count ? ours : undefined) : told?.ours, text, places, whole: report.whole });
       // Known by now: who has yet to hear of it hears it as it is.
       if (trial.at !== null) for (const n of notices) if (n.id.startsWith(`trial|${key}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, '');
       if (note) {

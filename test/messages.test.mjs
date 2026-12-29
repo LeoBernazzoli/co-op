@@ -53,6 +53,20 @@ test('a conflict that ended before anyone heard of it is not told; when it comes
   assert.doesNotMatch(await alice.said('PostToolUse', { session: 'last', tool: 'Bash' }), conflict, 'he undid his');
 });
 
+test('of a file told to conflict in some lines, that it is deleted is told to both, and that it is back (#586)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const [hers, his, lines] = [CART.replace('return 2', 'return 3'), CART.replace('return 2', 'return 4'), /cart\.ts as you have it now would not merge with (alice|bob)'s unmerged version: 1 conflict/];
+  await alice.put({ 'src/cart.ts': hers });
+  await sees(bob, 'src/cart.ts');
+  await bob.put({ 'src/cart.ts': his });
+  for (const dev of [alice, bob]) await dev.heard(lines);
+  rmSync(join(alice.clone, 'src/cart.ts'));
+  await alice.heard(/you deleted src\/cart\.ts, which bob is changing/);
+  await bob.heard(/alice deleted src\/cart\.ts, which you are changing/);
+  await alice.put({ 'src/cart.ts': hers.replace('return 3', 'return 5') });
+  for (const dev of [alice, bob]) await dev.heard(lines);
+});
+
 test('a conflict that the command itself ended, or the person before a prompt, is not told (#464)', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
   const conflict = /src\/cart\.ts as you have it now would not merge with bob's unmerged version/;

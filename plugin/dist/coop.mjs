@@ -1393,7 +1393,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+876ae3c612" : "dev";
+var BUILD = true ? "2.0.3+e27a002f31" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7552,7 +7552,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const ours = count2 - trial.conflicts.filter((one) => one.main || one.taken).length;
       const between = main2 ? "main" : count2 > 0 && ours === 0 ? trial.conflicts[0]?.taken : void 0;
       const turned = same && count2 > 0 && (ours ? ours > (told.ours ?? count2) : told.ours !== 0);
-      const before = same ? turned || (places2 ?? 0) > (told.places ?? Infinity) ? 0 : told.count : void 0;
+      const before = same ? turned || count2 > 0 && report.whole !== told.whole || (places2 ?? 0) > (told.places ?? Infinity) ? 0 : told.count : void 0;
       const warned = forewarned.get(key3);
       let stopped;
       if (warned && warned.from !== text2) {
@@ -7566,7 +7566,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const note = noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
       if (count2 === 0) toldTrial.delete(key3);
-      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2, places: places2 });
+      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2, places: places2, whole: report.whole });
       if (trial.at !== null) {
         for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, "");
       }
