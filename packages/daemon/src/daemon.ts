@@ -212,6 +212,8 @@ const TRIAL_DEBOUNCE_MS = 400;
 const EMPTIED_MS = 3_000;
 /** What a stop said about an edit counts as said for the edit that follows it within this long. */
 const FOREWARNED_MS = 2 * 60_000;
+/** How long an edit that is on disk can be ahead of the hook that says it went through. */
+const EDIT_SAID_MS = 1_000;
 /** How long the end of a turn may wait for a look at the working tree and trial merges against teammates' versions as they are then: less than the hook does (STOP_REQUEST_MS), or what it takes from the mail is lost. */
 const STOP_WAIT_MS = 4_500;
 const MAX_STOP_TRIALS = 12;
@@ -1016,8 +1018,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * shortcut: not known after a restart, until the next edit; save it if large files are guessed about too often.
    */
   const written = new Set<string>();
+  /** Of these, the ones whose edit went through, or that were taken. After one that was stopped, refused or failed, what is on disk can still be a build's: it is not given to a teammate. */
+  const edited = new Set<string>();
   // A large file that no agent edited is mostly what a build writes: a conflict there is no one's to solve, and would keep `coop adopt` from the rest.
-  const largest = (path: string): number => (isLockFile(path) ? LIMITS.maxLockBytes : written.has(path) ? LIMITS.maxEditedBytes : LIMITS.maxCodeBytes);
+  const largest = (path: string, by = written): number => (isLockFile(path) ? LIMITS.maxLockBytes : by.has(path) ? LIMITS.maxEditedBytes : LIMITS.maxCodeBytes);
   let wasCut = false;
   /** The names last held back from the board, each file's with its path: see `withFilter`. */
   let heldBack = new Set<string>();
@@ -2256,7 +2260,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const at = EDIT_TOOLS.has(name) && typeof edited === 'string' ? pathOf(edited) : null;
       return at ? [{ tool: name, call, path: at }] : [];
     });
-    for (const edit of edits) written.add(edit.path);
+    for (const edit of edits) {
+      written.add(edit.path);
+      if (input.hook_event_name === 'PostToolUse') edited.add(edit.path);
+    }
 
     switch (input.hook_event_name) {
       case 'SessionStart':
@@ -2510,6 +2517,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const [rules, onDisk] = [rulesOf([request.path]), readOwn(request.path)];
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
+    const size = Buffer.byteLength(onDisk.text ?? '');
+    if (size > largest(request.path, edited)) {
+      if (!again) return sleep(EDIT_SAID_MS).then(() => answerCode(from, user, request, true));
+      return send({ error: `${me}'s ${request.path} is too large (${Math.round(size / 1024)} KB)` });
+    }
     const emptied = justEmptied(request.path, onDisk);
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
     const [ignored, unmerged, fork, filtered] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), hasFilter(repo.root, request.path)]);
@@ -4576,7 +4588,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(', ')}`);
       // What was to be said is of the version before. One that moved since is looked at again.
-      for (const { path } of writes) if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
+      for (const { path } of writes) {
+        edited.add(path);
+        if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
+      }
       lastPublished = '';
       await rescan();
       const taken = new Set(stack.adopted(branch).map((item) => item.path));

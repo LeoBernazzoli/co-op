@@ -275,6 +275,49 @@ test('a large source file that agents edit is tried, taken and merged by coop re
   assert.equal(readFileSync(join(world.dir, 'seed', FILE), 'utf8'), both);
 });
 
+test('a large file that a build writes stays here after an edit of it that was stopped, refused or failed; one edited for real goes, also as a tool rewrote it', async (t) => {
+  const bundle = (first) => `// built from ${first}\n${'// a line\n'.repeat(30_000)}`;
+  const [STOPPED, REFUSED, EDITED] = ['dist/stopped.js', 'dist/refused.js', 'src/edited.js'];
+  const { alice, bob } = await setUp(t, { [STOPPED]: bundle('main'), [REFUSED]: bundle('main'), [EDITED]: bundle('main') }, ['alice', 'bob']);
+  const edit = (dev, event, file, by) => dev.hook(event, { tool: 'Edit', file, toolInput: { old_string: 'built from main', new_string: `built from ${by}` } });
+  const given = async (file) => {
+    await sees(bob, alice, file);
+    return (await bob.coop('show', file, '--from', 'alice', '--diff')).stdout;
+  };
+  await edit(bob, 'PreToolUse', STOPPED, 'bob');
+  write(bob, STOPPED, bundle('bob'));
+  await edit(bob, 'PostToolUse', STOPPED, 'bob');
+  await sees(alice, bob, STOPPED);
+
+  const stop = await edit(alice, 'PreToolUse', STOPPED, 'alice');
+  assert.equal(stop.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  // Let through by co-op: when the person refuses it, or it fails, no other hook runs.
+  assert.equal((await edit(alice, 'PreToolUse', REFUSED, 'alice')).json?.hookSpecificOutput?.permissionDecision, undefined);
+  for (const file of [STOPPED, REFUSED]) write(alice, file, bundle('a build'));
+  await alice.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'npm run build' } });
+  for (const file of [STOPPED, REFUSED]) assert.equal(await given(file), '', file);
+  assert.doesNotMatch(readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8'), /code: sent/);
+
+  await edit(alice, 'PreToolUse', EDITED, 'alice');
+  write(alice, EDITED, bundle('alice'));
+  // Asked for when the edit is on disk, and its hook has not said so yet.
+  await sees(bob, alice, EDITED);
+  const early = given(EDITED);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await edit(alice, 'PostToolUse', EDITED, 'alice');
+  assert.match(await early, /\+\/\/ built from alice/);
+  write(alice, EDITED, bundle('alice, formatted'));
+  await alice.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'npm run format' } });
+  assert.match(await given(EDITED), /\+\/\/ built from alice, formatted/);
+
+  // The stopped edit, sent again as it was, goes through and counts.
+  await alice.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'git checkout dist' } });
+  assert.equal((await edit(alice, 'PreToolUse', STOPPED, 'alice')).json?.hookSpecificOutput?.permissionDecision, undefined);
+  write(alice, STOPPED, bundle('alice'));
+  await edit(alice, 'PostToolUse', STOPPED, 'alice');
+  assert.match(await given(STOPPED), /\+\/\/ built from alice/);
+});
+
 test('bun.lockb changed on both sides conflicts, and it is said with the way out; a source file over 1 MB is said not to be compared', async (t) => {
   const lockb = (byte) => Buffer.from([1, 0, 2, 0, byte]);
   const large = (first) => `export const first = ${first}\n${'// a line\n'.repeat(126_000)}`;

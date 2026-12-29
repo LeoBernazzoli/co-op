@@ -546,7 +546,7 @@ It gives files only on request, to a checkout on the same [board](#how-it-works)
 It gives only files it has changed against `main`, as they are on disk at that moment. It never gives:
 
 - the rest of the repository;
-- a file over 200 KB, unless it is a lock file (up to 8 MB) or one its agent has edited (up to 1 MB): of these, only the lines changed since a commit of `main` that both checkouts have;
+- a file over 200 KB, unless it is a lock file (up to 8 MB) or one its agent has edited (up to 1 MB; an edit that was stopped, refused or failed does not count): of these, only the lines changed since a commit of `main` that both checkouts have;
 - a binary file or one that is not UTF-8;
 - a symbolic link or anything behind a linked folder;
 - a file with merge conflicts not resolved yet;

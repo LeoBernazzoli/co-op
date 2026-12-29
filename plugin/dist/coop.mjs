@@ -1393,7 +1393,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+e27a002f31" : "dev";
+var BUILD = true ? "2.0.3+fc0ccbe2cf" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5500,6 +5500,7 @@ var MAX_ASKED_AGAIN = 5;
 var TRIAL_DEBOUNCE_MS = 400;
 var EMPTIED_MS = 3e3;
 var FOREWARNED_MS = 2 * 6e4;
+var EDIT_SAID_MS = 1e3;
 var STOP_WAIT_MS = 4500;
 var MAX_STOP_TRIALS = 12;
 var CLOCK_MARGIN_MS = 5e3;
@@ -5824,13 +5825,14 @@ async function runDaemon(repo, origin) {
     void rescan();
   };
   const written = /* @__PURE__ */ new Set();
-  const largest = (path) => isLockFile(path) ? LIMITS.maxLockBytes : written.has(path) ? LIMITS.maxEditedBytes : LIMITS.maxCodeBytes;
+  const edited = /* @__PURE__ */ new Set();
+  const largest = (path, by = written) => isLockFile(path) ? LIMITS.maxLockBytes : by.has(path) ? LIMITS.maxEditedBytes : LIMITS.maxCodeBytes;
   let wasCut = false;
   let heldBack = /* @__PURE__ */ new Set();
   let scan = null;
   let scanNext = null;
   let scanTimer = null;
-  const intentLights = (edited) => {
+  const intentLights = (edited2) => {
     if (!ownPlan) return [];
     const { begun, nodes } = ownPlan;
     const at = Math.round(ownPlan.at + clockOffset);
@@ -5842,7 +5844,7 @@ async function runDaemon(repo, origin) {
     if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
     const named3 = ownPlan.symbols;
     const by = ownPlan.isSubagent ? void 0 : planner(ownPlan.sessionId);
-    return nodes.filter((node) => !edited.has(node) && !begun.has(node)).map((node) => ({ nodeId: node, path: node, kind: "intent", areas: [], ...named3.has(node) ? { symbols: named3.get(node) } : {}, touchedAt: at, by }));
+    return nodes.filter((node) => !edited2.has(node) && !begun.has(node)).map((node) => ({ nodeId: node, path: node, kind: "intent", areas: [], ...named3.has(node) ? { symbols: named3.get(node) } : {}, touchedAt: at, by }));
   };
   const rescan = () => {
     if (!scan) {
@@ -6570,7 +6572,7 @@ ${state2}`;
     const tried = () => new Set(unheardBy(s).flatMap((n) => /^trial\|[^|]*\|(.*)\|/.exec(n.id)?.[1] ?? []));
     await Promise.race([rescan().then(() => Promise.all([...tried()].map((path) => trialsFor(path)))), sleep2(TRIAL_WAIT_MS)]);
   };
-  const takeMail = (s, edited = [], visiting = false) => {
+  const takeMail = (s, edited2 = [], visiting = false) => {
     notices = notices.filter((n) => {
       const key3 = trialKey(n);
       if (isCurrent(n)) return true;
@@ -6596,7 +6598,7 @@ ${state2}`;
     for (const n of plans2) untold.delete(n.id.split("|")[1]);
     const goingOn = [...older].filter((n) => n.id.startsWith("overlap|")).length;
     const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id)).sort((a, b) => Number(a.main ?? false) - Number(b.main ?? false));
-    const ownEdit = (n) => edited.some((path) => `${n.id}|`.includes(`|${path}|`));
+    const ownEdit = (n) => edited2.some((path) => `${n.id}|`.includes(`|${path}|`));
     const recent = (s.filesTold ?? []).filter((at) => at > Date.now() - FILES_TOLD_MS);
     const others = aboutFiles.filter((n) => !ownEdit(n)).slice(0, Math.max(0, MAX_FILES_TOLD - recent.length));
     s.filesTold = [...recent, ...others.map(() => Date.now())];
@@ -6769,11 +6771,14 @@ ${state2}`;
     const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
     const path = typeof file === "string" ? pathOf(file) : null;
     const edits = (input.calls ?? [input]).flatMap(({ tool_name: name = "", tool_input: call = {} }) => {
-      const edited = call.file_path ?? call.notebook_path;
-      const at = EDIT_TOOLS.has(name) && typeof edited === "string" ? pathOf(edited) : null;
+      const edited2 = call.file_path ?? call.notebook_path;
+      const at = EDIT_TOOLS.has(name) && typeof edited2 === "string" ? pathOf(edited2) : null;
       return at ? [{ tool: name, call, path: at }] : [];
     });
-    for (const edit of edits) written.add(edit.path);
+    for (const edit of edits) {
+      written.add(edit.path);
+      if (input.hook_event_name === "PostToolUse") edited.add(edit.path);
+    }
     switch (input.hook_event_name) {
       case "SessionStart":
         if (input.source === "resume") s.began = 0;
@@ -6862,10 +6867,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const verdicts = await Promise.all(edits.map((edit) => checkEdit(s, edit, now)));
         const stops = verdicts.flatMap((verdict) => verdict.deny ?? []);
         const notes = verdicts.flatMap((verdict) => verdict.notes);
-        for (const { path: edited, overlapWith } of verdicts) {
+        for (const { path: edited2, overlapWith } of verdicts) {
           for (const peerClientId of overlapWith) {
-            if (stops.length) s.pendingAck.add(`${edited}|${peerClientId}`);
-            else relay.send({ t: "overlap", path: edited, peerClientId });
+            if (stops.length) s.pendingAck.add(`${edited2}|${peerClientId}`);
+            else relay.send({ t: "overlap", path: edited2, peerClientId });
           }
         }
         if (!stops.length) return context("PreToolUse", [...takeMail(s), ...notes]);
@@ -6975,6 +6980,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
     const [rules, onDisk] = [rulesOf([request2.path]), readOwn(request2.path)];
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
+    const size2 = Buffer.byteLength(onDisk.text ?? "");
+    if (size2 > largest(request2.path, edited)) {
+      if (!again) return sleep2(EDIT_SAID_MS).then(() => answerCode(from, user, request2, true));
+      return send({ error: `${me}'s ${request2.path} is too large (${Math.round(size2 / 1024)} KB)` });
+    }
     const emptied = justEmptied(request2.path, onDisk);
     const [ignored, unmerged3, fork, filtered2] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), hasFilter(repo.root, request2.path)]);
     if (ignored === null || filtered2 === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored, or has a filter` });
@@ -7771,8 +7781,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return (await Promise.all(checks)).flat();
   };
-  const leadNowhere = async (graph2, all, consumer, whose2, peer, edited) => {
-    const changed = [...peer.lights, ...own.lights].map((light) => light.path).concat(edited ?? []);
+  const leadNowhere = async (graph2, all, consumer, whose2, peer, edited2) => {
+    const changed = [...peer.lights, ...own.lights].map((light) => light.path).concat(edited2 ?? []);
     if (!graph2.nowhere(all, consumer, whose2, changed, null).length) return [];
     const base = ownBase && await fileAt(repo.root, ownBase, consumer);
     return graph2.nowhere(all, consumer, whose2, changed, base).filter(({ source }) => sharedSnapshot(source, peer) === void 0);
@@ -8586,7 +8596,10 @@ ${toLf(theirs.text)}
         return fail(error.message, { ...who3, skipped });
       }
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(", ")}`);
-      for (const { path } of writes) if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
+      for (const { path } of writes) {
+        edited.add(path);
+        if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
+      }
       lastPublished = "";
       await rescan();
       const taken2 = new Set(stack.adopted(branch).map((item) => item.path));
