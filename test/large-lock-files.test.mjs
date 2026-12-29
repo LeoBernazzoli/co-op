@@ -58,7 +58,7 @@ async function setUp(t, files, names) {
     };
     return ask;
   };
-  return { world, link, ...Object.fromEntries(devs.map((dev) => [dev.name, dev])) };
+  return { world, relay, link, ...Object.fromEntries(devs.map((dev) => [dev.name, dev])) };
 }
 
 const write = (dev, file, text) => {
@@ -98,9 +98,13 @@ test('what changed in a file, and in the versions below it, gives the same texts
   }
   // Too much that arrives, and too much together with what was there.
   const packed = (text) => gzipSync(JSON.stringify([[[0, 0, text]]])).toString('base64');
+  const two = await pack('', ['a\n', 'b\n']);
   assert.deepEqual(unpack('b', packed('a\n'), 100), ['a\nb']);
   assert.throws(() => unpack('', packed('x'.repeat(1001)), 1000), /larger than/);
   assert.throws(() => unpack('x'.repeat(400), packed('x'.repeat(400)), 799), /too large/);
+  // More than any change to a lock file makes of the most that is sent, and more versions than were asked for.
+  assert.throws(() => unpack('', packed('x\n'.repeat(LIMITS.maxLockBytes / 8)), LIMITS.maxLockBytes), /larger than/);
+  assert.throws(() => unpack('', two, LIMITS.maxLockBytes, 1), /malformed/);
 });
 
 test('the wire: a delta and the commit asked with are kept, and only when they are well formed', () => {
@@ -223,6 +227,48 @@ test('a large lock file that is not what was sent once it is put together again 
   assert.equal(refused.code, 1, refused.stdout);
   assert.match(refused.stderr, /what changed in it does not apply to main as this checkout knows it/);
   assert.equal(read(alice, LOCK), yarnLock());
+});
+
+test('of more large lock files than are kept at a time, the rest are said not to be compared; more than are taken at a time are refused', async (t) => {
+  // 4 of these are within the 32 MB that are kept, and 7 are more than the 48 MB of one adoption.
+  const rows = `${'y'.repeat(99)}\n`.repeat(72_000);
+  const version = (first) => `${first}\n${rows}`;
+  const paths = Array.from({ length: 7 }, (_, i) => `p${i}/${LOCK}`);
+  const { alice, relay, link } = await setUp(t, Object.fromEntries(paths.map((path) => [path, version('main')])), ['alice']);
+  const from = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  const reply = { ok: true, base: from, text: await pack(version('main'), [version('hers')]), delta: { from, hash: snapshotHash(version('hers')) } };
+  await link('olive', paths, () => reply);
+  const adopt = await alice.coop('adopt', '--all', '--from', 'olive');
+  assert.equal(adopt.code, 1, adopt.stdout);
+  assert.match(adopt.stderr, /the files of olive are too large to take together: nothing was taken\. Take the ones you need by name/);
+  assert.equal(read(alice, paths[0]), version('main'));
+
+  for (const path of paths) write(alice, path, version('mine'));
+  const count = async (dev) => {
+    const { stdout } = await dev.coop('merge-check');
+    return ['yarn.lock with olive\'s unmerged version: 1 conflict', "yarn.lock is too large to compare beside what else teammates changed)", 'merges cleanly'].map((words) => stdout.split(words).length - 1);
+  };
+  assert.deepEqual(await count(alice), [4, 3, 0]);
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /you and olive both changed p\d\/yarn\.lock, and the two versions were not compared: theirs is too large\. It may conflict/);
+  // Once the others were not used for a while, there is room for them.
+  await alice.stop();
+  const later = developer('alice', alice.clone, relay, TOKEN, { COOP_SHARE_CODE: 'true', COOP_TURN_MS: '1' });
+  await waitFor(async () => (await later.who()).peers.length, { what: 'olive on the board again' });
+  assert.deepEqual(await count(later), [7, 0, 0]);
+});
+
+test('a teammate who asks for a large file again and again does not hold up what another one asks for', async (t) => {
+  const { alice, link } = await setUp(t, { [LOCK]: yarnLock() }, ['alice']);
+  write(alice, LOCK, yarnLock(['zeta']));
+  await waitFor(async () => (await alice.who()).own.length === 1, { what: 'her change' });
+  const have = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  const [olive, erin] = [await link('olive', []), await link('erin', [])];
+  let answered = 0;
+  const all = Array.from({ length: 40 }, (_, i) => olive({ id: `olive-asks-${i}`, have }).then(() => answered++));
+  await all[0];
+  assert.equal((await erin({ id: 'erin-asks-once', have })).ok, true);
+  assert.ok(answered < 20, `${answered} of olive's came first`);
+  await Promise.all(all);
 });
 
 test('a source file over 1 MB is not taken from a teammate, however it is sent', async (t) => {

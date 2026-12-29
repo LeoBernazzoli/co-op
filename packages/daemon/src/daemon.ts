@@ -98,7 +98,7 @@ import {
   type FileHunks,
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
-import { collision, inMerge, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
+import { byTurns, collision, inMerge, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, alsoOwn, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, landedWhole, isUndone, onNewerMain, ownLost, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds } from './stack.ts';
 import { applyTaskCall, createdTaskId, isPlanFile, mentionedFiles, planTitle, tasksFromTodos, withoutSecret } from './plan.ts';
 import {
@@ -246,9 +246,15 @@ const MAX_TOGETHER = 100;
 const NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
 /** Why a file that `withFilter` names is not sent. */
 const FILTERED = 'a git filter (encryption, LFS) applies to ';
-/** How much text of teammates' versions is kept in all. */
-const MAX_THEIR_BYTES = 40 * 1024 * 1024;
+/** How much text of teammates' versions is kept in all, for one the largest lock files of all who have a turn on it. A large one that has no room beside those in use is not compared. */
+const MAX_THEIR_BYTES = MAX_TRIAL_PEERS * LIMITS.maxLockBytes;
+/** How much text of a teammate's, with the versions below it, one `coop adopt` takes. */
+const MAX_ADOPTED_BYTES = 48 * 1024 * 1024;
+/** Of all that a teammate changed, the most text that git is asked to merge with what changed here: past it, what it makes of a file that moved is not known. */
+const MAX_TOGETHER_BYTES = 12 * 1024 * 1024;
 const MAX_FILE_STEPS = 40;
+/** The most lines that `coop merge-check` shows of a side of a conflict. */
+export const MAX_CHECK_LINES = 40;
 /** Of more changed files than the board holds, how many are asked when they were changed: about 50 ms. */
 const MAX_TIMED = 10_000;
 /** The most text of a large lock file's history that is read at once: within what one git answer may be. */
@@ -768,7 +774,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Answers made up here because none came: never kept. */
   const unanswered = new WeakSet<CodeReply>();
   /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
-  const theirVersions = new Map<string, { touchedAt: number; reply: CodeReply; at: number; on: string }>();
+  const theirVersions = new Map<string, { touchedAt: number; reply: CodeReply; at: number; on: string; used: number }>();
   const fetching = new Map<string, Promise<CodeReply>>();
   let lastLock: { key: string; text: Promise<string | null> } | null = null;
   /** The last answer about a large lock file: what changed in it, by where from and to what. */
@@ -1709,7 +1715,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'code-request': {
         const request = sanitizeCodeRequest(message);
         if (request && typeof message.from === 'string') {
-          void answerCode(message.from, person(message.user) || 'someone', request).catch((error) => log(`code request failed: ${String(error)}`));
+          const { from, user } = message;
+          const bytes = largest(request.path);
+          const theirs = answersTo.get(from) ?? byTurns(0);
+          answersTo.set(from, theirs);
+          void theirs(bytes, () => answerInTurn(bytes, () => answerCode(from, person(user) || 'someone', request))).catch((error) => log(`code request failed: ${String(error)}`));
         }
         break;
       }
@@ -2674,11 +2684,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     send({ ...(await whole(sent ?? '')), ...(await left()) });
   };
 
+  /** Two of the largest files at a time: each is read again for every request. */
+  const answerInTurn = byTurns();
+  /** And one of each teammate's: who asks for many holds up nobody else. */
+  const answersTo = new Map<string, ReturnType<typeof byTurns>>();
+
+  /** One at a time: each reads the whole file as a commit has it. */
+  const rebuildInTurn = byTurns(0);
   /** The answer with the file itself, from what changed in it (`delta`) and this checkout's copy of the commit that names. */
-  const rebuilt = async (peer: Presence, path: string, { delta, ...answer }: CodeReply): Promise<CodeReply> => {
+  const rebuilt = async (peer: Presence, path: string, { delta, ...answer }: CodeReply, most?: number): Promise<CodeReply> => {
     try {
       // By its name alone: a file that arrives need not be one an agent here wrote (`largest`).
-      const versions = unpack((await lockAt(delta?.from ?? '', path)) ?? '', answer.text, isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxEditedBytes);
+      const versions = unpack((await lockAt(delta?.from ?? '', path)) ?? '', answer.text, isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxEditedBytes, most);
       if (snapshotHash(versions.join('\0')) !== delta?.hash) throw new Error('not the text that was sent');
       const text = versions.pop() as string;
       return { ...answer, text, ...(versions.length ? { under: versions } : {}) };
@@ -2708,7 +2725,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // An adoption that has a file of theirs goes on: another question can have come too late only for waiting behind its files.
     if (limit === CODE_TIMEOUT_MS && (quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want, ...(want === 'adopt' ? { gone: true, stack: true } : {}), ...(have ? { have } : {}) })) return Promise.resolve(failed('not connected to the relay'));
-    const read = async (answer: CodeReply): Promise<CodeReply> => (have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer);
+    const read = async (answer: CodeReply): Promise<CodeReply> => {
+      // The versions below are only for who builds on it: anywhere else they would be kept and count for nothing.
+      if (want !== 'adopt') delete answer.under;
+      return have && answer.ok && answer.delta ? rebuildInTurn(LIMITS.maxLockBytes, () => rebuilt(peer, path, answer, want === 'adopt' ? undefined : 1)) : answer;
+    };
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         awaitingCode.delete(id);
@@ -2780,22 +2801,33 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const moved = !kept?.on.startsWith(`${peer.branch}|`) && takenAt(light.path).some((item) => item.from === peer.clientId);
     const same = kept?.touchedAt === light.touchedAt && !moved && (kept.reply.apart || toldTrial.has(key) || waitsForMain.has(kept.reply) || kept.reply.error.includes(FILTERED) ? kept.on === on : !isDetached(kept.on) || isDetached(peer.branch));
     // A refusal holds for a while only: `git add` ends a merge conflict and leaves the file, and its light, as they were.
-    if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
+    if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) {
+      kept.used = Date.now();
+      return kept.reply;
+    }
     // The edit that follows a read joins the request the read started, instead of asking again.
     const flight = `${key}|${light.touchedAt}|${on}`;
     const asked = fetching.get(flight);
     if (asked) return asked;
     const keep = (reply: CodeReply): void => {
       theirVersions.delete(key);
-      theirVersions.set(key, { touchedAt: light.touchedAt, reply, at: Date.now(), on });
-      let bytes = [...theirVersions.values()].reduce((sum, { reply }) => sum + reply.text.length, 0);
-      for (const [old, { reply }] of theirVersions) {
+      theirVersions.set(key, { touchedAt: light.touchedAt, reply, at: Date.now(), on, used: Date.now() });
+    };
+    /** `answer` once there is room for it: the oldest go, but for a large one only those not in use. When that is not enough it counts as a refusal, and is asked for again. */
+    const fitted = (answer: CodeReply): CodeReply => {
+      const inUse = Date.now() - (answer.text.length > LIMITS.maxCodeBytes ? TURN_MS : 0);
+      const others = [...theirVersions].filter(([old]) => old !== key);
+      let bytes = others.reduce((sum, [, { reply }]) => sum + reply.text.length, answer.text.length);
+      for (const [old, { reply, used }] of others) {
         if (bytes <= MAX_THEIR_BYTES) break;
+        if (used > inUse) continue;
         bytes -= reply.text.length;
         theirVersions.delete(old);
       }
+      return bytes <= MAX_THEIR_BYTES ? answer : { ...answer, ok: false, text: '', error: `${peer.user}'s ${light.path} is too large to compare beside what else teammates changed` };
     };
-    const late = (answer: CodeReply): void => {
+    const late = (given: CodeReply): void => {
+      const answer = fitted(given);
       // A refusal is asked again as any other; a version read after this one stays.
       if (!answer.ok || (theirVersions.get(key)?.touchedAt ?? 0) >= light.touchedAt) return;
       keep(answer);
@@ -2803,8 +2835,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       void tryMissed(peer.clientId, light.path);
       queueMoved();
     };
-    const asking = askCode(peer, light.path, '', 'text', true, late).then((answer) => {
+    const asking = askCode(peer, light.path, '', 'text', true, late).then((given) => {
       fetching.delete(flight);
+      const answer = fitted(given);
       if (answer.ok) missed.get(peer.clientId)?.delete(light.path);
       else {
         const files = missed.get(peer.clientId) ?? new Map();
@@ -3167,6 +3200,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const [start, replies] = await Promise.all([trial ? trial().then(({ ours }) => ours) : freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
       // A file that is never sent is no news to git. Any other without an answer may be the very one that was moved, unless it is here.
       if (!start || replies.some((reply, i) => !reply.ok && !NEVER_SENT.test(reply.error) && !(trial && existsSync(join(repo.root, lights[i]?.path ?? ''))))) return undefined;
+      if (replies.reduce((sum, { text }) => sum + text.length, 0) > MAX_TOGETHER_BYTES) return undefined;
       const ours = new Map(mine.flatMap(({ path }) => {
         const here = readOwn(path);
         return 'error' in here ? [] : [[path, here.text] as const];
@@ -3203,7 +3237,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** `deadline`: how long to wait for what git makes of a file that one side deleted, when a hook waits for it: else as long as an answer may take. */
-  const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path), deadline?: Promise<void>): Promise<Trial> => {
+  const tryMerge = (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path), deadline?: Promise<void>): Promise<Trial> =>
+    tryInTurn((mine?.length ?? 0) + theirs.text.length, () => tryNow(path, mine, theirs, peer, start, deadline));
+  const tryInTurn = byTurns();
+  const tryNow = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start: ReturnType<typeof startOf>, deadline?: Promise<void>): Promise<Trial> => {
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
     let trial = await trialMerge(mine, sides.base, sides.theirs, driver);
     // From the commit replaced here too, and only to count fewer: what was taken back here is no conflict to git, whatever they made of it since.
@@ -3998,6 +4035,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const until = Date.now() + 6 * CODE_TIMEOUT_MS;
     for (const path of paths) {
       const start = startOf(path);
+      // As `codeLines` cuts them, which is too late for the memory they take until every file is looked at.
+      const cut = (lines: string[]) => (lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES - 1), `... (${lines.length - MAX_CHECK_LINES + 1} more lines)`] : lines);
       const check = async ({ peer, light }: { peer: Presence; light: Light }): Promise<MergeCheckFile> => {
         const mine = readOwn(path);
         const theirs = 'error' in mine ? null : await theirVersion(peer, light);
@@ -4008,7 +4047,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: 'it is not known yet whether git carries the change over to where that code is now', conflicts: [] };
         if (trial.at === null && !trial.conflicts.length) return { path, user: fromName(peer), error: 'you both deleted or moved it, and it is not known whether git can merge that', conflicts: [] };
         await markTaken(path, peer, trial);
-        return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), ...(trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}), conflicts: located(path, trial.conflicts), once: onceOf(trial), first: conflictCount(trial) ? await fetchFirst(path, [peer]) : undefined };
+        return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), ...(trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}), conflicts: located(path, trial.conflicts).map((one) => ({ ...one, ours: cut(one.ours), theirs: cut(one.theirs) })), once: onceOf(trial), first: conflictCount(trial) ? await fetchFirst(path, [peer]) : undefined };
       };
       files.push(...(await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check))));
     }
@@ -4382,6 +4421,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       };
       const noCommonBase = async (): Promise<AdoptResult> => fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who);
       const got = new Map<string, { reply: CodeReply; because: string }>();
+      let bytes = 0;
       const skipped: AdoptResult['skipped'] = [];
       // A file that cannot be taken stops the command when it was named, and is left out otherwise.
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: '', named: !all }));
@@ -4424,6 +4464,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
         }
         const reply = asked ?? (await ask(path));
+        bytes += [reply.text, ...(reply.under ?? [])].reduce((sum, text) => sum + text.length, 0);
+        if (bytes > MAX_ADOPTED_BYTES) return fail(`the files of ${peer.user} are too large to take together: nothing was taken. Take the ones you need by name, a few at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))}`, who);
         // They can be on another branch since the look, or that one failed: this answer goes with the text.
         const left = reply.apart ? takenElsewhere(peer, path, reply.apart) : null;
         if (left && named) return fail(`${path} ${left}`, who);

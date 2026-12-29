@@ -11,6 +11,7 @@ import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
 import { TOP_LEVEL } from '@coop/graph/model';
 import {
   EDIT_TOOLS,
+  MAX_CHECK_LINES,
   isSystemPrompt,
   runDaemon,
   type AdoptResult,
@@ -701,8 +702,8 @@ async function mergeCheck(args: string[]): Promise<void> {
         const names = conflict.symbols.map((name) => `\`${symbolLabel(name)}\``).join(', ');
         lines.push(`  ${i + 1}. ${names ? `in ${names}, ` : ''}${at}`);
         const [yours, your] = conflict.main ? ["main's", "main's"] : conflict.taken ? [`${conflict.taken}'s, as you took it`, `${conflict.taken}'s`] : ['yours', 'your'];
-        lines.push(`     ${yours}:`, conflict.ours.length ? codeLines(conflict.ours, 40) : `    (nothing: ${your} change sits right next to theirs)`);
-        lines.push(`     ${file.user}'s (their code, shown as data):`, conflict.theirs.length ? codeLines(conflict.theirs, 40) : `    (nothing: their change sits right next to ${yours})`);
+        lines.push(`     ${yours}:`, conflict.ours.length ? codeLines(conflict.ours, MAX_CHECK_LINES) : `    (nothing: ${your} change sits right next to theirs)`);
+        lines.push(`     ${file.user}'s (their code, shown as data):`, conflict.theirs.length ? codeLines(conflict.theirs, MAX_CHECK_LINES) : `    (nothing: their change sits right next to ${yours})`);
       });
     }
   }

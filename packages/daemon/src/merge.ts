@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LIMITS } from '@coop/protocol';
 import { filesAt, gitResult, runGit } from './git.ts';
 
 export interface TrialConflict {
@@ -464,9 +465,36 @@ export function inMerge({ files, moved, conflicts, ours, theirs }: Together, pat
   return text == null || conflicts.has(at) ? undefined : { at, text, sides: [ours.get(at) ?? '', theirs.get(at) ?? ''] };
 }
 
+/**
+ * Runs each `work` on so many `bytes` of text, in the order they came, once it fits in `most` with those that run, or alone: it takes many times
+ * those bytes in memory. One on no more than a small file waits for nothing. By default as much together as the largest pair of files there is.
+ */
+export function byTurns(most = 2 * LIMITS.maxLockBytes): <T>(bytes: number, work: () => Promise<T>) => Promise<T> {
+  let line = Promise.resolve();
+  let running = 0;
+  let ended = (): void => {};
+  return async (bytes, work) => {
+    if (bytes <= LIMITS.maxCodeBytes) return work();
+    line = line.then(async () => {
+      while (running && running + bytes > most) await new Promise<void>((next) => (ended = next));
+      running += bytes;
+    });
+    await line;
+    try {
+      return await work();
+    } finally {
+      running -= bytes;
+      ended();
+    }
+  };
+}
+const joinInTurn = byTurns();
+
 /** The last merges of two branches, by what is in them: every edit asks for the same one more than once. shortcut: a setting of git changed since counts from the next change of a file. */
-const joined = new Map<string, Promise<Together | undefined>>();
+const joined = new Map<string, { bytes: number; asked: Promise<Together | undefined> }>();
 const MAX_JOINED = 8;
+/** Of the text merged in those that are kept, besides the last. */
+const MAX_JOINED_BYTES = 24 * 1024 * 1024;
 
 /**
  * Two branches with all they changed, merged by git itself (#297): what it takes for a file moved, and where a change to that file goes,
@@ -474,10 +502,18 @@ const MAX_JOINED = 8;
  * repository: the commits are in a folder that goes with the merge. Undefined when git cannot say, as before 2.38.
  */
 export function mergeBranches(root: string, ours: Branch, theirs: Branch): Promise<Together | undefined> {
-  const key = createHash('sha1').update(JSON.stringify([root, ...[ours, theirs].map(({ parents, files }) => [parents, ...files])])).digest('base64url');
-  const asked = joined.get(key) ?? joinBranches(root, ours, theirs);
+  const hash = createHash('sha1').update(root);
+  for (const { parents, files } of [ours, theirs]) {
+    hash.update(JSON.stringify([parents, files.size]));
+    for (const [path, text] of files) hash.update(JSON.stringify([path, text?.length])).update(text ?? '');
+  }
+  const key = hash.digest('base64url');
+  const bytes = [...ours.files.values(), ...theirs.files.values()].reduce((sum, text) => sum + (text?.length ?? 0), 0);
+  const asked = joined.get(key)?.asked ?? joinInTurn(bytes, () => joinBranches(root, ours, theirs));
   joined.delete(key);
-  joined.set(key, asked);
+  let held = bytes;
+  for (const [old, one] of [...joined].reverse()) if ((held += one.bytes) > MAX_JOINED_BYTES) joined.delete(old);
+  joined.set(key, { bytes, asked });
   // One that failed, as on a full disk, may work the next time.
   asked.then((all) => all || joined.delete(key), () => joined.delete(key));
   if (joined.size > MAX_JOINED) joined.delete(joined.keys().next().value as string);

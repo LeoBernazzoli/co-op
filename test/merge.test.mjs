@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, wri
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { collision, joinTouching, mergeBranches, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
+import { byTurns, collision, joinTouching, mergeBranches, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
 import { onNewerMain } from '../packages/daemon/src/stack.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
 import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizeDecisionFields, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
@@ -455,6 +455,46 @@ test('a temporary folder that was deleted is made again (#214)', async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('large texts are compared one at a time, or as many as fit together, in the order they came; a small one waits for none', async () => {
+  const large = 3 * LIMITS.maxCodeBytes;
+  for (const [most, together] of [[0, 1], [2 * large, 2]]) {
+    const inTurn = byTurns(most);
+    const ends = [];
+    const started = [];
+    const work = (name) => () => (started.push(name), new Promise((resolve, reject) => ends.push({ resolve, reject })));
+    const settled = () => new Promise(setImmediate);
+    const all = ['a', 'b', 'c', 'd'].map((name) => inTurn(large, work(name)).catch((error) => error.message));
+    await settled();
+    assert.equal(started.length, together);
+    assert.equal(await inTurn(LIMITS.maxCodeBytes, async () => 'small'), 'small');
+    // One that fails gives its turn on as any other.
+    ends[0].reject(new Error('no git'));
+    await settled();
+    assert.equal(started.length, together + 1);
+    for (let i = 1; i < 4; i++) {
+      await settled();
+      ends[i].resolve(i);
+    }
+    assert.deepEqual(await Promise.all(all), ['no git', 1, 2, 3]);
+    assert.deepEqual(started, ['a', 'b', 'c', 'd']);
+    // One larger than what fits together goes alone.
+    assert.equal(await inTurn(9 * large, async () => 'alone'), 'alone');
+  }
+});
+
+test('ordinary large files are compared together, so that no edit waits for those of other teammates', async () => {
+  const inTurn = byTurns();
+  let started = 0;
+  let end;
+  const ended = new Promise((resolve) => (end = resolve));
+  // Five files of 1 MB with their other side, and then two of the largest there are.
+  const all = [...Array(5).fill(2 * LIMITS.maxEditedBytes), ...Array(2).fill(2 * LIMITS.maxLockBytes)].map((bytes) => inTurn(bytes, () => (started++, ended)));
+  await new Promise(setImmediate);
+  assert.equal(started, 5);
+  end();
+  await Promise.all(all);
 });
 
 test('two changes that only touch are joined, and nothing else is (#235)', async () => {

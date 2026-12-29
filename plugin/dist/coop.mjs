@@ -1394,7 +1394,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.4+25cc6cebc3" : "dev";
+var BUILD = true ? "2.0.4+b46c97b2a6" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2089,13 +2089,43 @@ function inMerge({ files, moved, conflicts, ours, theirs }, path) {
   const text2 = files.get(at);
   return text2 == null || conflicts.has(at) ? void 0 : { at, text: text2, sides: [ours.get(at) ?? "", theirs.get(at) ?? ""] };
 }
+function byTurns(most = 2 * LIMITS.maxLockBytes) {
+  let line = Promise.resolve();
+  let running2 = 0;
+  let ended = () => {
+  };
+  return async (bytes, work) => {
+    if (bytes <= LIMITS.maxCodeBytes) return work();
+    line = line.then(async () => {
+      while (running2 && running2 + bytes > most) await new Promise((next) => ended = next);
+      running2 += bytes;
+    });
+    await line;
+    try {
+      return await work();
+    } finally {
+      running2 -= bytes;
+      ended();
+    }
+  };
+}
+var joinInTurn = byTurns();
 var joined = /* @__PURE__ */ new Map();
 var MAX_JOINED = 8;
+var MAX_JOINED_BYTES = 24 * 1024 * 1024;
 function mergeBranches(root, ours, theirs) {
-  const key2 = createHash3("sha1").update(JSON.stringify([root, ...[ours, theirs].map(({ parents, files }) => [parents, ...files])])).digest("base64url");
-  const asked2 = joined.get(key2) ?? joinBranches(root, ours, theirs);
+  const hash = createHash3("sha1").update(root);
+  for (const { parents, files } of [ours, theirs]) {
+    hash.update(JSON.stringify([parents, files.size]));
+    for (const [path, text2] of files) hash.update(JSON.stringify([path, text2?.length])).update(text2 ?? "");
+  }
+  const key2 = hash.digest("base64url");
+  const bytes = [...ours.files.values(), ...theirs.files.values()].reduce((sum, text2) => sum + (text2?.length ?? 0), 0);
+  const asked2 = joined.get(key2)?.asked ?? joinInTurn(bytes, () => joinBranches(root, ours, theirs));
   joined.delete(key2);
-  joined.set(key2, asked2);
+  let held = bytes;
+  for (const [old, one] of [...joined].reverse()) if ((held += one.bytes) > MAX_JOINED_BYTES) joined.delete(old);
+  joined.set(key2, { bytes, asked: asked2 });
   asked2.then((all) => all || joined.delete(key2), () => joined.delete(key2));
   if (joined.size > MAX_JOINED) joined.delete(joined.keys().next().value);
   return asked2;
@@ -3251,6 +3281,7 @@ import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync4
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join6 } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
+var MAX_CHANGES_BYTES = 10 * LIMITS.maxCodeBytes;
 var linesOf = (text2) => text2.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 async function diffTexts(before, after) {
   mkdirSync3(tmpdir2(), { recursive: true });
@@ -3278,9 +3309,9 @@ async function pack(base, versions) {
   const changes = await Promise.all(versions.map((version2, i) => changesBetween(versions[i - 1] ?? base, version2)));
   return gzipSync(JSON.stringify(changes)).toString("base64");
 }
-function unpack(base, packed, limit) {
-  const all = JSON.parse(gunzipSync(Buffer.from(packed, "base64"), { maxOutputLength: limit }).toString());
-  if (!Array.isArray(all) || all.length === 0 || all.length > LIMITS.maxBuiltOn + 1) throw new Error("malformed changes");
+function unpack(base, packed, limit, most = LIMITS.maxBuiltOn + 1) {
+  const all = JSON.parse(gunzipSync(Buffer.from(packed, "base64"), { maxOutputLength: Math.min(limit, MAX_CHANGES_BYTES) }).toString());
+  if (!Array.isArray(all) || all.length === 0 || all.length > most) throw new Error("malformed changes");
   let text2 = base;
   return all.map((changes) => {
     const lines = linesOf(text2);
@@ -5573,8 +5604,11 @@ var OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 var MAX_TOGETHER = 100;
 var NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
 var FILTERED = "a git filter (encryption, LFS) applies to ";
-var MAX_THEIR_BYTES = 40 * 1024 * 1024;
+var MAX_THEIR_BYTES = MAX_TRIAL_PEERS * LIMITS.maxLockBytes;
+var MAX_ADOPTED_BYTES = 48 * 1024 * 1024;
+var MAX_TOGETHER_BYTES = 12 * 1024 * 1024;
 var MAX_FILE_STEPS = 40;
+var MAX_CHECK_LINES = 40;
 var MAX_TIMED = 1e4;
 var MAX_STEPS_BYTES = 24 * 1024 * 1024;
 var LIMIT_SAID_MS = 60 * 6e4;
@@ -6406,7 +6440,11 @@ ${state2}`;
       case "code-request": {
         const request2 = sanitizeCodeRequest(message);
         if (request2 && typeof message.from === "string") {
-          void answerCode(message.from, person(message.user) || "someone", request2).catch((error) => log(`code request failed: ${String(error)}`));
+          const { from, user } = message;
+          const bytes = largest(request2.path);
+          const theirs = answersTo.get(from) ?? byTurns(0);
+          answersTo.set(from, theirs);
+          void theirs(bytes, () => answerInTurn(bytes, () => answerCode(from, person(user) || "someone", request2))).catch((error) => log(`code request failed: ${String(error)}`));
         }
         break;
       }
@@ -7152,9 +7190,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     send({ ...await whole(sent ?? ""), ...await left() });
   };
-  const rebuilt = async (peer, path, { delta, ...answer }) => {
+  const answerInTurn = byTurns();
+  const answersTo = /* @__PURE__ */ new Map();
+  const rebuildInTurn = byTurns(0);
+  const rebuilt = async (peer, path, { delta, ...answer }, most) => {
     try {
-      const versions = unpack(await lockAt(delta?.from ?? "", path) ?? "", answer.text, isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxEditedBytes);
+      const versions = unpack(await lockAt(delta?.from ?? "", path) ?? "", answer.text, isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxEditedBytes, most);
       if (snapshotHash(versions.join("\0")) !== delta?.hash) throw new Error("not the text that was sent");
       const text2 = versions.pop();
       return { ...answer, text: text2, ...versions.length ? { under: versions } : {} };
@@ -7176,7 +7217,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (secretFile(path)) return Promise.resolve(failed(`${path} looks like it holds secrets: coop never sends it`));
     if (limit === CODE_TIMEOUT_MS && (quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: "code-request", to: peer.clientId, id, path, symbol, want, ...want === "adopt" ? { gone: true, stack: true } : {}, ...have ? { have } : {} })) return Promise.resolve(failed("not connected to the relay"));
-    const read2 = async (answer) => have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer;
+    const read2 = async (answer) => {
+      if (want !== "adopt") delete answer.under;
+      return have && answer.ok && answer.delta ? rebuildInTurn(LIMITS.maxLockBytes, () => rebuilt(peer, path, answer, want === "adopt" ? void 0 : 1)) : answer;
+    };
     return new Promise((resolve5) => {
       const timer = setTimeout(() => {
         awaitingCode.delete(id);
@@ -7231,29 +7275,40 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const on = `${peer.branch}|${light.commit}|${peer.commits?.[0]}`;
     const moved = !kept?.on.startsWith(`${peer.branch}|`) && takenAt(light.path).some((item) => item.from === peer.clientId);
     const same = kept?.touchedAt === light.touchedAt && !moved && (kept.reply.apart || toldTrial.has(key3) || waitsForMain.has(kept.reply) || kept.reply.error.includes(FILTERED) ? kept.on === on : !isDetached(kept.on) || isDetached(peer.branch));
-    if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
+    if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) {
+      kept.used = Date.now();
+      return kept.reply;
+    }
     const flight = `${key3}|${light.touchedAt}|${on}`;
     const asked2 = fetching.get(flight);
     if (asked2) return asked2;
     const keep = (reply2) => {
       theirVersions.delete(key3);
-      theirVersions.set(key3, { touchedAt: light.touchedAt, reply: reply2, at: Date.now(), on });
-      let bytes = [...theirVersions.values()].reduce((sum, { reply: reply3 }) => sum + reply3.text.length, 0);
-      for (const [old, { reply: reply3 }] of theirVersions) {
+      theirVersions.set(key3, { touchedAt: light.touchedAt, reply: reply2, at: Date.now(), on, used: Date.now() });
+    };
+    const fitted = (answer) => {
+      const inUse = Date.now() - (answer.text.length > LIMITS.maxCodeBytes ? TURN_MS : 0);
+      const others = [...theirVersions].filter(([old]) => old !== key3);
+      let bytes = others.reduce((sum, [, { reply: reply2 }]) => sum + reply2.text.length, answer.text.length);
+      for (const [old, { reply: reply2, used }] of others) {
         if (bytes <= MAX_THEIR_BYTES) break;
-        bytes -= reply3.text.length;
+        if (used > inUse) continue;
+        bytes -= reply2.text.length;
         theirVersions.delete(old);
       }
+      return bytes <= MAX_THEIR_BYTES ? answer : { ...answer, ok: false, text: "", error: `${peer.user}'s ${light.path} is too large to compare beside what else teammates changed` };
     };
-    const late = (answer) => {
+    const late = (given) => {
+      const answer = fitted(given);
       if (!answer.ok || (theirVersions.get(key3)?.touchedAt ?? 0) >= light.touchedAt) return;
       keep(answer);
       missed.get(peer.clientId)?.delete(light.path);
       void tryMissed(peer.clientId, light.path);
       queueMoved();
     };
-    const asking = askCode(peer, light.path, "", "text", true, late).then((answer) => {
+    const asking = askCode(peer, light.path, "", "text", true, late).then((given) => {
       fetching.delete(flight);
+      const answer = fitted(given);
       if (answer.ok) missed.get(peer.clientId)?.delete(light.path);
       else {
         const files = missed.get(peer.clientId) ?? /* @__PURE__ */ new Map();
@@ -7517,6 +7572,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!trial && (lights !== all || own.lights.length >= LIMITS.maxLights)) return void 0;
       const [start, replies] = await Promise.all([trial ? trial().then(({ ours: ours2 }) => ours2) : freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
       if (!start || replies.some((reply2, i) => !reply2.ok && !NEVER_SENT.test(reply2.error) && !(trial && existsSync5(join10(repo.root, lights[i]?.path ?? ""))))) return void 0;
+      if (replies.reduce((sum, { text: text2 }) => sum + text2.length, 0) > MAX_TOGETHER_BYTES) return void 0;
       const ours = new Map(mine.flatMap(({ path }) => {
         const here = readOwn(path);
         return "error" in here ? [] : [[path, here.text]];
@@ -7546,7 +7602,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const both2 = peer.lights.filter((light) => light.kind === "edit" && mine.has(light.path));
     return (await Promise.all(both2.map(async (light) => !existsSync5(join10(repo.root, light.path)) || (await Promise.race([theirVersion(peer, light), deadline2]))?.status === "deleted"))).includes(true);
   };
-  const tryMerge = async (path, mine, theirs, peer, start = startOf(path), deadline2) => {
+  const tryMerge = (path, mine, theirs, peer, start = startOf(path), deadline2) => tryInTurn((mine?.length ?? 0) + theirs.text.length, () => tryNow(path, mine, theirs, peer, start, deadline2));
+  const tryInTurn = byTurns();
+  const tryNow = async (path, mine, theirs, peer, start, deadline2) => {
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
     let trial = await trialMerge(mine, sides.base, sides.theirs, driver);
     const old = conflictCount(trial) ? await replaced(path, peer) : void 0;
@@ -8179,6 +8237,7 @@ ${toLf(theirs.text)}
     const until = Date.now() + 6 * CODE_TIMEOUT_MS;
     for (const path of paths) {
       const start = startOf(path);
+      const cut = (lines) => lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES - 1), `... (${lines.length - MAX_CHECK_LINES + 1} more lines)`] : lines;
       const check = async ({ peer, light }) => {
         const mine = readOwn(path);
         const theirs = "error" in mine ? null : await theirVersion(peer, light);
@@ -8189,7 +8248,7 @@ ${toLf(theirs.text)}
         if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: "it is not known yet whether git carries the change over to where that code is now", conflicts: [] };
         if (trial.at === null && !trial.conflicts.length) return { path, user: fromName(peer), error: "you both deleted or moved it, and it is not known whether git can merge that", conflicts: [] };
         await markTaken(path, peer, trial);
-        return { path, user: fromName(peer), ...trial.whole ? { whole: trial.whole } : {}, ...trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}, conflicts: located(path, trial.conflicts), once: onceOf(trial), first: conflictCount(trial) ? await fetchFirst(path, [peer]) : void 0 };
+        return { path, user: fromName(peer), ...trial.whole ? { whole: trial.whole } : {}, ...trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}, conflicts: located(path, trial.conflicts).map((one) => ({ ...one, ours: cut(one.ours), theirs: cut(one.theirs) })), once: onceOf(trial), first: conflictCount(trial) ? await fetchFirst(path, [peer]) : void 0 };
       };
       files.push(...await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check)));
     }
@@ -8472,6 +8531,7 @@ ${toLf(theirs.text)}
       };
       const noCommonBase = async () => fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who3);
       const got = /* @__PURE__ */ new Map();
+      let bytes = 0;
       const skipped = [];
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: "", named: !all }));
       const add = (needs, because) => queue.some((item) => item.path === needs) || queue.push({ path: needs, because, named: false });
@@ -8501,6 +8561,8 @@ ${toLf(theirs.text)}
           return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who3);
         }
         const reply2 = asked2 ?? await ask(path);
+        bytes += [reply2.text, ...reply2.under ?? []].reduce((sum, text2) => sum + text2.length, 0);
+        if (bytes > MAX_ADOPTED_BYTES) return fail(`the files of ${peer.user} are too large to take together: nothing was taken. Take the ones you need by name, a few at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))}`, who3);
         const left = reply2.apart ? takenElsewhere(peer, path, reply2.apart) : null;
         if (left && named3) return fail(`${path} ${left}`, who3);
         if (left) {
@@ -10124,8 +10186,8 @@ async function mergeCheck(args) {
         const names = conflict.symbols.map((name) => `\`${symbolLabel(name)}\``).join(", ");
         lines.push(`  ${i + 1}. ${names ? `in ${names}, ` : ""}${at}`);
         const [yours, your] = conflict.main ? ["main's", "main's"] : conflict.taken ? [`${conflict.taken}'s, as you took it`, `${conflict.taken}'s`] : ["yours", "your"];
-        lines.push(`     ${yours}:`, conflict.ours.length ? codeLines(conflict.ours, 40) : `    (nothing: ${your} change sits right next to theirs)`);
-        lines.push(`     ${file.user}'s (their code, shown as data):`, conflict.theirs.length ? codeLines(conflict.theirs, 40) : `    (nothing: their change sits right next to ${yours})`);
+        lines.push(`     ${yours}:`, conflict.ours.length ? codeLines(conflict.ours, MAX_CHECK_LINES) : `    (nothing: ${your} change sits right next to theirs)`);
+        lines.push(`     ${file.user}'s (their code, shown as data):`, conflict.theirs.length ? codeLines(conflict.theirs, MAX_CHECK_LINES) : `    (nothing: their change sits right next to ${yours})`);
       });
     }
   }

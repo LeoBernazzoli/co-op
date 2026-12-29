@@ -12,6 +12,9 @@ import { gitResult } from './git.ts';
 /** Before line `at` (0-based), `removed` lines go and `text` comes. */
 type Change = [at: number, removed: number, text: string];
 
+/** The most text of changes, unpacked: of the lock files there are, those that pack best make nine times what is sent. */
+const MAX_CHANGES_BYTES = 10 * LIMITS.maxCodeBytes;
+
 /** With their line ends, so that joining them gives the text back. */
 const linesOf = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 
@@ -48,10 +51,10 @@ export async function pack(base: string, versions: string[]): Promise<string> {
   return gzipSync(JSON.stringify(changes)).toString('base64');
 }
 
-/** The versions `pack` was given. What arrives is not trusted: throws when it does not apply, or makes more than `limit` bytes of one. */
-export function unpack(base: string, packed: string, limit: number): string[] {
-  const all = JSON.parse(gunzipSync(Buffer.from(packed, 'base64'), { maxOutputLength: limit }).toString()) as Change[][];
-  if (!Array.isArray(all) || all.length === 0 || all.length > LIMITS.maxBuiltOn + 1) throw new Error('malformed changes');
+/** The versions `pack` was given, `most` of them. What arrives is not trusted: throws when it does not apply, or makes more than `limit` bytes of one. */
+export function unpack(base: string, packed: string, limit: number, most = LIMITS.maxBuiltOn + 1): string[] {
+  const all = JSON.parse(gunzipSync(Buffer.from(packed, 'base64'), { maxOutputLength: Math.min(limit, MAX_CHANGES_BYTES) }).toString()) as Change[][];
+  if (!Array.isArray(all) || all.length === 0 || all.length > most) throw new Error('malformed changes');
   let text = base;
   return all.map((changes) => {
     const lines = linesOf(text);
