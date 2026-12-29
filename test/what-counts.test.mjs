@@ -120,9 +120,9 @@ test('work from another main than the one origin/HEAD names is measured from tha
 });
 
 test('in a clone without an origin, main is the one of the remote that the main here follows', async (t) => {
-  const { world, land } = await gitflow(['alice', 'bob', 'carol']);
+  const { world, land } = await gitflow(['alice', 'bob', 'carol', 'dave']);
   t.after(() => world.cleanup());
-  const { alice, bob, carol } = world.clones;
+  const { alice, bob, carol, dave } = world.clones;
   await git(alice, 'remote', 'rename', 'origin', 'upstream');
   // Her fork, which has an older main.
   await git(alice, 'remote', 'add', 'alice', bob);
@@ -130,6 +130,14 @@ test('in a clone without an origin, main is the one of the remote that the main 
   // A remote that no main here follows, as one that only deploys: the main here is the one that counts, as before.
   await git(carol, 'remote', 'remove', 'origin');
   await git(carol, 'remote', 'add', 'deploy', join(world.dir, 'origin.git'));
+  // Cloned on a release branch, with a develop that follows a contributor's fork: neither their main nor its settings are the project's.
+  await git(dave, 'remote', 'rename', 'origin', 'acme');
+  await git(dave, 'remote', 'add', 'fork', join(world.dir, 'origin.git'));
+  await git(dave, 'fetch', '-q', 'fork');
+  await git(dave, 'checkout', '-q', '-b', 'release');
+  await git(dave, 'branch', '-qD', 'main');
+  await git(dave, 'branch', '-q', '--track', 'develop', 'fork/main');
+  assert.equal(await fetchMain(dave), 'git fetch');
   const merged = await land('main', 'merged.ts');
   for (const [clone, remote] of [[alice, 'upstream'], [bob, 'acme'], [carol, 'deploy']]) {
     await git(clone, 'fetch', '-q', '--all');

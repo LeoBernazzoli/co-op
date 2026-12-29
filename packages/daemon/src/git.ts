@@ -439,14 +439,16 @@ export function projectOf(root: string): Promise<Project | null> {
 async function findMainRemote(root: string): Promise<string> {
   const project = await projectOf(root);
   if (project || (await remoteKey(root, 'origin'))) return project?.remote ?? 'origin';
-  const followed = await tryGit(root, ['config', '--get-regexp', '^branch\\.(main|master|trunk|develop|dev)\\.remote$']);
-  return /^\S+ (\w[\w.-]*)$/m.exec(followed ?? '')?.[1] ?? 'origin';
+  // Git lists them as they were added, the one cloned from first. A `develop` here can follow a contributor's fork, whose settings are not the project's.
+  const set = (await tryGit(root, ['config', '--get-regexp', '^(remote\\..*\\.url|branch\\.(main|master|trunk|develop|dev)\\.remote)$'])) ?? '';
+  const first = /^remote\.(\S+)\.url /m.exec(set)?.[1];
+  return [...set.matchAll(/^branch\.\S+ (\w[\w.-]*)$/gm)].some(([, followed]) => followed === first) && first ? first : 'origin';
 }
 
 const mainRemotes = new Map<string, Promise<string>>();
 /**
  * The remote whose main counts: the project's in a fork, else `origin`, else (`git clone -o acme`, `git remote rename origin upstream`)
- * the one that the main branch here follows. Asked once per process, as `projectOf`.
+ * the first one added, when the main branch here follows it. Asked once per process, as `projectOf`.
  */
 export function mainRemote(root: string): Promise<string> {
   let remote = mainRemotes.get(root);

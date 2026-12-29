@@ -567,8 +567,9 @@ function projectOf(root) {
 async function findMainRemote(root) {
   const project = await projectOf(root);
   if (project || await remoteKey(root, "origin")) return project?.remote ?? "origin";
-  const followed = await tryGit(root, ["config", "--get-regexp", "^branch\\.(main|master|trunk|develop|dev)\\.remote$"]);
-  return /^\S+ (\w[\w.-]*)$/m.exec(followed ?? "")?.[1] ?? "origin";
+  const set = await tryGit(root, ["config", "--get-regexp", "^(remote\\..*\\.url|branch\\.(main|master|trunk|develop|dev)\\.remote)$"]) ?? "";
+  const first = /^remote\.(\S+)\.url /m.exec(set)?.[1];
+  return [...set.matchAll(/^branch\.\S+ (\w[\w.-]*)$/gm)].some(([, followed]) => followed === first) && first ? first : "origin";
 }
 var mainRemotes = /* @__PURE__ */ new Map();
 function mainRemote(root) {
@@ -1393,7 +1394,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+fc0ccbe2cf" : "dev";
+var BUILD = true ? "2.0.3+fbc5c534ce" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();

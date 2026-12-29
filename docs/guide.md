@@ -1189,7 +1189,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 
 #### Which branch counts as `main`
 
-`main` is the one of `origin`, or of the project in a [fork that is on its board](#working-from-forks). In a clone without an `origin` (`git clone -o acme`, `git remote rename origin upstream`), it is the one of the remote that your own `main` follows.
+`main` is the one of `origin`, or of the project in a [fork that is on its board](#working-from-forks). In a clone without an `origin` (`git clone -o acme`, `git remote rename origin upstream`), it is the one of the remote you cloned from, or added first, when your own `main` follows it.
 
 - **Your branch started from `develop` or `dev`.** That branch takes the place of `main` here and in the rest of this guide, `coop restack` included. Work that started from `main` still counts against `main` after it is merged into `develop` with a merge commit or a squash.
 - **It started from `main`, `master` or `trunk`, and the default branch is another one**, as in a hotfix where `develop` is the default, or after a rename. It counts against the one it started from. Where both have that commit, because a release only moves `main` up to `develop`, it counts against the default branch, and is merged once `main` is merged back there. One that was squashed comes back on the board when the same file changes again on `main`, or on `develop` after the next release, until its owner is on another branch.
