@@ -344,12 +344,16 @@ test('whether a branch has all of the one that teammates built on is asked once 
   }
   await commit(TWO.replaceAll('OfAll', 'OfEach'));
   await git(alice.clone, 'checkout', '-q', '-b', 'feat/other', 'origin/main');
-  await commit(FILES[LIST].replace('third,', 'thirdOfAll,'));
-  for (const dev of [bob, carol]) await sees(dev, 'feat/other');
   const log = () => readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8');
-  const [from, before] = [readFileSync(trace, 'utf8').length, log().length];
-  await commit(FILES[LIST].replace('third,', 'thirdOfThem,'));
-  await waitFor(async () => (await alice.who()) && ['bob', 'carol'].every((name) => paths.every((path) => log().slice(before).includes(`code: sent ${path} (text) to ${name}`))), { what: 'both to ask for every file' });
+  const commitAndAnswer = async (text) => {
+    const before = log().length;
+    await commit(text);
+    await waitFor(async () => (await alice.who()) && ['bob', 'carol'].every((name) => paths.every((path) => log().slice(before).includes(`code: sent ${path} (text) to ${name}`))), { what: 'both to ask for every file' });
+  };
+  // Answered too, or on a slow machine what is asked for this commit counts for the next one.
+  await commitAndAnswer(FILES[LIST].replace('third,', 'thirdOfAll,'));
+  const from = readFileSync(trace, 'utf8').length;
+  await commitAndAnswer(FILES[LIST].replace('third,', 'thirdOfThem,'));
   const asked = readFileSync(trace, 'utf8').slice(from).split('\n').flatMap((line) => / start .*?( (?:--literal-pathspecs )?(?:log .*(?:--first-parent| -g )|merge-tree |diff .*\.\.\.).*)/.exec(line)?.[1] ?? []);
   assert.ok(paths.every((path) => asked.some((line) => / log /.test(line) && line.endsWith(` ${path}`))), asked.join('\n'));
   assert.deepEqual(asked.filter((line, i) => asked.indexOf(line) !== i), []);
