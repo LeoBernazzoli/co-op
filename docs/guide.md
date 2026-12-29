@@ -1261,7 +1261,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 `main` is the one of `origin`, or of the project in a [fork that is on its board](#working-from-forks).
 
 - **Your branch started from `develop` or `dev`.** That branch takes the place of `main` here and in the rest of this guide, `coop restack` included. Work that started from `main` still counts against `main` after it is merged into `develop` with a merge commit or a squash.
-- **It started from `main`, `master` or `trunk`, and the default branch is another one**, as in a hotfix where `develop` is the default, or after a rename. It counts against the one it started from.
+- **It started from `main`, `master` or `trunk`, and the default branch is another one**, as in a hotfix where `develop` is the default, or after a rename. It counts against the one it started from. Where both have that commit, because a release only moves `main` up to `develop`, it counts against the default branch, and is merged once `main` is merged back there.
 - **It started from a branch with another name** (`next`, `release/x`), or from `develop` while `develop` and `main` were at the same commit. Name the branch in each clone: `git remote set-head origin <branch>`. What you start from `main` there still counts against `main`.
 - **A fix on a release branch, without that command.** What only the release has counts as your change. A teammate on `main` who builds on you takes it along, and it reaches `main` with their pull request: check that pull request's own list of files, since `coop diff` leaves out what was taken.
 

@@ -508,6 +508,12 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
     break;
   }
   const main = trunk.base ? (tips.get(trunk.ref as string) as string) : null;
+  /** Whether this checkout's commits came to `main` as another commit, by a merge of `tip`, where they landed: merging them there changes nothing. Before git 2.38: no. */
+  const cameBy = async (tip: string): Promise<boolean> => {
+    if (trunk.base === head || (await leftAt(tip, ['--exclude-first-parent-only', `^${main}`])) === tip || (await leftAt(tip, [`^${main}`])) !== tip) return false;
+    const [tree, ...merged] = await Promise.all([tryGit(root, ['rev-parse', `${tip}^{tree}`]), ...heads.map((commit) => tryGit(root, ['merge-tree', '--write-tree', tip, commit]))]);
+    return tree !== null && merged.every((result) => result === tree);
+  };
   for (const ref of [...developRefs, ...mainRefs]) {
     const tip = tips.get(ref);
     // A local develop beside a remote main was never pushed: what is on it is this developer's unmerged work.
@@ -518,7 +524,9 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
     if (!here) continue;
     if (main) {
       const there = await leftAt(main, had);
-      if (!there || (await gitResult(root, ['merge-base', '--is-ancestor', here, there])).code !== 1) continue;
+      // A hotfix from a commit that both have, as where a release only moves main up to develop, is main's once it was squashed there and main merged back.
+      const its = here === there ? mainRefs.includes(ref) && (await cameBy(tip)) : there && (await gitResult(root, ['merge-base', '--is-ancestor', here, there])).code === 1;
+      if (!its) continue;
     }
     trunk = { ref, tip, base: await mergeBase(tip) };
     break;

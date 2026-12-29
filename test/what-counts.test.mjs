@@ -199,6 +199,51 @@ test('in a develop team adopt, land on develop and restack work without configur
   assert.deepEqual((await alice.who()).own.map((light) => light.path), [FILE]);
 });
 
+test('where a release only moves main up to develop, a hotfix squashed on main and merged back is nobody’s change any more (#495)', async (t) => {
+  const { world, seed, commit, land, merge } = await gitflow(['alice', 'bob']);
+  const release = await land('develop', 'released.ts');
+  await git(seed, 'push', '-q', 'origin', 'develop:main');
+  // develop has more in the same file: it is never again as the hotfix has it.
+  writeFileSync(join(seed, FILE), ORIGINAL.replace('finish()', 'finish(all)'));
+  await git(seed, 'commit', '-qam', 'not released yet');
+  await git(seed, 'push', '-q', 'origin', 'develop');
+  for (const [name, from] of [['alice', 'main'], ['bob', 'develop']]) {
+    await git(world.clones[name], 'fetch', '-q', 'origin');
+    await git(world.clones[name], 'remote', 'set-head', 'origin', 'develop');
+    await git(world.clones[name], 'reset', '-q', '--hard', `origin/${from}`);
+  }
+  const [alice, bob] = await start(t, world, ['alice', 'bob']);
+  const at = async (base, ref, when) => assert.deepEqual([await baseCommit(alice.clone), await mainRef(alice.clone)], [base, ref], when);
+  await write(alice, FILE, ORIGINAL.replace('prepare()', 'prepare(now)'));
+  await git(alice.clone, 'commit', '-qam', 'hotfix');
+  await sees(bob, FILE);
+  await git(alice.clone, 'push', '-q', 'origin', 'feat/alice');
+  await git(seed, 'fetch', '-q', 'origin');
+  await git(seed, 'checkout', '-q', '-B', 'main', 'origin/main');
+  await git(seed, 'merge', '-q', '--squash', 'origin/feat/alice');
+  await git(seed, 'commit', '-qm', 'hotfix (#1)');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await at(release, DEVELOP, 'develop does not have it yet');
+  await merge('main', 'develop');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await at(release, MAIN, 'merged back');
+  assert.deepEqual((await alice.who()).own, []);
+  await waitFor(async () => (await bob.who()).peers.every((peer) => !peer.lights.length), { what: 'the hotfix to leave the board' });
+  const edit = await bob.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: 'prepare()', new_string: 'prepare(later)' } });
+  assert.equal(edit.stdout, '');
+
+  // What develop brings in is not the hotfix's, while that merge waits either.
+  await git(alice.clone, 'merge', '-q', '--no-commit', 'origin/develop');
+  await at((await git(alice.clone, 'rev-parse', 'origin/develop')).trim(), DEVELOP, 'develop coming in');
+  await git(alice.clone, 'merge', '--abort');
+  // Nor is every branch from the released commit main's.
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/next', release);
+  await at(release, DEVELOP, 'a new branch');
+  await commit(alice.clone, 'next.ts');
+  await at(release, DEVELOP, 'a new branch with a commit');
+});
+
 test('a big untracked folder hides neither a tracked change nor a new file an agent writes', async (t) => {
   const world = await makeWorld({ 'src/a.ts': 'one()\n' }, ['alice']);
   const [alice] = await start(t, world, ['alice']);

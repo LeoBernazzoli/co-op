@@ -601,6 +601,11 @@ ${listed}`;
     break;
   }
   const main2 = trunk.base ? tips.get(trunk.ref) : null;
+  const cameBy = async (tip) => {
+    if (trunk.base === head || await leftAt(tip, ["--exclude-first-parent-only", `^${main2}`]) === tip || await leftAt(tip, [`^${main2}`]) !== tip) return false;
+    const [tree, ...merged] = await Promise.all([tryGit(root, ["rev-parse", `${tip}^{tree}`]), ...heads.map((commit) => tryGit(root, ["merge-tree", "--write-tree", tip, commit]))]);
+    return tree !== null && merged.every((result) => result === tree);
+  };
   for (const ref of [...developRefs, ...mainRefs]) {
     const tip = tips.get(ref);
     if (!tip || tip === main2 || main2 && ref.startsWith("refs/heads/") && trunk.ref?.startsWith("refs/remotes/")) continue;
@@ -609,7 +614,8 @@ ${listed}`;
     if (!here) continue;
     if (main2) {
       const there = await leftAt(main2, had);
-      if (!there || (await gitResult(root, ["merge-base", "--is-ancestor", here, there])).code !== 1) continue;
+      const its = here === there ? mainRefs.includes(ref) && await cameBy(tip) : there && (await gitResult(root, ["merge-base", "--is-ancestor", here, there])).code === 1;
+      if (!its) continue;
     }
     trunk = { ref, tip, base: await mergeBase(tip) };
     break;
@@ -1324,7 +1330,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+5405a8a1ac" : "dev";
+var BUILD = true ? "2.0.3+5b94aaf987" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
