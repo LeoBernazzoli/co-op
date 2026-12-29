@@ -23,6 +23,8 @@ async function story(t, next) {
   /** Her branch comes to main, `how` GitHub does it. */
   const land = async (...how) => {
     const seed = join(dirname(alice.clone), 'seed');
+    await git(seed, 'config', 'user.name', 'Integrator');
+    await git(seed, 'config', 'user.email', 'integrator@example.invalid');
     await g('push', '-q', 'origin', 'HEAD');
     await git(seed, 'fetch', '-q');
     await git(seed, 'merge', '-q', ...how, 'origin/feat/alice');
