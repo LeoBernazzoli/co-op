@@ -81,6 +81,8 @@ export const statePath = (repo: Repo): string => join(stateDir(repo), 'daemon.js
 export const lockPath = (repo: Repo): string => join(stateDir(repo), 'daemon.lock');
 export const logPath = (repo: Repo): string => join(stateDir(repo), 'daemon.log');
 export const clientIdPath = (repo: Repo): string => join(stateDir(repo), 'client-id');
+/** There since `coop stop`: hooks start no daemon until a session or a command does. */
+export const stoppedPath = (repo: Repo): string => join(stateDir(repo), 'stopped');
 export const clientPlacePath = (repo: Repo): string => join(stateDir(repo), 'client-place');
 
 /** The folder of co-op's own files, for the owner only, as are the files an older version left readable by others. */

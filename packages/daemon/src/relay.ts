@@ -42,7 +42,7 @@ const REFUSALS: Record<string, string> = {
   repository: 'your invite does not open this repository',
   version: 'it speaks another protocol version (update the plugin, or the relay)',
   room: 'it did not accept the room id',
-  // In this order: after `coop stop` the next tool call starts a daemon, which would read the old id (#434).
+  // In this order: a daemon started between the two would read the old id (#434).
   client: "this checkout was first used with another person's invite (to use it with yours: delete .git/coop/client-id, then run coop stop, then start a new session)",
   user: 'it did not accept the user name',
   message: 'something fails on its side, for example a full disk. Whoever runs it finds in its log what it is',

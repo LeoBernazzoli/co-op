@@ -1,7 +1,7 @@
 // A teammate's change that conflicts with the work of a session that has already ended (#6):
 // what the side still working is told, and what the next session of the other side hears.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -121,4 +121,26 @@ test('both have gone by the time the next session starts: it is told which file 
     await aliceReturns('alice-2'),
     /- bob \(branch feat\/bob\): unmerged changes in src\/Toolbar\.tsx when they went offline; your branch changes src\/Toolbar\.tsx too, and coop cannot try now whether the two merge: say so in your final answer\n/,
   );
+});
+
+test('coop stop holds for the sessions that are open, and one that ends starts nothing', async () => {
+  const running = () => existsSync(join(bob.clone, '.git', 'coop', 'daemon.json'));
+  const bash = () => bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash', toolInput: { command: 'coop stop' } });
+  assert.match((await bob.coop('stop')).stdout, /daemon stopped\. co-op is off here/);
+  await waitFor(() => !running(), { what: "bob's daemon to stop" });
+  await bash();
+  await bob.hook('UserPromptSubmit', { session: 'bob-1', prompt: 'Go on without it' });
+  await bob.hook('PreToolUse', { session: 'bob-1', tool: 'Edit', file: TOOLBAR, toolInput: { old_string: 'a', new_string: 'b' } });
+  await bob.hook('SessionStart', { session: 'bob-1', extra: { source: 'compact' } });
+  await bob.hook('SessionEnd', { session: 'bob-1' });
+  assert.ok(!running(), 'nothing of an open session starts it again');
+
+  await bob.hook('SessionStart', { session: 'bob-2' });
+  assert.ok(running(), 'the next session does');
+  // Ended without the command, as after half an hour without a call: the next call starts it, the end of the session does not.
+  await bob.stop();
+  await bob.hook('SessionEnd', { session: 'bob-2' });
+  assert.ok(!running());
+  await bash();
+  assert.ok(running());
 });

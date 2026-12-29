@@ -14,7 +14,7 @@ Git keeps two developers isolated until the pull request: their agents find out 
 | see who is doing what | [The live view](#the-live-view), [commands](#commands) |
 | merge a branch that was built on a teammate's | [Merging the two branches](#merging-the-two-branches), [what to know before relying on it](#what-to-know-before-relying-on-it) |
 | know what leaves your machine | [What leaves your machine](#what-leaves-your-machine), [security model](#security-model), [for whoever approves it](#for-whoever-approves-it) |
-| switch something off, or be asked first | [Settings](#settings), [which coop commands an agent may run](#which-coop-commands-an-agent-may-run) |
+| switch something off, or be asked first | [Settings](#settings), [all of it, for a while or in one repository](#to-switch-it-off-for-a-while-or-in-one-repository), [which coop commands an agent may run](#which-coop-commands-an-agent-may-run) |
 | update it, go back, or remove it | [Updating, going back and removing](#updating-going-back-and-removing) |
 | run the relay | [as a service](#the-relay-as-a-service), [in a container](#the-relay-in-a-container), [with TLS](#tls), [its backup](#backup), [who may use it](#inviting-and-removing-people) |
 
@@ -233,7 +233,14 @@ claude plugin install coop@coop --config share_code=true
 
 Leave out `--config share_code=true` if you do not share your code. Then run `/plugin configure coop@coop`. You stay on that version until you remove the marketplace and add `LeoBernazzoli/co-op` again.
 
-**What is left after you remove it:**
+#### To switch it off for a while, or in one repository
+
+- **For a while, in one checkout:** ask your agent for `coop stop`. From then on the sessions open there hear nothing of co-op, and the checkout shares nothing; what it was changing stays on the board for 12 hours, as of someone offline. The next session started there switches it on again, and so does any other `coop` command. (Antigravity does not say when a session starts: there only the command does.)
+- **In one repository, in Claude Code:** do the same, then run `claude plugin disable coop@coop --scope local` in that clone and start a new session. To undo it, the same with `enable`.
+
+Without `coop stop`, co-op's background process goes on for up to 30 minutes after the last call. Until then it shares what you change, as before.
+
+#### What is left after you remove it
 
 - **Claude Code:** `~/.claude/plugins/cache/coop`, which you can delete, and `"Bash(coop:*)"` and `"PowerShell(coop:*)"` in `.claude/settings.json`.
 - **Codex:** remove it with `codex plugin remove coop@coop && codex plugin marketplace remove coop`. Then delete the `coop` script, `~/.coop/config.json` and `.codex/rules/coop.rules`.
@@ -301,7 +308,7 @@ coop msg send <user|"@all"> <text> [--about <file>]
 coop msg inbox
 coop view [--open|--no-open]       a live page for people: the picture of all of the above
 coop status
-coop stop                          stop this checkout's background daemon
+coop stop                          switch co-op off in this checkout, until the next session starts there or the next coop command
 coop version
 ```
 
@@ -1395,7 +1402,7 @@ co-op can stop an edit once; it can never approve one. It never returns `allow`,
 
 These are in the checkout's git directory (`.git/coop/`; for a git worktree, `.git/worktrees/<name>/coop/` in the main clone), for its owner only. On Windows, where those permissions do not apply, they are as private as the checkout's folder. Nothing there is committed to your branches.
 
-- The daemon's port and secret.
+- The daemon's port and secret, or that `coop stop` switched it off.
 - Its log, with the names of teammates who were given code.
 - The current prompt of each session, your plan and the task lists of the last 50 sessions, so that they survive a restart of the daemon within 24 hours. A task list is kept when its session ends, for when it is resumed. Only while you share them.
 - Of up to 200 conflicts that your agents were told of: the file's path, whose checkout, both branches, how many places and a hash of your file, so that their end is still told after such a restart. Not what is in the file.
