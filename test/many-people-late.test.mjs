@@ -1,6 +1,6 @@
 // Teammates, or a git, that answer late, once or never: each question is asked a bounded number of times, and what is not known is said to be (#136, #297, #353).
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -247,6 +247,7 @@ test('at the end of a turn that git is too slow for, an agent is told of what ma
   rmSync(join(alice.clone, 'src/Moved.ts'));
   assert.doesNotMatch(await told(alice, { tool: 'Bash' }), /conflict/);
   // The trial of that call gives up while the end of the turn waits; one that starts only then would be too late.
+  await waitFor(() => !existsSync(busy), { what: 'the trial of that call to ask git' });
   await new Promise((resolve) => setTimeout(resolve, 2000));
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /you deleted src\/Moved\.ts, which bob is changing: that is a conflict at merge time, unless git carries the change over/);
   assert.deepEqual(JSON.parse((await alice.coop('merge-check', '--json')).stdout).files, [{ path: 'src/Moved.ts', user: 'bob', whole: 'deleted-here', conflicts: [] }]);
