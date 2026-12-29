@@ -346,7 +346,7 @@ A team does not have to update on one day. **Update the relay first**, then peop
 - **1.3 does not take the relay's address from an invite.** Set `server_url` as well, or update.
 - **1.2 and earlier may be on another board.** 1.3 changed how a board is named for addresses with capital letters or ssh aliases, and for Azure DevOps or Bitbucket Server. [Forks](#working-from-forks) that the project lists are on its board from 1.4.1 on.
 - **In 2.x two things never change.** One is the protocol number: a relay refuses a checkout with another one. The other is how a board gets its name from the repository's address: with two names, two people sit on two boards.
-- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one. The first session on 1.5 or later does not take over a plan or task list saved by 1.4.1 or older: teammates see them again when your agent writes new ones. A task list begun on 1.5 or 1.6 goes on, but those versions did not save which task is which: if one was deleted from it, or two sessions had a list, teammates may see the wrong task as done.
+- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one. The first session on 1.5 or later does not take over a plan or task list saved by 1.4.1 or older: teammates see them again when your agent writes new ones. One on 2.0.3 or later keeps the tasks of a plan saved by 2.0.2 or older, not its title, text and planned files. A task list begun on 1.5 or 1.6 goes on, but those versions did not save which task is which: if one was deleted from it, or two sessions had a list, teammates may see the wrong task as done.
 
 ### Updating, going back and removing
 
@@ -1482,7 +1482,7 @@ co-op remembers the exact text it took. From then on:
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
 - **His agent is told, once,** that his branch is merged before yours, and once more if co-op's background process started again since. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
 - **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
-- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered: what you have from the first branch would go. `coop adopt --all` leaves the file out and says why, and refuses it if you name it. Take it again once that work is on `main` and you have restacked, or run `coop adopt --drop <file>` first if he gave it up, or if that branch was merged without it. The same work squashed whole onto a new branch is not other work, however much he reworked it before. Reworked, and then squashed only in part or changed on the way, it looks like other work: keep what you took, and once it is on `main` run `coop restack --landed bob`. A lock file is left out with the manifest it belongs to. `coop stack` names the branch of each file that came from another one than the one he is on. Both checkouts and the relay need 2.0 or later. With an older one the trial starts from the version you took, and may be wrong until he is back.
+- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered: what you have from the first branch would go. `coop adopt --all` leaves the file out and says why, and refuses it if you name it. Take it again once that work is on `main` and you have restacked, or run `coop adopt --drop <file>` first if he gave it up, or if that branch was merged without it. The same work squashed whole onto a new branch is not other work, however much he reworked it before. Reworked, and then squashed only in part, changed on the way, or with a new file of his renamed, it looks like other work: keep what you took, and once it is on `main` run `coop restack --landed bob`. A lock file is left out with the manifest it belongs to. `coop stack` names the branch of each file that came from another one than the one he is on. Both checkouts and the relay need 2.0 or later. With an older one the trial starts from the version you took, and may be wrong until he is back.
 - **When you rename your branch** (`git branch -m`) or start a new one from it (`git checkout -b`), the dependency goes along, in the same worktree. During a rebase the branch stays built on his work.
 - **When the branch goes on in another worktree** of your clone, or a new one starts there from it (`git worktree add -b`), co-op does not know there what you took. `coop restack` says that a plain `git merge` is what the branch needs, as far as that checkout knows, and git can then conflict over his lines: it names the files. So run `coop restack` in the worktree where you ran `coop adopt`, and keep that one until his work is on `main`. If it is gone, settle the conflict by hand: keep the lines of `main`, and make your change on them.
 - **When carol changes a file you built on**, your edits are tried as `coop restack` will merge them. Her version is compared starting from the version you took, not from `main`. Next to a line that bob changed, the two can give different answers.
@@ -2171,8 +2171,8 @@ These are in the checkout's git directory (`.git/coop/`; for a git worktree, `.g
 - The daemon's port and secret.
 - Its log, with the names of teammates who were given code.
 - The current prompt of each session, your plan and the task lists of the last 50 sessions, so that they survive a restart of the daemon within 24 hours. A task list is kept when its session ends, for when it is resumed. Only while you share them.
-- The folder they belong to: a copy of the checkout must not take them for its own.
-- For a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`).
+- The checkout's id, by which the relay knows it, and the folder all this belongs to: a copy of the checkout must not take them for its own.
+- For a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`), and the lists of files that git makes for co-op's own commits (`base.index`, `restack.index`).
 
 For a branch built on a teammate's work co-op also keeps one ref, `refs/coop/base/<branch>`: a local commit with the versions it took, never pushed.
 
@@ -2215,13 +2215,14 @@ plugin/              the Claude Code plugin: hooks, the `coop` CLI, a skill, the
 plugin/opencode.js   what makes it an OpenCode plugin (named in package.json)
 plugin/amp.js        what makes it an Amp plugin (named in index.js)
 plugin/cline.js      what makes it a Cline plugin (named in package.json)
+plugin/hook.js       what those three share: the way to the hook program
 plugin/hooks/kiro.json  the hooks file for Kiro's CLI
 packages/protocol/   wire types shared by server and daemon
 packages/daemon/     hook handlers, per-checkout daemon, CLI, the live view
 packages/graph/      the code graph: tree-sitter extraction, edges, lookups
 packages/server/     relay: WebSocket + SQLite, its commands and its service
 deploy/              the relay in a container, behind Caddy
-scripts/             build, and a two-clone playground for live sessions
+scripts/             build, a two-clone playground for live sessions, and how CI splits the tests
 test/                unit and end-to-end tests
 bench/               the benchmark: app, tasks, runner, results
 docs/                this guide, the project's page, and the images of the README

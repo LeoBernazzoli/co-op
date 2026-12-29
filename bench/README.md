@@ -548,6 +548,7 @@ The patches apply to the scenario's app as it is in this repository. After chang
 ```
 bench/
   run.mjs        the experiment
+  summarize.mjs  one table per scenario from its reports
   load.mjs       many people on one relay, without a model
   five-people.mjs  the five-people scenarios played by scripts, without a model
   replay.mjs     the recorded runs played again, without a model
