@@ -1387,7 +1387,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+e96c16dce2" : "dev";
+var BUILD = true ? "2.0.3+583c11e867" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2025,6 +2025,8 @@ function joinBlock(mine, base, theirs) {
     if (b.end === i && !same) joined2.push(...b.added);
     if (i < base.length) joined2.push(a.lines[i] !== base[i] ? a.lines[i] : b.lines[i]);
   }
+  const times = (lines, line) => lines.filter((one) => one === line).length;
+  if (joined2.some((line) => times(joined2, line) > Math.max(times(mine, line), times(theirs, line)))) return null;
   return joined2;
 }
 async function joinTouching(mine, base, theirs) {
@@ -7269,11 +7271,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return base;
   };
+  const landedFirst = async (path, theirs, peer, start) => !takenAt(path).length && sharedSnapshot(path, peer) !== void 0 && sameText((await start()).text, theirs);
   const landedHere = async (path) => {
     const start = startOf(path);
     const here = async ({ peer, light }) => {
       const kept = theirVersions.get(`${peer.clientId}|${path}`);
-      if (kept?.touchedAt !== light.touchedAt || !kept.reply.ok || kept.reply.base === ownFork || sharedSnapshot(path, peer) !== void 0) return [];
+      if (kept?.touchedAt !== light.touchedAt || !kept.reply.ok || kept.reply.base === ownFork) return [];
+      if (sharedSnapshot(path, peer) !== void 0) return await landedFirst(path, kept.reply, peer, start) ? [peer.clientId] : [];
       const on = `${ownFork}|${head}`;
       let known = landedOn.get(kept.reply);
       if (known?.on !== on) landedOn.set(kept.reply, known = { on, here: sameText(await sharedBase(path, kept.reply, peer, start), kept.reply) });
@@ -7290,6 +7294,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sidesOf = async (path, theirs, peer, start = startOf(path)) => {
     const base = await sharedBase(path, theirs, peer, start);
     const text2 = theirs.status === "deleted" ? null : theirs.text;
+    if (await landedFirst(path, theirs, peer, start)) return { base: text2, theirs: text2 };
     const [item] = takenAt(path);
     const below = item && item.hash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
     if (below === null || base === null || text2 === null || base === below || text2 === base || sharedSnapshot(path, peer) !== void 0) return { base, theirs: text2 };
@@ -9542,7 +9547,7 @@ async function connection(r, fork) {
   if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === void 0 ? await forkOf(r) : fork) ?? "")) {
     return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? "below" : "of coop status"})`;
   }
-  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : /does not open/.test(r.relayProblem) ? `; if this repository is your team's, ask whoever runs the relay to run \`node ~/.coop/coop-server.cjs allow <the name you were invited under> --repo ${shellPath(r.key ?? "")}\` there: this checkout then gets in by itself` : "";
+  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : /does not open/.test(r.relayProblem) ? `; if this repository is your team's, ask whoever runs the relay to run \`node ~/.coop/coop-server.cjs allow <the name you were invited under> --repo ${shellPath(r.key ?? "").replace("<file>", "<what the board: line says>")}\` there: this checkout then gets in by itself` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 function boardName(key2) {

@@ -378,6 +378,9 @@ function joinBlock(mine: string[], base: string[], theirs: string[]): string[] |
     if (b.end === i && !same) joined.push(...b.added);
     if (i < base.length) joined.push((a.lines[i] !== base[i] ? a.lines[i] : b.lines[i]) as string);
   }
+  // A line that both added, next to one that a side then took out, reads as a rewriting there: joined, it would be in twice (#533).
+  const times = (lines: string[], line: string): number => lines.filter((one) => one === line).length;
+  if (joined.some((line) => times(joined, line) > Math.max(times(mine, line), times(theirs, line)))) return null;
   return joined;
 }
 
