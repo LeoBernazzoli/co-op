@@ -638,9 +638,12 @@ test("a checkout puts a teammate's board together from what changed", async (t) 
 test('a client that stops reading is dropped, not queued for, and can come back', async (t) => {
   const { relay } = await relayAlone(t);
   const [bob, stuck] = [await speak(relay, 'bob'), await speak(relay, 'stuck')];
+  for (let i = 0; i < 250; i++) stuck.send({ t: 'code-request', to: 'client-bob', id: `request-${i}`, path: 'a.ts', symbol: '', want: 'text' });
+  const requests = () => bob.heard.filter((message) => message.t === 'code-request');
+  await waitFor(() => requests().length === 250, { what: 'the requests' });
   stuck.ws.pause();
   const text = Array.from({ length: 20_000 }, () => Math.random().toString(36).slice(2, 11)).join('');
-  for (let i = 0; i < 250; i++) bob.send({ t: 'code-reply', to: 'client-stuck', id: 'request-1', ok: true, path: 'a.ts', text });
+  for (const { from, id } of requests()) bob.send({ t: 'code-reply', to: from, id, ok: true, path: 'a.ts', text });
   await waitFor(() => bob.heard.some((message) => message.t === 'presence' && message.peer.user === 'stuck' && !message.peer.online), { what: 'the relay to drop it' });
   stuck.ws.terminate();
   assert.equal((await speak(relay, 'stuck')).welcome.peers[0].user, 'bob');
@@ -706,6 +709,41 @@ test('of many teammates who plan to change the same file four are named, and a p
   for (const link of links) link.send({ t: 'presence', branch: 'b', what: '', version: 4, lights: lights('src/b.ts', FILE, 'src/c.ts') });
   await planning(3);
   assert.equal((await alice.hook('PostToolUse', { session: 'later', tool: 'Bash' })).json, null);
+});
+
+test('of many edits that go on in files changed here the newest four are told and the others counted, and none of a file that is not', async (t) => {
+  const names = Array.from({ length: 8 }, (_, i) => `src/f${i}.ts`);
+  const { alice, teammate } = await setup(t, Object.fromEntries(names.map((path) => [path, START])));
+  for (const path of names) writeFileSync(join(alice.clone, path), START.replace('  row10,', '  mine,'));
+  await git(alice.clone, 'commit', '-qam', 'hers');
+  await waitFor(async () => (await alice.who()).own.length === 8, { what: "alice's changes" });
+  writeFileSync(join(alice.clone, names[0]), START);
+  await waitFor(async () => (await alice.who()).own.length === 7, { what: 'the first one to be as it was' });
+  const link = await teammate('bob', { 'src/own.ts': 'x' });
+  // Of one who shares code, a trial merge speaks.
+  link.send({ t: 'presence', branch: 'b', what: '', version: 2, lights: [] });
+  const { clientId } = await alice.who();
+  for (const path of [names[0], 'src/not-hers.ts', ...names.slice(1)]) link.send({ t: 'overlap', path, peerClientId: clientId });
+  // The relay keeps the order: once this is here, so are they.
+  link.send({ t: 'note', id: 'note-after', to: 'alice', about: '', text: 'x' });
+  await waitFor(async () => (await alice.who()).notes.length === 1, { what: 'the edits' });
+  const lines = (await told(alice, { tool: 'Bash' })).split('\\n').filter((line) => /editing it anyway|go on with/.test(line));
+  assert.deepEqual(lines.slice(0, 4).map((line) => /changing (\S+) and/.exec(line)?.[1]), names.slice(4), lines.join('\n'));
+  assert.match(lines[4], /^coop: teammates' agents go on with 3 more edits of files you are changing: coop who/);
+  assert.equal(lines.length, 5);
+});
+
+test('of one plan that goes on changing the newest news is told, with the command that shows all of it', async (t) => {
+  const names = Array.from({ length: 9 }, (_, i) => `src/f${i}.ts`);
+  const { alice, teammate } = await setup(t, Object.fromEntries(names.map((path) => [path, START])));
+  for (const path of names) writeFileSync(join(alice.clone, path), START.replace('  row10,', '  mine,'));
+  await waitFor(async () => (await alice.who()).own.length === 9, { what: "alice's changes" });
+  const link = await teammate('bob', { 'src/own.ts': 'x' });
+  names.forEach((_, i) => link.send({ t: 'presence', branch: 'b', what: '', version: 2 + i, lights: names.slice(0, i + 1).map((path) => ({ nodeId: path, path, kind: 'intent', areas: [], touchedAt: Date.now() })) }));
+  await waitFor(async () => (await alice.who()).peers[0].lights.length === 9, { what: 'the whole plan' });
+  const said = await told(alice, { tool: 'Bash' });
+  assert.deepEqual([...said.matchAll(/bob plans to change (\S+), where.*?coop plan bob/g)].map((m) => m[1]), names.slice(5));
+  assert.doesNotMatch(said, /more teammate/);
 });
 
 test('sixty unread notes are told once, also when the link was lost before or after', async (t) => {

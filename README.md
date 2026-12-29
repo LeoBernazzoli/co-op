@@ -1,18 +1,37 @@
-# co-op
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo.svg" height="112" alt="co-op">
+  </picture>
+</p>
 
-**Catch the merge conflict before your coding agent writes it.**
+<p align="center">
+  <b>Catch the merge conflict before your coding agent writes it.</b><br>
+  A free, open source plugin for Claude Code, for teams of two to five on one repository.
+</p>
+
+<p align="center">
+  <a href="#try-it-alone">Try it alone</a> &nbsp;·&nbsp;
+  <a href="#set-it-up">Set it up</a> &nbsp;·&nbsp;
+  <a href="#2-join-everyone-in-your-repository">I have an invite</a> &nbsp;·&nbsp;
+  <a href="docs/guide.md">The guide</a> &nbsp;·&nbsp;
+  <a href="https://leobernazzoli.github.io/co-op/">Website</a>
+</p>
+
+<p>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/story-still.webp">
+    <img src="docs/images/story.webp" alt="A cartoon office. Jonas's agent wants to put a search box on the spot that Maya is changing. The relay, a small computer with round amber eyes, holds up a stop sign and shows it her lines. The agent puts the search box somewhere else, and git merges both without a conflict.">
+  </picture>
+</p>
 
 Your coding agent cannot see what your teammate's agent is doing. Both change the same line, both finish, and git stops when you merge.
 
 co-op tries that merge first, before your agent edits a file that a teammate is changing. If the two would clash, your agent is stopped once and sees the teammate's unfinished lines. It puts its change elsewhere, builds on theirs, or sends the same edit again: nothing is locked.
 
-It is a free, open source plugin for Claude Code, for teams of two to five. Teammates on Codex (tried once) and [ten other agents](docs/guide.md#which-agent-does-what) (automated tests only) can join. One of you runs the small server that connects you. If it is down, your agent works as if co-op were not installed. Once a teammate has been away for 30 minutes, or their computer sleeps, your agent is told of their unfinished work but no longer stopped for it.
-
-[Try it alone](#try-it-alone) · [Set it up](#set-it-up) · [A teammate sent me an invite](#2-join-everyone-in-your-repository) · [The guide](docs/guide.md)
-
 ## One toolbar, two agents
 
-Maya's agent has just put a dark mode button after Refresh, not committed yet. Jonas's agent is about to put a search box there.
+The same story in code. Maya's agent has just put a dark mode button after Refresh, not committed yet. Jonas's agent is about to put a search box there.
 
 **Without co-op**, git stops at the merge, and somebody has to sort it out:
 
@@ -60,13 +79,20 @@ Ask your agent for `coop view`, a live page of who is changing what, here in a s
 
 **Yes**, if your team runs coding agents on one repository, in any language. [How it compares with other tools](docs/guide.md#how-it-compares).
 
+- **One of you runs the relay**, the small server that connects you. If it is down, your agent works as if co-op were not installed.
+- **Not everyone needs Claude Code.** Teammates on Codex (tried once) and [ten other agents](docs/guide.md#which-agent-does-what) (automated tests only) can join.
+- **Nobody waits for someone who left.** Once a teammate has been away for 30 minutes, or their computer sleeps, your agent is told of their unfinished work but no longer stopped for it.
+
 **Not yet**, if you need something proven. No other team has used it. Real agents have run on one computer only, never on two, and never on Windows.
 
 ## Does it help?
 
 We wrote three pairs of clashing features for a small React app. Two Claude Code agents built each pair at once, nine times without co-op and five with the last build we measured. A clean merge has no conflict, builds and passes the tests.
 
-**Without co-op, none of the 27 merges was clean. With it, all 15 were:** 5 straight away, the other 10 after `coop restack`.
+| | Clean merges |
+| --- | --- |
+| Without co-op | **0 of 27** |
+| With co-op | **15 of 15**: 5 straight away, the other 10 after `coop restack` |
 
 With co-op the job was between 17% cheaper and 6% dearer, and between 57 seconds faster and 25 slower, counting the agent that repairs a failed merge.
 
@@ -191,7 +217,7 @@ claude plugin marketplace update coop
 claude plugin update coop@coop
 ```
 
-To remove it, run these and quit Claude Code:
+To remove it, ask Claude Code for `coop stop` in each clone it is open in, or your changes are shared for up to 30 minutes more. Then quit it and run:
 
 ```bash
 claude plugin uninstall coop@coop

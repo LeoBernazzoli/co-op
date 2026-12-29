@@ -23,7 +23,7 @@ import {
   type Presence,
   type ServerMessage,
 } from '@coop/protocol';
-import { nameKey, openDatabase, People, refusal, secretHash } from './access.ts';
+import { holdDatabase, nameKey, openDatabase, People, refusal, secretHash } from './access.ts';
 
 export interface ServerOptions {
   port: number;
@@ -233,6 +233,11 @@ class Store {
     return this.db.prepare('SELECT * FROM presence WHERE room = ? ORDER BY user, client_id').all(room).map(presenceFromRow);
   }
 
+  /** Who is on a board as connected. */
+  online(): { room: string; peer: Presence }[] {
+    return this.db.prepare('SELECT * FROM presence WHERE online = 1').all().map((row) => ({ room: row.room as string, peer: presenceFromRow(row) }));
+  }
+
   upsertPresence(room: string, p: Presence): void {
     this.db
       .prepare(
@@ -397,15 +402,17 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const secure = options.tls ? createTlsServer({ cert: options.tls.cert, key: options.tls.key }, respond) : null;
   const http = secure ?? createServer(respond);
   const db = openDatabase(options.dbPath);
+  const held = holdDatabase(options.dbPath);
   const people = new People(db);
   const closed = () => options.invitedOnly || people.any();
   if (!options.token && !options.invitedOnly && !isLoopback(options.host) && people.list().length === 0) {
     db.close();
+    held?.close();
     throw new Error(`refusing to listen on ${options.host} without a team token or anyone invited: run coop-server invite first (with the same --db), or set COOP_TOKEN`);
   }
   const store = new Store(db);
   /** room -> clientId -> live connection */
-  const rooms = new Map<string, Map<string, { ws: WebSocket; user: string; access?: string; changes: boolean }>>();
+  const rooms = new Map<string, Map<string, { ws: WebSocket; user: string; access?: string; changes: boolean; asked: Map<string, string> }>>();
   const alive = new WeakSet<WebSocket>();
   /** `room|clientId` -> when its recent notes were sent, for the hourly limit. */
   const noteTimes = new Map<string, number[]>();
@@ -480,12 +487,15 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     ws.on('pong', () => alive.add(ws));
     let second = 0;
     let said = 0;
+    /** Its requests for code that wait for an answer: the id, and the checkout that was asked. */
+    const asked = new Map<string, string>();
     /**
      * A client that says too much is read more slowly, so that its own connection holds it back:
      * nothing is lost or overtaken, and the others get their turn.
      */
     const slowDown = () => {
-      const now = Date.now();
+      // Not the clock of the day: set back an hour, it would keep them waiting for an hour.
+      const now = performance.now();
       if (now - second >= 1_000) [second, said] = [now, 0];
       if (++said < MAX_BOARD_PER_SECOND || ws.isPaused) return;
       ws.pause();
@@ -533,7 +543,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       let sockets = rooms.get(member.room);
       if (!sockets) rooms.set(member.room, (sockets = new Map()));
       sockets.get(member.clientId)?.ws.close(4002, 'replaced by a newer connection');
-      sockets.set(member.clientId, { ws, user, access, changes: msg.changes === true });
+      sockets.set(member.clientId, { ws, user, access, changes: msg.changes === true, asked });
 
       const now = Date.now();
       const previous = store.getPresence(member.room, member.clientId);
@@ -686,13 +696,21 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
           codeTimes.set(limitKey, [...recent, now]);
           const peer = rooms.get(member.room)?.get(String(msg.to));
           if (!peer || msg.to === member.clientId) refuse('that checkout is not connected right now');
-          else send(peer.ws, { t: 'code-request', from: member.clientId, user: member.user, ...request });
+          else {
+            asked.set(request.id, String(msg.to));
+            // Those never answered: no more than can be asked in an hour are kept.
+            if (asked.size > LIMITS.maxCodeRequestsPerHour) asked.delete(asked.keys().next().value ?? '');
+            send(peer.ws, { t: 'code-request', from: member.clientId, user: member.user, ...request });
+          }
           break;
         }
         case 'code-reply': {
           const reply = sanitizeCodeReply(msg);
           const peer = rooms.get(member.room)?.get(String(msg.to));
-          if (reply && peer) send(peer.ws, { t: 'code-reply', from: member.clientId, user: member.user, ...reply });
+          // One answer to each request, from the checkout that was asked.
+          if (!reply || peer?.asked.get(reply.id) !== member.clientId) break;
+          peer.asked.delete(reply.id);
+          send(peer.ws, { t: 'code-reply', from: member.clientId, user: member.user, ...reply });
           break;
         }
         case 'undecide': {
@@ -751,6 +769,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       alive.delete(ws);
       ws.ping();
     }
+    // Their leaving could not be written, as on a full disk: it is now, or they would stay on the board as connected.
+    for (const { room, peer } of store.online()) if (!rooms.get(room)?.has(peer.clientId)) tellPresence(room, { ...peer, online: false, updatedAt: Date.now() }, peer);
     people.seen([...rooms.values()].flatMap((peers) => [...peers.values()].flatMap((peer) => peer.access || [])));
   }), LIVENESS_MS);
 
@@ -814,6 +834,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       http.close();
       http.closeAllConnections();
       store.close();
+      held?.close();
     },
   };
 }

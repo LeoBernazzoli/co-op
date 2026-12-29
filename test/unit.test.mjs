@@ -32,11 +32,14 @@ test('a path says whether the file holds secrets; source code in a folder named 
     'kubeconfig', 'kubeconfig.yaml', 'prod.kubeconfig', '.kube/config', '.htpasswd', '.npmrc', '.pypirc', '.dockerconfigjson', '.docker/config.json', '.yarnrc.yml',
     'key.ppk', 'app.p8', 'tls/server.key', 'server.pem', 'id_rsa', '.aws/credentials', '.aws/config', 'passwords.txt', 'db-passwords.csv', 'password.txt',
     'password.prod.yaml', 'conf/passwords.old.txt', 'db-passwords.prod.txt', 'id_ed25519', 'keys/id_rsa_work', 'id_rsa.bak', 'id_ed25519_sk',
+    '_netrc', 'pgpass.conf', 'api/local.settings.json', '.dev.vars', 'worker/.dev.vars.production', 'auth.json', 'kaggle.json', 'rootkey.csv', 'blog/wp-config.php',
+    'sftp-config.json', 'site/.vscode/sftp.json', 'web.PublishSettings', 'android/key.properties', 'keystore.properties',
     'src/secrets.ts', 'src/credentialStore.py',
   ];
   const ordinary = [
     'src/credentials/index.ts', 'src/secrets/client.py', 'app/credentials/page.module.css', 'modules/secrets/main.tf', 'PasswordInput.tsx', 'password_reset.html', 'src/password.ts', 'reset-password.txt', 'id_rsa.pub', 'id_ed25519_sk.pub', 'src/id_rsa_parser.go', 'src/password.test.ts',
     'src/app.env.ts', 'src/env.ts', 'src/environment.json', 'vite-env.d.ts', 'pkg/kubeconfig.go', 'src/ServiceAccount.tsx', 'docker/config.json', 'config.json', 'main.tf', 'src/keys.ts', 'src/keyboard.json', 'README.md',
+    'locales/en/auth.json', 'src/auth.json.ts', 'settings.json', '.vscode/settings.json', 'src/sftp.json', 'gradle.properties', 'i18n/keys.properties', 'wp-config-sample.php', 'src/_netrc.ts', 'pgpass.config.ts', 'src/dev.vars.ts',
   ];
   assert.deepEqual(secret.filter((path) => !secretFile(path)), [], 'held back');
   assert.deepEqual(ordinary.filter(secretFile), [], 'sent');

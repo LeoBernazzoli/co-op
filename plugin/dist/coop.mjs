@@ -1,6 +1,6 @@
 // packages/daemon/src/cli.ts
 import { spawn as spawn2 } from "node:child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync6 } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync6, writeFileSync as writeFileSync6 } from "node:fs";
 import { isAbsolute as isAbsolute2, join as join11, resolve as resolve4 } from "node:path";
 
 // packages/protocol/src/index.ts
@@ -183,7 +183,7 @@ function sanitizeCodeReply(raw) {
 // packages/daemon/src/client.ts
 import { spawn } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync as readFileSync4 } from "node:fs";
+import { closeSync, openSync, readFileSync as readFileSync4, rmSync as rmSync2 } from "node:fs";
 import { connect as connect2 } from "node:net";
 import { homedir as homedir2 } from "node:os";
 
@@ -262,6 +262,7 @@ var statePath = (repo) => join(stateDir(repo), "daemon.json");
 var lockPath = (repo) => join(stateDir(repo), "daemon.lock");
 var logPath = (repo) => join(stateDir(repo), "daemon.log");
 var clientIdPath = (repo) => join(stateDir(repo), "client-id");
+var stoppedPath = (repo) => join(stateDir(repo), "stopped");
 var clientPlacePath = (repo) => join(stateDir(repo), "client-place");
 function makeStateDir(repo) {
   mkdirSync(stateDir(repo), { recursive: true, mode: 448 });
@@ -836,7 +837,7 @@ function signatureName(path, text2) {
   if (/\{$/.test(rest)) return name;
   return words.length > 0 && BRACE_BELOW_FILE.test(path) && SIGNATURE_END.test(rest) ? name : null;
 }
-var SECRET_NAME = /(^|\/)(\.env[^/]*|\.npmrc|\.yarnrc\.yml|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.docker(cfg|configjson)|\.(docker|kube|aws)\/config(\.json)?|[^/]*\.(env|pem|key|p12|p8|ppk|pfx|jks|keystore)|[^/]*\.tf(vars|state)[^/]*|[^/]*(service[-_]?account|firebase-adminsdk)[^/]*\.json|[^/]*(secret|credential)[^/]*)$/i;
+var SECRET_NAME = /^auth\.json$|(^|\/)(\.env[^/]*|\.dev\.vars[^/]*|local\.settings\.json|\.npmrc|\.yarnrc\.yml|[._]netrc|\.pgpass|pgpass\.conf|\.pypirc|\.htpasswd|\.docker(cfg|configjson)|\.(docker|kube|aws)\/config(\.json)?|\.vscode\/sftp\.json|sftp-config\.json|kaggle\.json|rootkey\.csv|wp-config\.php|key(store)?\.properties|[^/]*\.(env|pem|key|p12|p8|ppk|pfx|jks|keystore|publishsettings)|[^/]*\.tf(vars|state)[^/]*|[^/]*(service[-_]?account|firebase-adminsdk)[^/]*\.json|[^/]*(secret|credential)[^/]*)$/i;
 var SECRET_DATA = /(^|\/)([^/]*\.env\.[^/]+|[^/]*kubeconfig[^/]*|(password|([^/]*[-_.])?passwords)(\.[^/]+)?|id_(rsa|dsa|ecdsa|ed25519)(?![^/]*\.pub$)[^/]*|[^/]*(secret|credential)[^/]*\/.+)$/i;
 var SOURCE_FILE = /\.([cm]?[jt]sx?|vue|svelte|astro|html|css|s[ac]ss|less|pyi?|rb|go|rs|java|kts?|scala|swift|dart|c|cc|cpp|h|hpp|mm?|cs|fs|php|exs?|erl|clj|lua|graphql|gql|proto|tf)$/i;
 var secretFile = (path) => SECRET_NAME.test(path) || SECRET_DATA.test(path) && !SOURCE_FILE.test(path);
@@ -1134,9 +1135,10 @@ var REFUSALS = {
   repository: "your invite does not open this repository",
   version: "it speaks another protocol version (update the plugin, or the relay)",
   room: "it did not accept the room id",
-  // In this order: after `coop stop` the next tool call starts a daemon, which would read the old id (#434).
+  // In this order: a daemon started between the two would read the old id (#434).
   client: "this checkout was first used with another person's invite (to use it with yours: delete .git/coop/client-id, then run coop stop, then start a new session)",
   user: "it did not accept the user name",
+  message: "something fails on its side, for example a full disk. Whoever runs it finds in its log what it is",
   checkouts: "you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)"
 };
 var UNREACHABLE = "cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open";
@@ -1332,7 +1334,7 @@ var Relay = class {
         this.handlers.log(silent ? "relay: no answer to a ping, dropping the link" : "relay: connection lost");
         this.handlers.onDown();
       }
-      this.retryLater();
+      this.retryLater(refused);
     };
     this.dropSilent = () => {
       down(true);
@@ -1378,9 +1380,9 @@ var Relay = class {
     if (problem && problem !== this.problem) this.handlers.log(`relay: ${problem}`);
     this.problem = problem ?? UNREACHABLE;
   }
-  retryLater() {
+  retryLater(refused) {
     if (this.stopped || this.timer) return;
-    const delay = Math.min(3e4, 500 * 2 ** Math.min(this.attempts++, 6));
+    const delay = Math.min(refused ? 3e4 : 8e3, 500 * 2 ** Math.min(this.attempts++, 6));
     this.timer = setTimeout(() => {
       this.timer = null;
       this.open();
@@ -1389,7 +1391,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+e3e3b4e488" : "dev";
+var BUILD = true ? "2.0.3+d38b9690ab" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1568,6 +1570,7 @@ function serves(build) {
 }
 function spawnDaemon(repo, script, origin) {
   makeStateDir(repo);
+  rmSync2(stoppedPath(repo), { force: true });
   const out = openSync(logPath(repo), "a", 384);
   const child = spawn(process.execPath, [script, "daemon", "--root", repo.root, "--origin", origin], {
     // Windows does not remove or rename a folder that a process works in.
@@ -1665,7 +1668,7 @@ function betweenDeclarations(info, before, after) {
 // packages/daemon/src/daemon.ts
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash6, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync5, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync5, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { appendFileSync, existsSync as existsSync5, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename as basename2, dirname as dirname3, extname, join as join10 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -1791,7 +1794,7 @@ import { join as join5, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
 import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
-import { mkdirSync as mkdirSync2, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync2, writeFileSync } from "node:fs";
+import { mkdirSync as mkdirSync2, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync3, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join4 } from "node:path";
 var MARKER = 15;
@@ -1890,7 +1893,7 @@ process.on("exit", () => {
     for (const [dir, git2] of underWay) {
       try {
         git2.abort();
-        rmSync2(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        rmSync3(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       } catch {
       }
     }
@@ -1903,7 +1906,7 @@ var workFolder = () => {
   return dir;
 };
 var dropFolder = (dir) => {
-  rmSync2(dir, { recursive: true, force: true });
+  rmSync3(dir, { recursive: true, force: true });
   underWay.delete(dir);
 };
 var aligned = ["--diff-algorithm=histogram"];
@@ -2434,14 +2437,25 @@ var LocalGraph = class _LocalGraph {
       if (!result.has(source)) result.set(source, []);
       result.get(source).push(item);
     };
+    const others = new Set(also);
+    const objects = /* @__PURE__ */ new Set();
     for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
       if (item.imported === "default" || item.imported === "*" || !item.local && !passed) continue;
-      if (path.endsWith(".py") && this.graph.resolve(path, `${item.from}/${item.imported}`)) continue;
       const source = this.graph.resolveImport(path, item);
-      if (!source || source === path) continue;
+      const module = `${item.from}/${item.imported}`;
+      if (path.endsWith(".py") && this.graph.resolve(path, module)) {
+        if (source && this.graph.origin(source, item.imported).symbol) objects.add(module);
+        continue;
+      }
+      if (!source || source === path || objects.has(item.from)) continue;
       add(source, item);
       const origin = this.graph.origin(source, item.imported);
-      if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
+      const passes = item.indirect ? [] : this.graph.file(source)?.reexports ?? [];
+      const stars = passes.some((one) => one.exported === item.imported) ? [] : passes.filter((one) => one.exported === "*");
+      const behind = origin.symbol ? [origin] : stars.map((one) => ({ path: this.graph.resolve(source, one.from, others) ?? source, symbol: item.imported }));
+      for (const { path: at, symbol } of behind) {
+        if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...stars[0] && { index: { path: source, name: item.imported } } });
+      }
       for (const { at, gives } of item.literals ?? []) {
         const type = at.length ? this.typeAt(origin, at) : null;
         if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
@@ -2908,6 +2922,25 @@ var LocalGraph = class _LocalGraph {
     const exports = this.inspect(path, readFileSync6(join5(this.repo.root, path), "utf8"), "exports")?.namedExports;
     return !exports || exports.has(name) || exports.has("*");
   }
+  /**
+   * Whether the index `path` still gives `name` to those who import it, by what it re-exports with `export *` too, or that cannot be told.
+   * `versions`: the texts a file can have after the merge, none when it is gone, null when that is not known. `also`: files that may be there besides those here.
+   */
+  async gives({ path, name }, versions, also, among = /* @__PURE__ */ new Set([...this.known, ...also]), seen = /* @__PURE__ */ new Set()) {
+    if (seen.has(path)) return false;
+    seen.add(path);
+    const texts = path.endsWith(".d.ts") ? null : await versions(path);
+    if (!texts) return true;
+    for (const text2 of texts) {
+      const info = this.inspect(path, text2, "exports");
+      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has("?") || /\bexports\b|\bexport =/.test(text2)) return true;
+      for (const { exported, from } of info.reexports) {
+        const next = exported === "*" ? this.graph.resolve(path, from, among, true) : void 0;
+        if (next === null || next && await this.gives({ path: next, name }, versions, also, among, seen)) return true;
+      }
+    }
+    return false;
+  }
   /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name. */
   removed(path, here, there, imports) {
     const was = this.inspect(path, here, "exports");
@@ -2937,10 +2970,10 @@ var LocalGraph = class _LocalGraph {
         if (call.count > places(next) && !short.length) missing.add(`${item.imported}(${old.map((arg) => arg.name).join(", ")})`);
       }
     }
-    for (const { imported, fields = [], literals = [], indirect, spaces } of imports) {
+    for (const { imported, fields = [], literals = [], indirect, index, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
-        if (!indirect) missing.add(imported);
+        if (!indirect || index) missing.add(imported);
       } else {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) {
@@ -3058,7 +3091,7 @@ var LocalGraph = class _LocalGraph {
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
-    if (info) this.graph.set(path, info);
+    if (info) this.graph.set(path, JSON.parse(JSON.stringify(info)));
     else this.graph.delete(path);
   }
   async baseVersion(base, path) {
@@ -3204,7 +3237,7 @@ var LocalGraph = class _LocalGraph {
 };
 
 // packages/daemon/src/delta.ts
-import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync4, writeFileSync as writeFileSync2 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join6 } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -3219,7 +3252,7 @@ async function diffTexts(before, after) {
     if (diff2.code !== 0 && diff2.code !== 1) throw new Error(`git diff failed (${diff2.code})`);
     return diff2.stdout;
   } finally {
-    rmSync3(dir, { recursive: true, force: true });
+    rmSync4(dir, { recursive: true, force: true });
   }
 }
 async function changesBetween(before, after) {
@@ -3260,7 +3293,7 @@ import { mkdirSync as mkdirSync5, readFileSync as readFileSync7, readdirSync as 
 import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
-import { accessSync, chmodSync as chmodSync2, constants, copyFileSync, linkSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync4, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, copyFileSync, linkSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync5, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname2, join as join7, relative as relative2 } from "node:path";
 function linked(from, to) {
   try {
@@ -3301,7 +3334,7 @@ function writeBatch(root, files, log) {
         if (original) renameSync(backup, file);
         else unlinkSync(file);
       }
-      rmSync4(dir, { recursive: true, force: true });
+      rmSync5(dir, { recursive: true, force: true });
     });
     if (text2 === null) {
       renameSync(file, backup);
@@ -5447,7 +5480,7 @@ var MAX_LOG_BYTES = 1024 * 1024;
 var MAX_PLAN_FILE_BYTES = 256 * 1024;
 var SEND_TIMEOUT_MS = 4e3;
 var NOTE_HISTORY = 50;
-var MAX_PLANNERS_TOLD = 4;
+var MAX_SAME_NEWS = 4;
 var MAX_FILES_TOLD = 4;
 var FILES_TOLD_MS = 5 * 6e4;
 var GRAPH_SYNC_MS = 5 * 6e4;
@@ -5495,7 +5528,7 @@ function acquireLock(repo) {
       writeFileSync5(path, String(process.pid), { flag });
       return true;
     } catch (error) {
-      if (noRoom(error)) rmSync5(path, { force: true });
+      if (noRoom(error)) rmSync6(path, { force: true });
       throw error;
     }
   };
@@ -5562,9 +5595,9 @@ async function runDaemon(repo, origin) {
     if (Date.now() - asked2 < 450 || Date.now() > deadline || !isAlive(readState(repo)?.pid)) break;
   }
   if (!acquireLock(repo)) return;
-  const unlock = () => rmSync5(lockPath(repo), { force: true });
+  const unlock = () => rmSync6(lockPath(repo), { force: true });
   process.on("exit", unlock);
-  for (const name of ["base.index", "restack.index"]) rmSync5(join10(stateDir(repo), `${name}.lock`), { force: true });
+  for (const name of ["base.index", "restack.index"]) rmSync6(join10(stateDir(repo), `${name}.lock`), { force: true });
   const log = (line) => {
     try {
       appendFileSync(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
@@ -6351,6 +6384,7 @@ ${state2}`;
       case "overlap": {
         const user = fromName(peers.get(message.clientId) ?? { user: person(message.user) || "another developer" });
         const path = text(message.path, LIMITS.maxPathLength);
+        if (own.branch && !own.lights.some((light) => light.path === path)) break;
         const about = `overlap|${path}|${message.clientId}|`;
         if (peers.get(message.clientId)?.code && !secretFile(path)) break;
         if (notices.some((n) => n.id.startsWith(about) && isCurrent(n))) break;
@@ -6538,7 +6572,7 @@ ${state2}`;
       const key3 = trialKey(n);
       if (isCurrent(n)) return true;
       if (key3 === null || !toldTrial.has(key3)) return false;
-      if ([...sessions.values()].some((s2) => [s2, ...s2.subagents?.values() ?? []].some((one) => one.seen.has(`notice|${n.id}`)))) return true;
+      if ([...sessions.values()].some((s2) => [s2, ...s2.subagents?.values() ?? []].some((one2) => one2.seen.has(`notice|${n.id}`)))) return true;
       toldTrial.delete(key3);
       triedAt.delete(key3);
       return false;
@@ -6551,8 +6585,13 @@ ${state2}`;
       if (n.moved !== all[0]) return [];
       return [{ ...n, id: `taken|${n.moved?.peerId}`, text: noteMoved(fromName(peers.get(n.moved?.peerId ?? "") ?? { user: "a teammate" }), all), files: all.length }];
     });
-    const planners = [...new Set(fresh.filter((n) => n.id.startsWith("intent|")).map((n) => n.id.split("|")[1]))];
-    const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
+    const newest = (kind) => fresh.filter((n) => n.id.startsWith(`${kind}|`)).slice(-MAX_SAME_NEWS);
+    const plans2 = newest("intent");
+    const one = /* @__PURE__ */ new Set([...plans2, ...newest("overlap")]);
+    const older = new Set(fresh.filter((n) => /^(intent|overlap)\|/.test(n.id) && !one.has(n)));
+    const untold = new Set([...older].filter((n) => n.id.startsWith("intent|")).map((n) => n.id.split("|")[1]));
+    for (const n of plans2) untold.delete(n.id.split("|")[1]);
+    const goingOn = [...older].filter((n) => n.id.startsWith("overlap|")).length;
     const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id)).sort((a, b) => Number(a.main ?? false) - Number(b.main ?? false));
     const ownEdit = (n) => edited.some((path) => `${n.id}|`.includes(`|${path}|`));
     const recent = (s.filesTold ?? []).filter((at) => at > Date.now() - FILES_TOLD_MS);
@@ -6560,7 +6599,7 @@ ${state2}`;
     s.filesTold = [...recent, ...others.map(() => Date.now())];
     const inFull = [...aboutFiles.filter(ownEdit).slice(0, MAX_FILES_TOLD), ...others];
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
-    const lines = [...new Set(fresh.filter((n) => !counted.has(n) && (!n.id.startsWith("intent|") || !untold.has(n.id.split("|")[1]))).map(({ text: text2, again }) => {
+    const lines = [...new Set(fresh.filter((n) => !counted.has(n) && !older.has(n)).map(({ text: text2, again }) => {
       if (!again) return text2;
       if (s.toldLast?.get(again.topic) === again.state) return again.text;
       (s.toldLast ??= /* @__PURE__ */ new Map()).set(again.topic, again.state);
@@ -6586,6 +6625,7 @@ ${state2}`;
       }));
     }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? " plans" : "s plan"} to change files where you have unmerged changes: coop who`);
+    if (goingOn) lines.push(`coop: teammates' agents go on with ${goingOn} more edit${goingOn === 1 ? "" : "s"} of files you are changing: coop who`);
     if (inbox.length > 0 && !s.isSubagent && !visiting) {
       const now = serverNow();
       lines.push(describeNotes(inbox, now));
@@ -7045,14 +7085,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
         quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
         resolve5(failed(`${peer.user}'s checkout did not answer in time`));
       }, limit);
-      awaitingCode.set(id, {
-        from: peer.clientId,
-        done: (answer) => {
-          clearTimeout(timer);
-          awaitingCode.delete(id);
-          resolve5(read2(answer));
-        }
-      });
+      const done = (answer) => {
+        clearTimeout(timer);
+        awaitingCode.delete(id);
+        resolve5(read2(answer));
+      };
+      awaitingCode.set(id, { from: peer.clientId, done, lost: () => done(failed("the relay link went down meanwhile: try again")) });
     });
   };
   const toAskAgain = (id) => [...missed.get(id) ?? []].filter(([, file]) => file.again < MAX_ASKED_AGAIN);
@@ -7199,10 +7237,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => on.clientId === clientId && on.branch !== branch ? on.files.filter((file) => file.path === path) : []);
     const landed = await Promise.all(
       given.map(async ({ hash }) => {
-        const { fork } = stack.givenElsewhere("", path, hash);
+        const { fork, by } = stack.givenElsewhere("", path, hash);
         if (!fork || fork === main2) return false;
         const [start, now] = await Promise.all([fork, main2].map((commit) => fileAt(repo.root, commit, path)));
-        return carries(start, asFile(stack.snapshot(hash) ?? ""), now) || isIn(fork, main2, path, hash);
+        if (carries(start, asFile(stack.snapshot(hash) ?? ""), now)) return true;
+        const log2 = statSync4(join10(repo.gitDir, "logs", "HEAD"), { throwIfNoEntry: false })?.size;
+        const whole = once(brought, `${fork}..${main2}|${by}|${log2}`, () => broughtWhole(repo, fork, main2, by));
+        const inHistory = await isIn(fork, head ?? "HEAD", path, hash) && await isIn(fork, main2, path, hash);
+        return inHistory || (await whole).some(({ files }) => files.includes(path));
       })
     );
     return given.filter((_, i) => landed[i]).map(({ hash }) => hash);
@@ -7566,7 +7608,25 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return crlf ? text2.replace(/\n/g, "\r\n") : text2;
   };
   const misfit = async (graph2, file, source, was, now, uses, peer, deadline2, tree) => {
-    const missing = graph2.removed(source, was, now, uses);
+    const mine = new Set(own.lights.filter((light) => light.kind === "edit" && !tree).map((light) => light.path));
+    const versions = async (path) => {
+      if (path === source) return [now];
+      if (tree?.has(path)) return [tree.get(path) ?? []].flat();
+      const light = peer?.lights.find((one) => one.kind === "edit" && one.path === path);
+      const reply2 = light && await Promise.race([theirVersion(peer, light), deadline2]);
+      if (light ? !reply2?.ok || reply2.truncated || reply2.path !== path : (peer?.lights.length ?? 0) >= LIMITS.maxLights) return null;
+      const here = light && !mine.has(path) ? { text: null } : readOwn(path);
+      if ("error" in here || !light && here.text === null) return null;
+      return [here.text, reply2?.status === "deleted" ? null : reply2?.text].filter((text2) => typeof text2 === "string");
+    };
+    const missing = [];
+    for (const name of graph2.removed(source, was, now, uses)) {
+      const found = uses.filter((item) => item.imported === name);
+      const behind = found.every((item) => item.indirect) ? found.flatMap((item) => item.index ?? []) : [];
+      if (behind.length && peer && await crossed(peer, deadline2)) continue;
+      const given = await Promise.all(behind.map((index) => graph2.gives(index, versions, peer?.lights.map((light) => light.path) ?? [])));
+      if (!behind.length || given.includes(false)) missing.push(name);
+    }
     const gained = graph2.gained(source, was, now, uses, tree && !/\.[cm]?jsx?$/.test(file.path) && !/\brequire\(/.test(file.text));
     if (!movesFreely(source) || !missing.length && !gained.size) return { missing, gained };
     const theirs = new Map(tree);
@@ -7591,7 +7651,6 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!reply2?.ok || reply2.truncated) return unknown;
       theirs.set(light.path, reply2.status === "deleted" ? null : reply2.text);
     }
-    const mine = new Set(own.lights.filter((light) => light.kind === "edit" && !tree).map((light) => light.path));
     const settled = (names, asks) => graph2.settled(file.path, file.text, source, names, uses, theirs, mine, asks);
     const still = new Set(settled([...gained.keys()], gained));
     return { missing: settled(missing), gained: new Map([...gained].filter(([name]) => still.has(name))) };
@@ -7663,6 +7722,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
             });
             pending.set(key3, version3);
           }
+          const dropped = (reply2) => reply2?.status === "deleted" && !movesFreely(source);
+          checks.push(Promise.race([version3, deadline2]).then((found) => dropped(found?.reply) ? lookFor(consumer, peer) : []));
           checks.push(
             Promise.race([version3, deadline2]).then(async (found) => {
               if (!found) return [];
@@ -7670,9 +7731,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
               let [was, there] = [found.was, reply2.text];
               const told = (names2) => names2.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...await comesAfter(peer) ? { follows: true } : {} };
-              if (reply2.status === "deleted" && !movesFreely(source)) return lookFor(consumer, peer);
               const against = async (uses2, as, path = consumer) => {
-                const { missing, gained } = await misfit(graph2, { path, text: as }, source, was, there, uses2, peer, deadline2);
+                const { missing, gained } = await misfit(graph2, { path, text: as }, source, was, there, dropped(reply2) ? uses2.filter((item) => item.index) : uses2, peer, deadline2);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               let hits = await against(imports, text2);
@@ -8868,6 +8928,9 @@ ${toLf(theirs.text)}
             peers.clear();
             plans.clear();
             lostLink = true;
+            for (const { lost } of awaitingCode.values()) lost?.();
+            for (const done of awaitingSent.values()) done({ ok: false, online: 0, error: "the relay did not answer" });
+            for (const done of awaitingDecided.values()) done("the relay did not answer");
           },
           log
         }
@@ -9432,7 +9495,7 @@ This checkout:
   coop view [--open|--no-open]      A live page for people: the graph, who is where, plans, decisions.
                                     Prints its address, and opens it when run from a terminal
   coop status                       Is it connected, and to what
-  coop stop                         Stop the background daemon
+  coop stop                         Switch co-op off here, until the next session starts or the next coop command
   coop version
 
 A file is named from the root of the repository, as co-op prints it. In a subfolder ./file and ../file are from there,
@@ -9544,7 +9607,8 @@ async function hook(eventFromArgv) {
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
     const config = starting ? await resolveConfig(repo) : null;
     const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
-    const daemon = await ensureDaemon(repo, { start, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
+    const starts = start && input.hook_event_name !== "SessionEnd" && (starting || !existsSync6(stoppedPath(repo)));
+    const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
     if (!daemon) return;
     const { prompt } = input;
     const told = typeof prompt === "string" && keepsPrompt() ? { ...input, prompt: isSystemPrompt(prompt) || /^\s*coop:/.test(prompt) ? void 0 : "" } : input;
@@ -10221,12 +10285,10 @@ async function stop(args) {
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error("not inside a git repository");
   const daemon = await ensureDaemon(repo, { start: false, timeoutMs: 0, origin: "command" });
-  if (!daemon) {
-    console.log("coop: no daemon running for this checkout");
-    return;
-  }
-  await request(daemon, "POST", "/stop", void 0, 2e3);
-  console.log("coop: daemon stopped");
+  makeStateDir(repo);
+  writeFileSync6(stoppedPath(repo), "");
+  if (daemon) await request(daemon, "POST", "/stop", void 0, 2e3);
+  console.log(`coop: ${daemon ? "daemon stopped" : "no daemon running for this checkout"}. co-op is off here, for the sessions already open too, until the next one starts or a coop command is run.`);
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);

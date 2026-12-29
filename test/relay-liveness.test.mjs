@@ -159,3 +159,29 @@ test('a relay from before pings, which never answers them, is not taken for dead
     await new Promise((resolve) => wss.close(resolve));
   }
 });
+
+test('a relay that is away is tried every 8 seconds at least, and one that refuses every half minute', async (t) => {
+  const real = setTimeout;
+  let waits = [];
+  const [LIMIT, HANDSHAKE] = [99_000, 5_000];
+  // Only the waits between two attempts are cut short, and written down.
+  t.mock.method(globalThis, 'setTimeout', (run, ms, ...rest) => {
+    const between = ms >= 500 && ms !== LIMIT && ms !== HANDSHAKE;
+    if (between) waits.push(ms);
+    return real(run, between ? 1 : ms, ...rest);
+  });
+  const tried = async (url, token) => {
+    waits = [];
+    const link = new Relay(url, { ...hello, token }, { onMessage() {}, onDown() {}, log() {} }, { ...QUICK, openWithinMs: LIMIT, welcomeWithinMs: LIMIT });
+    link.start();
+    while (waits.length < 8) await sleep(20);
+    link.stop();
+    return waits.slice(0, 8);
+  };
+  const gone = net.createServer();
+  await new Promise((resolve) => gone.listen(0, '127.0.0.1', resolve));
+  const { port } = gone.address();
+  await new Promise((resolve) => gone.close(resolve));
+  assert.deepEqual(await tried(`ws://127.0.0.1:${port}`, TOKEN), [500, 1000, 2000, 4000, 8000, 8000, 8000, 8000]);
+  assert.deepEqual(await tried(relay.url, 'wrong'), [500, 1000, 2000, 4000, 8000, 16_000, 30_000, 30_000]);
+});

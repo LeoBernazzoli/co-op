@@ -150,27 +150,46 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
   return found;
 }
 
+/** What a type is around its first argument, whose fields are the same. */
+const SAME_FIELDS = /^(React\.)?(Readonly|Required|Promise|PropsWithChildren)$/;
+
 /**
  * Follow simple annotated bindings, including the element of a typed array
- * in a for-of loop or a direct array callback. Matching the spelling of a
+ * in a for-of loop or a direct array callback, and what a pattern or a field of
+ * an object type of this file (a component's props) holds. Matching the spelling of a
  * property alone is not enough. An untyped binding shadows an outer one.
  */
 export function importedFields(root: Node, imports: ImportInfo[]): void {
   if (imports.length === 0) return;
   const byName = new Map(imports.map((item) => [item.local, item]));
-  type Binding = { item: ImportInfo; array: boolean };
+  /** A value of an import, or of an object type of this file, by what its fields hold. */
+  type Binding = { item?: ImportInfo; fields?: Map<string, Binding | null>; array: boolean };
   const bindings = new Map<string, Binding | null>();
   const scopes: Map<string, Binding | null>[] = [];
   const bind = (id: Node | null, binding: Binding | null) => {
-    // What a pattern takes out of a value is followed no further. Its keys and default values bind nothing.
+    // The keys and default values of a pattern bind nothing.
     if (id?.type.endsWith('_pattern') && id.type !== 'shorthand_property_identifier_pattern') {
       const part = id.childForFieldName('left') ?? id.childForFieldName('value');
-      for (const inner of part ? [part] : id.namedChildren) bind(inner, null);
+      if (part) bind(part, binding);
+      else for (const inner of id.namedChildren) bind(inner, id.type === 'object_pattern' && inner ? fieldOf(binding, inner.childForFieldName('key') ?? inner.childForFieldName('left') ?? inner) : null);
     }
     if (id?.type !== 'identifier' && id?.type !== 'shorthand_property_identifier_pattern') return;
     const scope = scopes.at(-1)!;
     if (!scope.has(id.text)) scope.set(id.text, bindings.get(id.text) ?? null);
     bindings.set(id.text, binding);
+  };
+  /** Reads a field: what it holds, when the type is written in this file. */
+  const fieldOf = (of: Binding | null, key: Node | null): Binding | null => {
+    if (!of || of.array || !/^(shorthand_)?property_identifier(_pattern)?$/.test(key?.type ?? '')) return null;
+    if (of.item) (of.item.fields ??= []).push(key!.text);
+    return of.fields?.get(key!.text) ?? null;
+  };
+  /** `doc`, `props.doc`, without counting it as read. */
+  const valueOf = (node: Node | null | undefined): Binding | null => {
+    if (node?.type === 'identifier') return bindings.get(node.text) ?? null;
+    if (node?.type === 'await_expression' || node?.type === 'non_null_expression') return valueOf(node.firstNamedChild);
+    const of = node?.type === 'member_expression' ? valueOf(node.childForFieldName('object')) : null;
+    return (!of?.array && of?.fields?.get(node!.childForFieldName('property')?.text ?? '')) || null;
   };
   // Both "rows.map(row => ...)" and "rows.map((row) => ...)".
   const element = (arrow: Node | null): Binding | null => {
@@ -179,18 +198,48 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
     if (args?.type !== 'arguments' || args.firstNamedChild?.id !== arrow.id) return null;
     const method = args.parent?.childForFieldName('function');
     if (!/^(map|filter|find|some|every|forEach|flatMap)$/.test(method?.childForFieldName('property')?.text ?? '')) return null;
-    const receiver = method?.childForFieldName('object');
-    const list = receiver?.type === 'identifier' ? bindings.get(receiver.text) : null;
-    return list?.array ? { item: list.item, array: false } : null;
+    const list = valueOf(method?.childForFieldName('object'));
+    return list?.array ? { ...list, array: false } : null;
   };
-  /** `T`, `T[]` or `readonly T[]` of an import. */
-  const typeOf = (annotation: Node | null): Binding | null => {
-    let type = annotation?.firstNamedChild;
-    if (type?.type === 'readonly_type') type = type.firstNamedChild;
+  /** The object types of this file, each read when it is first named: one may hold another, or itself. */
+  const own = new Map<string, Node[]>();
+  for (const statement of root.namedChildren) {
+    const node = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement;
+    const name = /^(interface|type_alias)_declaration$/.test(node?.type ?? '') ? node?.childForFieldName('name')?.text : undefined;
+    const body = node?.childForFieldName('body') ?? node?.childForFieldName('value');
+    if (name && body) own.set(name, [...(own.get(name) ?? []), ...(body.type === 'intersection_type' ? body.namedChildren : [body])].filter((part): part is Node => part !== null));
+  }
+  const known = new Map<string, Binding>();
+  const fieldsIn = (bodies: Node[], fields: Map<string, Binding | null>): Binding => {
+    for (const member of bodies.flatMap((body) => (/^(interface_body|object_type)$/.test(body.type) ? body.namedChildren : []))) {
+      if (member?.type === 'property_signature') fields.set(member.childForFieldName('name')?.text ?? '', typeOf(member.childForFieldName('type')));
+    }
+    return { fields, array: false };
+  };
+  /** `T`, `T[]`, `T | null` or `Promise<T>` of an import or of an object type of this file. */
+  const typeOf = (type: Node | null | undefined): Binding | null => {
+    if (type?.type === 'type_annotation' || type?.type === 'readonly_type' || type?.type === 'parenthesized_type') return typeOf(type.firstNamedChild);
+    if (type?.type === 'object_type') return fieldsIn([type], new Map());
+    if (type?.type === 'union_type') {
+      const parts = type.namedChildren.filter((part) => !/^(null|undefined)$/.test(part?.text ?? ''));
+      return parts.length === 1 ? typeOf(parts[0]) : null;
+    }
     const array = type?.type === 'array_type';
-    if (array) type = type?.firstNamedChild;
-    const item = type?.type === 'type_identifier' ? byName.get(type.text) : null;
-    return item ? { item, array } : null;
+    const name = type?.type === 'generic_type' ? (type.childForFieldName('name')?.text ?? '') : '';
+    if (array || /^(Readonly)?Array$/.test(name)) {
+      const one = typeOf(array ? type?.firstNamedChild : type?.childForFieldName('type_arguments')?.firstNamedChild);
+      return one && !one.array ? { ...one, array: true } : null;
+    }
+    if (SAME_FIELDS.test(name)) return typeOf(type?.childForFieldName('type_arguments')?.firstNamedChild);
+    if (type?.type !== 'type_identifier') return null;
+    const item = byName.get(type.text);
+    if (item) return { item, array: false };
+    if (!known.has(type.text) && own.has(type.text)) {
+      const fields = new Map<string, Binding | null>();
+      known.set(type.text, { fields, array: false });
+      fieldsIn(own.get(type.text)!, fields);
+    }
+    return known.get(type.text) ?? null;
   };
   /** What a value written out gives, and those written inside it, down to where a spread or a computed key hides something. */
   const written = (value: Node | null | undefined, item: ImportInfo, at: string[] = []): void => {
@@ -211,8 +260,9 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
   };
   /** Of an array only what is in a literal array is a value of the type. */
   const checked = (value: Node | null, type: Binding | null | undefined): void => {
-    if (type?.array && value?.type === 'array') for (const element of value.namedChildren) written(element, type.item);
-    else if (type && !type.array) written(value, type.item);
+    if (!type?.item) return;
+    if (type.array && value?.type === 'array') for (const element of value.namedChildren) written(element, type.item);
+    else if (!type.array) written(value, type.item);
   };
   /** What the function around each scope returns, where it says so. */
   const returns: (Binding | null)[] = [];
@@ -231,8 +281,11 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       const binding = typeOf(type);
       const params = !type && kind === 'required_parameter' ? node.parent : null;
       const inferred = params?.firstNamedChild?.id === node.id ? element(params.parent) : null;
-      bind(node.childForFieldName('pattern') ?? node.childForFieldName('name'), binding ?? inferred);
-      checked(node.childForFieldName('value'), binding);
+      const value = node.childForFieldName('value');
+      bind(node.childForFieldName('pattern') ?? node.childForFieldName('name'), binding ?? inferred ?? (type || kind !== 'variable_declarator' ? null : valueOf(value)));
+      // `const [docs, setDocs] = useState<Doc[]>([])`
+      if (/^(React\.)?useState$/.test(value?.childForFieldName('function')?.text ?? '')) bind(node.childForFieldName('name')?.firstNamedChild ?? null, typeOf(value?.childForFieldName('type_arguments')?.firstNamedChild));
+      checked(value, binding);
     } else if (kind === 'statement_block') {
       // Known in the whole block, before it too.
       for (const child of cursor.currentNode.namedChildren) {
@@ -249,15 +302,11 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       checked(arrow.childForFieldName('body'), returns.at(-1));
     } else if (kind === 'for_in_statement') {
       const node = cursor.currentNode;
-      const right = node.childForFieldName('right');
-      const list = right?.type === 'identifier' && node.childForFieldName('operator')?.text === 'of' ? bindings.get(right.text) : null;
-      bind(node.childForFieldName('left'), list?.array ? { item: list.item, array: false } : null);
+      const list = node.childForFieldName('operator')?.text === 'of' ? valueOf(node.childForFieldName('right')) : null;
+      bind(node.childForFieldName('left'), list?.array ? { ...list, array: false } : null);
     } else if (kind === 'member_expression') {
       const node = cursor.currentNode;
-      const object = node.childForFieldName('object');
-      const binding = object?.type === 'identifier' ? bindings.get(object.text) : null;
-      const property = node.childForFieldName('property');
-      if (binding && !binding.array && property?.type === 'property_identifier') (binding.item.fields ??= []).push(property.text);
+      fieldOf(valueOf(node.childForFieldName('object')), node.childForFieldName('property'));
     } else if (kind === 'jsx_self_closing_element' || kind === 'jsx_opening_element' || kind === 'call_expression') {
       // How an imported function is used: what its signature is checked against (#85).
       const node = cursor.currentNode;
@@ -356,7 +405,7 @@ const PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|S
 /**
  * `importedFields` for Python: the fields read on a value whose class is an import, by its annotation or by
  * `x = Class(...)`, or given by keyword to the class, and what each call gives. A name bound twice in a
- * scope is followed no further. `module.name` becomes an import of its own, `indirect`.
+ * scope is followed no further. `module.name` becomes an import of its own.
  */
 export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
   if (imports.length === 0) return;
@@ -394,9 +443,9 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     if (known) return known;
     const dot = text.lastIndexOf('.');
     const module = byName.get(text.slice(0, dot));
-    if (dot < 0 || !module || module.indirect) return null;
+    if (dot < 0 || !module) return null;
     const name = text.slice(dot + 1);
-    const item: ImportInfo = { local: text, imported: name, from: module.imported === '*' ? module.from : `${module.from}/${module.imported}`, indirect: true };
+    const item: ImportInfo = { local: text, imported: name, from: module.imported === '*' ? module.from : `${module.from}/${module.imported}` };
     imports.push(item);
     byName.set(text, item);
     return item;
@@ -459,6 +508,8 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
         later.push(() => {
           const value = lookup(object.text, here);
           if (value?.is === 'one') (value.item.fields ??= []).push(field);
+          // `views.index`, where `views` may be a module: it is asked of the file only when there is one.
+          else if (value) imported(`${object.text}.${field}`, here);
         });
       }
     } else if (kind === 'call') {

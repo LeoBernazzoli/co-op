@@ -178,8 +178,8 @@ const MAX_LOG_BYTES = 1024 * 1024;
 const MAX_PLAN_FILE_BYTES = 256 * 1024;
 const SEND_TIMEOUT_MS = 4_000;
 const NOTE_HISTORY = 50;
-/** The most teammates whose plans for files changed here are told at one tool call; the others are counted. */
-const MAX_PLANNERS_TOLD = 4;
+/** The most news told one by one at one tool call of plans for files changed here, and of edits that go on there; the rest is counted, the plans by teammate. */
+const MAX_SAME_NEWS = 4;
 /** The most files a session is told about one by one within FILES_TOLD_MS, besides those it just edited; the others are counted, by teammate. */
 const MAX_FILES_TOLD = 4;
 const FILES_TOLD_MS = 5 * 60_000;
@@ -748,7 +748,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const awaitingDecided = new Map<string, (error?: string) => void>();
   const changesSince = new Map<string, number | null>();
   /** Requests for a teammate's code that are waiting for their answer. */
-  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void; late?: true }>();
+  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void; late?: true; lost?: () => void }>();
   /** Answers made up here because none came: never kept. */
   const unanswered = new WeakSet<CodeReply>();
   /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
@@ -1732,6 +1732,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'overlap': {
         const user = fromName(peers.get(message.clientId) ?? { user: person(message.user) || 'another developer' });
         const path = cleanText(message.path, LIMITS.maxPathLength);
+        // Teammates never see more of this checkout than its own lights: a file that is not among them was reverted, or has landed, since. Before the first scan that is not known.
+        if (own.branch && !own.lights.some((light) => light.path === path)) break;
         // Several edits of one file are one piece of news, until it was dropped with the change it was about.
         const about = `overlap|${path}|${message.clientId}|`;
         // Their version can be had, whether this checkout shares its own or not: the trial merge says it, if it is so.
@@ -1997,8 +1999,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (n.moved !== all[0]) return [];
       return [{ ...n, id: `taken|${n.moved?.peerId}`, text: noteMoved(fromName(peers.get(n.moved?.peerId ?? '') ?? { user: 'a teammate' }), all), files: all.length }];
     });
-    const planners = [...new Set(fresh.filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]))];
-    const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
+    const newest = (kind: string) => fresh.filter((n) => n.id.startsWith(`${kind}|`)).slice(-MAX_SAME_NEWS);
+    const plans = newest('intent');
+    const one = new Set([...plans, ...newest('overlap')]);
+    const older = new Set(fresh.filter((n) => /^(intent|overlap)\|/.test(n.id) && !one.has(n)));
+    // Each line of a plan names the command that shows all of it.
+    const untold = new Set([...older].filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]));
+    for (const n of plans) untold.delete(n.id.split('|')[1]);
+    const goingOn = [...older].filter((n) => n.id.startsWith('overlap|')).length;
     // A formatter run over hundreds of files is news of each of them.
     const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id)).sort((a, b) => Number(a.main ?? false) - Number(b.main ?? false));
     const ownEdit = (n: Notice) => edited.some((path) => `${n.id}|`.includes(`|${path}|`));
@@ -2009,7 +2017,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
     // Two plans from one checkout can make the same sentence.
     const lines = [...new Set(fresh
-      .filter((n) => !counted.has(n) && (!n.id.startsWith('intent|') || !untold.has(n.id.split('|')[1])))
+      .filter((n) => !counted.has(n) && !older.has(n))
       .map(({ text, again }) => {
         if (!again) return text;
         if (s.toldLast?.get(again.topic) === again.state) return again.text;
@@ -2037,6 +2045,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }));
     }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? ' plans' : 's plan'} to change files where you have unmerged changes: coop who`);
+    if (goingOn) lines.push(`coop: teammates' agents go on with ${goingOn} more edit${goingOn === 1 ? '' : 's'} of files you are changing: coop who`);
 
     // Teammates' notes are given once: to the session, which outlives its subagents and answers to the user, and to one that works here.
     if (inbox.length > 0 && !s.isSubagent && !visiting) {
@@ -2641,14 +2650,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
         resolve(failed(`${peer.user}'s checkout did not answer in time`));
       }, limit);
-      awaitingCode.set(id, {
-        from: peer.clientId,
-        done: (answer) => {
-          clearTimeout(timer);
-          awaitingCode.delete(id);
-          resolve(read(answer));
-        },
-      });
+      const done = (answer: CodeReply): void => {
+        clearTimeout(timer);
+        awaitingCode.delete(id);
+        resolve(read(answer));
+      };
+      awaitingCode.set(id, { from: peer.clientId, done, lost: () => done(failed('the relay link went down meanwhile: try again')) });
     });
   };
 
@@ -3356,7 +3363,27 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * `tree`: the files as they are to be, where that is not as they are here.
    */
   const misfit = async (graph: LocalGraph, file: { path: string; text: string }, source: string, was: string, now: string, uses: ImportInfo[], peer?: Presence, deadline?: Promise<void>, tree?: ReadonlyMap<string, string | null>): Promise<{ missing: string[]; gained: Map<string, string[]> }> => {
-    const missing = graph.removed(source, was, now, uses);
+    const mine = new Set(own.lights.filter((light) => light.kind === 'edit' && !tree).map((light) => light.path));
+    /** The texts `path` can have in the merge: `LocalGraph.gives` asks for them. */
+    const versions = async (path: string): Promise<string[] | null> => {
+      if (path === source) return [now];
+      if (tree?.has(path)) return [tree.get(path) ?? []].flat();
+      const light = peer?.lights.find((one) => one.kind === 'edit' && one.path === path);
+      const reply = light && (await Promise.race([theirVersion(peer as Presence, light), deadline]));
+      if (light ? !reply?.ok || reply.truncated || reply.path !== path : (peer?.lights.length ?? 0) >= LIMITS.maxLights) return null;
+      const here = light && !mine.has(path) ? { text: null } : readOwn(path);
+      if ('error' in here || (!light && here.text === null)) return null;
+      return [here.text, reply?.status === 'deleted' ? null : reply?.text].filter((text) => typeof text === 'string');
+    };
+    const missing: string[] = [];
+    for (const name of graph.removed(source, was, now, uses)) {
+      const found = uses.filter((item) => item.imported === name);
+      const behind = found.every((item) => item.indirect) ? found.flatMap((item) => item.index ?? []) : [];
+      // With a file that one side moved and the other changed, git may have any of them at another path.
+      if (behind.length && peer && (await crossed(peer, deadline as Promise<void>))) continue;
+      const given = await Promise.all(behind.map((index) => graph.gives(index, versions, peer?.lights.map((light) => light.path) ?? [])));
+      if (!behind.length || given.includes(false)) missing.push(name);
+    }
     // An argument too many is told only of what `coop adopt` takes, and never of JavaScript: there, and through `require`, it is no error.
     const gained = graph.gained(source, was, now, uses, tree && !/\.[cm]?jsx?$/.test(file.path) && !/\brequire\(/.test(file.text));
     if (!movesFreely(source) || (!missing.length && !gained.size)) return { missing, gained };
@@ -3385,7 +3412,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!reply?.ok || reply.truncated) return unknown;
       theirs.set(light.path, reply.status === 'deleted' ? null : reply.text);
     }
-    const mine = new Set(own.lights.filter((light) => light.kind === 'edit' && !tree).map((light) => light.path));
     const settled = (names: string[], asks?: Map<string, string[]>) => graph.settled(file.path, file.text, source, names, uses, theirs, mine, asks);
     const still = new Set(settled([...gained.keys()], gained));
     return { missing: settled(missing), gained: new Map([...gained].filter(([name]) => still.has(name))) };
@@ -3472,6 +3498,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             });
             pending.set(key, version);
           }
+          const dropped = (reply?: CodeReply) => reply?.status === 'deleted' && !movesFreely(source);
+          checks.push(Promise.race([version, deadline]).then((found) => (dropped(found?.reply) ? lookFor(consumer, peer) : [])));
           checks.push(
             Promise.race([version, deadline]).then(async (found) => {
               if (!found) return [];
@@ -3479,10 +3507,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               let [was, there] = [found.was, reply.text];
               const told = (names: string[]) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...((await comesAfter(peer)) ? { follows: true as const } : {}) };
-              // Where a name is free to be in another file, `settled` looks for it.
-              if (reply.status === 'deleted' && !movesFreely(source)) return lookFor(consumer, peer);
+              // Where a name is free to be in another file, `settled` looks for it. Of one that is gone, `lookFor` tells all but what comes through an index.
               const against = async (uses: ImportInfo[], as: string, path = consumer): Promise<BrokenImport[]> => {
-                const { missing, gained } = await misfit(graph, { path, text: as }, source, was, there, uses, peer, deadline);
+                const { missing, gained } = await misfit(graph, { path, text: as }, source, was, there, dropped(reply) ? uses.filter((item) => item.index) : uses, peer, deadline);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               let hits = await against(imports, text);
@@ -4952,6 +4979,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             peers.clear();
             plans.clear();
             lostLink = true;
+            // What was asked over this link gets no answer any more: nobody waits for one, or takes the teammate for silent.
+            for (const { lost } of awaitingCode.values()) lost?.();
+            for (const done of awaitingSent.values()) done({ ok: false, online: 0, error: 'the relay did not answer' });
+            for (const done of awaitingDecided.values()) done('the relay did not answer');
           },
           log,
         },

@@ -1,0 +1,100 @@
+// What the live page says, from its own script on a stand-in for the browser's document: no test machine needs a browser.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+const SCRIPT = /<script>([\s\S]*)<\/script>/.exec(readFileSync(new URL('../packages/daemon/src/view.html', import.meta.url), 'utf8'))[1];
+
+class El {
+  kids = [];
+  style = {};
+  dataset = {};
+  classList = { toggle() {} };
+  /** How often its content was written: what a screen reader reads out again, in a live region. */
+  writes = 0;
+  constructor(tag) { this.tag = tag; }
+  get parentElement() { return this.parent ?? new El('div'); }
+  get children() { return this.kids.filter((kid) => kid instanceof El); }
+  get textContent() { return this.kids.map((kid) => kid.textContent ?? kid).join(''); }
+  set textContent(text) { this.kids = [text]; }
+  append(...kids) { this.replaceChildren(...this.kids, ...kids); }
+  replaceChildren(...kids) {
+    this.kids = kids;
+    this.writes++;
+    for (const kid of this.children) kid.parent = this;
+  }
+  replaceWith(other) { this.parent.replaceChildren(...this.parent.kids.map((kid) => (kid === this ? other : kid))); }
+  remove() { this.parent.replaceChildren(...this.parent.kids.filter((kid) => kid !== this)); }
+  isEqualNode(other) { return this.tag === other.tag && this.className === other.className && this.textContent === other.textContent; }
+  setAttribute() {}
+  addEventListener() {}
+  querySelectorAll() { return []; }
+}
+
+const person = (user, more) => ({ id: user, user, own: false, online: true, branch: `feat/${user}`, what: '', updatedAt: 0, plan: null, lights: [], ...more });
+const board = (more) => ({
+  repo: 'shop', user: 'alice', branch: 'feat/alice', server: 'ws://relay', connected: true, relayProblem: null, now: Date.now(),
+  graph: { available: true, indexing: false, loading: false, indexed: 7, total: 7 },
+  people: [person('alice', { own: true })], decisions: [], notes: [], nodes: [], edges: [], overlaps: [], moreOverlaps: 0, hidden: 0, ...more,
+});
+
+/** The page as a browser has it after `poll`, each time with the next answer of the daemon; null: it does not answer. */
+function open() {
+  const ids = {};
+  const $ = (id) => (ids[id] ??= new El(id));
+  let answer;
+  let next;
+  const page = {
+    document: { getElementById: $, createElement: (tag) => new El(tag), querySelectorAll: () => [], querySelector: () => new El('div'), addEventListener() {}, activeElement: null, hidden: false },
+    window: { addEventListener() {} },
+    location: { hash: '#key', pathname: '/view' },
+    history: { replaceState() {} },
+    sessionStorage: { setItem() {} },
+    clearTimeout() {},
+    setTimeout: (again) => next(again),
+    fetch: async () => {
+      if (!answer) throw new TypeError('Failed to fetch');
+      return { ok: true, json: async () => answer };
+    },
+  };
+  let again = () => runInNewContext(SCRIPT, page);
+  return { $, poll: async (state) => { answer = state; again = await new Promise((resolve) => { next = resolve; again(); }); } };
+}
+
+test('to who opens it alone the page says how others come to it, and not while it cannot know', async () => {
+  const { $, poll } = open();
+  await poll(board());
+  assert.match($('people').textContent, /Nobody else is here now\. Teammates appear/);
+  assert.match($('stage').textContent, /The files that you and your teammates change/);
+  await poll(board({ people: [person('alice', { own: true }), person('bob')] }));
+  assert.doesNotMatch($('people').textContent, /Nobody else/);
+  await poll(board({ connected: false, relayProblem: 'cannot reach it' }));
+  assert.doesNotMatch($('people').textContent, /Nobody else/);
+  await poll(board({ connected: false, server: null }));
+  assert.match($('status').textContent, /No relay configured.*ask your agent for “coop status”/);
+});
+
+test('a page whose daemon stopped says from when what it shows is, and what to do', async () => {
+  const { $, poll } = open();
+  await poll(null);
+  assert.match($('banner').textContent, /not answering/);
+  assert.doesNotMatch($('banner').textContent, /What you see/, 'it shows nothing yet');
+  await poll(board());
+  assert.equal($('banner').textContent, '');
+  await poll(null);
+  // `coop` is not a command of a person's own terminal when it comes with Claude Code.
+  assert.match($('banner').textContent, /not answering.* What you see is from .*\d.* Ask your agent for “coop view” again\./);
+});
+
+test('what a screen reader reads out by itself is written once, not at every look at the board', async () => {
+  const { $, poll } = open();
+  await poll(board());
+  const said = $('status').writes;
+  await poll(board({ people: [person('alice', { own: true }), person('bob')] }));
+  assert.equal($('status').writes, said);
+  await poll(null);
+  const alerts = $('banner').writes;
+  await poll(null);
+  assert.equal($('banner').writes, alerts);
+});

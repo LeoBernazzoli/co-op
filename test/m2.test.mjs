@@ -437,6 +437,8 @@ test("a session's own plan is not told to it or its subagents in another worktre
   // The plan a subagent wrote is news to the others, also from a daemon that was started again.
   await present(mine, subagent, ['src/b.ts']);
   await stopped(mine);
+  // After `coop stop` only a session or a command starts it.
+  await mine.coop('status');
   await mine.hook('PostToolUse', { ...subagent, tool: 'Bash' });
   await waitFor(async () => (await other.who()).peers.some((p) => p.branch === 'mine' && p.online && p.lights.some((l) => l.kind === 'intent')), { what: "the subagent's plan" });
   assert.match(context(await other.hook('PreToolUse', { session: 'planner', extra: { agent_id: 'two' }, ...edit, file: 'src/b.ts' })), /branch mine\) plans to change it/);

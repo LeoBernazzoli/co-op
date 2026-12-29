@@ -68,6 +68,8 @@ export interface ImportInfo {
   literals?: Literal[];
   /** Only its fields and calls are compared: that the name is not there says nothing, it may come from elsewhere. */
   indirect?: true;
+  /** The file it was imported from, and its name there, when that has it by an `export *`: gone when `LocalGraph.gives` finds it nowhere. */
+  index?: { path: string; name: string };
   /** Java, C#: the namespaces it can be in for this file. */
   spaces?: string[];
   heir?: Heir;
@@ -147,7 +149,7 @@ export interface FileInfo {
   uses?: Use[];
   /** Only for an import check. Every module named anywhere in the file, also without a binding (`import './a'`, `export * from './a'`). `names`: Python's `from a import b, c`, where each may be a module of its own. */
   modules?: { from: string; names: string[] }[];
-  /** Only for an export check. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field. */
+  /** Only for an export check. `?`: there may be others that are not here. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field. */
   namedExports?: Map<string, Set<string> | null>;
   /** TypeScript, Go, only for an export check: what the file declares, imports or exports twice, where the language takes it once. */
   repeated?: string[];

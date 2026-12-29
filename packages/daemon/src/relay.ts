@@ -42,9 +42,10 @@ const REFUSALS: Record<string, string> = {
   repository: 'your invite does not open this repository',
   version: 'it speaks another protocol version (update the plugin, or the relay)',
   room: 'it did not accept the room id',
-  // In this order: after `coop stop` the next tool call starts a daemon, which would read the old id (#434).
+  // In this order: a daemon started between the two would read the old id (#434).
   client: "this checkout was first used with another person's invite (to use it with yours: delete .git/coop/client-id, then run coop stop, then start a new session)",
   user: 'it did not accept the user name',
+  message: 'something fails on its side, for example a full disk. Whoever runs it finds in its log what it is',
   checkouts: 'you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)',
 };
 
@@ -280,7 +281,7 @@ export class Relay {
         this.handlers.log(silent ? 'relay: no answer to a ping, dropping the link' : 'relay: connection lost');
         this.handlers.onDown();
       }
-      this.retryLater();
+      this.retryLater(refused);
     };
     this.dropSilent = () => {
       down(true);
@@ -333,9 +334,10 @@ export class Relay {
     this.problem = problem ?? UNREACHABLE;
   }
 
-  private retryLater(): void {
+  private retryLater(refused: boolean): void {
     if (this.stopped || this.timer) return;
-    const delay = Math.min(30_000, 500 * 2 ** Math.min(this.attempts++, 6));
+    // Refused, it waits for a person to change something. A relay that is away, or a network, can be back at any moment.
+    const delay = Math.min(refused ? 30_000 : 8_000, 500 * 2 ** Math.min(this.attempts++, 6));
     this.timer = setTimeout(() => {
       this.timer = null;
       this.open();

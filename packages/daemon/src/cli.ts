@@ -3,7 +3,7 @@
  * commands people and agents run by hand to read the shared board.
  */
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { visible, type Light, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, ping, request, serves, type Origin } from './client.ts';
@@ -36,7 +36,7 @@ import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import type { RestackResult } from './restack.ts';
-import { findRepo, logPath, realPath, repoRelative, type Repo } from './repo.ts';
+import { findRepo, logPath, makeStateDir, realPath, repoRelative, stoppedPath, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate } from './translate.ts';
 
 // Git gives its hooks variables that name one repository and index, for that command only: an agent, and a daemon, started from there go on after it.
@@ -95,7 +95,7 @@ This checkout:
   coop view [--open|--no-open]      A live page for people: the graph, who is where, plans, decisions.
                                     Prints its address, and opens it when run from a terminal
   coop status                       Is it connected, and to what
-  coop stop                         Stop the background daemon
+  coop stop                         Switch co-op off here, until the next session starts or the next coop command
   coop version
 
 A file is named from the root of the repository, as co-op prints it. In a subfolder ./file and ../file are from there,
@@ -249,7 +249,9 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const config = starting ? await resolveConfig(repo) : null;
     // Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
     const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
-    const daemon = await ensureDaemon(repo, { start, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
+    // `coop stop` holds until a session starts here. One that ends needs no daemon to hear it.
+    const starts = start && input.hook_event_name !== 'SessionEnd' && (starting || !existsSync(stoppedPath(repo)));
+    const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
     if (!daemon) return;
     // A prompt its session keeps home is not sent, whatever the daemon was started with: that one only hears that the user spoke, which begins a new turn.
     const { prompt } = input;
@@ -1048,12 +1050,11 @@ async function stop(args: string[]): Promise<void> {
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error('not inside a git repository');
   const daemon = await ensureDaemon(repo, { start: false, timeoutMs: 0, origin: 'command' });
-  if (!daemon) {
-    console.log('coop: no daemon running for this checkout');
-    return;
-  }
-  await request(daemon, 'POST', '/stop', undefined, 2_000);
-  console.log('coop: daemon stopped');
+  // First: a tool call of a session open here would start another daemon in between.
+  makeStateDir(repo);
+  writeFileSync(stoppedPath(repo), '');
+  if (daemon) await request(daemon, 'POST', '/stop', undefined, 2_000);
+  console.log(`coop: ${daemon ? 'daemon stopped' : 'no daemon running for this checkout'}. co-op is off here, for the sessions already open too, until the next one starts or a coop command is run.`);
 }
 
 async function main(): Promise<void> {

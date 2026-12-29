@@ -14,7 +14,7 @@ Git keeps two developers isolated until the pull request: their agents find out 
 | see who is doing what | [The live view](#the-live-view), [commands](#commands) |
 | merge a branch that was built on a teammate's | [Merging the two branches](#merging-the-two-branches), [what to know before relying on it](#what-to-know-before-relying-on-it) |
 | know what leaves your machine | [What leaves your machine](#what-leaves-your-machine), [security model](#security-model), [for whoever approves it](#for-whoever-approves-it) |
-| switch something off, or be asked first | [Settings](#settings), [which coop commands an agent may run](#which-coop-commands-an-agent-may-run) |
+| switch something off, or be asked first | [Settings](#settings), [all of it, for a while or in one repository](#to-switch-it-off-for-a-while-or-in-one-repository), [which coop commands an agent may run](#which-coop-commands-an-agent-may-run) |
 | update it, go back, or remove it | [Updating, going back and removing](#updating-going-back-and-removing) |
 | run the relay | [as a service](#the-relay-as-a-service), [in a container](#the-relay-in-a-container), [with TLS](#tls), [its backup](#backup), [who may use it](#inviting-and-removing-people) |
 
@@ -233,13 +233,29 @@ claude plugin install coop@coop --config share_code=true
 
 Leave out `--config share_code=true` if you do not share your code. Then run `/plugin configure coop@coop`. You stay on that version until you remove the marketplace and add `LeoBernazzoli/co-op` again.
 
-**What is left after you remove it:**
+#### To switch it off for a while, or in one repository
 
-- **Claude Code:** `~/.claude/plugins/cache/coop`, which you can delete, and `"Bash(coop:*)"` and `"PowerShell(coop:*)"` in `.claude/settings.json`.
+- **For a while, in one checkout:** ask your agent for `coop stop`. From then on the sessions open there hear nothing of co-op, and the checkout shares nothing; what it was changing stays on the board for 12 hours, as of someone offline. The next session started there switches it on again, and so does any other `coop` command. (Antigravity does not say when a session starts: there only the command does.)
+- **In one repository, in Claude Code:** do the same, then run `claude plugin disable coop@coop --scope local` in that clone and start a new session. To undo it, the same with `enable`.
+
+Without `coop stop`, co-op's background process goes on for up to 30 minutes after the last call. Until then it shares what you change, as before.
+
+#### Removing it, and what it leaves
+
+Two things come first. A branch that is [built on a teammate's work](#once-your-branch-is-built-on-his) still needs `coop restack` for its merge. And ask your agent for `coop stop` in each clone it is open in, or co-op [goes on for a while](#to-switch-it-off-for-a-while-or-in-one-repository). Then:
+
+- **Claude Code:** the [README](../README.md#update-or-remove-it) has the two commands, which delete your invite and your options too. Left are `~/.claude/plugins/cache/coop`, which you can delete once no session is open, `"Bash(coop:*)"` and `"PowerShell(coop:*)"` in `.claude/settings.json`, and the [`coop` script](#coop-in-your-own-terminal) if you made one.
 - **Codex:** remove it with `codex plugin remove coop@coop && codex plugin marketplace remove coop`. Then delete the `coop` script, `~/.coop/config.json` and `.codex/rules/coop.rules`.
-- **Agents that use `~/.coop/config.json`:** delete that file once none of them needs it.
-- **Each clone:** `.git/coop/` (of a git worktree, `.git/worktrees/<name>/coop/` in the main clone) and the refs under `refs/coop/`, which you can [delete](#for-whoever-approves-it) once your branches are merged. A background process that is still running stops by itself after 30 minutes.
-- **The relay's machine:** run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`.
+- **The other agents:** as [their sections](#which-agent-does-what) say. Then delete what the setup prompt made: the `coop` script, the rule for `coop` in the agent's settings, and `~/.coop/config.json` once no agent needs it.
+- **Each clone**, and each of its worktrees, once your branches are merged. This deletes co-op's [own files](#what-co-op-keeps-in-a-checkout) and refs there, and nothing of yours:
+
+  ```bash
+  rm -rf "$(git rev-parse --git-path coop)"
+  git for-each-ref --format='delete %(refname)' refs/coop/ | git update-ref --stdin
+  ```
+
+- **The repository**, when the whole team stops: `.coop.json`, if you made one.
+- **The relay's machine:** run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`, which holds your own `config.json` too. On Linux, `loginctl disable-linger` if no other service of yours needs it.
 
 ### Versions that work together
 
@@ -301,7 +317,7 @@ coop msg send <user|"@all"> <text> [--about <file>]
 coop msg inbox
 coop view [--open|--no-open]       a live page for people: the picture of all of the above
 coop status
-coop stop                          stop this checkout's background daemon
+coop stop                          switch co-op off in this checkout, until the next session starts there or the next coop command
 coop version
 ```
 
@@ -543,14 +559,14 @@ If you took a file out of git and ignore it, teammates get it as deleted, whatev
 
 co-op never sends a file whose name, in capitals or not, is one of those below. It looks only at the path, never at what is in the file. A password written in `config/app.yaml` or in a source file is sent with it.
 
-- environment files: `.env*` (`.env.example` too), `*.env`, `*.env.*`;
-- keys and certificates: `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.ppk`, `*.jks`, `*.keystore`, `id_rsa*`, `id_dsa*`, `id_ecdsa*` and `id_ed25519*` but not their `.pub`, JSON files named for a service account (`serviceAccountKey.json`, `*firebase-adminsdk*.json`);
-- logins of tools: `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `.pgpass`, `.htpasswd`, `.dockercfg`, `.dockerconfigjson`, `.docker/config.json`, `.aws/config`, `.kube/config`, `*kubeconfig*`;
+- environment files: `.env*` (`.env.example` too), `*.env`, `*.env.*`, `.dev.vars*` (Cloudflare), `local.settings.json` (Azure Functions);
+- keys and certificates: `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.ppk`, `*.jks`, `*.keystore`, `id_rsa*`, `id_dsa*`, `id_ecdsa*` and `id_ed25519*` but not their `.pub`, JSON files named for a service account (`serviceAccountKey.json`, `*firebase-adminsdk*.json`), `rootkey.csv` (AWS), and the passwords of an Android signing key, `key.properties` and `keystore.properties`;
+- logins of tools: `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `_netrc`, `.pgpass`, `pgpass.conf`, `.htpasswd`, `.dockercfg`, `.dockerconfigjson`, `.docker/config.json`, `.aws/config`, `.kube/config`, `*kubeconfig*`, `kaggle.json`, `wp-config.php` (WordPress), `*.publishsettings` (Azure), `sftp-config.json` and `.vscode/sftp.json` (SFTP in Sublime Text and VS Code), and `auth.json` (Composer) only at the top of the repository;
 - Terraform's values and state: `*.tfvars*`, `*.tfstate*`;
 - `password.*`, `passwords.*`, `*-passwords.*`;
 - any file with `secret` or `credential` in its own name, and any file in a folder with one of them in its name (`secrets/prod.yaml`, `config/credentials/prod.yml`).
 
-Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back only when its own name has `secret`, `credential`, `.tfvars` or `.tfstate` in it, or starts with `.env`. `src/secrets.ts` is held back. `src/credentials/index.ts`, `src/passwords.ts` and `src/prod.env.ts` are not.
+Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back only when its own name has `secret`, `credential`, `.tfvars` or `.tfstate` in it, starts with `.env` or `.dev.vars`, or is `wp-config.php`. `src/secrets.ts` is held back. `src/credentials/index.ts`, `src/passwords.ts` and `src/prod.env.ts` are not.
 
 #### Files that a git filter keeps in another form
 
@@ -909,13 +925,15 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **TypeScript, JavaScript and Python**
 
-- Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`.
+- Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`. In Python also a name used through its module: `views.index` after `from . import views`.
+- The same names when they come through an index with `export * from './format'` or `from .format import *`. co-op then asks whether another file behind that index gives the name in the merge, his new ones included. It says nothing when it cannot read one of them: a package that is not in the repository, a file that uses `module.exports`.
 - A file they import that he deleted or moved, when nothing else is at that path after the merge.
 - An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
 
 **TypeScript**
 
 - Fields read on a value whose type is imported from such a file: `doc.kind` where `doc: DocumentItem`. Also on an element of a `DocumentItem[]`, in a `for...of` or in a `map` or `filter` callback.
+- The same fields where the file takes the value out of a typed object, as a component does with its props (`function Row({ doc }: { doc: DocumentItem })`), out of React state (`useState<DocumentItem>()`), or takes the field itself with a pattern (`const { kind } = doc`).
 - Fields given or left out by an object written by hand, when the file names its type and imports it from such a file. The type is on the variable (`const line: Line = { sku, total }`), on the parameter that the object is the default of, or is what the function returns.
 - The same for an object in an array or inside another object (`quote: { lines: [{ ... }] }`), as far as the declarations name the types.
 - Components used without a prop that has become required. co-op reads a typed function's required parameters and the required fields of its props, against each `<Name ... />` and call.
@@ -957,7 +975,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 - A type or a result that changed under the same name. The compiler tells you that.
 - What is on `main` already. co-op compares with work that is not merged yet, so on a branch that stays open for days, merge `main` often and build. Only `coop adopt` looks at `main` too, when [the teammate's branch starts from a newer one](#rarer-cases-when-you-take-his-version).
-- A teammate's file that does not parse at that moment, or that re-exports with `export *`.
+- A teammate's file that does not parse at that moment, or that has an `export *` itself.
 - A declaring file that both sides changed, unless he moved or deleted it. The [trial merge](#unmerged-code-on-request) speaks only when the two changes collide. If they merge, your agent may hear nothing of a name that is gone.
 - A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
 - A declaring file where a teammate's change conflicts with the `main` your branch is on. That is theirs to resolve when they merge `main`, and it is compared from then on.
@@ -969,7 +987,8 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **TypeScript, JavaScript and Python**
 
-- A name that reaches the code through a re-export or an inferred type (`const doc = load()`).
+- A name that reaches the code through an inferred type (`const doc = load()`).
+- A name that an index passes on by name (`export { size } from './format'`), when he removed it from `format.ts` and left that line: his own branch does not build then.
 - A member of a class, except the Python fields above.
 
 **TypeScript and JavaScript**
@@ -1225,7 +1244,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 
 The page refreshes every two seconds and never writes: the key in its address opens three read-only routes of the daemon and nothing else. It is one self-contained file with no external requests, and everything that was typed on another machine is put on it as text.
 
-An open page does not keep the checkout online. When no agent works in the checkout and no `coop` command is run there for 30 minutes, its daemon stops, and teammates see the checkout as offline. The page then says that the daemon is not answering; `coop view` opens it again.
+An open page does not keep the checkout online. When no agent works in the checkout and no `coop` command is run there for 30 minutes, its daemon stops, and teammates see the checkout as offline. The page then says that the daemon is not answering, and from when what it shows is; `coop view` opens a new one.
 
 #### How to read the picture
 
@@ -1395,7 +1414,7 @@ co-op can stop an edit once; it can never approve one. It never returns `allow`,
 
 These are in the checkout's git directory (`.git/coop/`; for a git worktree, `.git/worktrees/<name>/coop/` in the main clone), for its owner only. On Windows, where those permissions do not apply, they are as private as the checkout's folder. Nothing there is committed to your branches.
 
-- The daemon's port and secret.
+- The daemon's port and secret, or that `coop stop` switched it off.
 - Its log, with the names of teammates who were given code.
 - The current prompt of each session, your plan and the task lists of the last 50 sessions, so that they survive a restart of the daemon within 24 hours. A task list is kept when its session ends, for when it is resumed. Only while you share them.
 - Of up to 200 conflicts that your agents were told of: the file's path, whose checkout, both branches, how many places and a hash of your file, so that their end is still told after such a restart. Not what is in the file.
@@ -1421,7 +1440,7 @@ co-op has no server of its own. The relay is a program on a machine of yours, an
 | **A checkout's own state** ([in full](#what-co-op-keeps-in-a-checkout)): prompts, plan, a log with the names of teammates who were given code | `.git/coop/` in each clone | the log is emptied when co-op's background process starts and it is over 1 MB; the rest stays | see below |
 | **[Copies](#backup) of the database** | where you put them | until you delete them | yours to delete |
 
-- **To take out a checkout's own state**, once the clone's branches are merged: delete the folder `.git/coop/`, or for a git worktree `.git/worktrees/<name>/coop/` in the main clone. Then delete each ref that `git for-each-ref refs/coop/` lists, with `git update-ref -d <ref>`. git keeps what those held until its own `git gc` clears it.
+- **To take out a checkout's own state**, once the clone's branches are merged, run the [two commands for each clone](#removing-it-and-what-it-leaves). git keeps what the refs held until its own `git gc` clears it.
 - **Text on the board enters teammates' agents.** So it goes to the provider of the model each of them uses, and into the history that agent keeps. That means names, branches, file paths, prompts, plans, notes, decisions, and lines of code where sharing is on. co-op cannot take it back from there.
 - **What the relay deletes** can stay in unused parts of the database file until SQLite writes over them. A copy made [with the command for it](#backup) does not have it.
 - **To end all of it**, stop the relay (`coop-server uninstall` when it is a service), then delete its database, the copies and the log. A plugin without a relay sends nothing.
@@ -1469,7 +1488,7 @@ Later:
 - **By hand, not as a service.** Invite someone first, with `--address`, then run `node packages/server/dist/coop-server.cjs --host 0.0.0.0`.
 - **With nobody invited yet.** A relay on a network interface starts only with someone invited, a team token, or `--invited-only`. The last one lets nobody in until someone is invited.
 - **For your own machine alone.** Start it without `--host`: it then listens on loopback, which only this machine reaches. With nobody invited and no team token, anyone on the machine gets in, until the first `invite`.
-- **With another database.** The board is in one SQLite file, `~/.coop/server.db`, or the one you give with `--db`. One file serves one relay. A second one started on it, at another address, marks as offline everyone who is connected to the first.
+- **With another database.** The board is in one SQLite file, `~/.coop/server.db`, or the one you give with `--db`. One file serves one relay: a second one started on it says so and stops. The relay holds an empty file next to it for that, `server.db-lock`.
 
 #### One team token instead
 
@@ -1625,7 +1644,9 @@ docker compose -f deploy/compose.yml exec relay rm /data/copy.db
 
 #### Restoring a copy
 
-Stop the relay and put the copy in place of the database, without the two files that may be next to it. Then start the relay again.
+Stop the relay and put the copy in place of the database, without the `-wal` and `-shm` files that may be next to it. Then start the relay again.
+
+**On a new machine**, [install the relay](#the-relay-once-per-team) there first, without inviting anyone, and give the old one's options again: they are not in the copy. If its address is another one, each person replaces the part before the `#` in their invite. The secrets stay good. Then `uninstall` on the old machine.
 
 **An old copy brings back the people you removed since**: their secret opens the relay again. So look at what `people` lists before you run the last command, which starts the relay. `remove` them again: that works on a relay that is stopped too.
 

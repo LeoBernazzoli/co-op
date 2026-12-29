@@ -1,13 +1,13 @@
 /** Talking to the checkout's daemon from a short-lived process (a hook or a CLI command). */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
-import { closeSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { BUILD } from './config.ts';
 import type { DaemonState } from './daemon.ts';
 import { gitVersion, tooOldGit } from './git.ts';
-import { logPath, makeStateDir, placeOf, statePath, type Repo } from './repo.ts';
+import { logPath, makeStateDir, placeOf, statePath, stoppedPath, type Repo } from './repo.ts';
 
 /** The daemon serving this checkout; null when there is none, or the file came with a copy and names another checkout's. */
 export function readState(repo: Repo): DaemonState | null {
@@ -133,6 +133,7 @@ export function serves(build: string): boolean {
 
 function spawnDaemon(repo: Repo, script: string, origin: Origin): ChildProcess {
   makeStateDir(repo);
+  rmSync(stoppedPath(repo), { force: true });
   const out = openSync(logPath(repo), 'a', 0o600);
   const child = spawn(process.execPath, [script, 'daemon', '--root', repo.root, '--origin', origin], {
     // Windows does not remove or rename a folder that a process works in.

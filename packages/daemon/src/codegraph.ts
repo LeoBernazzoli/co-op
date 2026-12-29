@@ -376,16 +376,29 @@ export class LocalGraph {
       if (!result.has(source)) result.set(source, []);
       result.get(source)!.push(item);
     };
+    const others = new Set(also);
+    const objects = new Set<string>();
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
       if (item.imported === 'default' || item.imported === '*' || (!item.local && !passed)) continue;
-      // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
-      if (path.endsWith('.py') && this.graph.resolve(path, `${item.from}/${item.imported}`)) continue;
       const source = this.graph.resolveImport(path, item);
-      if (!source || source === path) continue;
+      // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
+      const module = `${item.from}/${item.imported}`;
+      if (path.endsWith('.py') && this.graph.resolve(path, module)) {
+        // With `from .sub import sub` there it is that object: what follows its dot is not of the file.
+        if (source && this.graph.origin(source, item.imported).symbol) objects.add(module);
+        continue;
+      }
+      if (!source || source === path || objects.has(item.from)) continue;
       add(source, item);
       // `from models import Loan`, where models/__init__.py has it from models/loan.py: its fields are declared there.
       const origin = this.graph.origin(source, item.imported);
-      if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
+      const passes = item.indirect ? [] : (this.graph.file(source)?.reexports ?? []);
+      const stars = passes.some((one) => one.exported === item.imported) ? [] : passes.filter((one) => one.exported === '*');
+      // One that is gone here already: any of `also` that the index leads to may have had it.
+      const behind = origin.symbol ? [origin] : stars.map((one) => ({ path: this.graph.resolve(source, one.from, others) ?? source, symbol: item.imported }));
+      for (const { path: at, symbol } of behind) {
+        if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...(stars[0] && { index: { path: source, name: item.imported } }) });
+      }
       for (const { at, gives } of item.literals ?? []) {
         const type = at.length ? this.typeAt(origin, at) : null;
         if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
@@ -911,6 +924,27 @@ export class LocalGraph {
     return !exports || exports.has(name) || exports.has('*');
   }
 
+  /**
+   * Whether the index `path` still gives `name` to those who import it, by what it re-exports with `export *` too, or that cannot be told.
+   * `versions`: the texts a file can have after the merge, none when it is gone, null when that is not known. `also`: files that may be there besides those here.
+   */
+  async gives({ path, name }: { path: string; name: string }, versions: (path: string) => Promise<string[] | null>, also: string[], among = new Set([...this.known, ...also]), seen = new Set<string>()): Promise<boolean> {
+    if (seen.has(path)) return false;
+    seen.add(path);
+    const texts = path.endsWith('.d.ts') ? null : await versions(path);
+    if (!texts) return true;
+    for (const text of texts) {
+      const info = this.inspect(path, text, 'exports');
+      // What a file gives through CommonJS is not read.
+      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has('?') || /\bexports\b|\bexport =/.test(text)) return true;
+      for (const { exported, from } of info.reexports) {
+        const next = exported === '*' ? this.graph.resolve(path, from, among, true) : undefined;
+        if (next === null || (next && (await this.gives({ path: next, name }, versions, also, among, seen)))) return true;
+      }
+    }
+    return false;
+  }
+
   /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name. */
   removed(path: string, here: string, there: string, imports: ImportInfo[]): string[] {
     const was = this.inspect(path, here, 'exports');
@@ -942,10 +976,10 @@ export class LocalGraph {
         if (call.count > places(next) && !short.length) missing.add(`${item.imported}(${old.map((arg) => arg.name).join(', ')})`);
       }
     }
-    for (const { imported, fields = [], literals = [], indirect, spaces } of imports) {
+    for (const { imported, fields = [], literals = [], indirect, index, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
-        if (!indirect) missing.add(imported);
+        if (!indirect || index) missing.add(imported);
       } else {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
@@ -1066,7 +1100,8 @@ export class LocalGraph {
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
-    if (info) this.graph.set(path, info);
+    // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
+    if (info) this.graph.set(path, JSON.parse(JSON.stringify(info)) as FileInfo);
     else this.graph.delete(path);
   }
 

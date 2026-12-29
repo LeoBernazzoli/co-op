@@ -5,6 +5,8 @@ import { before, test } from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { LocalGraph, loadAliases } from '../packages/daemon/src/codegraph.ts';
 import { parseHunks } from '../packages/daemon/src/git.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
@@ -722,7 +724,7 @@ test('require() and import() with a literal path are imports; anything else is i
     assert.deepEqual([...info.namedExports.keys()], ['f'], value);
   }
   const destructured = extract('m.js', "export const { f } = require('./lib/a');\n", 'exports');
-  assert.deepEqual([destructured.symbols, [...destructured.namedExports.keys()]], [[], ['*']], 'as before #12');
+  assert.deepEqual([destructured.symbols, [...destructured.namedExports.keys()]], [[], ['*', '?']], 'as before #12');
 });
 
 test('tsconfig: a relative extends is followed, the child wins, and a file takes the nearest config above it', (t) => {
@@ -1334,6 +1336,32 @@ test('TypeScript: a name bound again by a pattern, a catch or a generator is not
   assert.deepEqual(await use('function f(item: Item) { const { a = item } = g(); return item.kind; }'), ['Item.kind']);
 });
 
+test('TypeScript: a field a teammate renamed is told where the file takes the value out of its props, a pattern or React state', async (t) => {
+  const files = { 'types.ts': 'export interface Item { id: string; kind: string; owner: Tag }\nexport interface Tag { kind: string }\n' };
+  const his = { 'types.ts': files['types.ts'].replace('kind', 'type') };
+  const use = (code) => told(t, files, his, 'page.tsx', `import type { Item, Tag } from './types';\n${code}\n`);
+  for (const code of [
+    'function Row({ item }: { item: Item }) { return <i>{item.kind}</i>; }',
+    'interface Props { item: Item | null; wide: boolean }\nexport const Row = ({ item, wide }: Props) => <i>{item?.kind}</i>;',
+    'type Props = React.HTMLAttributes<HTMLElement> & { items: Item[] };\nexport const List = ({ items }: Props) => items.map((item) => <i>{item.kind}</i>);',
+    'interface Props { items: Array<Item> }\nfunction List(props: Readonly<Props>) { for (const { kind } of props.items) log(kind); }',
+    'interface Tree { item: Item; next: Tree }\nconst f = (tree: Tree) => tree.next.next.item.kind;',
+    'const label = ({ id, kind: k = "x" }: Item) => k;',
+    'function label(item: Item) { const { kind } = item; return kind; }',
+    'function List() { const [items, setItems] = useState<Item[]>([]); return items.map(({ kind }) => kind); }',
+  ]) assert.deepEqual(await use(code), ['Item.kind'], code);
+  assert.deepEqual(await use('async function load(): Promise<Item> { return { id, kind: "a", owner }; }'), ['Item.kind', 'Item without type']);
+  for (const code of [
+    'interface Props { item: Item; kind: string }\nconst Row = ({ item, kind }: Props) => kind + item.id;\nconst Cell = (p: Props) => p.kind + p.item.id;',
+    'const Row = ({ item: { owner } }: { item: Item }) => owner.kind;\nconst Cell = ({ owner: { kind } }: Item) => kind;\nconst f = (p: { item: Item }) => p.item.owner.kind;',
+    'const List = ({ item, tags }: { item: Item; tags: { kind: string }[] }) => tags.map((item) => item.kind);',
+    'const f = ({ item }: { item: Item | Tag }) => item.kind;\nconst g = ({ item }: { item: Item & Tag }) => item.kind;',
+    'interface Page<T> { items: T[]; kind: string }\nconst f = (page: Page<Item>, by: Map<string, Item>) => page.kind + by.kind;',
+    'function f(item: Item) { const [tag, kind] = useState<Tag>(); const { id, ...rest } = item; return tag.kind + rest.kind; }',
+    'function f([item]: [Tag, Item], items: Item[]) { const [first] = items; return item.kind + items.kind; }',
+  ]) assert.deepEqual(await use(code), [], code);
+});
+
 test('TypeScript, Go: an argument too many is told where it is asked for, and only where the compiler would (#369)', async (t) => {
   const ts = (was, now, code) => told(t, { 'fmt.ts': `export ${was}\n` }, { 'fmt.ts': `export ${now}\n` }, 'show.ts', `import { fmt } from './fmt';\n${code}\n`, true);
   const [one, two] = ['function fmt(v: number) {}', 'function fmt(v: number, unit?: string) {}'];
@@ -1378,4 +1406,128 @@ test('Python: an import whose absence the file handles is no break', async (t) =
   assert.deepEqual(await told(t, files, { 'app/m.py': 'def fast(a):\n    pass\n' }, 'app/u.py', `${guarded(' ImportError:\n    raise SystemExit(1)')}\nfast()\n`), ['fast without a']);
   const modules = extract('app/u.py', 'try:\n    from ._version import version\nexcept ImportError:\n    version = "dev"\nfrom .a import b\n', 'imports').modules;
   assert.deepEqual(modules.map((item) => item.from), ['./a']);
+});
+
+test('Python: an import inside a function counts for that function, and is told when a teammate removed the name', async (t) => {
+  const files = {
+    'shop/cart.py': 'def total():\n    return 1\n\ndef empty():\n    return 0\n',
+    'shop/tax.py': 'def rate():\n    return 2\n',
+    'shop/view.py': [
+      'def show():',
+      '    from .cart import total as sum_up',
+      '    from . import tax',
+      '    return sum_up() + tax.rate()',
+      '',
+      'def other(total, tax):',
+      '    return total + tax.rate',
+      '',
+      'class Page:',
+      '    def body(self):',
+      '        import shop.cart as cart',
+      '        return cart.empty()',
+      '',
+    ].join('\n'),
+  };
+  const py = new CodeGraph();
+  py.setUniverse(Object.keys(files));
+  for (const [path, source] of Object.entries(files)) py.set(path, extract(path, source));
+  assert.deepEqual(py.uses('shop/view.py#show'), ['shop/cart.py#total', 'shop/tax.py#rate']);
+  assert.deepEqual(py.uses('shop/view.py#other'), [], 'the name is of that function only');
+  assert.deepEqual(py.uses('shop/view.py#Page.body'), ['shop/cart.py#empty']);
+  assert.deepEqual(py.usedBy('shop/cart.py#total'), ['shop/view.py#show']);
+
+  const use = (code) => told(t, files, { 'shop/cart.py': 'def amount():\n    return 1\n' }, 'shop/new.py', `${code}\n`);
+  assert.deepEqual(await use('def f():\n    from .cart import total\n    return total()'), ['total']);
+  assert.deepEqual(await use('class A:\n    def f(self):\n        if self.x:\n            from shop.cart import total as t, amount'), ['total']);
+  for (const code of [
+    'def f():\n    try:\n        from .cart import total\n    except ImportError:\n        total = None',
+    'def f():\n    from .cart import amount',
+    'def f():\n    from other.cart import total',
+    'def f():\n    from . import cart',
+  ]) assert.deepEqual(await use(code), [], code);
+});
+
+test('Python: a name used through its module is told when a teammate removed it', async (t) => {
+  const files = {
+    'shop/__init__.py': 'from .app import app\nfrom . import views\n',
+    'shop/app.py': 'config = 1\n\nclass App:\n    pass\n\napp = App()\n',
+    'shop/views.py': 'def index():\n    return 1\n\ndef cart(id):\n    return id\n',
+    'shop/models/__init__.py': '',
+    'shop/models/loan.py': 'class Loan:\n    due: str\n\ndef find():\n    return 1\n',
+  };
+  const his = { 'shop/views.py': 'def home():\n    return 1\n\ndef cart(id):\n    return id\n', 'shop/app.py': files['shop/app.py'].replace('config', 'options'), 'shop/models/loan.py': files['shop/models/loan.py'].replaceAll('Loan', 'Rental') };
+  const use = (code) => told(t, files, his, 'shop/urls.py', `${code}\n`);
+  assert.deepEqual(await use('from . import views\nurls = [path("", views.index), path("cart", views.cart)]'), ['index']);
+  assert.deepEqual(await use('import shop.views as v\nv.index()'), ['index']);
+  assert.deepEqual(await use('import shop.views\nshop.views.index()'), ['index']);
+  assert.deepEqual(await use('from shop.models import loan\ndef f(one: loan.Loan):\n    return loan.find()'), ['Loan']);
+  for (const code of [
+    'from . import views\ndef f(views):\n    return views.index',
+    'from . import views\nviews = make()\nviews.index',
+    'from . import views\nif hasattr(views, "index"):\n    views.index()',
+    'from . import views\nviews.other()\nrow.views.index',
+    'from shop import app\napp.config.update({})\napp.config()',
+    'from shop.models.loan import find\nfind.Loan',
+    'from other import views\nviews.index',
+  ]) assert.deepEqual(await use(code), [], code);
+});
+
+test('TypeScript, JavaScript: a lone & in the text of a component, or `export type *`, does not hide the file', async (t) => {
+  const page = (jsx) => `import { Row } from './Row';\nimport type { A, B } from './Row';\ntype Both = A & B;\nexport function Page() {\n  return n > 0 && ${jsx};\n}\nexport const last = () => <Row />;\n`;
+  const files = { 'Row.tsx': 'export const Row = () => <p>Terms & conditions</p>;\n' };
+  const his = { 'Row.tsx': 'export const Line = () => <p>Terms & conditions</p>;\n' };
+  for (const jsx of ['<p>Terms & conditions, R&D &amp; more</p>', '<a href="/list?by=name&up=1" title="Q&A">all</a>', "<a href='?a=1&b=2' />"]) {
+    assert.deepEqual(extract('Page.jsx', page(jsx)).symbols.map((symbol) => symbol.name), ['Both', 'Page', 'last'], jsx);
+    assert.deepEqual(await told(t, files, his, 'Page.tsx', page(jsx)), ['Row'], jsx);
+  }
+  assert.equal(extract('Page.tsx', page('<p>Terms & conditions'), 'imports'), null, 'half-written');
+  const index = extract('index.ts', "export type * from './types';\nexport type * as ui from './ui';\nexport * from './lib';\n", 'exports');
+  assert.deepEqual(index.reexports.map((item) => `${item.exported} ${item.from}`), ['* ./types', 'ui ./ui', '* ./lib']);
+});
+
+test('the graph keeps the names of a file in memory, not its text', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-heap-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (let i = 0; i < 40; i++) writeFileSync(join(root, `m${i}.ts`), `/* ${'x'.repeat(400_000)} */\nexport function aNameThatIsNotShort${i}() {}\n`);
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc');
+  const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+  gc();
+  const before = process.memoryUsage().heapUsed;
+  await graph.sync();
+  while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
+  gc();
+  assert(graph.code.symbol('m7.ts#aNameThatIsNotShort7'));
+  const grown = (process.memoryUsage().heapUsed - before) / 1e6;
+  assert(grown < 5, `${grown.toFixed(1)} MB for 40 names`);
+});
+
+test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
+  const given = async (files, name = 'total') => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-index-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+    await graph.sync();
+    return graph.gives({ path: Object.keys(files)[0], name }, async (path) => (files[path] === undefined ? null : [files[path]]), []);
+  };
+  const index = { 'index.ts': "export * from './a';\nexport * from './b';\n", 'a.ts': 'export const sum = 1;\n' };
+  assert.equal(await given({ ...index, 'b.ts': 'export const other = 1;\n' }), false);
+  assert.equal(await given({ ...index, 'b.ts': "export * from './index';\nexport { sum as all } from './a';\n" }), false, 'a circle');
+  for (const [file, text] of [
+    ['b.ts', 'export function total() {}\n'],
+    ['b.ts', 'const x = 1;\nexport { x as total };\n'],
+    ['b.ts', "export { sum as total } from './a';\n"],
+    ['b.ts', 'export const { total } = make();\n'],
+    ['b.ts', 'export const total = ;\n'],
+    ['b.ts', "export * from 'some-package';\n"],
+    ['b.js', 'module.exports = { total: 1 };\n'],
+    ['b.d.ts', 'declare const total: number;\n'],
+    ['c.ts', ''],
+  ]) assert.equal(await given({ ...index, [file]: text }), true, `${file} ${text}`);
+  const python = { '__init__.py': 'from .a import *\nfrom .b import *\n', 'a.py': 'sum = 1\n' };
+  assert.equal(await given({ ...python, 'b.py': 'x = 1\n' }), false);
+  for (const text of ['def total(): pass\n', 'from .a import sum as total\n', 'def __getattr__(name): ...\n', 'from package import *\n']) assert.equal(await given({ ...python, 'b.py': text }), true, text);
 });

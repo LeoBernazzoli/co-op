@@ -151,10 +151,11 @@ test('that a conflict ended while no daemon ran here, or was not told before it 
     [takesBack, /That conflict is gone/, () => {}, () => sees(alice, 'src/cart.ts', false).then(() => alice.stop())],
   ];
   for (const [end, told, before, after] of ends) {
+    // Before there is a conflict: on a slow machine the answer to a later prompt tells it.
+    await alice.said(...prompt('goes-on'));
     await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
     await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
     await sees(alice, 'src/cart.ts');
-    await alice.said(...prompt('goes-on'));
     await alice.heard(conflict, { session: 'goes-on' });
     await before();
     await end();

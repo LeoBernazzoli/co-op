@@ -67,6 +67,15 @@ function wasm(file: string, pkg: string): string {
 const GO_NEW_VALUE =
   /(?<!\.|func |\) )\bnew\((?!\s*(?:(?:\*|\[\w*\]|map\[[\w.*]+\]|(?:<-)?chan(?:<-)? )*[\p{L}_]\w*(?:\.\w+)?(?:\[[\p{L}_*[][^{()"]*\])?|\w+ [\w.[\]]+|(?:struct|interface) ?\{[^}]*\})\s*\))/gu;
 
+/** The same code, as long, without what a grammar takes for an error although the language does not. */
+function readable(source: string, grammar: Grammar): string {
+  // `len` takes any value, and is no name of the package either.
+  if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
+  if (grammar !== 'typescript' && grammar !== 'tsx') return source;
+  // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
+  return source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *');
+}
+
 let loading: Promise<Extractor> | null = null;
 const parsers = new Map<Grammar, Parser>();
 
@@ -92,12 +101,11 @@ export function loadExtractor(): Promise<Extractor> {
     return (path, source, check) => {
       const grammar = grammarOf(path);
       let tree = grammar ? parsers.get(grammar)?.parse(source) : null;
-      if (grammar === 'go' && tree?.rootNode.hasError) {
-        // `len` takes any value, is as long, and is no name of the package either.
-        const readable = source.replace(GO_NEW_VALUE, 'len(');
-        if (readable !== source) {
+      if (grammar && tree?.rootNode.hasError) {
+        const again = readable(source, grammar);
+        if (again !== source) {
           tree.delete();
-          tree = parsers.get(grammar)?.parse(readable);
+          tree = parsers.get(grammar)?.parse(again);
         }
       }
       if (!tree) return null;
@@ -180,6 +188,7 @@ function requireInto(declarator: Node, info: FileInfo): boolean {
 function references(node: Node, self: string, info: FileInfo): { refs: string[]; memberRefs: string[] } {
   const refs = new Set<string>();
   const memberRefs = new Set<string>();
+  const nested: ImportInfo[] = [];
   const cursor = node.walk();
   let depth = 0;
   walk: for (;;) {
@@ -192,7 +201,8 @@ function references(node: Node, self: string, info: FileInfo): { refs: string[];
         if (!refs.has(local) && !info.imports.some((item) => item.local === local)) info.imports.push({ local, imported: '*', from });
         refs.add(local);
       }
-    } else if (REFERENCE_TYPES.has(type)) {
+    } else if (type === 'import_from_statement' || type === 'import_statement') nested.push(...pythonImports(cursor.currentNode));
+    else if (REFERENCE_TYPES.has(type)) {
       if (refs.size < MAX_REFS) refs.add(cursor.nodeText);
     } else if (type === 'member_expression' || type === 'attribute' || type === 'nested_type_identifier' || type === 'nested_identifier') {
       // `ns.thing`, as a value or as a type: only meaningful when `ns` is a namespace import.
@@ -214,6 +224,13 @@ function references(node: Node, self: string, info: FileInfo): { refs: string[];
   }
   cursor.delete();
   refs.delete(self);
+  for (const item of nested) {
+    // Python: an import in a function binds the name there only, so it gets one that no other code can have.
+    const local = `import ${info.imports.length} ${item.local}`;
+    info.imports.push({ ...item, local });
+    refs.add(local);
+    for (const member of [...memberRefs]) if (member.startsWith(`${item.local}.`)) memberRefs.add(local + member.slice(item.local.length));
+  }
   return { refs: [...refs], memberRefs: [...memberRefs] };
 }
 
@@ -302,7 +319,7 @@ function exportInto(node: Node, info: FileInfo, localExports: LocalExports): voi
     const names = declare(declaration, node, info, true);
     if (!isDefault) {
       // An unrecognized declaration (e.g. destructuring) can still export the old name.
-      if (!names.length) info.namedExports?.set('*', null);
+      if (!names.length) info.namedExports?.set('*', null).set('?', null);
       for (const name of names) info.namedExports?.set(name, null);
       return;
     }
@@ -433,6 +450,24 @@ function isHandled(node: Node, then = false): boolean {
   return false;
 }
 
+/** What an import statement of Python binds, `*` aside. `import a.b` binds `a`; what is used through it is in `a/b`. */
+function pythonImports(node: Node): ImportInfo[] {
+  const module = node.childForFieldName('module_name');
+  return node.childrenForFieldName('name').flatMap((item): ImportInfo[] => {
+    if (!item) return [];
+    const name = item.childForFieldName('name')?.text ?? item.text;
+    const alias = item.childForFieldName('alias')?.text;
+    return [module ? { local: alias ?? name, imported: name, from: pythonModule(module.text) } : { local: alias ?? (name.split('.', 1)[0] as string), imported: '*', from: pythonModule(name) }];
+  });
+}
+
+/** Whether a node is inside a function or a class: what it binds is not the module's. */
+function isInner(node: Node): boolean {
+  let around = node.parent;
+  while (around && !/^(function|class)_definition$/.test(around.type)) around = around.parent;
+  return around !== null;
+}
+
 /**
  * A Python module: every top-level function, class and assignment is a declaration,
  * and every name bound at module level, imports included, can be imported from it.
@@ -447,7 +482,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
   // A name bound twice is one or the other: what is known of it no longer holds.
   const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null): void => {
     // A module with `__getattr__` can supply any name.
-    if (name === '__getattr__') name = '*';
+    if (name === '__getattr__') bind('?'), (name = '*');
     const again = info.namedExports?.has(name);
     info.namedExports?.set(name, again ? null : fields);
     info.signatures?.delete(name);
@@ -459,20 +494,14 @@ function extractPython(root: Node, check?: Check): FileInfo {
       if (!node) continue;
       if (node.type === 'import_statement' || node.type === 'import_from_statement') {
         if (owner) continue;
-        const module = node.childForFieldName('module_name');
-        if (!module && node.type === 'import_from_statement') continue;
-        const from = module ? pythonModule(module.text) : '';
-        for (const item of node.childrenForFieldName('name')) {
-          if (!item) continue;
-          const name = item.childForFieldName('name')?.text ?? item.text;
-          const alias = item.childForFieldName('alias')?.text;
-          // `import a.b` binds `a`; what is used through it is in `a/b`.
+        for (const item of pythonImports(node)) {
+          info.imports.push(item);
           // A name imported at module level can be imported from here in turn.
-          if (module) info.imports.push({ local: alias ?? name, imported: name, from }), info.reexports.push({ exported: alias ?? name, imported: name, from });
-          else info.imports.push({ local: alias ?? (name.split('.', 1)[0] as string), imported: '*', from: pythonModule(name) });
-          bind(info.imports.at(-1)!.local);
-          if (check === 'imports' && isHandled(node)) handled.add(info.imports.at(-1)!);
+          if (item.imported !== '*') info.reexports.push({ exported: item.local, imported: item.imported, from: item.from });
+          bind(item.local);
+          if (check === 'imports' && isHandled(node)) handled.add(item);
         }
+        const from = pythonModule(node.childForFieldName('module_name')?.text ?? '');
         if (named(node).some((child) => child.type === 'wildcard_import')) {
           info.imports.push({ local: '*', imported: '*', from });
           info.reexports.push({ exported: '*', imported: '*', from });
@@ -515,13 +544,13 @@ function extractPython(root: Node, check?: Check): FileInfo {
   visit(root, null, true);
   // What a loop, a `with ... as` and a `:=` bind outside every function and class.
   for (const node of check === 'exports' ? root.descendantsOfType(['for_statement', 'as_pattern_target', 'named_expression']) : []) {
-    let around = node?.parent;
-    while (around && !/^(function|class)_definition$/.test(around.type)) around = around.parent;
-    if (node && !around) targetNames(node.childForFieldName('left') ?? node.childForFieldName('name') ?? node).forEach((name) => bind(name));
+    if (node && !isInner(node)) targetNames(node.childForFieldName('left') ?? node.childForFieldName('name') ?? node).forEach((name) => bind(name));
   }
   if (check === 'imports') {
     info.modules = [];
+    const inner: ImportInfo[] = [];
     for (const node of root.descendantsOfType(['import_statement', 'import_from_statement'])) {
+      if (node && isInner(node) && !isHandled(node)) inner.push(...pythonImports(node));
       if (!node || isHandled(node, true)) continue;
       const module = node.childForFieldName('module_name');
       const names = node.childrenForFieldName('name').flatMap((item) => (item ? [item.childForFieldName('name')?.text ?? item.text] : []));
@@ -530,6 +559,8 @@ function extractPython(root: Node, check?: Check): FileInfo {
     }
     importedPythonFields(root, info.imports);
     for (const item of handled) item.indirect = true;
+    // shortcut: of an import in a function only whether the name is there, follow its calls and fields when they are missed.
+    info.imports.push(...inner.map((item) => ({ ...item, local: `import ${item.local}` })));
   }
   if (check === 'names') info.free = freeNames(root);
   return info;
