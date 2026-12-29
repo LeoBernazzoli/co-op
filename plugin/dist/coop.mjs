@@ -1387,7 +1387,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+583c11e867" : "dev";
+var BUILD = true ? "2.0.3+21de7ba637" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1949,6 +1949,12 @@ async function trialMerge(mine, base, theirs, driver = "") {
     return { conflicts: (await trialMerge(next, base, rest)).conflicts, base, theirs: rest };
   };
   const alike2 = async (next) => {
+    if (!base) {
+      const [was = [], now = []] = (await Promise.all([mine, next].map((text2) => trialMerge(theirs, null, text2)))).map((trial) => trial.conflicts);
+      const span = ({ lines, ours: ours2 }) => [(lines?.[0] ?? 0) - (ours2.length ? 1 : 0), lines?.[1] ?? 0];
+      const had = (one) => was.some((open) => span(open)[0] <= span(one)[0] && span(one)[1] <= span(open)[1]);
+      return { conflicts: now.filter((one) => !had(one)).map((one) => ({ lines: null, ours: one.theirs, theirs: one.ours })), base, theirs };
+    }
     const [{ merged: hers }, { merged: his }] = await Promise.all([ours(), mergeTexts(mine, base ?? "", theirs, ["--theirs"])]);
     const { merged: below } = await mergeTexts(base ?? "", hers, his, ["--theirs"]);
     const known = new Set(`${base ?? ""}
@@ -1956,7 +1962,8 @@ ${theirs}`.split("\n"));
     const sure = below.split("\n").every((line) => known.has(line)) && !(await trialMerge(mine, below, theirs)).conflicts.length;
     return { conflicts: sure ? (await trialMerge(next, below, theirs)).conflicts : [], base: below, theirs };
   };
-  return { conflicts, notMine, beside, alike: alike2 };
+  const places2 = async () => (await mergeTexts(mine, base ?? "", theirs, ["--diff3"])).conflicts;
+  return { conflicts, notMine, beside, alike: alike2, places: places2 };
 }
 function keeps(side, base) {
   let at = 0;
@@ -7433,6 +7440,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       };
       const count2 = trialCount(report);
       const first = count2 ? await fetchFirst(path, [peer]) : void 0;
+      const places2 = await trial.places?.().catch(() => void 0);
       const last = toldTrial.get(key3);
       const told = last && (last.on === on || !last.on || !on || last.text === text2 || (await cameFrom(repo.root, on)).includes(last.on)) ? last : void 0;
       const same = told !== void 0 && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
@@ -7441,7 +7449,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const ours = count2 - trial.conflicts.filter((one) => one.main || one.taken).length;
       const between = main2 ? "main" : count2 > 0 && ours === 0 ? trial.conflicts[0]?.taken : void 0;
       const turned = same && count2 > 0 && (ours ? ours > (told.ours ?? count2) : told.ours !== 0);
-      const before = same ? turned ? 0 : told.count : void 0;
+      const before = same ? turned || (places2 ?? 0) > (told.places ?? Infinity) ? 0 : told.count : void 0;
       const warned = forewarned.get(key3);
       let stopped;
       if (warned && warned.from !== text2) {
@@ -7455,7 +7463,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const note = noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
       if (count2 === 0) toldTrial.delete(key3);
-      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2 });
+      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2, places: places2 });
       if (trial.at !== null) {
         for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, "");
       }

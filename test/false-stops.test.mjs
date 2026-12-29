@@ -537,6 +537,29 @@ test('in a file that both created, a line they have alike beside the open confli
   }
 });
 
+test('a second conflict right beside one that was told is told too, when a command or a later change of his makes it (#425)', async (t) => {
+  const rows = Array.from({ length: 12 }, (_, i) => `row${i}\n`).join('');
+  const { alice, bob } = await start(t, { files: { 'command.txt': rows, 'later.txt': rows } });
+  const write = (dev, file, ...at) => writeFileSync(join(dev.clone, file), at.reduce((text, row) => text.replace(`row${row}\n`, `${dev.name}${row}\n`), rows));
+  write(bob, 'command.txt', 4, 8);
+  write(bob, 'later.txt', 4);
+  write(alice, 'command.txt', 4);
+  write(alice, 'later.txt', 4, 8);
+  const hears = async (file, where) => {
+    await settled(alice, bob);
+    let heard = '';
+    await waitFor(async () => (heard += (await alice.hook('PostToolUse', { tool: 'Bash' })).stdout).includes(`${file} as you have it now would not merge with bob's unmerged version: 1 conflict, in your ${where}.`), { what: `alice to hear of ${file}, ${where}: ${heard}` });
+  };
+  await hears('command.txt', 'line 5');
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  put(alice, 'command.txt', 'alice4', 'alice4 again');
+  assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Edit', file: 'command.txt' })).stdout, /command\.txt as you/, 'the same one, in other words');
+  put(alice, 'command.txt', 'row8', 'alice8');
+  await hears('command.txt', 'lines 5-9');
+  write(bob, 'later.txt', 4, 8);
+  await hears('later.txt', 'lines 5-9');
+});
+
 test('main rewritten with the same content: what it holds is not her change', async (t) => {
   const { world, alice } = await start(t);
   await onMain(world, { [B]: FILES[B].replace('return 1', 'return 9') });

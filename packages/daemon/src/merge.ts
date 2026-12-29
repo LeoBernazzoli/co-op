@@ -36,6 +36,8 @@ export interface Trial {
   beside?: (next: string) => Promise<{ conflicts: TrialConflict[]; base: string | null; theirs: string }>;
   /** The same with what both changed alike, which is a change of theirs too (#425). None also where git cannot say. */
   alike?: Trial['beside'];
+  /** In how many places the two changes meet: git makes one conflict of two within three lines, and here they are two (#425). Always 1 without a base. */
+  places?: () => Promise<number>;
   /** A conflict that is not about lines: one side deleted the file the other changed. */
   whole?: 'deleted-here' | 'deleted-there';
   /** The result, when both sides changed the file and it merges. */
@@ -280,7 +282,8 @@ export async function trialMerge(mine: string | null, base: string | null, their
     const sure = below.split('\n').every((line) => known.has(line)) && !(await trialMerge(mine, below, theirs)).conflicts.length;
     return { conflicts: sure ? (await trialMerge(next, below, theirs)).conflicts : [], base: below, theirs };
   };
-  return { conflicts, notMine, beside, alike };
+  const places: Trial['places'] = async () => (await mergeTexts(mine, base ?? '', theirs, ['--diff3'])).conflicts;
+  return { conflicts, notMine, beside, alike, places };
 }
 
 /**
