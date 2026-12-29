@@ -1393,7 +1393,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+1221f77b56" : "dev";
+var BUILD = true ? "2.0.3+876ae3c612" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3270,8 +3270,8 @@ async function pack(base, versions) {
   const changes = await Promise.all(versions.map((version2, i) => changesBetween(versions[i - 1] ?? base, version2)));
   return gzipSync(JSON.stringify(changes)).toString("base64");
 }
-function unpack(base, packed) {
-  const all = JSON.parse(gunzipSync(Buffer.from(packed, "base64"), { maxOutputLength: LIMITS.maxLockBytes }).toString());
+function unpack(base, packed, limit) {
+  const all = JSON.parse(gunzipSync(Buffer.from(packed, "base64"), { maxOutputLength: limit }).toString());
   if (!Array.isArray(all) || all.length === 0 || all.length > LIMITS.maxBuiltOn + 1) throw new Error("malformed changes");
   let text2 = base;
   return all.map((changes) => {
@@ -3284,7 +3284,7 @@ function unpack(base, packed) {
       done = at + removed;
     }
     text2 = parts.join("") + lines.slice(done).join("");
-    if (Buffer.byteLength(text2) > LIMITS.maxLockBytes) throw new Error("too large");
+    if (Buffer.byteLength(text2) > limit) throw new Error("too large");
     return text2;
   });
 }
@@ -7055,7 +7055,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const rebuilt = async (peer, path, { delta, ...answer }) => {
     try {
-      const versions = unpack(await lockAt(delta?.from ?? "", path) ?? "", answer.text);
+      const versions = unpack(await lockAt(delta?.from ?? "", path) ?? "", answer.text, isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxEditedBytes);
       if (snapshotHash(versions.join("\0")) !== delta?.hash) throw new Error("not the text that was sent");
       const text2 = versions.pop();
       return { ...answer, text: text2, ...versions.length ? { under: versions } : {} };

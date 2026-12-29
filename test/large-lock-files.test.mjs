@@ -8,6 +8,7 @@ import { gzipSync } from 'node:zlib';
 import { pack, unpack } from '../packages/daemon/src/delta.ts';
 import { repoKey, roomFor } from '../packages/daemon/src/git.ts';
 import { Relay } from '../packages/daemon/src/relay.ts';
+import { snapshotHash } from '../packages/daemon/src/stack.ts';
 import { LIMITS, PROTOCOL_VERSION, sanitizeCodeReply, sanitizeCodeRequest } from '../packages/protocol/src/index.ts';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
@@ -90,12 +91,16 @@ test('what changed in a file, and in the versions below it, gives the same texts
     ['a\nb\nc', 'a\nb\nc\n', 'b\r\nc\n', '\0gone\n', 'x'],
     ['', 'new\nfile'],
     ['@@ -1 +1 @@\n', '@@ -1 +1 @@\n@@ -9,9 +9,9 @@\n', 'é\n@@ -9,9 +9,9 @@'],
-  ]) assert.deepEqual(unpack(base, await pack(base, versions)), versions);
+  ]) assert.deepEqual(unpack(base, await pack(base, versions), LIMITS.maxLockBytes), versions);
   assert.ok((await pack(big, [yarnLock(['aaa', 'zzz'])])).length < 1000);
   for (const bad of ['', 'x', [], [[[5, 0, 'x']]], [[[1, 0, 'x'], [0, 1, '']]], [[[0, -1, '']]], [[[0, 1, null]]]]) {
-    assert.throws(() => unpack('a\nb\n', typeof bad === 'string' ? bad : gzipSync(JSON.stringify(bad)).toString('base64')));
+    assert.throws(() => unpack('a\nb\n', typeof bad === 'string' ? bad : gzipSync(JSON.stringify(bad)).toString('base64'), LIMITS.maxLockBytes));
   }
-  assert.throws(() => unpack('', gzipSync(JSON.stringify([[[0, 0, 'x'.repeat(LIMITS.maxLockBytes)]]])).toString('base64')));
+  // Too much that arrives, and too much together with what was there.
+  const packed = (text) => gzipSync(JSON.stringify([[[0, 0, text]]])).toString('base64');
+  assert.deepEqual(unpack('b', packed('a\n'), 100), ['a\nb']);
+  assert.throws(() => unpack('', packed('x'.repeat(1001)), 1000), /larger than/);
+  assert.throws(() => unpack('x'.repeat(400), packed('x'.repeat(400)), 799), /too large/);
 });
 
 test('the wire: a delta and the commit asked with are kept, and only when they are well formed', () => {
@@ -196,10 +201,10 @@ test('a checkout or a relay from before it gets the old refusal; one that change
   assert.match(refused.error, /^alice's yarn\.lock is too large \(\d+ KB\)$/);
   const answer = await ask({ id: 'request-new1', have: base });
   assert.ok(answer.ok && answer.text.length < 1000, answer.error);
-  assert.deepEqual(unpack(yarnLock(), answer.text), [yarnLock(['aaa'])]);
+  assert.deepEqual(unpack(yarnLock(), answer.text, LIMITS.maxLockBytes), [yarnLock(['aaa'])]);
   // Checked out with CRLF, as on Windows: as git stores it, or every line would have changed.
   write(alice, LOCK, yarnLock(['aaa']).replaceAll('\n', '\r\n'));
-  assert.deepEqual(unpack(yarnLock(), (await ask({ id: 'request-crlf', have: base })).text), [yarnLock(['aaa'])]);
+  assert.deepEqual(unpack(yarnLock(), (await ask({ id: 'request-crlf', have: base })).text, LIMITS.maxLockBytes), [yarnLock(['aaa'])]);
   // A commit nobody here knows: what changed since where this branch left main.
   assert.equal((await ask({ id: 'request-new2', have: 'f'.repeat(40) })).delta.from, base);
 
@@ -218,6 +223,18 @@ test('a large lock file that is not what was sent once it is put together again 
   assert.equal(refused.code, 1, refused.stdout);
   assert.match(refused.stderr, /what changed in it does not apply to main as this checkout knows it/);
   assert.equal(read(alice, LOCK), yarnLock());
+});
+
+test('a source file over 1 MB is not taken from a teammate, however it is sent', async (t) => {
+  const FILE = 'src/app.ts';
+  const { alice, link } = await setUp(t, { [FILE]: 'first();\n' }, ['alice']);
+  const from = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  const rows = 'z();\n'.repeat(250_000);
+  await link('olive', [FILE], () => ({ ok: true, base: from, text: gzipSync(JSON.stringify([[[0, 0, rows]]])).toString('base64'), delta: { from, hash: snapshotHash(`${rows}first();\n`) } }));
+  const refused = await alice.coop('adopt', FILE, '--from', 'olive');
+  assert.equal(refused.code, 1, refused.stdout);
+  assert.match(refused.stderr, /olive's src\/app\.ts is too large to be sent whole/);
+  assert.equal(read(alice, FILE), 'first();\n');
 });
 
 test('a large source file that agents edit is tried, taken and merged by coop restack as a small one is; a bundle of that size stays out', async (t) => {

@@ -2614,7 +2614,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The answer with the file itself, from what changed in it (`delta`) and this checkout's copy of the commit that names. */
   const rebuilt = async (peer: Presence, path: string, { delta, ...answer }: CodeReply): Promise<CodeReply> => {
     try {
-      const versions = unpack((await lockAt(delta?.from ?? '', path)) ?? '', answer.text);
+      // By its name alone: a file that arrives need not be one an agent here wrote (`largest`).
+      const versions = unpack((await lockAt(delta?.from ?? '', path)) ?? '', answer.text, isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxEditedBytes);
       if (snapshotHash(versions.join('\0')) !== delta?.hash) throw new Error('not the text that was sent');
       const text = versions.pop() as string;
       return { ...answer, text, ...(versions.length ? { under: versions } : {}) };

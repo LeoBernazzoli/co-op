@@ -448,7 +448,7 @@ test('a temporary folder that was deleted is made again (#214)', async () => {
       import { pack, unpack } from ${JSON.stringify(DELTA)};
       const conflicts = (await trialMerge('a\\n', 'b\\n', 'c\\n')).conflicts.length;
       rmSync(${JSON.stringify(gone)}, { recursive: true });
-      console.log(JSON.stringify([conflicts, unpack('a\\n', await pack('a\\n', ['b\\n']))]));`,
+      console.log(JSON.stringify([conflicts, unpack('a\\n', await pack('a\\n', ['b\\n']), 100)]));`,
       { ...process.env, TMPDIR: gone, TEMP: gone, TMP: gone },
     );
     assert.deepEqual(found, [1, ['b\n']]);
