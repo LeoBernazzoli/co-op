@@ -500,6 +500,17 @@ test('files are read ahead in groups that the cache holds, each as git gives it 
   assert.deepEqual(await read(['f1.ts'], last), [['f1.ts', 'last\n']]);
 });
 
+test('a link that leads round in a circle, new or in place of a file git has, does not hide the rest', { skip: process.platform === 'win32' && 'a link there needs rights of its own' }, async (t) => {
+  const world = await makeWorld({ [FILE]: START, 'b.ts': 'b\n' }, ['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  writeFileSync(join(alice, 'new.ts'), 'x\n');
+  symlinkSync('round', join(alice, 'round'));
+  rmSync(join(alice, 'b.ts'));
+  symlinkSync('b.ts', join(alice, 'b.ts'));
+  assert.deepEqual([(await treeStatus(alice)).untracked, await untrackedFiles(alice)], [['new.ts', 'round'], ['new.ts', 'round']]);
+});
+
 test('one git status gives branch, HEAD and new files, in a repository without commits and in a merge with conflicts too', async (t) => {
   const world = await makeWorld({ 'a b.txt': 'one\n' }, ['alice']);
   t.after(() => world.cleanup());

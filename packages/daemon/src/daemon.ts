@@ -2965,6 +2965,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return base;
   };
 
+  /** Whether their file, built on a version of this branch, is as the main this branch is on has it: theirs landed first, with that version in it, and nothing of it is unmerged (#533). */
+  const landedFirst = async (path: string, theirs: CodeReply, peer: Presence, start: ReturnType<typeof startOf>): Promise<boolean> =>
+    !takenAt(path).length && sharedSnapshot(path, peer) !== undefined && sameText((await start()).text, theirs);
+
   /**
    * Teammates whose version of `path` has nothing this branch lacks, because it landed on the main this branch
    * is on. Only from versions already here: a hook never waits for the link to learn it.
@@ -2973,7 +2977,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const start = startOf(path);
     const here = async ({ peer, light }: { peer: Presence; light: Light }): Promise<string[]> => {
       const kept = theirVersions.get(`${peer.clientId}|${path}`);
-      if (kept?.touchedAt !== light.touchedAt || !kept.reply.ok || kept.reply.base === ownFork || sharedSnapshot(path, peer) !== undefined) return [];
+      if (kept?.touchedAt !== light.touchedAt || !kept.reply.ok || kept.reply.base === ownFork) return [];
+      if (sharedSnapshot(path, peer) !== undefined) return (await landedFirst(path, kept.reply, peer, start)) ? [peer.clientId] : [];
       const on = `${ownFork}|${head}`;
       let known = landedOn.get(kept.reply);
       if (known?.on !== on) landedOn.set(kept.reply, (known = { on, here: sameText(await sharedBase(path, kept.reply, peer, start), kept.reply) }));
@@ -2997,6 +3002,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const sidesOf = async (path: string, theirs: CodeReply, peer: Presence, start = startOf(path)): Promise<{ base: string | null; theirs: string | null }> => {
     const base = await sharedBase(path, theirs, peer, start);
     const text = theirs.status === 'deleted' ? null : theirs.text;
+    if (await landedFirst(path, theirs, peer, start)) return { base: text, theirs: text };
     const [item] = takenAt(path);
     const below = item && item.hash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
     if (below === null || base === null || text === null || base === below || text === base || sharedSnapshot(path, peer) !== undefined) return { base, theirs: text };

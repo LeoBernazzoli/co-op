@@ -399,6 +399,33 @@ for (const share of [true, false]) {
   });
 }
 
+for (const how of ['a new branch', 'a merge of main']) {
+  test(`his branch, built on hers, is squashed onto main before hers: with ${how} she goes on in his lines (#533)`, async (t) => {
+    const { world, alice, bob } = await start(t);
+    const [two, three] = ['two', 'three'].map((name) => `${name}() {\n  const a = 1;`);
+    put(alice, A, LINE, HERS);
+    await commit(alice);
+    await settled(bob, alice);
+    assert.equal((await bob.coop('adopt', '--all', '--from', 'alice')).code, 0);
+    put(bob, A, two, two.replace('1;', '222;'));
+    await commit(bob);
+    await onMain(world, { [A]: read(bob, A) });
+    for (const dev of [alice, bob]) await git(dev.clone, 'fetch', '-q');
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, two, two.replace('1;', '5;')), true, 'not on her branch yet: git conflicts');
+    await git(alice.clone, ...(how === 'a new branch' ? ['checkout', '-q', '--no-track', '-b', 'feat/next', 'origin/main'] : ['merge', '-q', 'origin/main']));
+    await alice.who();
+    assert.equal(await told(alice, A, 'a = 222', 'a = 5'), '');
+    // What he writes from here on is unmerged again.
+    put(bob, A, three, three.replace('1;', '3;'));
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, three, three.replace('1;', '4;')), true, 'what he changed since');
+    await commit(bob);
+    const done = await bob.coop('restack');
+    assert.match(done.stdout, /merged origin\/main[^]*src\/a\.ts +taken from alice: on origin\/main/, done.stderr);
+  });
+}
+
 test('beside a conflict that is open, an edit is stopped for the lines of theirs that it meets, and for no others (#408)', async (t) => {
   const rows = Array.from({ length: 12 }, (_, i) => `row${i}\n`).join('');
   const { alice, bob } = await start(t, { files: { 'rows.txt': rows } });

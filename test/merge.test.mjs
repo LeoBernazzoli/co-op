@@ -499,6 +499,8 @@ test('two changes that only touch are joined, and nothing else is (#235)', async
     'a deleted line next to a rewritten one': [with_('c'), with_('d', 'D')],
     'a line moved down': [text('a', 'b', 'd', 'x', 'e'), with_('d', 'd', 'y')],
     'an addition that repeats the line the other side rewrote': [with_('c', 'C'), with_('c', 'c', 'x', 'c')],
+    'a line that both added, under one that a side then took out (#533)': [with_('c', 'c', 'x'), with_('c', 'x')],
+    'the same, where the other side took out the line under it': [text('a', 'b', 'c', 'x', 'e'), with_('c', 'x')],
     'a line that is put into a block, and an addition below it': [with_('c', '  c'), with_('c', 'c', 'x')],
     'a line emptied': [with_('c', ''), with_('c', 'c', 'x')],
     'line ends changed on one side': [crlf(with_('c', 'C')), with_('d', 'D')],

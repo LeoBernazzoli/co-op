@@ -20,7 +20,7 @@ const dev = (...args) => {
 };
 
 before(async () => {
-  world = await makeWorld({ 'a.txt': 'a\n' }, ['dana', 'erin', 'finn', 'gina', 'hugo', 'dave']);
+  world = await makeWorld({ 'a.txt': 'a\n' }, ['dana', 'erin', 'finn', 'gina', 'hugo', 'dave', 'judy']);
   relay = await startRelay(world.dir, TOKEN);
   empty = mkdtempSync(join(realpathSync(tmpdir()), 'coop-empty-'));
   await git(empty, 'init', '--quiet');
@@ -145,6 +145,20 @@ test('a repository with no origin and no commit joins once it has one', async ()
   await connected(d);
   assert.match(await line(d, 'board'), /^first commit [0-9a-f]{12} \(this repository has no origin\)$/);
   assert.equal(stateOf(empty).pid, pid, 'the same daemon');
+});
+
+test('where git refuses to work, as in a folder of another user, that is what is said, and the board opens once it works', async () => {
+  const { judy } = world.clones;
+  // GitHub's machines allow every folder in the system's settings.
+  const config = join(world.dir, 'judy.gitconfig');
+  const refused = dev('judy', judy, relay, TOKEN, { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1' });
+  await refused.hook('SessionStart');
+  const { json } = await refused.hook('UserPromptSubmit', { prompt: 'x' });
+  assert.match(json.systemMessage, /^co-op is not connected to your team's relay: .*git refuses this folder, and then `git status` says why\./);
+  assert.match(await line(refused, 'relay'), /git refuses this folder/);
+  // What git tells the developer to do.
+  await git(judy, 'config', '--file', config, 'safe.directory', '*');
+  await connected(refused);
 });
 
 test('a copied checkout is another checkout; a moved one goes on', async () => {
