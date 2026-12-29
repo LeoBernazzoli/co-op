@@ -149,8 +149,9 @@ test('a repository with no origin and no commit joins once it has one', async ()
 
 test('where git refuses to work, as in a folder of another user, that is what is said, and the board opens once it works', async () => {
   const { judy } = world.clones;
+  // GitHub's machines allow every folder in the system's settings.
   const config = join(world.dir, 'judy.gitconfig');
-  const refused = dev('judy', judy, relay, TOKEN, { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_GLOBAL: config });
+  const refused = dev('judy', judy, relay, TOKEN, { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1' });
   await refused.hook('SessionStart');
   const { json } = await refused.hook('UserPromptSubmit', { prompt: 'x' });
   assert.match(json.systemMessage, /^co-op is not connected to your team's relay: .*git refuses this folder, and then `git status` says why\./);
