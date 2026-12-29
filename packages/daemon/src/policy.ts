@@ -262,7 +262,7 @@ export interface EditForecast {
   rewrite?: 'apart' | 'beside' | 'theirs' | 'mine';
   /** Their version has no such file: they deleted or moved it. No placement of the edit merges. */
   gone?: boolean;
-  /** With `gone`: git did not say in time whether it carries the edit over to where that code is now. */
+  /** With `gone`: git did not say in time whether it carries the edit over to where that code is now. Without: whether the edit adds a conflict to those there are. */
   unsure?: boolean;
   /** The edit deletes or moves the file, which they are changing. */
   deletes?: boolean;
@@ -547,7 +547,7 @@ export function gateEdit(
   const once = [...new Set(tried.flatMap((f) => f.once ?? []))].join(' and ');
   const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ` A trial merge says this edit, as written, merges with their version${once && ` once ${once}`}.` : '';
   const still = tried.filter((f) => f.after > 0 && !f.unsure);
-  const left = still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
+  const left = tried.some((f) => f.unsure && !f.gone) ? ` The file does not merge with their version already, and it is not known yet whether this edit adds a conflict: once it is made, coop merge-check ${shellPath(path)} tells.` : still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];

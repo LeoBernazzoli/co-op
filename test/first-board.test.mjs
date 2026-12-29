@@ -102,6 +102,15 @@ test('an edit does not wait for a configuration longer than its hook has', { ski
   assert.ok(Date.now() - from < 5_000, `${Date.now() - from} ms`);
 });
 
+test("the first edit after the daemon starts is not stopped for a teammate's lines that were taken, also when git is slow to say where the branch left main", { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, slowGit } = await start(t, undefined, 0, 0.01);
+  assert.equal((await alice.coop('adopt', FILE, '--from', 'bob')).code, 0);
+  await alice.stop();
+  slowGit(1, ' merge-base ');
+  const { json, stdout } = await alice.hook('PreToolUse', { ...EDIT, toolInput: { old_string: 'const a = 2;', new_string: 'const a = 3;' } });
+  assert.equal(json?.hookSpecificOutput?.permissionDecision, undefined, stdout);
+});
+
 test('before the first scan is over, a file built on a teammate\'s version is taken for that, and one that git has put back is not', { skip: process.platform === 'win32' }, async (t) => {
   const { alice, bob, slowGit } = await start(t, undefined, 0, 0.01);
   assert.equal((await alice.coop('adopt', FILE, '--from', 'bob')).code, 0);
@@ -147,13 +156,15 @@ test('before the first scan is over, a file whose taken version came in with mai
 });
 
 test('a conflict that git found is told also when git never answers what more it is asked for (#425)', { skip: process.platform === 'win32' }, async (t) => {
-  const { alice, bob, slowGit } = await start(t, undefined, 0, 0.01, { COOP_TRIAL_WAIT_MS: '4000' });
+  const { alice, bob, slowGit } = await start(t, undefined, 0, 0.01);
   const change = (names, to) => names.reduce((text, name) => text.replace(`const ${name} = 1;`, `const ${name} = ${to};`), TEXT).replace('e = 1', 'e = 5');
   writeFileSync(join(bob.clone, FILE), change(['a', 'c', 'i'], 2));
   writeFileSync(join(alice.clone, FILE), change(['c'], 3));
   await waitFor(async () => (await bob.who()).own[0]?.symbols?.length === 4 && (await alice.who()).peers[0]?.lights[0]?.symbols?.length === 4, { what: 'all of his changes on her board' });
   // How the two collide, then the second trial: only this long is waited for either. `a` is within three lines of the open conflict, `i` is not, and `e`, near it, both changed alike.
-  for (const [held, names, said] of [[' --diff3 ', ['a', 'e', 'i'], /: 1 conflict added/], [' --theirs ', ['a', 'i'], /: 1 conflict added[^]*no placement of this edit merges/]]) {
+  for (const [held, names, said] of [[' --diff3 ', ['a', 'e', 'i'], /: 1 conflict added/], [' --theirs ', ['a', 'i'], /: 1 conflict added[^]*no placement of this edit merges/],
+    // Nothing of what more it is asked: never that the edit adds none.
+    [' --ours ', ['a', 'e'], /"additionalContext".*it is not known yet whether this edit adds a conflict/]]) {
     slowGit(10, held);
     const stops = await Promise.all(names.map((name) => alice.hook('PreToolUse', { ...EDIT, session: held + name, toolInput: { old_string: `const ${name} = ${name === 'e' ? 5 : 1};`, new_string: `const ${name} = 3;` } })));
     for (const { json, stdout } of stops) assert.match(json?.hookSpecificOutput?.permissionDecisionReason ?? stdout, said, held);

@@ -1118,27 +1118,45 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The last scan's answer from `git diff`, and what it holds for. */
   let diffed: { key: string; files: string[]; gone: Set<string>; hunks: Map<string, FileHunks> } | null = null;
 
-  const readCommits = async (fork: string | null, at: string | null): Promise<void> => {
+  /** Another one each time HEAD moves. Without a reflog, only when the branch is another one. */
+  const headStamp = (): string => `${branchOnDisk(repo.gitDir)}|${statSync(join(repo.gitDir, 'logs', 'HEAD'), { throwIfNoEntry: false })?.size}`;
+  let looks = 0;
+  const lookAtHead = (): { nr: number; on: string } => ({ nr: ++looks, on: headStamp() });
+  /** The look that `ownCommits` is of. */
+  let looked = { nr: 0, on: '' };
+  /** `look`: the one that gave `at`. What an earlier one gave does not replace what a later one did. */
+  const readCommits = async (fork: string | null, at: string | null, look: typeof looked): Promise<void> => {
     const range = `${fork}..${at}`;
     const branch = branchOnDisk(repo.gitDir);
     // The end of a rebase moves the branch, and leaves HEAD at the same commit.
     const tip = `${rebasedBranch(repo.gitDir)}|${branch}@${at}`;
     // Both or neither: beside this branch's commits, one made on the branch that was left would pass for one that was replaced.
-    [ownCommits, made] = await Promise.all([
-      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((read) => ({ range, ...read })) : { range, commits: [], last: new Map() },
+    const read = await Promise.all([
+      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((found) => ({ range, ...found })) : { range, commits: [], last: new Map() },
       tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits })),
+      fork === mainCommits.fork ? mainCommits : { fork, commits: fork ? await commitsUpTo(repo.root, fork) : new Set<string>() },
     ]);
-    if (fork !== mainCommits.fork) mainCommits = { fork, commits: fork ? await commitsUpTo(repo.root, fork) : new Set() };
+    if (look.nr < looked.nr) return;
+    looked = look;
+    [ownCommits, made, mainCommits] = read;
   };
-  let readingCommits: Promise<string | null> | null = null;
+  let readingCommits: { on: string; fork: Promise<string | null> } | null = null;
   /**
    * The same for a hook: a commit or a pull since the last scan is one a teammate may have too. Gives the base commit,
-   * looked up once for all who ask at the same time: many files are tried, and asked for, at once.
+   * looked up once for all who ask at the same time: many files are tried, and asked for, at once. Who asks after HEAD
+   * moved gets another answer than who asked before.
    */
-  const freshCommits = (): Promise<string | null> =>
-    (readingCommits ??= Promise.all([baseCommit(repo.root), headCommit(repo.root)])
-      .then(([fork, at]) => readCommits(fork, at).then(() => fork))
-      .finally(() => (readingCommits = null)));
+  const freshCommits = (): Promise<string | null> => {
+    if (readingCommits?.on === headStamp()) return readingCommits.fork;
+    const look = lookAtHead();
+    const fork = Promise.all([baseCommit(repo.root), headCommit(repo.root)])
+      .then(([base, at]) => readCommits(base, at, look).then(() => base))
+      .finally(() => {
+        if (readingCommits?.fork === fork) readingCommits = null;
+      });
+    readingCommits = { on: look.on, fork };
+    return fork;
+  };
 
   /** What `pushedBranches` found, for the `refs` of a scan and the main branch then, `ref` at `tip` (#314). */
   let pushed: { refs: string; ref: string; tip: string; branches: PushedBranch[] } = { refs: '', ref: '', tip: '', branches: [] };
@@ -1189,6 +1207,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     try {
       if (!isOurs()) return leave();
       const index = indexStamp();
+      const look = lookAtHead();
       const asked = treeStatus(repo.root);
       const refs = branchRefs(repo.root);
       const [{ branch, rebasing, head: at, untracked, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head), refs)]);
@@ -1196,7 +1215,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       head = at;
       if (!isDetached(branch)) await stack.arrive(branch);
       if (fork && at && fork !== at && !rebasing && !isDetached(branch) && followedAt !== `${branch}|${at}`) {
-        await stack.follow(branch, fork, at, () => readCommits(fork, at).then(() => ownCommits.last));
+        await stack.follow(branch, fork, at, () => readCommits(fork, at, look).then(() => ownCommits.last));
         followedAt = `${branch}|${at}`;
       }
       // A merge can still be aborted, and a rebase given up: what they bring counts as landed once they end.
@@ -1210,7 +1229,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ownFork = fork;
       ownMain = trunk?.ref ?? null;
       // Beside the differences: the lights wait for both (#503). Until then nobody handles a failure, which would end the daemon.
-      const reading = readCommits(fork, at);
+      const reading = readCommits(fork, at, look);
       reading.catch(() => {});
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${trunk?.tip}\n${state}`;
@@ -2210,8 +2229,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     { tool, call, path }: { tool: string; call: Record<string, unknown>; path: string },
     now: number,
   ): Promise<{ path: string; deny?: string; notes: (string | undefined)[]; overlapWith: string[] }> => {
-    // A commit of theirs that is not here, as far as the last scan knows.
-    const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && !isHere(light));
+    // A commit of theirs that is not here, as far as the last look at HEAD knows, or that may not be any more.
+    const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && (!isHere(light) || looked.on !== headStamp()));
     const builtOn = new Set(within(path).map((on) => on.clientId));
     const targets = code?.editTargets(tool, call, path) ?? null;
     // With a teammate who shares their code, the edit is tried against their version before it is made.
@@ -3888,7 +3907,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Past half the wait, or when git fails, there is no answer to this one alone.
         const ask = async (trial: Trial['beside']) => (next === null ? undefined : Promise.race([trial?.(next).catch(() => undefined), half]));
         let alone = added.length && !grew ? await ask(before.beside) : undefined;
-        const tell = (rewrite?: EditForecast['rewrite']): void => {
+        const tell = (rewrite?: EditForecast['rewrite'], unsure = false): void => {
           const beside = grew ? [] : (alone?.conflicts ?? []);
           // A block that reaches over an open conflict is not as they have it.
           const text = `\n${toLf(theirs.text)}\n`;
@@ -3903,6 +3922,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             mains: mainsIn(beside.length ? before : after),
             once: onceOf(after),
             ...(rewrite ? { rewrite } : {}),
+            ...(unsure ? { unsure } : {}),
             theirs: shown.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
             ...twiceIn(path, after, next, theirs),
             ...(after.whole === 'deleted-here' ? { deletes: true } : {}),
@@ -3913,8 +3933,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const found = grew || !added.length || alone?.conflicts.length;
         if (found) tell();
         const more = grew || added.length ? await ask(before.alike) : undefined;
-        // That it adds none is then not known: while someone does not answer, the place is guessed.
-        if (!found && !more) return tell;
+        // Without both answers it is not known that it adds none, and that is said: while someone does not answer, the place is guessed.
+        if (!found && !(alone && more)) return () => tell(undefined, true);
         if (more?.conflicts.length) alone = more;
         tell();
         if (after.whole || theirs.status === 'deleted' || !(grew || alone?.conflicts.length)) return;
@@ -5037,11 +5057,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const joinBoard = (): Promise<void> => {
     if (key || !config) return joining ?? Promise.resolve();
     joining ??= (async () => {
-      // Not waited for: an edit that comes before the answer is tried as on a branch that took nothing.
-      void baseCommit(repo.root).then((fork) => (startedAt = fork));
+      const base = baseCommit(repo.root).then((fork) => (startedAt = fork));
       // The branch goes with the first word: the board shows this checkout before its first scan ends.
       const [name, branch] = await Promise.all([repoKey(repo.root), branchNow(repo.root)]);
       startedOn = branch;
+      // Waited for where this branch took something: an edit that comes before the answer would be stopped for the very lines that were taken.
+      if (stack.adopted(branch).length) await base;
       key = name;
       joined = true;
       if (!config.server || config.serverProblem || !key) return;

@@ -1394,7 +1394,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.4+f736554521" : "dev";
+var BUILD = true ? "2.0.4+8b92402526" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3669,7 +3669,7 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   const once = [...new Set(tried.flatMap((f) => f.once ?? []))].join(" and ");
   const merges = tried.length && quiet.every((hit) => hit.light.kind === "intent" || forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length) ? ` A trial merge says this edit, as written, merges with their version${once && ` once ${once}`}.` : "";
   const still = tried.filter((f) => f.after > 0 && !f.unsure);
-  const left = still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? ". That is between main and them, and theirs to solve when they merge main: leave those lines as main has them." : ""}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : "";
+  const left = tried.some((f) => f.unsure && !f.gone) ? ` The file does not merge with their version already, and it is not known yet whether this edit adds a conflict: once it is made, coop merge-check ${shellPath(path)} tells.` : still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? ". That is between main and them, and theirs to solve when they merge main: leave those lines as main has them." : ""}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : "";
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? " Your copy may not include their work; keep this edit narrow to ease the merge." : "";
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
@@ -5933,18 +5933,33 @@ async function runDaemon(repo, origin) {
     hiddenKey = key3;
   };
   let diffed = null;
-  const readCommits = async (fork, at) => {
+  const headStamp = () => `${branchOnDisk(repo.gitDir)}|${statSync4(join10(repo.gitDir, "logs", "HEAD"), { throwIfNoEntry: false })?.size}`;
+  let looks = 0;
+  const lookAtHead = () => ({ nr: ++looks, on: headStamp() });
+  let looked2 = { nr: 0, on: "" };
+  const readCommits = async (fork, at, look2) => {
     const range = `${fork}..${at}`;
     const branch = branchOnDisk(repo.gitDir);
     const tip = `${rebasedBranch(repo.gitDir)}|${branch}@${at}`;
-    [ownCommits, made] = await Promise.all([
-      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((read2) => ({ range, ...read2 })) : { range, commits: [], last: /* @__PURE__ */ new Map() },
-      tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits }))
+    const read2 = await Promise.all([
+      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((found) => ({ range, ...found })) : { range, commits: [], last: /* @__PURE__ */ new Map() },
+      tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits })),
+      fork === mainCommits.fork ? mainCommits : { fork, commits: fork ? await commitsUpTo(repo.root, fork) : /* @__PURE__ */ new Set() }
     ]);
-    if (fork !== mainCommits.fork) mainCommits = { fork, commits: fork ? await commitsUpTo(repo.root, fork) : /* @__PURE__ */ new Set() };
+    if (look2.nr < looked2.nr) return;
+    looked2 = look2;
+    [ownCommits, made, mainCommits] = read2;
   };
   let readingCommits = null;
-  const freshCommits = () => readingCommits ??= Promise.all([baseCommit(repo.root), headCommit(repo.root)]).then(([fork, at]) => readCommits(fork, at).then(() => fork)).finally(() => readingCommits = null);
+  const freshCommits = () => {
+    if (readingCommits?.on === headStamp()) return readingCommits.fork;
+    const look2 = lookAtHead();
+    const fork = Promise.all([baseCommit(repo.root), headCommit(repo.root)]).then(([base, at]) => readCommits(base, at, look2).then(() => base)).finally(() => {
+      if (readingCommits?.fork === fork) readingCommits = null;
+    });
+    readingCommits = { on: look2.on, fork };
+    return fork;
+  };
   let pushed = { refs: "", ref: "", tip: "", branches: [] };
   const lookAtPushed = async (refs, { ref, tip }) => {
     if (!refs || !ref || !tip || refs === pushed.refs && ref === pushed.ref) return;
@@ -5981,6 +5996,7 @@ async function runDaemon(repo, origin) {
     try {
       if (!isOurs()) return leave();
       const index = indexStamp();
+      const look2 = lookAtHead();
       const asked2 = treeStatus(repo.root);
       const refs = branchRefs(repo.root);
       const [{ branch, rebasing, head: at, untracked, state: state2 }, trunk] = await Promise.all([asked2, trunkOf(repo.root, asked2.then((status3) => status3.head), refs)]);
@@ -5988,7 +6004,7 @@ async function runDaemon(repo, origin) {
       head = at;
       if (!isDetached(branch)) await stack.arrive(branch);
       if (fork && at && fork !== at && !rebasing && !isDetached(branch) && followedAt !== `${branch}|${at}`) {
-        await stack.follow(branch, fork, at, () => readCommits(fork, at).then(() => ownCommits.last));
+        await stack.follow(branch, fork, at, () => readCommits(fork, at, look2).then(() => ownCommits.last));
         followedAt = `${branch}|${at}`;
       }
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
@@ -5999,7 +6015,7 @@ async function runDaemon(repo, origin) {
       ownBase = base;
       ownFork = fork;
       ownMain = trunk?.ref ?? null;
-      const reading = readCommits(fork, at);
+      const reading = readCommits(fork, at, look2);
       reading.catch(() => {
       });
       const key3 = `${base}
@@ -6775,7 +6791,7 @@ ${state2}`;
   });
   const editKeyOf = (tool, call) => digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
   const checkEdit = async (s, { tool, call, path }, now) => {
-    const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && !isHere(light));
+    const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && (!isHere(light) || looked2.on !== headStamp()));
     const builtOn = new Set(within(path).map((on) => on.clientId));
     const targets = code?.editTargets(tool, call, path) ?? null;
     const deadline2 = sleep2(TRIAL_WAIT_MS);
@@ -7771,11 +7787,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const [mergeAfter, mergeNow] = [togetherOnce(deadline2, () => next), togetherOnce(deadline2)];
     const mergeFor = (consumer, peer) => (consumer === edit?.path || edit && !existsSync5(join10(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
     const comesAfter = (peer) => Promise.race([follows(peer), deadline2.then(() => pathTo(peer.clientId, clientId) !== null)]);
-    const looked2 = /* @__PURE__ */ new Set();
+    const looked3 = /* @__PURE__ */ new Set();
     const lookFor = async (consumer, peer) => {
       const key3 = `${peer.clientId}|${consumer}`;
-      if (movesFreely(consumer) || looked2.has(key3)) return [];
-      looked2.add(key3);
+      if (movesFreely(consumer) || looked3.has(key3)) return [];
+      looked3.add(key3);
       const all = await mergeFor(consumer, peer);
       const lost = all ? await leadNowhere(graph2, all, consumer, "ours", peer, next?.path) : [];
       const after = lost.length > 0 && await comesAfter(peer);
@@ -8073,7 +8089,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
         const ask = async (trial) => next === null ? void 0 : Promise.race([trial?.(next).catch(() => void 0), half]);
         let alone2 = added.length && !grew ? await ask(before.beside) : void 0;
-        const tell = (rewrite) => {
+        const tell = (rewrite, unsure2 = false) => {
           const beside = grew ? [] : alone2?.conflicts ?? [];
           const text2 = `
 ${toLf(theirs.text)}
@@ -8089,6 +8105,7 @@ ${toLf(theirs.text)}
             mains: mainsIn(beside.length ? before : after),
             once: onceOf(after),
             ...rewrite ? { rewrite } : {},
+            ...unsure2 ? { unsure: unsure2 } : {},
             theirs: shown.flatMap((conflict, i) => i > 0 && conflict.theirs.length ? ["...", ...conflict.theirs] : conflict.theirs),
             ...twiceIn(path, after, next, theirs),
             ...after.whole === "deleted-here" ? { deletes: true } : {},
@@ -8098,7 +8115,7 @@ ${toLf(theirs.text)}
         const found = grew || !added.length || alone2?.conflicts.length;
         if (found) tell();
         const more2 = grew || added.length ? await ask(before.alike) : void 0;
-        if (!found && !more2) return tell;
+        if (!found && !(alone2 && more2)) return () => tell(void 0, true);
         if (more2?.conflicts.length) alone2 = more2;
         tell();
         if (after.whole || theirs.status === "deleted" || !(grew || alone2?.conflicts.length)) return;
@@ -9014,9 +9031,10 @@ ${toLf(theirs.text)}
   const joinBoard = () => {
     if (key2 || !config) return joining ?? Promise.resolve();
     joining ??= (async () => {
-      void baseCommit(repo.root).then((fork) => startedAt = fork);
+      const base = baseCommit(repo.root).then((fork) => startedAt = fork);
       const [name, branch] = await Promise.all([repoKey(repo.root), branchNow(repo.root)]);
       startedOn = branch;
+      if (stack.adopted(branch).length) await base;
       key2 = name;
       joined2 = true;
       if (!config.server || config.serverProblem || !key2) return;

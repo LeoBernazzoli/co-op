@@ -232,7 +232,7 @@ test('beside an open conflict, a line that both changed alike is stopped while a
   writeFileSync(join(alice.clone, FILE), both.replace('  row10,', '  mine,'));
   const said = async (session) => (await alice.hook('PreToolUse', { session, tool: 'Edit', file: FILE, toolInput: { old_string: '  both,', new_string: '  hers,' } })).stdout;
   writeFileSync(busy, '');
-  assert.match(await said('all answer'), /adds no conflict/);
+  assert.match(await said('all answer'), /additionalContext.*not known yet whether this edit adds a conflict: once it is made, coop merge-check/);
   await teammate('mute', { [FILE]: START.replace('  row40,', '  mute,') }, { answer: null });
   writeFileSync(busy, '');
   assert.match(await said('git does not answer'), /"deny".*Another developer's agent is changing the same code right now.*bob/);

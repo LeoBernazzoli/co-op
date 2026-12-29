@@ -1,7 +1,8 @@
 // Ordinary git situations where git merges without a conflict, so nobody is stopped (#188). Beside each, the same
 // situation with a real clash, which still is.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
@@ -15,10 +16,10 @@ const FILES = { [A]: fn('one') + fn('two') + fn('three'), [B]: fn('b1') + fn('b2
 const LINE = 'one() {\n  const a = 1;';
 const HERS = 'one() {\n  const a = 111;';
 
-async function start(t, { share = true, files = FILES } = {}) {
+async function start(t, { share = true, files = FILES, env = {} } = {}) {
   const world = await makeWorld(files, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'tok');
-  const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', share ? { COOP_SHARE_CODE: 'true' } : {}));
+  const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', { ...(name === 'alice' ? env : {}), ...(share ? { COOP_SHARE_CODE: 'true' } : {}) }));
   t.after(async () => {
     for (const dev of devs) await dev.stop();
     await relay.stop();
@@ -207,6 +208,36 @@ test('the first edit after a switch of branch or a reset, before co-op looked ag
     await git(alice.clone, 'switch', '-q', 'feat/alice');
   }
 });
+
+// At any speed: what git says of the branch she left is held back until her edit on the new one has asked again, or three seconds have passed.
+for (const [share, what] of [[true, 'rev-parse --verify --quiet HEAD'], [false, 'status']]) {
+  test(`the first edit after a switch of branch, while git still answers of the one that was left, ${share ? 'with' : 'without'} code sharing`, { skip: process.platform === 'win32' }, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'coop-git-'));
+    const [hold, asked] = [join(dir, 'hold'), join(dir, 'asked')];
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, 'git'), `#!/bin/sh\nPATH="\${PATH#*:}"\n[ -e "${hold}" ] || exec git "$@"\ncase " $* " in *" ${what} "*) ;; *) exec git "$@";; esac\ngit "$@" > "${dir}/$$"\ncode=$?\necho >> "${asked}"\nwhile [ -e "${hold}" ]; do sleep 0.05; done\ncat "${dir}/$$"\nexit $code\n`, { mode: 0o755 });
+    const { alice, bob } = await start(t, { share, env: { PATH: `${dir}:${process.env.PATH}` } });
+    t.after(() => rmSync(hold, { force: true }));
+    put(alice, A, LINE, HERS);
+    await git(alice.clone, 'commit', '-qam', 'work', '--date=2001-01-01T00:00:00Z');
+    await push(alice);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+    await settled(alice, bob);
+    writeFileSync(hold, '');
+    const before = share ? stopped(alice, A, 'a = 111', 'a = 112') : alice.who();
+    await waitFor(() => existsSync(asked), { what: 'git to be asked' });
+    const times = readFileSync(asked, 'utf8').length;
+    await git(alice.clone, 'switch', '-q', '-c', 'feat/next', 'origin/main');
+    const after = stopped(alice, A, LINE, LINE.replace('1;', '7;'));
+    const until = Date.now() + 3000;
+    if (share) await waitFor(() => readFileSync(asked, 'utf8').length > times || Date.now() > until);
+    else assert.equal(await after, true, 'before the scan ends');
+    rmSync(hold);
+    await before;
+    assert.equal(await after, true);
+  });
+}
 
 test('a stack: who still has a lower commit from before its review has nothing of his own in it, and who has one that was copied does (#481)', async (t) => {
   const { world, alice, bob } = await start(t);
