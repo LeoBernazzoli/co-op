@@ -1011,8 +1011,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- lights: what differs from main in this checkout, and what the plan says will -----------
 
-  /** Files an agent here wrote: they keep their place on the board beside a big untracked folder. */
+  /**
+   * Files an agent here wrote: they keep their place on the board beside a big untracked folder, and are compared when they are large (`readOwn`).
+   * shortcut: not known after a restart, until the next edit; save it if large files are guessed about too often.
+   */
   const written = new Set<string>();
+  // A large file that no agent edited is mostly what a build writes: a conflict there is no one's to solve, and would keep `coop adopt` from the rest.
+  const largest = (path: string): number => (isLockFile(path) ? LIMITS.maxLockBytes : written.has(path) ? LIMITS.maxEditedBytes : LIMITS.maxCodeBytes);
   let wasCut = false;
   /** The names last held back from the board, each file's with its path: see `withFilter`. */
   let heldBack = new Set<string>();
@@ -2207,7 +2212,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
     // In conflict already with main, or not changed here, so that main did that: `coop adopt` leaves such a file out.
     const unchanged = !own.lights.some((light) => light.kind === 'edit' && light.path === path);
-    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
+    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
     if (decision.deny) {
       const added = [...forecasts].flatMap(([id, { before, after }]) => (after > before ? (peers.get(id) ?? []) : []));
@@ -2251,6 +2256,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const at = EDIT_TOOLS.has(name) && typeof edited === 'string' ? pathOf(edited) : null;
       return at ? [{ tool: name, call, path: at }] : [];
     });
+    for (const edit of edits) written.add(edit.path);
 
     switch (input.hook_event_name) {
       case 'SessionStart':
@@ -2399,7 +2405,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             setPlanTasks(sessionId, [...tasks.values()]);
           }
         }
-        for (const edit of edits) written.add(edit.path);
         if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
         const beside = Promise.race([Promise.all([...new Set(edits.map((edit) => edit.path))].slice(0, MAX_FILES_TOLD).map((path) => besidePushed(s, path))), sleep(TRIAL_WAIT_MS)]).catch((error) => void log(`could not try the pushed branches: ${String(error)}`));
         // The file just changed here: does it still merge with the teammates' versions of it?
@@ -2470,7 +2475,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const stat = lstatSync(full);
       if (!stat.isFile()) return { error: 'not a regular file' };
       if (!isInside(path)) return { error: 'behind a linked folder' };
-      if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
+      if (stat.size > largest(path)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
       const bytes = readFileSync(full);
       // In another encoding, what cannot be read as UTF-8 would be compared, and written, as one same character.
       return bytes.includes(0) || !isUtf8(bytes) ? { error: 'a binary file' } : { text: bytes.toString('utf8') };
@@ -2530,13 +2535,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const converted = disk.text !== null && lineEnds(disk.text) === 'crlf' && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ['config', 'core.autocrlf'])).stdout.trim()) : lineEnds(before) !== 'crlf');
     const sent = converted ? toLf(disk.text) : disk.text;
     const status: CodeReply['status'] = disk.text === null ? 'deleted' : before === null ? 'added' : 'modified';
-    /** The whole file, with the versions `under` it: as it is, or a lock file too large for that as what changed in it. */
+    /** The whole file, with the versions `under` it: as it is, or one too large for that as what changed in it. */
     const whole = async (text: string, under: string[] = []): Promise<Partial<CodeReply>> => {
       const bytes = Buffer.byteLength(text);
       const below = under.reduce((sum, version) => sum + Buffer.byteLength(version), 0);
       if (bytes <= LIMITS.maxCodeBytes && below <= LIMITS.maxUnderBytes) return { ok: true, status, base, text, ...(under.length ? { under } : {}) };
       const tooLarge = { error: `${me}'s ${request.path} is too large (${Math.round(Math.max(bytes, below) / 1024)} KB)` };
-      if (!isLockFile(request.path) || !request.have || !base) return tooLarge;
+      if (!request.have || !base) return tooLarge;
       // Where both branches left main, both have. A newer main than this checkout knows is ahead of its own.
       const from = (await commonBase(repo.root, request.have, base)) ?? base;
       const hash = snapshotHash([...under, text].join('\0'));
@@ -2575,7 +2580,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
       // Of a file with a git filter that 2.0.2 or earlier took, only the deletion goes on, not the text below it (#489).
       const under = item && !filtered ? stack.versions(item.under, item.baseHash) : [];
-      if (!under || (!isLockFile(request.path) && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) > LIMITS.maxUnderBytes)) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
+      if (!under) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
       const answer = { ...(await whole(sent ?? '', under)), ...(await left()) };
       if (answer.ok) stack.serve(own.branch, from, user, request.path, sent ?? GONE, item ? [...item.under, item.baseHash] : [], base);
@@ -2624,8 +2629,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * `ok: false`. `late` is given what comes after that: asking again would only add to what a slow checkout has to do.
    */
   const askCode = (peer: Presence, path: string, symbol: string, want: CodeRequest['want'], toMerge = want === 'adopt', late?: (answer: CodeReply) => void, limit = CODE_TIMEOUT_MS): Promise<CodeReply> => {
-    // Only to compare or build on: `coop show` never prints megabytes of a lock file.
-    const have = toMerge && isLockFile(path) ? ownFork : null;
+    // Only to compare or build on: `coop show` never prints megabytes.
+    const have = toMerge ? ownFork : null;
     const id = randomBytes(12).toString('base64url');
     const failed = (error: string): CodeReply => {
       const answer: CodeReply = { id, ok: false, error, path, symbol, status: 'modified', base: '', text: '', lines: null, truncated: false };
@@ -2915,7 +2920,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return stack.snapshot(hash) ?? undefined;
   };
 
-  /** `fileAt` for a lock file: every teammate's version starts from the same one, so the last one read is kept. */
+  /** `fileAt` for a large file: every teammate's version starts from the same one, so the last one read is kept. */
   const lockAt = (commit: string, path: string): Promise<string | null> => {
     const key = `${commit}|${path}`;
     if (lastLock?.key === key) return lastLock.text;
@@ -3799,7 +3804,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const mine = readOwn(path);
     if ('error' in mine) return;
     const next = afterEdit(tool, input, mine.text);
-    if (next === undefined || Buffer.byteLength(next ?? '') > LIMITS.maxCodeBytes) return;
+    if (next === undefined || Buffer.byteLength(next ?? '') > largest(path)) return;
     const start = startOf(path);
     // What git makes of a file that was moved is worth half the wait: past it the hook would be left without the rest.
     const half = sleep(TRIAL_WAIT_MS / 2).then(() => undefined);
@@ -4394,6 +4399,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       };
       for await (const _ of inTurn([...got.keys()], readAhead));
       for (const [path, { reply, because }] of got) {
+        written.add(path);
         const mine = readOwn(path);
         if ('error' in mine) return fail(`your ${path} is ${mine.error}`, who);
         const driver = await mergeAttribute(repo.root, path);

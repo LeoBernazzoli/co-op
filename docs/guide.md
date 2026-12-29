@@ -546,7 +546,7 @@ It gives files only on request, to a checkout on the same [board](#how-it-works)
 It gives only files it has changed against `main`, as they are on disk at that moment. It never gives:
 
 - the rest of the repository;
-- a file over 200 KB (of a lock file up to 8 MB, only the lines changed since a commit of `main` that both checkouts have);
+- a file over 200 KB, unless it is a lock file (up to 8 MB) or one its agent has edited (up to 1 MB): of these, only the lines changed since a commit of `main` that both checkouts have;
 - a binary file or one that is not UTF-8;
 - a symbolic link or anything behind a linked folder;
 - a file with merge conflicts not resolved yet;
@@ -627,13 +627,13 @@ The files both sides changed are tried once more when an agent is about to finis
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
 - **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. For a file she moved, the new path counts, and with git older than 2.41 such a file is tried as text. A merge driver of your own is not run: the file is tried as text.
 
-**Files that cannot be compared, and lock files**
+**Files that cannot be compared, and large files**
 
-- **A file over 200 KB, a binary one or one that is not UTF-8** is not compared. An agent that changed it too is told so, once.
+- **A binary file, one that is not UTF-8, or one over 200 KB that no agent edits**, such as a bundle that a build writes, is not compared. Nor is one over 1 MB that is not a lock file. An agent that changed it too is told so, once.
 - **A file [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form)**, as with Git LFS or git-crypt, is neither compared nor taken by `coop adopt`: it comes with `main`. An agent that changed it too is told so, once.
 - **A submodule** is a repository of its own, with its own board. An edit inside it is compared there, and `coop` commands about it are run in its folder. In the outer repository, two branches that move it to different commits are not compared.
-- **A lock file over 200 KB** is compared, and taken by `coop adopt`, when it is at most 8 MB and what changed in it fits in 200 KB compressed. That is well over a thousand packages. An edit an agent makes in such a file by hand is tried after it is made, not before.
-- **Both checkouts and the relay need a co-op that compares large lock files.** With an older one such a file is said not to be compared.
+- **A lock file over 200 KB, or another one that agents on both sides edit** with their editing tool, is compared, and taken by `coop adopt`, when it is at most 8 MB (1 MB if it is not a lock file) and what changed in it fits in 200 KB compressed. In a lock file that is well over a thousand packages. After a restart of co-op's background process, such a file counts again from the next edit. `coop show` prints one declaration of such a file, or its `--diff`, never all of it.
+- **Both checkouts need a co-op that compares large files:** for a lock file any 2.0, for another file one later than 2.0.3. With an older one such a file is said not to be compared.
 - **A binary lock file** (`bun.lockb`) that both sides changed is said to conflict. Whoever merges second takes `main`'s and installs again.
 
 **Line ends**

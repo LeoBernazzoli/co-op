@@ -1,6 +1,6 @@
 /**
- * A large lock file travels as what changed in it against a commit both checkouts have:
- * a dependency more is about a kilobyte of a file of three megabytes.
+ * A large file travels as what changed in it against a commit both checkouts have:
+ * a dependency more is about a kilobyte of a lock file of three megabytes.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -48,7 +48,7 @@ export async function pack(base: string, versions: string[]): Promise<string> {
   return gzipSync(JSON.stringify(changes)).toString('base64');
 }
 
-/** The versions `pack` was given. What arrives is not trusted: throws when it does not apply, or makes more than a lock file may be. */
+/** The versions `pack` was given. What arrives is not trusted: throws when it does not apply, or makes more than a file may be. */
 export function unpack(base: string, packed: string): string[] {
   const all = JSON.parse(gunzipSync(Buffer.from(packed, 'base64'), { maxOutputLength: LIMITS.maxLockBytes }).toString()) as Change[][];
   if (!Array.isArray(all) || all.length === 0 || all.length > LIMITS.maxBuiltOn + 1) throw new Error('malformed changes');

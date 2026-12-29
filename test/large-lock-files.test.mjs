@@ -1,4 +1,4 @@
-// Lock files too large to send whole: what changed in them travels, and they are handled as small ones are (#144).
+// Files too large to send whole, mostly lock files: what changed in them travels, and they are handled as small ones are (#144).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -220,9 +220,47 @@ test('a large lock file that is not what was sent once it is put together again 
   assert.equal(read(alice, LOCK), yarnLock());
 });
 
-test('bun.lockb changed on both sides conflicts, and it is said with the way out; a large source file is said not to be compared', async (t) => {
+test('a large source file that agents edit is tried, taken and merged by coop restack as a small one is; a bundle of that size stays out', async (t) => {
+  const FILE = 'src/app.ts';
+  // About 900 KB: 1 MB is the most for a file that is not a lock file.
+  const app = Array.from({ length: 19_500 }, (_, i) => `export const n${i} = () => ${i}; // as it was\n`).join('');
+  const BUNDLE = 'dist/app.js';
+  const { world, alice, bob } = await setUp(t, { [FILE]: app, [BUNDLE]: app }, ['alice', 'bob']);
+  const hers = 'n3000 = () => 3000; // as it was';
+  const his = 'n3000 = () => 3; // by bob';
+  write(bob, FILE, app.replace(hers, his));
+  await bob.hook('PostToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: hers, new_string: his } });
+  // Built on both sides, which conflicts.
+  write(bob, BUNDLE, app.replace(hers, his));
+  write(alice, BUNDLE, app.replace(hers, ''));
+  await sees(alice, bob, FILE);
+  const edit = async (from, to) => (await alice.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: from, new_string: to } })).json?.hookSpecificOutput ?? {};
+  assert.match((await edit('n10 = () => 10;', 'n10 = () => 11;')).additionalContext, /A trial merge says this edit, as written, merges with their version/, 'another line of it');
+  const { permissionDecisionReason: stop } = await edit(hers, 'n3000 = () => 9; // as it was');
+  assert.match(stop, /would not merge with a teammate's unmerged version.*n3000 = \(\) => 3; \/\/ by bob.*coop adopt --all --from bob/s);
+
+  write(alice, FILE, app.replace('n10 = () => 10;', 'n10 = () => 11;'));
+  const adopt = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(adopt.code, 0, adopt.stderr);
+  assert.match(adopt.stdout, /dist\/app\.js.*too large/);
+  await git(alice.clone, 'checkout', '--quiet', BUNDLE);
+  await git(bob.clone, 'checkout', '--quiet', BUNDLE);
+  const both = app.replace('n10 = () => 10;', 'n10 = () => 11;').replace(hers, 'n3000 = () => 3 + 9; // by bob');
+  assert.equal((await edit(his, 'n3000 = () => 3 + 9; // by bob')).permissionDecision, undefined, 'inside his line');
+  write(alice, FILE, both);
+  await commit(bob, 'HEAD:main');
+  await commit(alice);
+  await git(alice.clone, 'fetch', '--quiet');
+  const restack = await alice.coop('restack');
+  assert.equal(restack.code, 0, restack.stderr || restack.stdout);
+  await git(alice.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+  await git(join(world.dir, 'seed'), 'pull', '--quiet');
+  assert.equal(readFileSync(join(world.dir, 'seed', FILE), 'utf8'), both);
+});
+
+test('bun.lockb changed on both sides conflicts, and it is said with the way out; a source file over 1 MB is said not to be compared', async (t) => {
   const lockb = (byte) => Buffer.from([1, 0, 2, 0, byte]);
-  const large = (first) => `export const first = ${first}\n${'// a line\n'.repeat(30_000)}`;
+  const large = (first) => `export const first = ${first}\n${'// a line\n'.repeat(126_000)}`;
   const { alice, bob } = await setUp(t, { 'bun.lockb': lockb(1), 'src/data.ts': large(1) }, ['alice', 'bob']);
   write(bob, 'src/data.ts', large(2));
   write(alice, 'src/data.ts', `${large(1)}// more\n`);

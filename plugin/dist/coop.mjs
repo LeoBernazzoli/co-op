@@ -21,6 +21,8 @@ var LIMITS = {
   maxCodeBytes: 200 * 1024,
   /** The largest lock file compared: over `maxCodeBytes` only what changed in it travels, within `maxCodeBytes`. */
   maxLockBytes: 8 * 1024 * 1024,
+  /** The largest other file compared, in the same way: agents edit it again and again, and each edit is tried. */
+  maxEditedBytes: 1024 * 1024,
   /** The most text of the versions below a file that go with it (`under`). */
   maxUnderBytes: 400 * 1024,
   /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
@@ -1391,7 +1393,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+d38b9690ab" : "dev";
+var BUILD = true ? "2.0.3+e9d0731151" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5822,6 +5824,7 @@ async function runDaemon(repo, origin) {
     void rescan();
   };
   const written = /* @__PURE__ */ new Set();
+  const largest = (path) => isLockFile(path) ? LIMITS.maxLockBytes : written.has(path) ? LIMITS.maxEditedBytes : LIMITS.maxCodeBytes;
   let wasCut = false;
   let heldBack = /* @__PURE__ */ new Set();
   let scan = null;
@@ -6733,7 +6736,7 @@ ${state2}`;
     await noteLanded([path], deadline2, (id) => builtOn.add(id));
     const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
     const unchanged = !own.lights.some((light) => light.kind === "edit" && light.path === path);
-    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
+    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
     if (decision.deny) {
       const added = [...forecasts].flatMap(([id, { before, after }]) => after > before ? peers.get(id) ?? [] : []);
@@ -6770,6 +6773,7 @@ ${state2}`;
       const at = EDIT_TOOLS.has(name) && typeof edited === "string" ? pathOf(edited) : null;
       return at ? [{ tool: name, call, path: at }] : [];
     });
+    for (const edit of edits) written.add(edit.path);
     switch (input.hook_event_name) {
       case "SessionStart":
         if (input.source === "resume") s.began = 0;
@@ -6897,7 +6901,6 @@ If it changes what you are about to hand over, deal with it now or say so in you
             setPlanTasks(sessionId, [...tasks.values()]);
           }
         }
-        for (const edit of edits) written.add(edit.path);
         if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
         const beside = Promise.race([Promise.all([...new Set(edits.map((edit) => edit.path))].slice(0, MAX_FILES_TOLD).map((path2) => besidePushed(s, path2))), sleep2(TRIAL_WAIT_MS)]).catch((error) => void log(`could not try the pushed branches: ${String(error)}`));
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
@@ -6949,7 +6952,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const stat = lstatSync3(full);
       if (!stat.isFile()) return { error: "not a regular file" };
       if (!isInside(path)) return { error: "behind a linked folder" };
-      if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
+      if (stat.size > largest(path)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
       const bytes = readFileSync8(full);
       return bytes.includes(0) || !isUtf8(bytes) ? { error: "a binary file" } : { text: bytes.toString("utf8") };
     } catch (error) {
@@ -6993,7 +6996,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const below = under.reduce((sum, version3) => sum + Buffer.byteLength(version3), 0);
       if (bytes <= LIMITS.maxCodeBytes && below <= LIMITS.maxUnderBytes) return { ok: true, status: status3, base, text: text2, ...under.length ? { under } : {} };
       const tooLarge = { error: `${me}'s ${request2.path} is too large (${Math.round(Math.max(bytes, below) / 1024)} KB)` };
-      if (!isLockFile(request2.path) || !request2.have || !base) return tooLarge;
+      if (!request2.have || !base) return tooLarge;
       const from2 = await commonBase(repo.root, request2.have, base) ?? base;
       const hash = snapshotHash([...under, text2].join("\0"));
       const key3 = `${from2}|${request2.path}|${hash}`;
@@ -7024,7 +7027,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const silent = within(request2.path).find((on2) => peers.get(on2.clientId)?.code !== true);
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
       const under = item && !filtered2 ? stack.versions(item.under, item.baseHash) : [];
-      if (!under || !isLockFile(request2.path) && under.reduce((sum, version3) => sum + Buffer.byteLength(version3), 0) > LIMITS.maxUnderBytes) return send({ error: `${me} cannot say whose lines are whose in ${request2.path}: take it once the work it is built on is on main` });
+      if (!under) return send({ error: `${me} cannot say whose lines are whose in ${request2.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
       const answer = { ...await whole(sent ?? "", under), ...await left() };
       if (answer.ok) stack.serve(own.branch, from, user, request2.path, sent ?? GONE, item ? [...item.under, item.baseHash] : [], base);
@@ -7062,7 +7065,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
   };
   const askCode = (peer, path, symbol, want, toMerge = want === "adopt", late, limit = CODE_TIMEOUT_MS) => {
-    const have = toMerge && isLockFile(path) ? ownFork : null;
+    const have = toMerge ? ownFork : null;
     const id = randomBytes(12).toString("base64url");
     const failed = (error) => {
       const answer = { id, ok: false, error, path, symbol, status: "modified", base: "", text: "", lines: null, truncated: false };
@@ -7964,7 +7967,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const mine = readOwn(path);
     if ("error" in mine) return;
     const next = afterEdit(tool, input, mine.text);
-    if (next === void 0 || Buffer.byteLength(next ?? "") > LIMITS.maxCodeBytes) return;
+    if (next === void 0 || Buffer.byteLength(next ?? "") > largest(path)) return;
     const start = startOf(path);
     const half = sleep2(TRIAL_WAIT_MS / 2).then(() => void 0);
     const unsure = await Promise.all(
@@ -8434,6 +8437,7 @@ ${toLf(theirs.text)}
       };
       for await (const _ of inTurn([...got.keys()], readAhead)) ;
       for (const [path, { reply: reply2, because }] of got) {
+        written.add(path);
         const mine = readOwn(path);
         if ("error" in mine) return fail(`your ${path} is ${mine.error}`, who3);
         const driver = await mergeAttribute(repo.root, path);

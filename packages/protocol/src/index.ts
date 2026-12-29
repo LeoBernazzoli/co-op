@@ -23,6 +23,8 @@ export const LIMITS = {
   maxCodeBytes: 200 * 1024,
   /** The largest lock file compared: over `maxCodeBytes` only what changed in it travels, within `maxCodeBytes`. */
   maxLockBytes: 8 * 1024 * 1024,
+  /** The largest other file compared, in the same way: agents edit it again and again, and each edit is tried. */
+  maxEditedBytes: 1024 * 1024,
   /** The most text of the versions below a file that go with it (`under`). */
   maxUnderBytes: 400 * 1024,
   /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
