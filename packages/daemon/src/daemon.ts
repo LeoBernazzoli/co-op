@@ -1221,10 +1221,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const [{ branch, rebasing, head: at, untracked, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head), refs)]);
       const fork = trunk?.base ?? null;
       head = at;
-      if (!isDetached(branch)) await stack.arrive(branch);
-      if (fork && at && fork !== at && !rebasing && !isDetached(branch) && followedAt !== `${branch}|${at}`) {
-        await stack.follow(branch, fork, at, () => readCommits(fork, at, look).then(() => ownCommits.last));
-        followedAt = `${branch}|${at}`;
+      const left = isDetached(branch) ? '' : await stack.arrive(branch);
+      const here = `${branch}|${at}|`;
+      if (fork && at && !rebasing && !isDetached(branch) && followedAt !== here + state) {
+        // Of the commits there is nothing new to ask until HEAD moves.
+        const touched = async () => (fork === at || followedAt.startsWith(here) ? new Map() : readCommits(fork, at, look).then(() => ownCommits.last));
+        const loose = (path: string): string | null => {
+          // git status lists the file when it differs from HEAD.
+          const disk = state.includes(` ${path}\0`) ? readOwn(path) : null;
+          return disk && 'text' in disk ? toLf(disk.text) : null;
+        };
+        await stack.follow(branch, fork, at, touched, loose, left);
+        followedAt = here + state;
       }
       // A merge can still be aborted, and a rebase given up: what they bring counts as landed once they end.
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
@@ -2564,17 +2572,25 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    */
   const answerCode = async (from: string, user: string, request: CodeRequest, again = false): Promise<void> => {
     const blank: CodeReply = { id: request.id, ok: false, error: '', path: request.path, symbol: request.symbol, status: 'modified', base: '', text: '', lines: null, truncated: false };
-    const send = (answer: Partial<CodeReply>): void => {
+    const me = ownName() ?? 'that developer';
+    const closed = (): Partial<CodeReply> | null => {
+      // Its files are gone, or another branch's: they would pass for changes of this one.
+      if (!isOurs()) return { error: `${me}'s checkout is no longer where it was` };
+      return config?.shareCode ? null : { error: `${me} has not switched on code sharing for their checkout` };
+    };
+    const send = (found: Partial<CodeReply>): void => {
+      // Asked again right before a file goes: git can have taken seconds.
+      const answer = (found.ok && closed()) || found;
       if (relay?.send({ t: 'code-reply', to: from, ...blank, ...answer }) && answer.ok) log(`code: sent ${request.path}${request.symbol ? `#${request.symbol}` : ''} (${request.want}) to ${user}`);
     };
-    const me = ownName() ?? 'that developer';
-    // Its files are gone, or another branch's: they would pass for changes of this one.
-    if (!isOurs()) return send({ error: `${me}'s checkout is no longer where it was` });
-    if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
-    if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send({ error: `${me} has no unmerged change to ${request.path}` });
+    const refusal = closed();
+    if (refusal) return send(refusal);
+    const unchanged = { error: `${me} has no unmerged change to ${request.path}` };
+    if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send(unchanged);
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const [rules, onDisk] = [rulesOf([request.path]), readOwn(request.path)];
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
+    if (onDisk.text !== null && stack.isTaken(own.branch, request.path, textHash(onDisk.text))) return send(unchanged);
     const size = Buffer.byteLength(onDisk.text ?? '');
     if (size > largest(request.path, edited)) {
       if (!again) return sleep(EDIT_SAID_MS).then(() => answerCode(from, user, request, true));

@@ -1,7 +1,7 @@
 // What a checkout that does not share its code tells the team, end to end
 // without Claude: paths and the names of what changed, never a line of a file.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -179,6 +179,43 @@ test('a prompt goes to nobody once sharing prompts is off, in the environment or
       return shown === '' && !/loud prompt/.test(stored());
     }, { what: `the shared prompt to leave the board: ${place}` });
   }
+});
+
+test('a file asked for before code sharing was switched off is not given after', { skip: process.platform === 'win32' && 'git is held back by a shell script' }, async (t) => {
+  const own = await makeWorld({ 'src/x.ts': 'export const x = 1;\n' }, ['carol', 'dave']);
+  const real = join((await git(own.clones.carol, '--exec-path')).trim(), 'git');
+  const [held, reached] = [join(own.dir, 'held'), join(own.dir, 'reached')];
+  writeFileSync(join(own.dir, 'git'), `#!/bin/sh\ncase " $* " in *' check-attr '*) [ -f '${held}' ] && mkdir '${reached}' 2>/dev/null && while [ -f '${held}' ]; do sleep 0.05; done ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const home = mkdtempSync(join(own.dir, 'home-'));
+  mkdirSync(join(home, '.coop'));
+  const settings = (share_code) => writeFileSync(join(home, '.coop', 'config.json'), JSON.stringify({ server_url: relay.url, share_code }));
+  settings(true);
+  const env = { HOME: home, PATH: `${own.dir}:${process.env.PATH}` };
+  const carol = developer('carol', own.clones.carol, relay, TOKEN, env);
+  const dave = developer('dave', own.clones.dave, relay, TOKEN);
+  t.after(async () => {
+    rmSync(held, { force: true });
+    for (const dev of [carol, dave]) await dev.stop();
+    own.cleanup();
+  });
+  await carol.hook('SessionStart');
+  await dave.hook('SessionStart');
+  writeFileSync(join(own.clones.carol, 'src/x.ts'), 'export const x = 2;\n');
+  await carol.who();
+  const shares = async (code) => waitFor(async () => (await dave.who()).peers.some((peer) => peer.lights.length && (peer.code === true) === code), { what: `carol's file on the board, her sharing ${code}` });
+  await shares(true);
+  const show = () => dave.coop('show', 'src/x.ts', '--from', 'carol');
+  assert.match((await show()).stdout, /x = 2/);
+  writeFileSync(held, '');
+  const asked = show();
+  await waitFor(() => existsSync(reached), { what: 'git to be asked about the file' });
+  settings(false);
+  // One that names no relay uses the daemon it finds.
+  await developer('carol', own.clones.carol, { url: '' }, '', env).hook('SessionStart', { session: 'later', extra: { cursor_version: '3.13.25', workspace_roots: [own.clones.carol] } });
+  rmSync(held);
+  assert.match((await asked).stderr, /carol has not switched on code sharing/);
+  await shares(false);
+  assert.equal(readFileSync(join(own.clones.carol, '.git/coop/daemon.log'), 'utf8').match(/code: sent/g).length, 1);
 });
 
 test('a session that uses the daemon it finds switches off what the settings files say by then, and switches nothing on', async () => {

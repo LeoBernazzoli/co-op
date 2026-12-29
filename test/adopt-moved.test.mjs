@@ -1,10 +1,13 @@
-// What was taken from a teammate goes with the commit that has it, to the branch that commit is moved to, and to no other one (#530).
+// What was taken from a teammate goes with the commit that has it, or with the file itself, to the branch it is moved to, and to no other one (#530).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { git } from './helpers.mjs';
-import { FILES, HELP, LIST, NOTE, setup, TWO } from './three.mjs';
+import { FILES, FRESH, HELP, LIST, NEW, NOTE, setup, TWO } from './three.mjs';
 
 const MINE = TWO.replace('  second,\n', '  secondOfBob,\n').replace('  fifthOfAll,\n', '  fifthOfAll(bob),\n');
+
+/** A commit on top of main that changes nothing: a branch made there is not where the checkout was. */
+const elsewhere = async (g) => (await g('commit-tree', 'origin/main^{tree}', '-p', 'origin/main', '-m', 'another commit')).trim();
 
 /** Bob took alice's list on `main` by mistake, changed one line of it and one of his own next to it, and committed. */
 async function wrong(t, his = MINE) {
@@ -43,6 +46,12 @@ for (const [how, move] of Object.entries({
     await g('stash', 'pop', '-q');
     await g('commit', '-qam', 'bob, again');
   },
+  'a checkout with it uncommitted, to a branch at another commit': async ({ g, bob, ...w }) => {
+    await g('reset', '-q', 'HEAD~1');
+    await g('checkout', '-q', '-b', 'feat/right', await elsewhere(g));
+    assert.deepEqual(await w.stack(bob), { alice: [LIST] });
+    await w.commit(bob);
+  },
 })) {
   test(`what was taken goes with a commit that is moved by ${how}`, async (t) => {
     const w = await wrong(t);
@@ -62,6 +71,49 @@ for (const [how, move] of Object.entries({
     assert.equal(await w.onMain(LIST), MINE);
   });
 }
+
+test('what was in no commit yet goes along to a branch where it is committed at once', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  await w.write(alice, LIST, TWO);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.write(bob, LIST, MINE);
+  await bob.stop();
+  await g('checkout', '-q', '-b', 'feat/right', await elsewhere(g));
+  await g('commit', '-qam', 'bob');
+  assert.deepEqual(await w.stack(bob), { alice: [LIST] });
+});
+
+test('a new file taken from a teammate is not passed on from another branch either, however it came there', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  const other = await elsewhere(g);
+  await w.write(alice, NEW, FRESH);
+  await w.adopt(bob, NEW, '--from', 'alice');
+  const refused = async (what) => {
+    assert.deepEqual(await w.stack(bob), { alice: [NEW] }, what);
+    assert.match((await carol.coop('show', NEW, '--from', 'bob')).stderr, /bob has no unmerged change to/, what);
+  };
+  await g('checkout', '-q', '-b', 'feat/along', other);
+  await refused('it stayed on disk');
+  // No scan comes between the two.
+  await bob.stop();
+  await g('checkout', '-q', '-b', 'feat/at-once', 'origin/main');
+  await w.commit(bob);
+  await refused('committed at once');
+  await g('checkout', '-q', '-b', 'feat/one-file', other);
+  assert.deepEqual(await w.stack(bob), {});
+  await g('checkout', 'feat/at-once', '--', NEW);
+  await refused('git checkout <branch> -- <file>');
+  await g('checkout', '-q', '--detach');
+  assert.match((await carol.coop('show', NEW, '--from', 'bob')).stderr, /bob has no unmerged change to/, 'a detached HEAD');
+  await g('checkout', '-q', 'feat/one-file');
+  // With lines of his own under hers it is his to give, and says whose the others are.
+  await w.write(bob, NEW, `${FRESH}export const his = 1\n`);
+  assert.match((await carol.coop('show', NEW, '--from', 'bob', '--diff')).stdout, /^ }\n\+export const his = 1$/m);
+});
 
 test('what was dropped stays dropped, though the commit is on two branches', async (t) => {
   const w = await wrong(t);

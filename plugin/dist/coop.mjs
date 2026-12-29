@@ -1394,7 +1394,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.4+9426245868" : "dev";
+var BUILD = true ? "2.0.4+e3d5c5cd2e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4293,9 +4293,10 @@ var Stack = class {
   /**
    * The checkout is on `branch` now. One made from the branch it was on, or that one under a new name, holds the
    * same work: what was taken and given goes with it. Asked once per change of branch, so a file dropped stays dropped.
+   * Returns the branch it was on, or '' when that is this one.
    */
   async arrive(branch) {
-    if (branch === this.on) return;
+    if (branch === this.on) return "";
     const before = this.on;
     this.on = branch;
     const here = this.branches.get(branch);
@@ -4315,32 +4316,46 @@ var Stack = class {
       }
     }
     if (this.branches.size) this.save();
+    return before;
   }
   /**
-   * A commit made on another branch here was moved to this one (`git cherry-pick`, or a branch made on it before the other was reset):
-   * the versions taken that it has go with it. `touched`: the files that the commits of this branch, `fork..head`, changed.
+   * A commit made on another branch here was moved to this one (`git cherry-pick`, or a branch made on it before the other was reset), or a file came
+   * without one (it stayed on disk at `git checkout`, `git stash pop`, `git checkout <branch> -- <file>`): the versions taken that it has go with it.
+   * `touched`: the files that the commits of this branch, `fork..head`, changed. `loose`: a file as it is on disk, null when git has it so in `head`.
+   * `left`: the branch the checkout was on until now, see `arrive`.
    */
-  async follow(branch, fork, head, touched) {
+  async follow(branch, fork, head, touched, loose, left) {
     const past = this.branches.get(branch)?.past.flatMap((one) => one.adopted.map((item) => droppedKey(branch, item))) ?? [];
     const had = /* @__PURE__ */ new Set([...past, ...this.dropped]);
     const has = ({ path }) => this.recorded(branch).some((one) => one.path === path);
     const others = [...this.branches].flatMap(([from, { adopted }]) => adopted.filter((item) => !has(item) && !had.has(droppedKey(branch, item))).map((item) => ({ from, item })));
     if (!others.length) return;
     const files = await touched();
-    const moved = await Promise.all(others.map(async ({ from, item }) => files.has(item.path) && await this.isMoved(from, item, fork, head)));
+    const moved = await Promise.all(others.map(async ({ from, item }) => await this.isCarried(item, fork, head, loose(item.path), from === left) || files.has(item.path) && await this.isMoved(from, item, fork, head, from === left)));
     const came = [];
     for (const { from, item } of others.filter((_, i) => moved[i]).sort((a, b) => b.item.at - a.item.at)) {
       if (has(item) || came.some((one) => one.path === item.path)) continue;
       came.push(structuredClone(item));
-      this.log(`stack: a commit moved from ${from} to ${branch} brought ${item.path} as it was taken from ${item.user}`);
+      this.log(`stack: ${item.path} came from ${from} to ${branch} as it was taken from ${item.user}`);
     }
     if (!came.length) return;
     const entry = this.branch(branch);
     entry.adopted = [...entry.adopted, ...came].sort((a, b) => a.path.localeCompare(b.path));
     this.save();
   }
-  /** Whether all that a commit of the branch `from`, with this version in it, had made of the file is in `head`, by a commit made in this checkout. */
-  async isMoved(from, item, fork, head) {
+  /**
+   * Whether this version is on disk (`text`), and neither in `head` nor on main. All of it: of a part, a merge from it would take the rest out of main.
+   * `along`: the checkout has just come from the branch that took it. git leaves such a file as it was there, so what is missing was changed there.
+   */
+  async isCarried({ path, baseHash, fork: start }, fork, head, text2, along) {
+    const taken2 = this.snapshot(baseHash);
+    if (text2 === null || taken2 === null || !start) return false;
+    const [before = null, ...here] = await Promise.all([start, fork, head].map((commit) => fileAt(this.repo.root, commit, path)));
+    const has = (one) => landedScore(before, taken2, one) >= (along ? LANDED : 1);
+    return has(text2) && !here.some(has);
+  }
+  /** Whether all that a commit of the branch `from`, with this version in it, had made of the file is in `head`, by a commit made in this checkout. `along`: see `isCarried`. */
+  async isMoved(from, item, fork, head, along) {
     const [root, path, first, last] = [this.repo.root, item.path, item.before[0], item.before.at(-1)];
     const taken2 = this.snapshot(item.baseHash);
     const main2 = item.fork ? await fileAt(root, item.fork, path) : null;
@@ -4355,13 +4370,15 @@ var Stack = class {
     const steps = await fileSteps(root, fork, head, path);
     const brought = steps.find(({ after }) => has(after))?.commit;
     if (!moves.some(({ commit, what }) => commit === brought && /^(commit|cherry-pick|rebase)/.test(what))) return false;
-    let on = from;
+    let [on, committed] = [from, false];
     for (const { what, text: text2 } of moves.slice(1)) {
       on = /^checkout: moving from \S+ to (\S+)$/.exec(what)?.[1] ?? on;
-      if (on !== from || !has(text2) || landedScore(start.text, text2 ?? GONE, now) < 1) continue;
+      if (on !== from || !has(text2)) continue;
+      committed = true;
+      if (landedScore(start.text, text2 ?? GONE, now) < 1) continue;
       if (text2 === null || (await mergeFile(text2, main2 ?? "", taken2, ["--ours"])).merged === text2) return true;
     }
-    return false;
+    return !committed && landedScore(main2, taken2, now) >= (along ? LANDED : 1);
   }
   // ---- the texts ------------------------------------------------------------------------------
   /** Where a snapshot is kept on disk: a plain file, readable by this user only. */
@@ -4489,6 +4506,10 @@ var Stack = class {
     for (const part of [entry, ...entry.past]) part.adopted = part.adopted.filter((item) => !gone.includes(item.path));
     this.save();
     return gone;
+  }
+  /** Whether this is the text of a version taken on some branch here. git can have it on disk where nothing is known of it, as on a detached HEAD. */
+  isTaken(branch, path, hash) {
+    return [...this.branches.values()].some(({ adopted }) => adopted.some((item) => item.path === path && !this.dropped.includes(droppedKey(branch, item)) && [item, ...item.before].some((one) => one.baseHash === hash)));
   }
   // ---- what this branch gave -------------------------------------------------------------------
   served(branch) {
@@ -6051,10 +6072,16 @@ async function runDaemon(repo, origin) {
       const [{ branch, rebasing, head: at, untracked, state: state2 }, trunk] = await Promise.all([asked2, trunkOf(repo.root, asked2.then((status3) => status3.head), refs)]);
       const fork = trunk?.base ?? null;
       head = at;
-      if (!isDetached(branch)) await stack.arrive(branch);
-      if (fork && at && fork !== at && !rebasing && !isDetached(branch) && followedAt !== `${branch}|${at}`) {
-        await stack.follow(branch, fork, at, () => readCommits(fork, at, look2).then(() => ownCommits.last));
-        followedAt = `${branch}|${at}`;
+      const left = isDetached(branch) ? "" : await stack.arrive(branch);
+      const here = `${branch}|${at}|`;
+      if (fork && at && !rebasing && !isDetached(branch) && followedAt !== here + state2) {
+        const touched = async () => fork === at || followedAt.startsWith(here) ? /* @__PURE__ */ new Map() : readCommits(fork, at, look2).then(() => ownCommits.last);
+        const loose = (path) => {
+          const disk = state2.includes(` ${path}\0`) ? readOwn(path) : null;
+          return disk && "text" in disk ? toLf(disk.text) : null;
+        };
+        await stack.follow(branch, fork, at, touched, loose, left);
+        followedAt = here + state2;
       }
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
       const recorded = stack.recorded(branch).map((item) => item.path);
@@ -7101,16 +7128,23 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const justEmptied = (path, file) => "text" in file && file.text === "" && Date.now() - (statSync5(join10(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0) < EMPTIED_MS;
   const answerCode = async (from, user, request2, again = false) => {
     const blank = { id: request2.id, ok: false, error: "", path: request2.path, symbol: request2.symbol, status: "modified", base: "", text: "", lines: null, truncated: false };
-    const send = (answer) => {
+    const me = ownName() ?? "that developer";
+    const closed = () => {
+      if (!isOurs()) return { error: `${me}'s checkout is no longer where it was` };
+      return config?.shareCode ? null : { error: `${me} has not switched on code sharing for their checkout` };
+    };
+    const send = (found) => {
+      const answer = found.ok && closed() || found;
       if (relay?.send({ t: "code-reply", to: from, ...blank, ...answer }) && answer.ok) log(`code: sent ${request2.path}${request2.symbol ? `#${request2.symbol}` : ""} (${request2.want}) to ${user}`);
     };
-    const me = ownName() ?? "that developer";
-    if (!isOurs()) return send({ error: `${me}'s checkout is no longer where it was` });
-    if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
-    if (!own.lights.some((light) => light.kind === "edit" && light.path === request2.path)) return send({ error: `${me} has no unmerged change to ${request2.path}` });
+    const refusal = closed();
+    if (refusal) return send(refusal);
+    const unchanged = { error: `${me} has no unmerged change to ${request2.path}` };
+    if (!own.lights.some((light) => light.kind === "edit" && light.path === request2.path)) return send(unchanged);
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
     const [rules, onDisk] = [rulesOf([request2.path]), readOwn(request2.path)];
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
+    if (onDisk.text !== null && stack.isTaken(own.branch, request2.path, textHash(onDisk.text))) return send(unchanged);
     const size2 = Buffer.byteLength(onDisk.text ?? "");
     if (size2 > largest(request2.path, edited)) {
       if (!again) return sleep2(EDIT_SAID_MS).then(() => answerCode(from, user, request2, true));

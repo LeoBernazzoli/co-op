@@ -251,9 +251,10 @@ export class Stack {
   /**
    * The checkout is on `branch` now. One made from the branch it was on, or that one under a new name, holds the
    * same work: what was taken and given goes with it. Asked once per change of branch, so a file dropped stays dropped.
+   * Returns the branch it was on, or '' when that is this one.
    */
-  async arrive(branch: string): Promise<void> {
-    if (branch === this.on) return;
+  async arrive(branch: string): Promise<string> {
+    if (branch === this.on) return '';
     const before = this.on;
     this.on = branch;
     const here = this.branches.get(branch);
@@ -273,13 +274,16 @@ export class Stack {
       }
     }
     if (this.branches.size) this.save();
+    return before;
   }
 
   /**
-   * A commit made on another branch here was moved to this one (`git cherry-pick`, or a branch made on it before the other was reset):
-   * the versions taken that it has go with it. `touched`: the files that the commits of this branch, `fork..head`, changed.
+   * A commit made on another branch here was moved to this one (`git cherry-pick`, or a branch made on it before the other was reset), or a file came
+   * without one (it stayed on disk at `git checkout`, `git stash pop`, `git checkout <branch> -- <file>`): the versions taken that it has go with it.
+   * `touched`: the files that the commits of this branch, `fork..head`, changed. `loose`: a file as it is on disk, null when git has it so in `head`.
+   * `left`: the branch the checkout was on until now, see `arrive`.
    */
-  async follow(branch: string, fork: string, head: string, touched: () => Promise<ReadonlyMap<string, unknown>>): Promise<void> {
+  async follow(branch: string, fork: string, head: string, touched: () => Promise<ReadonlyMap<string, unknown>>, loose: (path: string) => string | null, left: string): Promise<void> {
     // Of one that landed, or was dropped, the commit can still be here.
     const past = this.branches.get(branch)?.past.flatMap((one) => one.adopted.map((item) => droppedKey(branch, item))) ?? [];
     const had = new Set([...past, ...this.dropped]);
@@ -287,12 +291,12 @@ export class Stack {
     const others = [...this.branches].flatMap(([from, { adopted }]) => adopted.filter((item) => !has(item) && !had.has(droppedKey(branch, item))).map((item) => ({ from, item })));
     if (!others.length) return;
     const files = await touched();
-    const moved = await Promise.all(others.map(async ({ from, item }) => files.has(item.path) && (await this.isMoved(from, item, fork, head))));
+    const moved = await Promise.all(others.map(async ({ from, item }) => (await this.isCarried(item, fork, head, loose(item.path), from === left)) || (files.has(item.path) && (await this.isMoved(from, item, fork, head, from === left)))));
     const came: Adopted[] = [];
     for (const { from, item } of others.filter((_, i) => moved[i]).sort((a, b) => b.item.at - a.item.at)) {
       if (has(item) || came.some((one) => one.path === item.path)) continue;
       came.push(structuredClone(item));
-      this.log(`stack: a commit moved from ${from} to ${branch} brought ${item.path} as it was taken from ${item.user}`);
+      this.log(`stack: ${item.path} came from ${from} to ${branch} as it was taken from ${item.user}`);
     }
     if (!came.length) return;
     const entry = this.branch(branch);
@@ -300,8 +304,20 @@ export class Stack {
     this.save();
   }
 
-  /** Whether all that a commit of the branch `from`, with this version in it, had made of the file is in `head`, by a commit made in this checkout. */
-  private async isMoved(from: string, item: Adopted, fork: string, head: string): Promise<boolean> {
+  /**
+   * Whether this version is on disk (`text`), and neither in `head` nor on main. All of it: of a part, a merge from it would take the rest out of main.
+   * `along`: the checkout has just come from the branch that took it. git leaves such a file as it was there, so what is missing was changed there.
+   */
+  private async isCarried({ path, baseHash, fork: start }: Adopted, fork: string, head: string, text: string | null, along: boolean): Promise<boolean> {
+    const taken = this.snapshot(baseHash);
+    if (text === null || taken === null || !start) return false;
+    const [before = null, ...here] = await Promise.all([start, fork, head].map((commit) => fileAt(this.repo.root, commit, path)));
+    const has = (one: string | null): boolean => landedScore(before, taken, one) >= (along ? LANDED : 1);
+    return has(text) && !here.some(has);
+  }
+
+  /** Whether all that a commit of the branch `from`, with this version in it, had made of the file is in `head`, by a commit made in this checkout. `along`: see `isCarried`. */
+  private async isMoved(from: string, item: Adopted, fork: string, head: string, along: boolean): Promise<boolean> {
     const [root, path, first, last] = [this.repo.root, item.path, item.before[0], item.before.at(-1)];
     const taken = this.snapshot(item.baseHash);
     const main = item.fork ? await fileAt(root, item.fork, path) : null;
@@ -318,14 +334,17 @@ export class Stack {
     const brought = steps.find(({ after }) => has(after))?.commit;
     // On a teammate's own branch it came by a commit of theirs, whatever was put on top of it here.
     if (!moves.some(({ commit, what }) => commit === brought && /^(commit|cherry-pick|rebase)/.test(what))) return false;
-    let on = from;
+    let [on, committed] = [from, false];
     for (const { what, text } of moves.slice(1)) {
       on = /^checkout: moving from \S+ to (\S+)$/.exec(what)?.[1] ?? on;
-      if (on !== from || !has(text) || landedScore(start.text, text ?? GONE, now) < 1) continue;
+      if (on !== from || !has(text)) continue;
+      committed = true;
+      if (landedScore(start.text, text ?? GONE, now) < 1) continue;
       // Where only a part of the version was committed, a merge from it would take the rest out of main.
       if (text === null || (await mergeFile(text, main ?? '', taken, ['--ours'])).merged === text) return true;
     }
-    return false;
+    // It came here before it was in any commit.
+    return !committed && landedScore(main, taken, now) >= (along ? LANDED : 1);
   }
 
   // ---- the texts ------------------------------------------------------------------------------
@@ -473,6 +492,11 @@ export class Stack {
     for (const part of [entry, ...entry.past]) part.adopted = part.adopted.filter((item) => !gone.includes(item.path));
     this.save();
     return gone;
+  }
+
+  /** Whether this is the text of a version taken on some branch here. git can have it on disk where nothing is known of it, as on a detached HEAD. */
+  isTaken(branch: string, path: string, hash: string): boolean {
+    return [...this.branches.values()].some(({ adopted }) => adopted.some((item) => item.path === path && !this.dropped.includes(droppedKey(branch, item)) && [item, ...item.before].some((one) => one.baseHash === hash)));
   }
 
   // ---- what this branch gave -------------------------------------------------------------------
