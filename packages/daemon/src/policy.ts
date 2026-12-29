@@ -270,6 +270,8 @@ export interface EditForecast {
   movedTo?: string | null;
   /** What the merged file would have twice, though the merge is clean (#202). */
   twice?: string[];
+  /** What has to be done before git merges it as cleanly: see `Trial.behind`. */
+  once?: string | undefined;
 }
 
 const MAX_CODE_LINES = 14;
@@ -531,7 +533,8 @@ export function gateEdit(
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : '';
   // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
   // Nor is it said of a teammate whose version was not tried.
-  const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ' A trial merge says this edit, as written, merges with their version.' : '';
+  const once = [...new Set(tried.flatMap((f) => f.once ?? []))].join(' and ');
+  const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ` A trial merge says this edit, as written, merges with their version${once && ` once ${once}`}.` : '';
   const still = tried.filter((f) => f.after > 0 && !f.unsure);
   const left = still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
@@ -1226,6 +1229,10 @@ export function notePushed(path: string, main: string, { name, spec, author, at,
   );
 }
 
+/** To whoever went on on a branch that is on main in part already, squashed, once a teammate changed that part (#531). `merge`: the command that brings main in. */
+export const noteBehind = (path: string, user: string, merge: string): string =>
+  `coop: a part of your branch is on main already, and ${user} changed ${path} there since. Commit, then ${merge}, before their branch is merged: once it is on main too, git conflicts in that part.`;
+
 /**
  * Said when a file starts to conflict with someone's version, when it conflicts
  * in more places than before, and when it stops: `before` is the count the
@@ -1239,15 +1246,16 @@ export function noteTrial(
    * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said).
    * `after`: their branch is built on this one, so a file deleted on either side is theirs to settle.
    * `manifests`, for a lock file: what they changed of the files it is written from.
+   * `once`: what has to be done before git merges it as cleanly.
    * `between`: whose version this file is built on, when the conflict is between that one and theirs; with `main`, main's.
    */
-  { movedTo = null, adopt = 'no', after = false, manifests = [], between, main = false }: { between?: string; main?: boolean; movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
+  { movedTo = null, adopt = 'no', after = false, manifests = [], once, between, main = false }: { once?: string; between?: string; main?: boolean; movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
 ): string | undefined {
   const count = trialCount(report);
   const { path } = report;
   // Not in `coop msg send`: a note goes to a person, and finds them on another branch too.
   const user = fromName(report);
-  if (count === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : undefined;
+  if (count === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version${once ? ` once ${once}` : ''}.` : undefined;
   if (before !== undefined && count <= before) return undefined;
   const atMerge = `that is a conflict at merge time${report.unsure ? UNLESS_CARRIED : ''}.`;
   if (report.whole === 'deleted-here') {

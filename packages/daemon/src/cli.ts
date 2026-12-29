@@ -685,7 +685,7 @@ async function mergeCheck(args: string[]): Promise<void> {
     else if (file.whole) {
       conflicting = true;
       lines.push(`${head}: conflict, ${file.whole === 'deleted-here' ? `you deleted the file and ${file.user} changed it` : `${file.user} deleted the file and you changed it`}`);
-    } else if (file.conflicts.length === 0) lines.push(`${head}: merges cleanly`);
+    } else if (file.conflicts.length === 0) lines.push(`${head}: merges cleanly${file.once ? ` once ${file.once}` : ''}`);
     else {
       conflicting ||= file.conflicts.some((one) => !one.main && !one.taken);
       mains ||= file.conflicts.some(({ main }) => main);

@@ -44,6 +44,8 @@ export interface Trial {
   moved?: { to: string; sides: string[] };
   /** Set when git was asked where the merge has the file: there, '' when it does not carry it over, or null when that was not known in time. */
   at?: string | null;
+  /** Set when it merges only once a branch has merged main: git starts from where that one left it, though main has a part of it by now, squashed (#531). `unfetched`: mine, and the main that theirs starts from is not here. */
+  behind?: 'mine' | 'unfetched' | 'theirs';
 }
 
 /** Longer than any marker a source file is likely to contain on its own. */

@@ -221,9 +221,43 @@ for (const [how, land] of [
     await new Promise((resolve) => setTimeout(resolve, 1000));
     await git(bob.clone, 'fetch', '-q', 'origin');
     await waitFor(async () => (await said(bob)).includes(`${FLOW} now merges cleanly with alice's unmerged version`), { what: 'the answer after the fetch' });
-    assert.match(await check(), /merges cleanly/);
+    // A squash is not his commit to git, which starts from before it until he merges main (#531).
+    assert.match(await check(), how === 'a merge commit' ? /merges cleanly$/m : /merges cleanly once you have merged main \(git merge origin\/main\)$/m);
   });
 }
+
+test('he goes on on a branch that was squashed, and she changes what is on main of it: both are told that he has to merge main, once, and nobody is stopped (#531)', async (t) => {
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob']);
+  const his = FILES[FLOW].replace('load()', 'load(tax)');
+  await w.write(bob, FLOW, his);
+  await w.commit(bob);
+  await w.land(bob);
+  await git(alice.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  await bob.hook('SessionStart', { session: 'other' });
+  await w.write(bob, FLOW, his.replace('save()', 'save(1)'));
+  await w.write(alice, FLOW, his.replace('load(tax)', 'load(tax, rate)'));
+  const BEHIND = /a part of your branch is on main already, and alice changed src\/flow\.ts there since\. Commit, then git merge origin\/main, before/;
+  await waitFor(async () => BEHIND.test(await said(bob)), { what: 'bob to hear that he has to merge main' });
+  const edit = (await bob.hook('PreToolUse', { tool: 'Edit', file: FLOW, toolInput: { old_string: 'save(1)', new_string: 'save(2)' } })).json?.hookSpecificOutput;
+  assert.equal(edit?.permissionDecision, undefined);
+  assert.match(edit.additionalContext, /merges with their version once you have merged main \(git merge origin\/main\)\./);
+  await w.write(bob, FLOW, his.replace('save()', 'save(2)'));
+  assert.doesNotMatch(await said(bob), BEHIND, 'once');
+  const check = async (dev) => (await dev.coop('merge-check', FLOW)).stdout;
+  assert.match(await check(bob), /merges cleanly once you have merged main/);
+  assert.match(await check(alice), /merges cleanly once they have merged main$/m);
+
+  // As git says: with hers on main his branch does not merge, unless it has the main before that.
+  for (const dev of [alice, bob]) await w.commit(dev);
+  await git(alice.clone, 'fetch', '-q', bob.clone, 'feat/bob');
+  assert.equal((await run('git', ['merge-tree', '--write-tree', '--merge-base=origin/main~1', 'HEAD', 'FETCH_HEAD'], { cwd: alice.clone })).code, 1, 'a conflict');
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  assert.doesNotMatch((await bob.hook('PostToolUse', { session: 'other', tool: 'Bash', toolInput: { command: 'git merge origin/main' } })).stdout, /merged? main|git merge/, 'he has merged it by now');
+  for (const dev of [bob, alice]) await waitFor(async () => /merges cleanly$/m.test(await check(dev)), { what: `${dev.name} to see that nothing is left to do` });
+  await w.land(alice);
+  await w.land(bob);
+  assert.equal(await w.onMain(), his.replace('load(tax)', 'load(tax, rate)').replace('save()', 'save(2)'));
+});
 
 test('a branch merged into the main one by git and not pushed yet: what is built on it is not in the way there, and is on any other branch (#461)', async (t) => {
   const w = await setup(t, ['alice', 'bob', 'carol', 'dave']);
