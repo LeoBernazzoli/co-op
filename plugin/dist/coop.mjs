@@ -238,8 +238,14 @@ function findRepo(start) {
   }
 }
 function repoRelative(repo, file, real = realpathSync) {
-  const rel = relative(realPath(repo.root, real), realPath(file, real));
-  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  const from = (real2) => relative(realPath(repo.root, real2), realPath(file, real2));
+  const outside = (rel2) => !rel2 || rel2.startsWith("..") || isAbsolute(rel2);
+  let rel = from(real);
+  if (outside(rel)) {
+    const onDisk = from(realpathSync.native);
+    if (outside(onDisk)) return null;
+    rel = realPath(file, real).split(sep).slice(-onDisk.split(sep).length).join(sep);
+  }
   const posix4 = sep === "/" ? rel : rel.split(sep).join("/");
   if (posix4 === ".git" || posix4.startsWith(".git/")) return null;
   return posix4;
@@ -546,9 +552,21 @@ function projectOf(root) {
   if (!project) projects.set(root, project = findProject(root));
   return project;
 }
-async function fetchMain(root) {
+async function findMainRemote(root) {
   const project = await projectOf(root);
-  return project ? `git fetch ${project.remote}` : "git fetch";
+  if (project || await remoteKey(root, "origin")) return project?.remote ?? "origin";
+  const followed = await tryGit(root, ["config", "--get-regexp", "^branch\\.(main|master|trunk|develop|dev)\\.remote$"]);
+  return /^\S+ (\w[\w.-]*)$/m.exec(followed ?? "")?.[1] ?? "origin";
+}
+var mainRemotes = /* @__PURE__ */ new Map();
+function mainRemote(root) {
+  let remote = mainRemotes.get(root);
+  if (!remote) mainRemotes.set(root, remote = findMainRemote(root));
+  return remote;
+}
+async function fetchMain(root) {
+  const remote = await mainRemote(root);
+  return remote === "origin" ? "git fetch" : `git fetch ${remote}`;
 }
 async function forkNote(root, key2) {
   const [origin, upstream, project] = await Promise.all([remoteKey(root, "origin"), remoteKey(root, "upstream"), projectOf(root)]);
@@ -580,7 +598,7 @@ function roomFor(key2) {
 var refsOf = (remote, names) => ["remotes/" + remote, "heads"].flatMap((where) => names.map((name) => `refs/${where}/${name}`));
 var lastTrunk = null;
 var REFS = ["for-each-ref", "--format=%(refname) %(objectname) %(symref)"];
-var branchRefs = async (root) => tryGit(root, [...REFS, `refs/remotes/${(await projectOf(root))?.remote ?? "origin"}`, "refs/heads"]);
+var branchRefs = async (root) => tryGit(root, [...REFS, `refs/remotes/${await mainRemote(root)}`, "refs/heads"]);
 function merging(root) {
   try {
     return readFileSync2(join2(findRepo(root)?.gitDir ?? root, "MERGE_HEAD"), "utf8").split("\n").filter(Boolean);
@@ -589,7 +607,7 @@ function merging(root) {
   }
 }
 async function trunkOf(root, knownHead, knownRefs) {
-  const remote = (await projectOf(root))?.remote ?? "origin";
+  const remote = await mainRemote(root);
   const remoteHead = `refs/remotes/${remote}/HEAD`;
   const [mainRefs, developRefs] = [refsOf(remote, ["main", "master", "trunk"]), refsOf(remote, ["develop", "dev"])];
   const wanted = [remoteHead, ...mainRefs, ...developRefs];
@@ -1362,7 +1380,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+eaf83c87eb" : "dev";
+var BUILD = true ? "2.0.3+1b96a2722e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1380,7 +1398,7 @@ var asked = (value) => ["true", "1", "yes", "on"].includes((value ?? "").toLower
 var keepsPrompt = () => !enabled(env("COOP_SHARE_PROMPT") ?? option("share_prompt"));
 async function sharedOnMain(root) {
   try {
-    return parseSettings(await settingsOnMain(root, (await projectOf(root))?.remote ?? "origin") ?? "{}")?.shareCode === true;
+    return parseSettings(await settingsOnMain(root, await mainRemote(root)) ?? "{}")?.shareCode === true;
   } catch {
     return false;
   }
