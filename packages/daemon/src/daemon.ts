@@ -49,6 +49,7 @@ import {
   branchNow,
   attributesOf,
   branchOnDisk,
+  bringsAll,
   cameFrom,
   changedFiles,
   checkedOutAt,
@@ -77,6 +78,7 @@ import {
   isIgnored,
   knownAt,
   knownFiles,
+  leftAt,
   isUnmerged,
   mainRef,
   MAX_GIT_AT_ONCE,
@@ -89,6 +91,7 @@ import {
   roomFor,
   secretFile,
   signsCommits,
+  tooOldGit,
   treeDiff,
   treeStatus,
   trunkOf,
@@ -243,6 +246,7 @@ const isDetached = (branch: string): boolean => branch.startsWith('detached@');
 const NOT_YOURS = 'If another session in this folder is doing it, leave it to that one, and run this once it is done';
 const duringRebase = (branch: string): string => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
 const duringMerge = (branch: string): string => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
+const needsGit = (version: [number, number] | null): string => `coop restack, the last step for a branch built on a teammate's work, needs git 2.40 or newer, and co-op found ${version ? `git ${version.join('.')}` : 'none'}: install a newer one, then start a new session`;
 /** But of main, once the shared work is on it, `coop restack` makes that merge without the conflicts git stopped at: solved by hand, they were solved for nothing. */
 const restackInstead = (doing: 'merge' | 'rebase'): string =>
   `. If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work`;
@@ -335,6 +339,8 @@ export interface BoardReport {
   notApplied: string | null;
   /** What the settings files switched off since this daemon began, by its key in them. */
   switchedOff: string[];
+  /** What the git found is too old for, and what to do; null when it is not. */
+  oldGit: string | null;
   /** The version of the relay last connected to, as `1.4.1`; null when it did not say one. */
   relayVersion: string | null;
   /** Server clock now, to turn timestamps into "N min ago". */
@@ -758,6 +764,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const secret = randomBytes(24).toString('hex');
   /** The settings this daemon runs with, as a digest once read: a session that starts with others replaces it. */
   let settings: string | null = null;
+  /** What is said of the git this daemon started with, when it is too old. */
+  let oldGit: string | null = null;
   /** Given to the web page: it opens the read-only routes and nothing else. */
   const viewKey = randomBytes(18).toString('hex');
   const place = placeOf(repo);
@@ -1216,7 +1224,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ownBase = base;
       ownFork = fork;
       ownMain = trunk?.ref ?? null;
-      await readCommits(fork, at);
+      // Beside the differences: the lights wait for both (#503). Until then nobody handles a failure, which would end the daemon.
+      const reading = readCommits(fork, at);
+      reading.catch(() => {});
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${trunk?.tip}\n${state}`;
       const known = diffed?.key === key ? diffed : null;
@@ -1267,6 +1277,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       const watched = [...files, ...(ownPlan?.nodes ?? [])];
       const rules = rulesOf(watched);
+      // Of a file with a git filter only the path is told. Of one new on the board that is asked while its names are looked up: neither counts unless `rules` stays as it is (#503).
+      const added = new Set(files.filter((path) => !ownTouched.has(path) && code?.isSupported(path)));
+      const asking = withFilter(repo.root, [...added]);
+      asking.catch(() => {});
       const symbols = new Map<string, string[]>();
       if (code) {
         // A commit, a pull or a branch switch changes files that are not in the diff: look at everything again.
@@ -1287,6 +1301,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // A few at a time: each may start a git, and all at once would keep a hook's waiting.
         for (let i = 0; i < files.length; i += MAX_GIT_AT_ONCE) await Promise.all(files.slice(i, i + MAX_GIT_AT_ONCE).map(name));
       }
+      await reading;
       const now = Date.now();
       const lights: Light[] = files.map((path) => {
         // The file's own mtime says when it was last worked on, whoever did it:
@@ -1329,15 +1344,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
-      // Of a file with a git filter only the path is told. Asked only of names neither on the board nor held back already: a scan is to cost little.
+      // Of the others it is asked only for names neither on the board nor held back already: a scan is to cost little.
       const named = ({ path, symbols }: Light): string => `${path}\0${symbols}`;
       const told = new Set([...own.lights.map(named), ...heldBack]);
       const fresh = lights.filter((light) => light.symbols && !told.has(named(light)));
-      const filtered = await withFilter(repo.root, fresh.map(({ path }) => path));
-      heldBack = new Set(lights.filter((light) => filtered?.includes(light.path) || heldBack.has(named(light))).map(named));
-      for (const light of lights) if (heldBack.has(named(light))) delete light.symbols;
+      const [early, late] = await Promise.all([asking, withFilter(repo.root, fresh.map(({ path }) => path).filter((path) => !added.has(path)))]);
       // The names may be of another branch than the one git answered for, or of a new file that is being taken away.
       const changing = rules === null || rulesOf(watched) !== rules;
+      const filtered = changing ? null : early && late && [...early, ...late];
+      heldBack = new Set(lights.filter((light) => filtered?.includes(light.path) || heldBack.has(named(light))).map(named));
+      for (const light of lights) if (heldBack.has(named(light))) delete light.symbols;
       const unsettled = fresh.filter(({ path }) => changing || (!existsSync(join(repo.root, path)) && untracked.includes(path)));
       // Not known either when git failed: asked again at the next look.
       for (const light of filtered ? unsettled : fresh) delete light.symbols;
@@ -2095,6 +2111,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // The plugin is on in all of a person's repositories, their own ones too (#448).
     const alien = problem?.includes('does not open') ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : '';
     if (problem) tell('not-connected', `co-op is not connected to your team's relay: ${problem}${alien}. See: coop status`);
+    if (config?.server && oldGit) tell('old-git', `co-op: ${oldGit}.`);
     if (config?.server && config.notApplied) tell('not-applied', `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join('\n') } : output;
   };
@@ -2780,16 +2797,28 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The same of its commits only: what is on disk changes under one HEAD. */
   const inCommits = new Map<string, boolean>();
   const givenKey = (path: string, hash = ''): string => `${own.branch}|${head}|${path}|${hash}`;
+  /** Whether `path` has `version` in the history of one of `from`, as HEAD left it, and a commit here brought all of that branch: squashed after a rework, it shows nowhere else (#399). By git's own merge, since no text tells a rework from other work. */
+  const squashedHere = async (path: string, from: string[], fork: string, start: string | null, version: string | null): Promise<boolean> => {
+    for (const branch of from) {
+      const tip = await leftAt(repo.root, branch);
+      const there = tip ? await fileSteps(repo.root, fork, tip, path) : [];
+      if (!tip || !there.some(({ after }) => carries(start, version, after))) continue;
+      const made = there.at(-1)?.after ?? null;
+      const brought = (await fileSteps(repo.root, tip, 'HEAD', path, undefined, ownFork)).find(({ after }) => carries(start, made, after));
+      if (brought && (await bringsAll(repo.root, brought.commit, tip))) return true;
+    }
+    return false;
+  };
   /** Looks for it in the text of each commit, for a merge, a squash or main can have brought it, and in what is on disk. Gives those that are not there. */
   const lookForGiven = async (path: string): Promise<string[]> => {
     const apart: string[] = [];
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => (on.clientId === clientId ? on.files : []));
     for (const { hash } of given.filter((file) => file.path === path)) {
-      const [key, fork] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
+      const [key, { fork, by }] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
       // shortcut: not of a lock file, too large to read every version of. Its conflict is for the package manager to solve.
       if (!fork || isLockFile(path)) continue;
       const [start, version] = [await fileAt(repo.root, fork, path), asFile(stack.snapshot(hash) ?? '')];
-      if (!inCommits.has(key)) inCommits.set(key, (await fileSteps(repo.root, fork, 'HEAD', path)).some(({ after }) => carries(start, version, after)));
+      if (!inCommits.has(key)) inCommits.set(key, (await fileSteps(repo.root, fork, 'HEAD', path)).some(({ after }) => carries(start, version, after)) || (await squashedHere(path, by, fork, start, version)));
       const here = readOwn(path);
       const has = inCommits.get(key) || carries(start, version, 'text' in here ? here.text : null);
       hasGiven.set(key, has);
@@ -4710,7 +4739,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     await rescan();
     const branch = own.branch;
     const version = await gitVersion(repo.root);
-    if (!version || version[0] < 2 || (version[0] === 2 && version[1] < 40)) return refuse('coop restack needs git 2.40 or later (git merge-tree --merge-base)');
+    if (!version || tooOldGit(version)) return refuse(needsGit(version));
     if (!branch || branch === 'no-commits' || isDetached(branch)) return refuse('check out the branch to restack first');
     const latest = (item: Adopted): Adopted | undefined => stack.recorded(branch).find((entry) => entry.path === item.path && entry.from === item.from);
     const taken = stack.current(branch).map((item) => ({ ...((last.has(item.path) && latest(item)) || item), role: 'taken' as const }));
@@ -5106,6 +5135,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     decisions: decisions.size,
     notApplied: config?.notApplied ?? null,
     switchedOff,
+    oldGit,
     shareCode: config?.shareCode ?? false,
   });
 
@@ -5311,7 +5341,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           await firstBoard(key === secret ? COMMAND_BOARD_MS : 0);
           loadGraph();
         }
-        if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin });
+        if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin, oldGit });
         else if (route === 'POST /hook') reply(res, { output: await answerHook(JSON.parse(await readBody(req)) as HookInput) });
         else if (route === 'GET /board') reply(res, board());
         else if (route === 'GET /view/key') reply(res, { key: viewKey });
@@ -5409,7 +5439,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   void findGit();
   recall();
-  config = await resolveConfig(repo);
+  const [read, itsGit] = await Promise.all([resolveConfig(repo), gitVersion(repo.root)]);
+  oldGit = itsGit && tooOldGit(itsGit) ? needsGit(itsGit) : null;
+  config = read;
   settings = settingsDigest(config);
   remember();
   await joinBoard();

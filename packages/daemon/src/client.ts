@@ -5,6 +5,7 @@ import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { BUILD } from './config.ts';
 import type { DaemonState } from './daemon.ts';
+import { gitVersion, tooOldGit } from './git.ts';
 import { logPath, makeStateDir, placeOf, statePath, type Repo } from './repo.ts';
 
 /** The daemon serving this checkout; null when there is none, or the file came with a copy and names another checkout's. */
@@ -74,6 +75,8 @@ interface Pong {
   /** Digest of the settings the daemon runs with (see settingsDigest); null until it has read them. */
   settings?: string | null;
   origin?: Origin;
+  /** What is said of the daemon's git when it is too old; known as soon as `settings` is. */
+  oldGit?: string | null;
 }
 
 export interface Running {
@@ -82,6 +85,7 @@ export interface Running {
   /** '' until the daemon has read its settings. */
   settings: string;
   origin: Origin;
+  oldGit: boolean;
 }
 
 export async function ping(repo: Repo, timeoutMs: number): Promise<Running | null> {
@@ -89,7 +93,7 @@ export async function ping(repo: Repo, timeoutMs: number): Promise<Running | nul
   if (!state) return null;
   const pong = await request<Pong>(state, 'GET', '/ping', undefined, timeoutMs).catch(() => null);
   // A daemon too old to say what started it is treated as started by a session: nothing but a session replaces it.
-  return pong?.ok ? { state, build: pong.build, settings: pong.settings ?? '', origin: ORIGINS.includes(pong.origin as Origin) ? (pong.origin as Origin) : 'start' } : null;
+  return pong?.ok ? { state, build: pong.build, settings: pong.settings ?? '', origin: ORIGINS.includes(pong.origin as Origin) ? (pong.origin as Origin) : 'start', oldGit: Boolean(pong.oldGit) } : null;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -143,7 +147,8 @@ const MAX_RESPAWNS = 2;
  * blocks the agent (fail open).
  *
  * `origin`: what this caller is. A session starting (`start`) gives `settings`,
- * its settingsDigest(): a daemon running with other settings is replaced. Any
+ * its settingsDigest(): a daemon running with other settings is replaced, or
+ * with a git too old for co-op when this session's is not. Any
  * hook replaces a daemon that a `coop` command started, since a shell lacks the
  * plugin options. A command never replaces a daemon of this version.
  */
@@ -159,8 +164,11 @@ export async function ensureDaemon(
     await sleep(40);
     running = await ping(repo, 200);
   }
+  // Never for an older git: two sessions open here with two gits would take the daemon from each other at every start.
+  const version = starting && running?.oldGit ? await gitVersion(repo.root) : null;
+  const newerGit = version !== null && !tooOldGit(version);
   const fits = (found: Running) =>
-    (starting ? found.build === BUILD && found.settings === options.settings : serves(found.build)) &&
+    (starting ? found.build === BUILD && found.settings === options.settings && !(newerGit && found.oldGit) : serves(found.build)) &&
     (options.origin === 'command' || found.origin !== 'command');
   if (running && fits(running)) return running.state;
   if (!options.start) return running?.state ?? null;

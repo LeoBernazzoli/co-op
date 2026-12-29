@@ -263,6 +263,44 @@ test('a file with a filter on one branch only is taken for what it is on each, a
   assert.deepEqual((await alice.who()).own.filter((light) => light.symbols), []);
 });
 
+test('the look after a commit asks for the commits beside the differences, and for filters beside the names (#503)', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, gitWith } = await start(t, undefined, 0, 0.01);
+  await waitFor(async () => (await alice.who()).graph.indexed === 1, { what: 'the code graph' });
+  const asked = join(alice.clone, '../asked');
+  // The commits come last: the board waits for them.
+  gitWith(`echo "start $*" >> '${asked}'; case " $* " in *" log "*) sleep 1.5;; *) sleep 0.3;; esac; echo "end $*" >> '${asked}'`);
+  writeFileSync(join(alice.clone, FILE), TEXT.replace('const a = 1;', 'const a = 3;'));
+  await git(alice.clone, 'commit', '-qam', 'work');
+  const [{ symbols, commit }] = (await alice.who()).own;
+  assert.deepEqual([symbols, commit], [['a'], (await git(alice.clone, 'rev-parse', 'HEAD')).slice(0, 12)]);
+  const lines = readFileSync(asked, 'utf8').split('\n');
+  const when = (what) => lines.findIndex((line) => new RegExp(what).test(line));
+  assert.ok(when('^start .* diff .*--numstat') < when('^end .* log .* -g '), lines.join('\n'));
+  assert.ok(when('^start .* --stdin filter') < when(`^end .* show .*:${FILE}`), lines.join('\n'));
+});
+
+test('a filter that comes or goes while the names of a new change are looked up is asked for again (#503)', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, gitWith, slowGit } = await start(t, undefined, 0, 0.01);
+  const names = async () => (await alice.who()).own.find((light) => light.path === FILE)?.symbols;
+  await waitFor(async () => (await alice.who()).graph.indexed === 1, { what: 'the code graph' });
+  const [attributes, filter] = [join(alice.clone, '.gitattributes'), `${FILE} filter=mask`];
+  writeFileSync(join(alice.clone, FILE), TEXT.replace('const a = 1;', 'const a = 3;'));
+  await git(alice.clone, 'commit', '-qam', 'work');
+  await git(alice.clone, 'tag', 'work');
+  for (const [before, after, then] of [[filter, '', ['a']], ['', filter, undefined]]) {
+    await git(alice.clone, 'reset', '-q', '--hard', 'origin/main');
+    assert.deepEqual((await alice.who()).own.filter((light) => light.path === FILE), []);
+    writeFileSync(attributes, `${before}\n`);
+    // At another commit the names wait for this git. What the other one says of filters is there by then.
+    gitWith(`sleep 0.5; echo '${after}' > '${attributes}'`, ' ls-files --cached ');
+    // The change and its commit at once: no look comes in between.
+    await git(alice.clone, 'reset', '-q', '--hard', 'work');
+    assert.equal(await names(), undefined, `${before} during the look`);
+    slowGit(0);
+    assert.deepEqual(await names(), then, `${before} after it`);
+  }
+});
+
 test('when git fails to say which files have a filter, it is asked again', { skip: process.platform === 'win32' }, async (t) => {
   const { alice, bob, gitWith, slowGit } = await start(t, undefined, 0, 0.01);
   await waitFor(async () => (await alice.who()).graph.indexed === 1, { what: 'the code graph' });

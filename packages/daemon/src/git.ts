@@ -214,6 +214,19 @@ const headLog = async (root: string, most: number): Promise<string[]> => ((await
 /** HEAD's newest reflog entry: what `headMoves` counts from. Empty without a reflog. */
 export const headMark = async (root: string): Promise<string> => (await headLog(root, 1))[0] ?? '';
 
+/** The commit `branch` was at when HEAD last left it, also when it was deleted since. */
+export async function leftAt(root: string, branch: string): Promise<string | undefined> {
+  const log = await headLog(root, 500);
+  const left = log.findIndex((line) => line.includes(`\tcheckout: moving from ${branch} to `));
+  return left < 0 ? undefined : log[left + 1]?.split('\t')[0];
+}
+
+/** Whether `commit` is what git makes of its parent and all of `tip`: merged or squashed there, with nothing left out or added. */
+export async function bringsAll(root: string, commit: string, tip: string): Promise<boolean> {
+  const [made, tree] = await Promise.all([tryGit(root, ['merge-tree', '--write-tree', `${commit}^`, tip]), tryGit(root, ['rev-parse', `${commit}^{tree}`])]);
+  return made !== null && made === tree;
+}
+
 /**
  * What HEAD's reflog lists since `mark` was its newest entry, the oldest first, each with the file as it is in the commit
  * HEAD was then on; before them the commit it was on at `mark`. Without a mark (taken with an older co-op), since `at`.
@@ -1106,6 +1119,9 @@ export async function gitVersion(root: string): Promise<[number, number] | null>
   const match = /(\d+)\.(\d+)/.exec((await tryGit(root, ['version'])) ?? '');
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
+
+/** Whether a git is too old for `coop restack`: `merge-tree --merge-base` came with 2.40. */
+export const tooOldGit = ([major, minor]: [number, number]): boolean => major < 2 || (major === 2 && minor < 40);
 
 /** Whether this developer's git signs the commits it makes (`commit.gpgsign`). */
 export async function signsCommits(root: string): Promise<boolean> {

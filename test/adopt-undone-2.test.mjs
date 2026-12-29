@@ -232,6 +232,65 @@ test('a file taken from another branch of the same teammate stays, and is named 
   assert.equal(w.read(bob, LIST), TWO.replace('fifthOfAll', 'lastOfAll').replace('third,', 'thirdOfAll,'));
 });
 
+/** bob builds on alice's list; she reworks all of it, and changes another file, in two commits. */
+async function reworked(t) {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, TWO);
+  await w.commit(alice);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  await w.write(alice, LIST, TWO.replace('firstOfAll', 'firstOfEach'));
+  await w.write(alice, HELP, 'export const help = 2\n');
+  await w.commit(alice);
+  const list = TWO.replaceAll('OfAll', 'OfEach');
+  await w.write(alice, LIST, list);
+  await w.commit(alice);
+  const on = (branch) => waitFor(async () => (await alice.who()) && (await bob.who()).peers.some((p) => p.branch === branch && p.lights.some((l) => l.path === LIST)), { what: `bob to see alice's list on ${branch}` });
+  return { ...w, list, on, g: (...args) => git(alice.clone, ...args) };
+}
+
+test('a branch squashed onto a new one after a rework is the same work, also when its owner was away and deleted it (#399)', async (t) => {
+  const { alice, bob, g, on, list, ...w } = await reworked(t);
+  await alice.stop();
+  // main has moved, in that file too.
+  writeFileSync(join(w.seed, LIST), FILES[LIST].replace('third,', 'third,\n  ofMain,'));
+  await git(w.seed, 'commit', '-qam', 'main moves');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  for (const dev of [alice, bob]) await git(dev.clone, 'fetch', '-q');
+  await g('checkout', '-q', '-b', 'feat/squashed', 'origin/main');
+  await g('merge', '-q', '--squash', 'feat/alice');
+  await w.commit(alice);
+  await g('branch', '-q', '-D', 'feat/alice');
+  await on('feat/squashed');
+  const { code, stdout, stderr } = await bob.coop('adopt', LIST, '--from', 'alice');
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /their branch feat\/squashed/);
+  assert.match(w.read(bob, LIST), /firstOfEach,[^]*fifthOfEach,/);
+  await w.commit(bob);
+  await w.land(alice);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.equal(w.read(bob, LIST), list.replace('third,', 'third,\n  ofMain,'));
+});
+
+test('after a rework, a branch with other work, or with a part of that one, is another one: what was taken stays (#360, #399)', async (t) => {
+  const { alice, bob, g, on, ...w } = await reworked(t);
+  const stays = async (branch) => {
+    await on(branch);
+    assert.match((await bob.coop('adopt', LIST, '--from', 'alice')).stderr, /src\/list\.ts is here from another branch of theirs/, branch);
+    assert.equal(w.read(bob, LIST), TWO, branch);
+  };
+  await g('checkout', '-q', '-b', 'feat/other', 'origin/main');
+  await w.write(alice, LIST, FILES[LIST].replace('third,', 'thirdOfAll,'));
+  await w.commit(alice);
+  await stays('feat/other');
+  await g('checkout', '-q', '-b', 'feat/part', 'origin/main');
+  await g('merge', '-q', '--squash', 'feat/alice');
+  await g('checkout', 'origin/main', '--', HELP);
+  await w.commit(alice);
+  await stays('feat/part');
+});
+
 test('a lock file is left out with a manifest that was taken from another branch of the same teammate (#387)', async (t) => {
   const [MANIFEST, LOCK] = ['package.json', 'package-lock.json'];
   const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
