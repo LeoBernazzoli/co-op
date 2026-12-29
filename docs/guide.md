@@ -1309,7 +1309,7 @@ With **code sharing** on in your checkout, teammates' agents can read your versi
 Code sharing is the one thing in co-op that sends source code, so it is off until you switch it on:
 
 - **For yourself:** `COOP_SHARE_CODE=true` or the plugin option `share_code` ([Settings](#settings)).
-- **As the team's default:** `"shareCode": true` in the `.coop.json` on the main branch. It counts for who has set the relay in their own settings, by an invite or its address. On a branch that is not merged it switches nothing on, and each developer's own setting still wins.
+- **As the team's default:** `"shareCode": true` in the `.coop.json` on the main branch. It counts for who has set the relay in their own settings, by an invite or its address, once their branch has that file too. On a branch that is not merged it switches nothing on, and each developer's own setting still wins.
 
 `coop who` shows who shares, `coop status` whether you do.
 
@@ -2167,7 +2167,7 @@ These are in the checkout's git directory (`.git/coop/`; for a git worktree, `.g
 
 - The daemon's port and secret.
 - Its log, with the names of teammates who were given code.
-- The current prompt of each session, your plan and the task lists of the last 50 sessions, so that they survive a restart of the daemon. A task list is kept when its session ends, for when it is resumed. Only while you share them.
+- The current prompt of each session, your plan and the task lists of the last 50 sessions, so that they survive a restart of the daemon within 24 hours. A task list is kept when its session ends, for when it is resumed. Only while you share them.
 - The folder they belong to: a copy of the checkout must not take them for its own.
 - For a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`).
 
@@ -2221,7 +2221,7 @@ deploy/              the relay in a container, behind Caddy
 scripts/             build, and a two-clone playground for live sessions
 test/                unit and end-to-end tests
 bench/               the benchmark: app, tasks, runner, results
-docs/                this guide, and the images of the README
+docs/                this guide, the project's page, and the images of the README
 ```
 
 `npm test` builds everything and runs the suite. `plugin/dist/` is committed on purpose: Claude Code installs a plugin by copying its folder, with no build step. It holds two bundles, the small one that runs at every tool call and the parser (with its WebAssembly grammars, packed to about 0.6 MB, each loaded only in a repository that has the language) that only the background daemon loads, plus the page of the live view and `LICENSES.txt`, the licences of what is in the folder (`coop-server.cjs` has its own at its top).
