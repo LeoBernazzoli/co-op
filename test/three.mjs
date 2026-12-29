@@ -25,7 +25,8 @@ export const BOB = 'export function flow(options) {\n  openStore(options)\n  loa
 export const ALICE = BOB.replace('  sortEverything(options)\n', '  sortEverything(options, byDate)\n  audit(options)\n');
 export const CAROL = ALICE.replace('  audit(options)\n', '  audit(options)\n  notify(options)\n');
 
-export async function setup(t, names = ['alice', 'bob', 'carol'], files = FILES) {
+/** `env`: by name, what a developer's co-op runs with besides. */
+export async function setup(t, names = ['alice', 'bob', 'carol'], files = FILES, env = {}) {
   const world = await makeWorld(files, names);
   const seed = join(world.dir, 'seed');
   await git(seed, 'config', 'user.name', 'Seed');
@@ -38,7 +39,7 @@ export async function setup(t, names = ['alice', 'bob', 'carol'], files = FILES)
     world.cleanup();
   });
   for (const name of names) {
-    devs[name] = developer(name, world.clones[name], relay, TOKEN, { COOP_SHARE_CODE: 'true' });
+    devs[name] = developer(name, world.clones[name], relay, TOKEN, { COOP_SHARE_CODE: 'true', ...env[name] });
     await devs[name].hook('SessionStart');
   }
   await waitFor(async () => (await devs.alice.who()).peers.length === names.length - 1, { what: 'everyone on the board' });

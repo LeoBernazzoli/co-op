@@ -2522,7 +2522,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // An older checkout knows by the last words that asking again is of no use: without the path, no limit cuts them off.
     if (disk.text !== null && filtered) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
     // It was saved since it was read, or another branch checked out, and git may have answered for that one: read once more, as it is now.
-    if (rules === null || rulesOf([request.path]) !== rules || textOf(readOwn(request.path)) !== textOf(onDisk)) {
+    // Checked out since the last look, it would be taken for the branch before it, which has all that it gave (#399).
+    const on = branchOnDisk(repo.gitDir);
+    if (rules === null || rulesOf([request.path]) !== rules || textOf(readOwn(request.path)) !== textOf(onDisk) || (on && on !== own.branch)) {
       return again ? send({ error: `${me}'s ${request.path} was being written: try again in a moment` }) : rescan().then(() => answerCode(from, user, request, true));
     }
     // On disk it holds conflict markers, or half of each side: nobody's version.
@@ -2556,6 +2558,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (packed.length > LIMITS.maxCodeBytes) return { error: `${tooLarge.error}, and so is what changed in it` };
       return { ok: true, status, base, text: packed, delta: { from, hash } };
     };
+    /** Which of the versions that were given this branch does not have. A detached HEAD is a look at a commit, or a branch with no name yet: no other work. */
+    const left = async (): Promise<Partial<CodeReply>> => {
+      const apart = isDetached(own.branch) ? [] : await lookForGiven(request.path);
+      return apart.length ? { apart } : {};
+    };
 
     if (request.want === 'adopt') {
       // They are going to build on this version: never a ring.
@@ -2578,7 +2585,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const under = item && !filtered ? stack.versions(item.under, item.baseHash) : [];
       if (!under || (!isLockFile(request.path) && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) > LIMITS.maxUnderBytes)) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
-      const answer = await whole(sent ?? '', under);
+      const answer = { ...(await whole(sent ?? '', under)), ...(await left()) };
       if (answer.ok) stack.serve(own.branch, from, user, request.path, sent ?? GONE, item ? [...item.under, item.baseHash] : [], base);
       return send({ ...answer, stack: true });
     }
@@ -2604,9 +2611,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // 'modified' is how the asker, older checkouts included, knows the text is a diff.
       return send({ ok: true, status: 'modified', base, text: cut ? diff.slice(0, LIMITS.maxCodeBytes / 4) : diff, truncated: cut });
     }
-    // A detached HEAD is a look at a commit, or a branch with no name yet: no other work.
-    const apart = isDetached(own.branch) ? [] : await lookForGiven(request.path);
-    send({ ...(await whole(sent ?? '')), ...(apart.length ? { apart } : {}) });
+    send({ ...(await whole(sent ?? '')), ...(await left()) });
   };
 
   /** The answer with the file itself, from what changed in it (`delta`) and this checkout's copy of the commit that names. */
@@ -2831,10 +2836,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** Whether the version of theirs that the copy here is built on is not on the branch they are on now, by their last answer: what they do there is other work, as a third one's would be (#360). */
-  const hasLeft = (peer: Presence, path: string): boolean => {
-    const apart = theirVersions.get(`${peer.clientId}|${path}`)?.reply.apart;
-    return apart !== undefined && within(path).some((on) => on.clientId === peer.clientId && apart.includes(on.hash));
-  };
+  const hasLeft = (peer: Presence, path: string, apart = theirVersions.get(`${peer.clientId}|${path}`)?.reply.apart): boolean =>
+    apart !== undefined && within(path).some((on) => on.clientId === peer.clientId && apart.includes(on.hash));
 
   /**
    * The text both sides' versions of `path` come from, when one branch is built
@@ -3865,15 +3868,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return place ? ` (${sameName(place)})` : '';
   };
 
-  /** Why `path` cannot be taken from that teammate because it is here from another one, or from another branch of theirs; null when it can. */
-  const takenElsewhere = (peer: Presence, path: string): string | null => {
+  /** Why `path` cannot be taken from that teammate because it is here from another one, or from another branch of theirs; null when it can. `apart`: of a newer answer than the last. */
+  const takenElsewhere = (peer: Presence, path: string, apart?: string[]): string | null => {
     const again = (what: string, files: string) => `once that work is on main and you ran coop restack, take ${what} again. If they gave it up, or that branch was merged without it, run coop adopt --drop ${files} first`;
     // `hasLeft` does not know it of a lock file, which says nothing true without its manifest.
     const manifest = isLockFile(path) && manifestsOf(path, peer.lights.map((light) => light.path)).find((one) => hasLeft(peer, one));
     if (manifest) return `goes with ${safeName(manifest)}, which is here from another branch of theirs: ${again('both', `${shellPath(manifest)} ${shellPath(path)}`)}`;
     const here = stack.adopted(own.branch).find((item) => item.path === path);
     if (!here) return null;
-    if (here.from === peer.clientId) return hasLeft(peer, path) ? `is here from another branch of theirs, whose work in it this would take out: ${again('it', '<file>')}` : null;
+    if (here.from === peer.clientId) return hasLeft(peer, path, apart) ? `is here from another branch of theirs, whose work in it this would take out: ${again('it', '<file>')}` : null;
     // Deleted here after it was taken: with no text to keep, it can be built on what each of them changed.
     if (here.hash !== GONE_HASH && !existsSync(join(repo.root, path))) return null;
     if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
@@ -4242,6 +4245,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
         }
         const reply = asked ?? (await ask(path));
+        // They can be on another branch since the look, or that one failed: this answer goes with the text.
+        const left = reply.apart ? takenElsewhere(peer, path, reply.apart) : null;
+        if (left && named) return fail(`${path} ${left}`, who);
+        if (left) {
+          skipped.push({ path, why: left });
+          continue;
+        }
         if (!reply.ok && named) return fail(`${path}: ${reply.error}`, who);
         if (!reply.ok && lostLink) return fail('the relay link went down meanwhile: try again', who);
         // Refused for the moment, not for what the file is: without it the others would be half of a change.
