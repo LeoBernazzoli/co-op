@@ -399,6 +399,33 @@ for (const share of [true, false]) {
   });
 }
 
+for (const how of ['a new branch', 'a merge of main']) {
+  test(`his branch, built on hers, is squashed onto main before hers: with ${how} she goes on in his lines (#533)`, async (t) => {
+    const { world, alice, bob } = await start(t);
+    const [two, three] = ['two', 'three'].map((name) => `${name}() {\n  const a = 1;`);
+    put(alice, A, LINE, HERS);
+    await commit(alice);
+    await settled(bob, alice);
+    assert.equal((await bob.coop('adopt', '--all', '--from', 'alice')).code, 0);
+    put(bob, A, two, two.replace('1;', '222;'));
+    await commit(bob);
+    await onMain(world, { [A]: read(bob, A) });
+    for (const dev of [alice, bob]) await git(dev.clone, 'fetch', '-q');
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, two, two.replace('1;', '5;')), true, 'not on her branch yet: git conflicts');
+    await git(alice.clone, ...(how === 'a new branch' ? ['checkout', '-q', '--no-track', '-b', 'feat/next', 'origin/main'] : ['merge', '-q', 'origin/main']));
+    await alice.who();
+    assert.equal(await told(alice, A, 'a = 222', 'a = 5'), '');
+    // What he writes from here on is unmerged again.
+    put(bob, A, three, three.replace('1;', '3;'));
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, three, three.replace('1;', '4;')), true, 'what he changed since');
+    await commit(bob);
+    const done = await bob.coop('restack');
+    assert.match(done.stdout, /merged origin\/main[^]*src\/a\.ts +taken from alice: on origin\/main/, done.stderr);
+  });
+}
+
 test('beside a conflict that is open, an edit is stopped for the lines of theirs that it meets, and for no others (#408)', async (t) => {
   const rows = Array.from({ length: 12 }, (_, i) => `row${i}\n`).join('');
   const { alice, bob } = await start(t, { files: { 'rows.txt': rows } });
@@ -494,6 +521,43 @@ test('beside an open conflict, a function of her own with the same lines as his 
   await settled(alice, bob);
   assert.equal(await told(alice, A, 'hers() {\n  const a = 1;', 'hers() {\n  const a = 5;'), '');
   assert.equal(await told(alice, A, own, ''), '');
+});
+
+test('in a file that both created, a line they have alike beside the open conflict is stopped, and her own lines there are not (#425)', async (t) => {
+  const rows = Array.from({ length: 12 }, (_, i) => `row${i}\n`).join('');
+  const { alice, bob } = await start(t);
+  writeFileSync(join(bob.clone, 'new.txt'), rows.replace('row4\n', 'his4\n'));
+  for (const ends of ['\n', '\r\n']) {
+    writeFileSync(join(alice.clone, 'new.txt'), rows.replace('row4\n', 'hers4\n').replaceAll('\n', ends));
+    await settled(alice, bob);
+    const tell = (from, to) => told(alice, 'new.txt', from, to);
+    for (const row of ['row3', 'row6']) assert.match(await tell(row, 'hers'), new RegExp(`: 1 conflict added\\.\\n[^]*\\n {4}${row}\\n[^]*no placement of this edit merges`), row);
+    assert.match(await tell('row6', 'row6\nhers'), /: 1 conflict added\.\n/, 'a line put among those they have alike');
+    for (const to of ['hers4 again', 'hers4\nmore', 'more\nhers4', 'his4', 'his4\nmore']) assert.equal(await tell('hers4', to), '', to);
+  }
+});
+
+test('a second conflict right beside one that was told is told too, when a command or a later change of his makes it (#425)', async (t) => {
+  const rows = Array.from({ length: 12 }, (_, i) => `row${i}\n`).join('');
+  const { alice, bob } = await start(t, { files: { 'command.txt': rows, 'later.txt': rows } });
+  const write = (dev, file, ...at) => writeFileSync(join(dev.clone, file), at.reduce((text, row) => text.replace(`row${row}\n`, `${dev.name}${row}\n`), rows));
+  write(bob, 'command.txt', 4, 8);
+  write(bob, 'later.txt', 4);
+  write(alice, 'command.txt', 4);
+  write(alice, 'later.txt', 4, 8);
+  const hears = async (file, where) => {
+    await settled(alice, bob);
+    let heard = '';
+    await waitFor(async () => (heard += (await alice.hook('PostToolUse', { tool: 'Bash' })).stdout).includes(`${file} as you have it now would not merge with bob's unmerged version: 1 conflict, in your ${where}.`), { what: `alice to hear of ${file}, ${where}: ${heard}` });
+  };
+  await hears('command.txt', 'line 5');
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  put(alice, 'command.txt', 'alice4', 'alice4 again');
+  assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Edit', file: 'command.txt' })).stdout, /command\.txt as you/, 'the same one, in other words');
+  put(alice, 'command.txt', 'row8', 'alice8');
+  await hears('command.txt', 'lines 5-9');
+  write(bob, 'later.txt', 4, 8);
+  await hears('later.txt', 'lines 5-9');
 });
 
 test('main rewritten with the same content: what it holds is not her change', async (t) => {

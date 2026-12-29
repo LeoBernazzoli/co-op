@@ -1,13 +1,14 @@
 // Which daemon speaks for a checkout, and what it does while nobody needs it (#216).
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { branchName, shellName, shellPath } from '../packages/daemon/src/policy.ts';
-import { findRepo } from '../packages/daemon/src/repo.ts';
+import { findRepo, repoRelative } from '../packages/daemon/src/repo.ts';
 import { fileURLToPath } from 'node:url';
-import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+import { COOP, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const posix = { skip: process.platform === 'win32' };
 const FILE = 'src/a.ts';
@@ -211,6 +212,28 @@ test('the relay shows the branch of a checkout that has only said hello', async 
   await open('client-0002', 'feat/\u0000two');
   const { peer } = await waitFor(() => first.find((message) => message.t === 'presence'), { what: 'the newcomer' });
   assert.equal(peer.branch, 'feat/ two');
+});
+
+test('a file is in the checkout under every name that opens its folder', (t) => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-test-'));
+  t.after(() => removeTree(dir));
+  const folder = join(dir, 'Università'.normalize('NFD'));
+  mkdirSync(join(folder, 'Src'), { recursive: true });
+  const others = [folder.normalize('NFC'), join(dir, 'università'.normalize('NFD'))].filter((name) => existsSync(name));
+  if (!others.length) return t.skip('this disk has one name for each folder');
+  for (const other of others) {
+    for (const [root, typed] of [[folder, other], [other, folder]]) {
+      const repo = { root, gitDir: join(root, '.git') };
+      // Below it the name stays as it was given: git may have it so.
+      assert.equal(repoRelative(repo, join(typed, 'Src', 'new.ts')), 'Src/new.ts');
+      assert.equal(repoRelative(repo, join(typed, '.git', 'config')), null);
+      assert.equal(repoRelative(repo, typed), null);
+      assert.equal(repoRelative(repo, join(dir, 'other.ts')), null);
+    }
+  }
+  if (process.platform === 'win32') return;
+  symlinkSync(dir, join(folder, 'out'));
+  assert.equal(repoRelative({ root: folder, gitDir: '' }, join(others[0], 'out', 'x.ts')), null, 'a link leads out of it all the same');
 });
 
 test('a worktree whose main clone was renamed is no checkout, and does not make its folder again', async (t) => {

@@ -36,6 +36,8 @@ export interface Trial {
   beside?: (next: string) => Promise<{ conflicts: TrialConflict[]; base: string | null; theirs: string }>;
   /** The same with what both changed alike, which is a change of theirs too (#425). None also where git cannot say. */
   alike?: Trial['beside'];
+  /** In how many places the two changes meet: git makes one conflict of two within three lines, and here they are two (#425). Always 1 without a base. */
+  places?: () => Promise<number>;
   /** A conflict that is not about lines: one side deleted the file the other changed. */
   whole?: 'deleted-here' | 'deleted-there';
   /** The result, when both sides changed the file and it merges. */
@@ -265,6 +267,13 @@ export async function trialMerge(mine: string | null, base: string | null, their
     return { conflicts: (await trialMerge(next, base, rest)).conflicts, base, theirs: rest };
   };
   const alike: Trial['beside'] = async (next) => {
+    if (!base) {
+      // Both created the file, or filled an empty one, so each of its lines is a change of theirs: `next` adds a conflict where git's reaches beyond the lines of theirs that one had before (#425).
+      const [was = [], now = []] = (await Promise.all([mine, next].map((text) => trialMerge(theirs, null, text)))).map((trial) => trial.conflicts);
+      const span = ({ lines, ours }: TrialConflict): [number, number] => [(lines?.[0] ?? 0) - (ours.length ? 1 : 0), lines?.[1] ?? 0];
+      const had = (one: TrialConflict): boolean => was.some((open) => span(open)[0] <= span(one)[0] && span(one)[1] <= span(open)[1]);
+      return { conflicts: now.filter((one) => !had(one)).map((one) => ({ lines: null, ours: one.theirs, theirs: one.ours })), base, theirs };
+    }
     const [{ merged: hers }, { merged: his }] = await Promise.all([ours(), mergeTexts(mine, base ?? '', theirs, ['--theirs'])]);
     // shortcut: a line both changed alike, right against one of these, counts as part of it, as for git; look at the lines alone if agents run into it.
     const { merged: below } = await mergeTexts(base ?? '', hers, his, ['--theirs']);
@@ -273,7 +282,8 @@ export async function trialMerge(mine: string | null, base: string | null, their
     const sure = below.split('\n').every((line) => known.has(line)) && !(await trialMerge(mine, below, theirs)).conflicts.length;
     return { conflicts: sure ? (await trialMerge(next, below, theirs)).conflicts : [], base: below, theirs };
   };
-  return { conflicts, notMine, beside, alike };
+  const places: Trial['places'] = async () => (await mergeTexts(mine, base ?? '', theirs, ['--diff3'])).conflicts;
+  return { conflicts, notMine, beside, alike, places };
 }
 
 /**
@@ -378,6 +388,9 @@ function joinBlock(mine: string[], base: string[], theirs: string[]): string[] |
     if (b.end === i && !same) joined.push(...b.added);
     if (i < base.length) joined.push((a.lines[i] !== base[i] ? a.lines[i] : b.lines[i]) as string);
   }
+  // A line that both added, next to one that a side then took out, reads as a rewriting there: joined, it would be in twice (#533).
+  const times = (lines: string[], line: string): number => lines.filter((one) => one === line).length;
+  if (joined.some((line) => times(joined, line) > Math.max(times(mine, line), times(theirs, line)))) return null;
   return joined;
 }
 

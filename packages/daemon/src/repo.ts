@@ -53,8 +53,15 @@ export function findRepo(start: string): Repo | null {
 
 /** Repo-relative POSIX path of `file`, spelled as given, or null when it is outside the working tree or inside `.git`. */
 export function repoRelative(repo: Repo, file: string, real = realpathSync as (path: string) => string): string | null {
-  const rel = relative(realPath(repo.root, real), realPath(file, real));
-  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+  const from = (real: (path: string) => string) => relative(realPath(repo.root, real), realPath(file, real));
+  const outside = (rel: string) => !rel || rel.startsWith('..') || isAbsolute(rel);
+  let rel = from(real);
+  if (outside(rel)) {
+    // On a Mac and on Windows the checkout's own folder opens under many names too (`myapp` for `MyApp`, an accent in one character or two).
+    const onDisk = from(realpathSync.native);
+    if (outside(onDisk)) return null;
+    rel = realPath(file, real).split(sep).slice(-onDisk.split(sep).length).join(sep);
+  }
   const posix = sep === '/' ? rel : rel.split(sep).join('/');
   if (posix === '.git' || posix.startsWith('.git/')) return null;
   return posix;

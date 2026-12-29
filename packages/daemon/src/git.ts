@@ -264,8 +264,17 @@ export const branchNow = async (root: string): Promise<string> => (await tryGit(
 /** A branch name that is a commit instead: see `treeStatus`. */
 export const isDetached = (branch: string): boolean => branch.startsWith('detached@');
 
+/** What is at a path; undefined also for a link that leads round in a circle or into a closed folder, which git lists like any other. */
+function statOf(path: string) {
+  try {
+    return statSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Not a link to a folder, such as `node_modules` in a worktree, nor another checkout inside this one: git lists each as one new name. */
-const isFile = (root: string) => (path: string): boolean => !statSync(join(root, path), { throwIfNoEntry: false })?.isDirectory();
+const isFile = (root: string) => (path: string): boolean => !statOf(join(root, path))?.isDirectory();
 
 export async function treeStatus(root: string): Promise<TreeStatus> {
   const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
@@ -288,7 +297,7 @@ export async function treeStatus(root: string): Promise<TreeStatus> {
   }
   // status says that a file differs from the index, not what is in it: its size and times do, as they do for git.
   const stamps = tracked.map((path) => {
-    const stat = statSync(join(root, path), { throwIfNoEntry: false });
+    const stat = statOf(join(root, path));
     return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : '';
   });
   return { branch, rebasing, head, untracked: untracked.filter(isFile(root)), state: [out, ...stamps].join('\n') };
@@ -427,10 +436,28 @@ export function projectOf(root: string): Promise<Project | null> {
   return project;
 }
 
+async function findMainRemote(root: string): Promise<string> {
+  const project = await projectOf(root);
+  if (project || (await remoteKey(root, 'origin'))) return project?.remote ?? 'origin';
+  const followed = await tryGit(root, ['config', '--get-regexp', '^branch\\.(main|master|trunk|develop|dev)\\.remote$']);
+  return /^\S+ (\w[\w.-]*)$/m.exec(followed ?? '')?.[1] ?? 'origin';
+}
+
+const mainRemotes = new Map<string, Promise<string>>();
+/**
+ * The remote whose main counts: the project's in a fork, else `origin`, else (`git clone -o acme`, `git remote rename origin upstream`)
+ * the one that the main branch here follows. Asked once per process, as `projectOf`.
+ */
+export function mainRemote(root: string): Promise<string> {
+  let remote = mainRemotes.get(root);
+  if (!remote) mainRemotes.set(root, (remote = findMainRemote(root)));
+  return remote;
+}
+
 /** The command that brings the main this checkout is measured against. */
 export async function fetchMain(root: string): Promise<string> {
-  const project = await projectOf(root);
-  return project ? `git fetch ${project.remote}` : 'git fetch';
+  const remote = await mainRemote(root);
+  return remote === 'origin' ? 'git fetch' : `git fetch ${remote}`;
 }
 
 /** What `coop status` says of a checkout of a fork, whose daemon is on the board `key`; null when there is nothing to say. */
@@ -483,7 +510,7 @@ let lastTrunk: { key: string; trunk: Trunk } | null = null;
 
 const REFS = ['for-each-ref', '--format=%(refname) %(objectname) %(symref)'];
 /** Every branch here and on the remote whose main counts, each with its commit; null when git does not answer. */
-export const branchRefs = async (root: string): Promise<string | null> => tryGit(root, [...REFS, `refs/remotes/${(await projectOf(root))?.remote ?? 'origin'}`, 'refs/heads']);
+export const branchRefs = async (root: string): Promise<string | null> => tryGit(root, [...REFS, `refs/remotes/${await mainRemote(root)}`, 'refs/heads']);
 
 /** The commits being merged into this checkout, while a merge waits for its conflicts to be resolved. */
 export function merging(root: string): string[] {
@@ -502,7 +529,7 @@ export function merging(root: string): string[] {
  */
 export async function trunkOf(root: string, knownHead?: Promise<string | null>, knownRefs?: Promise<string | null>): Promise<Trunk | null> {
   // A fork's own main is as old as its last sync: what counts is the project's.
-  const remote = (await projectOf(root))?.remote ?? 'origin';
+  const remote = await mainRemote(root);
   const remoteHead = `refs/remotes/${remote}/HEAD`;
   const [mainRefs, developRefs] = [refsOf(remote, ['main', 'master', 'trunk']), refsOf(remote, ['develop', 'dev'])];
   const wanted = [remoteHead, ...mainRefs, ...developRefs];

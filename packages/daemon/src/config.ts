@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { sanitizeUser } from '@coop/protocol';
-import { gitUserName, projectOf, repoKey, settingsOnMain } from './git.ts';
+import { gitUserName, mainRemote, repoKey, settingsOnMain } from './git.ts';
 import { FILE_NOT_VALID, INVITE_NOT_WHOLE, RELAY_NOT_CONFIRMED, REPOSITORY_FILE_NOT_VALID, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY } from './relay.ts';
 import type { Repo } from './repo.ts';
 
@@ -67,7 +67,7 @@ export const keepsPrompt = (): boolean => !enabled(env('COOP_SHARE_PROMPT') ?? o
 /** Whether the project's main asks for code sharing: a branch or a pull request alone does not. */
 async function sharedOnMain(root: string): Promise<boolean> {
   try {
-    return parseSettings((await settingsOnMain(root, (await projectOf(root))?.remote ?? 'origin')) ?? '{}')?.shareCode === true;
+    return parseSettings((await settingsOnMain(root, await mainRemote(root))) ?? '{}')?.shareCode === true;
   } catch {
     return false;
   }

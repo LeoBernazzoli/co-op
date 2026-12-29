@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { baseCommit, mainRef } from '../packages/daemon/src/git.ts';
+import { baseCommit, fetchMain, mainRef } from '../packages/daemon/src/git.ts';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'flow.ts';
@@ -117,6 +117,28 @@ test('work from another main than the one origin/HEAD names is measured from tha
   await commit(alice, 'mine.ts');
   await git(alice, 'remote', 'set-head', 'origin', '--delete');
   assert.deepEqual([await baseCommit(alice), await mainRef(alice)], [trunk, 'refs/remotes/origin/trunk']);
+});
+
+test('in a clone without an origin, main is the one of the remote that the main here follows', async (t) => {
+  const { world, land } = await gitflow(['alice', 'bob', 'carol']);
+  t.after(() => world.cleanup());
+  const { alice, bob, carol } = world.clones;
+  await git(alice, 'remote', 'rename', 'origin', 'upstream');
+  // Her fork, which has an older main.
+  await git(alice, 'remote', 'add', 'alice', bob);
+  await git(bob, 'remote', 'rename', 'origin', 'acme');
+  // A remote that no main here follows, as one that only deploys: the main here is the one that counts, as before.
+  await git(carol, 'remote', 'remove', 'origin');
+  await git(carol, 'remote', 'add', 'deploy', join(world.dir, 'origin.git'));
+  const merged = await land('main', 'merged.ts');
+  for (const [clone, remote] of [[alice, 'upstream'], [bob, 'acme'], [carol, 'deploy']]) {
+    await git(clone, 'fetch', '-q', '--all');
+    await git(clone, 'checkout', '-q', '-b', 'feat/new', '--no-track', `${remote}/main`);
+  }
+  const at = async (clone) => [await baseCommit(clone), await mainRef(clone), await fetchMain(clone)];
+  assert.deepEqual(await at(alice), [merged, 'refs/remotes/upstream/main', 'git fetch upstream']);
+  assert.deepEqual(await at(bob), [merged, 'refs/remotes/acme/main', 'git fetch acme']);
+  assert.deepEqual((await at(carol)).slice(1), ['refs/heads/main', 'git fetch']);
 });
 
 test('work from main merged into develop as a staging branch still counts against main', async (t) => {
