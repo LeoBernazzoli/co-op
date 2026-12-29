@@ -1343,7 +1343,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+3c91cd85d8" : "dev";
+var BUILD = true ? "2.0.3+332cb743a5" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7658,7 +7658,8 @@ ${toLf(theirs.text)}
   };
   const adopt2 = async (wanted, from, deps, all = false) => {
     const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], lost: [], newer: [], conflicts: [], related: [], below: [] };
-    const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
+    const makeAgain = (text2) => / has no unmerged change |yours goes first/.test(text2);
+    const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error: makeAgain(error) && (more2.skipped ?? []).every(({ why }) => makeAgain(why)) ? `${error}. If you undid a change of yours to build on theirs, and it is still missing, make it again.` : error });
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)`);
     if (!relay?.connected) return fail("not connected to the relay");
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, "")).filter(Boolean))];

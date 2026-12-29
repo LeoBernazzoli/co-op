@@ -1,7 +1,7 @@
 // The record of what a branch took from a teammate stays true (#187): when git undoes it, when the branch gets
 // another name, during a rebase, and when the teammate is on another branch for a moment.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { git, waitFor } from './helpers.mjs';
@@ -21,7 +21,7 @@ test('a file that a sparse checkout hides is not one that was deleted or undone'
   const more = TWO.replace('  third,\n', '  third,\n  extra,\n');
   await w.write(alice, LIST, more);
   for (const file of [LIST, HELP]) assert.match((await bob.coop('adopt', file, '--from', 'alice')).stderr, /outside your sparse checkout/, file);
-  assert.match((await bob.coop('adopt', '--all', '--from', 'alice')).stderr, /not taken: src\/help\.ts, src\/list\.ts \(is outside your sparse/);
+  assert.match((await bob.coop('adopt', '--all', '--from', 'alice')).stderr, /can be taken\n  not taken: src\/help\.ts, src\/list\.ts \(is outside your sparse/);
   assert.deepEqual(await w.stack(bob), { alice: [LIST] });
   assert.equal(await g('status', '--porcelain'), '');
   await w.commit(alice);
@@ -272,4 +272,26 @@ test('git took a deletion back and he goes on in the file: only his line is his,
   await w.commit(alice);
   await w.land(alice);
   assert.deepEqual((await w.restack(bob)).conflicts, [{ path: LIST, count: 1, deleted: 'there' }]);
+});
+
+test('two who both undid their change to build on the other are told to make it again (#525)', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, FILES[LIST].replace('third', 'thirdOfAlice'));
+  await w.write(bob, LIST, FILES[LIST].replace('third', 'thirdOfBob'));
+  for (const dev of [alice, bob]) {
+    writeFileSync(join(dev.clone, LIST), FILES[LIST]);
+    await dev.hook('PostToolUse', { tool: 'Write', file: LIST, toolInput: { content: FILES[LIST] } });
+  }
+  for (const dev of [alice, bob]) await waitFor(async () => (await dev.who()).peers.every((peer) => !peer.lights.length), { what: 'both changes off the board' });
+  const again = 'If you undid a change of yours to build on theirs, and it is still missing, make it again.';
+  for (const [dev, other] of [[alice, 'bob'], [bob, 'alice']]) {
+    for (const [file, what] of [['--all', 'that can be taken'], [LIST, `to ${LIST}`]]) {
+      assert.equal((await dev.coop('adopt', file, '--from', other)).stderr.trim(), `coop: ${other} has no unmerged change ${what}. ${again}`);
+    }
+  }
+  // Or one was quicker, and has the change that the other undid.
+  await w.write(alice, LIST, TWO);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).stderr.trim(), `coop: bob's branch is built on your unmerged work, so yours goes first: it cannot be built on a teammate's at the same time. ${again}`);
 });

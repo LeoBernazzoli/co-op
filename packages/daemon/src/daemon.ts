@@ -4135,7 +4135,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    */
   const adopt = async (wanted: string[], from: string, deps: boolean, all = false): Promise<AdoptResult> => {
     const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], lost: [], newer: [], conflicts: [], related: [], below: [] };
-    const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
+    // Two who write the same lines at the same moment are both told to undo theirs and run this: with both undone, or one built on by then, a change
+    // is nowhere on its own branch (#525). Not beside another reason for a file: that says what to do.
+    const makeAgain = (text: string): boolean => / has no unmerged change |yours goes first/.test(text);
+    const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error: makeAgain(error) && (more.skipped ?? []).every(({ why }) => makeAgain(why)) ? `${error}. If you undid a change of yours to build on theirs, and it is still missing, make it again.` : error });
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)");
     if (!relay?.connected) return fail('not connected to the relay');
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, '')).filter(Boolean))];
