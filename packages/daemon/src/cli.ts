@@ -861,7 +861,8 @@ async function stackShow(args: string[]): Promise<void> {
       const notes = [`taken ${ago(Date.now() - file.at)} ago${file.branch && file.branch !== b.branch ? ` from their branch ${file.branch}` : ''}`, file.added ? 'a new file of theirs' : '', file.changed ? 'changed here since' : 'as they had it'].filter(Boolean).join(', ');
       lines.push(`  ${safeName(file.path).padEnd(width)}  ${notes}`);
     }
-    lines.push(`Their branch is merged first${b.on.length ? `, after ${b.on.join(' and ')}'s` : ''}. Once it is on main: ${await afterTheirs()}.`);
+    if (b.left !== undefined) lines.push(`${b.user} is on another branch now, ${b.left || 'unknown'}, which is not merged before yours because of that. If that work was merged: ${await afterTheirs()}. If not, it is merged first.`);
+    else lines.push(`Their branch is merged first${b.on.length ? `, after ${b.on.join(' and ')}'s` : ''}. Once it is on main: ${await afterTheirs()}.`);
   }
   for (const builder of r.builders) {
     if (lines.length) lines.push('');

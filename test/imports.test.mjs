@@ -521,7 +521,7 @@ for (const [language, ext, code] of [
     for (const fits of [...code.fits, code.call('Row', 2)]) assert.doesNotMatch(await propose(at('use'), base + fits), /no longer has/, fits);
     for (const name of ['other', 'own']) assert.doesNotMatch(await propose(at(name), short + more), /no longer has/, `the merge has it another way: ${name}`);
     const told = await propose(at('use'), base + more);
-    assert.match(told, new RegExp(`app/use\\.${ext} uses \`kindLabel\`, which bob's unmerged app/model\\.${ext} no longer has\\. git will merge the two branches without a conflict, and the result will not build`));
+    assert.match(told, new RegExp(`app/use\\.${ext} uses \`kindLabel\`, which bob's unmerged app/model\\.${ext} no longer has\\. git says nothing of that, and the result will not build`));
     await put(alice, { [at('use')]: base + more });
     const held = (await alice.hook('Stop')).json;
     assert.equal(held?.decision, 'block');
@@ -603,7 +603,7 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   assert.doesNotMatch(await propose('src/carried.ts', "import { kindLabel } from './lib';\n" + files['src/carried.ts'].replace('last = 1', 'last = kindLabel(1)')), /no longer has/);
 
   const told = await propose('src/new.ts', "import { kindLabel } from './lib';\nexport const x = kindLabel(1);\n");
-  assert.match(told, /src\/new\.ts uses src\/lib\.ts, which bob's unmerged version no longer has \(their branch has a file of the same name, src\/core\/lib\.ts: look whether it is the same code\)\. git will merge the two branches without a conflict, and the result will not build\..*coop show src\/core\/lib\.ts --from bob --diff.*`coop adopt --all --from bob`/);
+  assert.match(told, /src\/new\.ts uses src\/lib\.ts, which bob's unmerged version no longer has \(their branch has a file of the same name, src\/core\/lib\.ts: look whether it is the same code\)\. git says nothing of that, and the result will not build\..*coop show src\/core\/lib\.ts --from bob --diff.*`coop adopt --all --from bob`/);
   const again = (session, file, content) => alice.hook('PreToolUse', { session, tool: 'Write', file, toolInput: { content } }).then((answer) => answer.stdout);
   const loud = {
     'src/alias.js': "import { kindLabel } from '@/lib';\n",

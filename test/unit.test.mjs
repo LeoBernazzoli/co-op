@@ -336,10 +336,10 @@ test('files that lack the same names are listed in one sentence, and the owner i
   const hits = ['src/b.ts', 'src/c.ts', 'src/a.ts'].map((consumer) => ({ consumer, source: 'src/types.ts', peer: alice, missing: ['Loan.due'], adoptable: true }));
   hits.push({ ...hits[0], consumer: 'src/d.ts', of: 'fee', missing: ['rate'] });
   assert.match(noteImports(newSessionState(), hits), /^coop: src\/b\.ts uses `Loan\.due`, which alice's unmerged src\/types\.ts no longer has\. src\/d\.ts uses `fee` without/, 'each name once');
-  assert.match(holdImports(newSessionState(), hits), /src\/a\.ts, src\/b\.ts, src\/c\.ts use `Loan\.due`, which alice's unmerged src\/types\.ts no longer has\. src\/d\.ts uses `fee` without `rate`, which alice's unmerged src\/types\.ts now requires\. git will merge/);
+  assert.match(holdImports(newSessionState(), hits), /src\/a\.ts, src\/b\.ts, src\/c\.ts use `Loan\.due`, which alice's unmerged src\/types\.ts no longer has\. src\/d\.ts uses `fee` without `rate`, which alice's unmerged src\/types\.ts now requires\. git says nothing/);
   assert.match(
     holdAbove(newSessionState(), hits),
-    /finish, and alice's unmerged src\/a\.ts, src\/b\.ts, src\/c\.ts use `Loan\.due`, which your src\/types\.ts no longer has\. alice's unmerged src\/d\.ts uses `fee` without `rate`, which your src\/types\.ts now requires\. git will merge/,
+    /finish, and alice's unmerged src\/a\.ts, src\/b\.ts, src\/c\.ts use `Loan\.due`, which your src\/types\.ts no longer has\. alice's unmerged src\/d\.ts uses `fee` without `rate`, which your src\/types\.ts now requires\. git says nothing/,
   );
   // Further teammates get the whole way out too.
   const both = holdAbove(newSessionState(), [...hits, { ...hits[0], peer: { ...alice, clientId: 'client-bob', user: 'bob' } }]).split('\n');

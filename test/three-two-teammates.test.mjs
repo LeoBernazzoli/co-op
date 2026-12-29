@@ -62,7 +62,7 @@ test('what a teammate took from a third and left as it was is in their branch: t
   await w.write(alice, MONEY, w.read(alice, MONEY).replace('other = 1', 'other = 2'));
   const told = async (session, file, content) =>
     (await carol.hook('PreToolUse', { session, tool: 'Write', file, toolInput: { content } })).json?.hookSpecificOutput.additionalContext ?? '';
-  const gone = /src\/\w+\.ts uses `total`, which alice's unmerged src\/money\.ts no longer has\. git will merge the two branches without a conflict, and the result will not build/;
+  const gone = /src\/\w+\.ts uses `total`, which alice's unmerged src\/money\.ts no longer has\. git says nothing of that, and the result will not build/;
   const elsewhere = files[PAY].replace('day = 1', 'day = 2');
 
   // git takes the new name from what alice has of bob's.

@@ -646,6 +646,13 @@ export function followableImports(hits: BrokenImport[], taken = new Map<string, 
   return [...kept, ...left.filter((hit) => hit.missing.length)];
 }
 
+/** Said of names that do not fit: git may still stop at other lines of the two branches. */
+const NOT_BUILT = 'git says nothing of that, and the result will not build.';
+
+/** Said to who built on a branch that `user` has left: `what` is built on it. `deleted`: what became of the file on the one they are on. */
+export const leftBranch = (user: string, what: string, fetch: string, deleted = ''): string =>
+  `${user} is on another branch now than the one ${what} is built on${deleted}. If that branch was merged: commit your work, ${fetch}, then coop restack. If not, nothing changes for you: keep what you took.`;
+
 /** What files on one side use of a source on the other that is not there or not as it was: the files are listed once for each set of names. `whose` and `where`: the owner of the files and of the source. */
 const misfits = (hits: BrokenImport[], whose: string, where: string): string[] => {
   const files = new Map<string, Set<string>>();
@@ -696,13 +703,13 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
     if (session.seen.has(told)) how = adoptable ? `Same way out: their names, then \`${take}\`.` : `Same as before: settle it with ${peer.user}.`;
     else if (adoptable) {
       how =
-        `git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. ` +
+        `${NOT_BUILT} The way out is to build on their version. ` +
         `Write your code against their names now (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff); in files you have already written, change only the lines that use the old ones. ` +
         `When the rest of your change is done, run \`${take}\`: it ${PUTS_FILES}, so that your branch builds alone and after the merge. Then build and test. ` +
         `If the build fails inside their files, ${MID_CHANGE} Their branch is then merged before yours; the command says what to tell your user.`;
     } else {
       how =
-        `git will merge the two branches without a conflict, and the result will not build. Their names: coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff. ` +
+        `${NOT_BUILT} Their names: coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff. ` +
         `Tell your user which branch has to follow the other's names, and settle it with ${peer.user} (coop msg send ${shellName(peer.user)} "...").`;
     }
     session.seen.add(told);
@@ -731,7 +738,7 @@ export function holdImports(session: SessionState, hits: BrokenImport[]): string
     session.seen.add(`import-stop|${peer.clientId}`);
     session.seen.add(`import-how|${peer.clientId}`);
     lines.push(
-      `coop: you are about to finish, and ${misfits(those, '', `${peer.user}'s unmerged`).join(' ')} git will merge the two branches without a conflict, and the result will not build. ` +
+      `coop: you are about to finish, and ${misfits(those, '', `${peer.user}'s unmerged`).join(' ')} ${NOT_BUILT} ` +
         `Do not stop to ask or leave this to your user: finish your user's task in a way that merges. ` +
         `Write your code against their names (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff), changing only the lines that use the old ones, then run \`coop adopt --all --from ${shellName(fromName(peer))}\`: it ${PUTS_FILES}, so that your branch builds alone and after the merge. Then build and test. ` +
         `If the build fails inside their files, ${MID_CHANGE} Say in your final answer what you did; the command says what to tell your user.`,
@@ -765,8 +772,9 @@ export interface Unfit {
  * can no longer build on this one, so whatever of their unmerged work does not fit this checkout
  * (`unfit` files, names it removed that their files use, props and parameters it now requires that they do not give) only this agent can still fix: held once per teammate,
  * and once for each file changed here that a teammate deleted while neither branch is built on the other (#224).
+ * `over`: who left the branch that this one is built on (#529): the one they are on is as any other teammate's, once `leftBranch` is done.
  */
-export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Unfit[] = []): string | undefined {
+export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Unfit[] = [], over: ReadonlySet<Presence> = new Set()): string | undefined {
   const groups = new Map<string, { peer: Presence; names: BrokenImport[]; unfit: Unfit[] }>();
   const group = (peer: Presence) => {
     let entry = groups.get(peer.clientId);
@@ -791,10 +799,18 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
       ...clash.map((file) => `your ${safeName(file.path)} does not merge with ${peer.user}'s unmerged version (${file.count} conflict${file.count === 1 ? '' : 's'}).`),
       ...misfits(names, `${peer.user}'s unmerged `, 'your'),
     ].filter(Boolean);
+    if (over.has(peer)) {
+      lines.push(
+        `coop: you are about to finish, and ${reasons.join(' ')} ${names.length ? `${NOT_BUILT} ` : ''}` +
+          `That is with the branch ${peer.user} is on now, which is not merged before yours because of what you took. Do not leave it to your user: after \`coop restack\`, if that is what your branch needs, see what still does not merge (coop merge-check ${from}) and make yours fit. ` +
+          `Where no placement can merge, undo your change there, run \`${adoptAll(fromName(peer))}\`, and make it again inside theirs: your branch is then merged after that one. Then build and test, and say in your final answer what you did and what still conflicts.`,
+      );
+      continue;
+    }
     lines.push(
       `coop: you are about to finish, and ${reasons.join(' ')} ` +
         (files.length ? `That is a conflict when your branch is merged${unlessCarried(files.filter((file) => file.unsure).length, files.length)}, and \`coop restack\` cannot solve it. ` : '') +
-        (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : '') +
+        (names.length ? `${NOT_BUILT} ` : '') +
         (files.some((file) => file.apart)
           ? `${peer.user}'s work can be taken as it is now, finished or not, also when other teammates build on your branch, and only you can still move your change into it. `
           : hits.some((hit) => hit.apart && hit.peer.clientId === peer.clientId)
