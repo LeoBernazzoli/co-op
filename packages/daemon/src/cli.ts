@@ -213,6 +213,8 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     // The program `grok` runs Claude Code's plugins without their options: its session would replace the daemon with one that has no relay.
     if (process.env.GROK_HOOK_EVENT && !('cursor_version' in sent)) return;
     sent.hook_event_name ??= eventFromArgv;
+    // As Codex sends it for a call that the model made with `null` for its arguments.
+    sent.tool_input ??= {};
     const antigravity = 'conversationId' in sent;
     // Antigravity wants an answer even when there is nothing to say.
     if (antigravity) output = {};

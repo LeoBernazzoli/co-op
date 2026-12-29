@@ -141,6 +141,13 @@ test('a note after an edit, and the end of the turn held once', async () => {
   assert.equal((await codexHook('Stop')).stdout, '');
 });
 
+test('a call without arguments, which Codex can send as null, brings the notes that wait', async () => {
+  assert.equal((await claude.coop('msg', 'send', 'codex', 'mind the gap')).code, 0);
+  await waitFor(async () => (await codex.who()).notes.length > 0, { what: 'the note' });
+  const { json } = await codex.hook('PostToolUse', { session: 'codex-session', extra: { ...CODEX, tool_name: 'mcp__files__list', tool_input: null } });
+  assert.match(json.hookSpecificOutput.additionalContext, /mind the gap/);
+});
+
 test('a patch Codex would refuse gets no answer', async () => {
   const clash = update('two', 5, 555);
   for (const patch of [
