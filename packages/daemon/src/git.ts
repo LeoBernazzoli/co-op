@@ -837,9 +837,9 @@ function signatureName(path: string, text: string): string | null {
   return words.length > 0 && BRACE_BELOW_FILE.test(path) && SIGNATURE_END.test(rest) ? name : null;
 }
 
-/** Files that hold secrets by name alone, source code included. */
+/** Files that hold secrets by name alone, source code included. `auth.json` is Composer's beside `composer.json`: below the top it is often a page's or a translation's. */
 const SECRET_NAME =
-  /(^|\/)(\.env[^/]*|\.npmrc|\.yarnrc\.yml|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.docker(cfg|configjson)|\.(docker|kube|aws)\/config(\.json)?|[^/]*\.(env|pem|key|p12|p8|ppk|pfx|jks|keystore)|[^/]*\.tf(vars|state)[^/]*|[^/]*(service[-_]?account|firebase-adminsdk)[^/]*\.json|[^/]*(secret|credential)[^/]*)$/i;
+  /^auth\.json$|(^|\/)(\.env[^/]*|\.dev\.vars[^/]*|local\.settings\.json|\.npmrc|\.yarnrc\.yml|[._]netrc|\.pgpass|pgpass\.conf|\.pypirc|\.htpasswd|\.docker(cfg|configjson)|\.(docker|kube|aws)\/config(\.json)?|\.vscode\/sftp\.json|sftp-config\.json|kaggle\.json|rootkey\.csv|wp-config\.php|key(store)?\.properties|[^/]*\.(env|pem|key|p12|p8|ppk|pfx|jks|keystore|publishsettings)|[^/]*\.tf(vars|state)[^/]*|[^/]*(service[-_]?account|firebase-adminsdk)[^/]*\.json|[^/]*(secret|credential)[^/]*)$/i;
 /** Names that say so of anything but source code: `prod.env.local`, `kubeconfig.yaml`, `passwords.prod.txt`, `id_rsa_work` but not `id_rsa.pub`, all below `secrets/` or `credentials/`. */
 const SECRET_DATA = /(^|\/)([^/]*\.env\.[^/]+|[^/]*kubeconfig[^/]*|(password|([^/]*[-_.])?passwords)(\.[^/]+)?|id_(rsa|dsa|ecdsa|ed25519)(?![^/]*\.pub$)[^/]*|[^/]*(secret|credential)[^/]*\/.+)$/i;
 const SOURCE_FILE = /\.([cm]?[jt]sx?|vue|svelte|astro|html|css|s[ac]ss|less|pyi?|rb|go|rs|java|kts?|scala|swift|dart|c|cc|cpp|h|hpp|mm?|cs|fs|php|exs?|erl|clj|lua|graphql|gql|proto|tf)$/i;

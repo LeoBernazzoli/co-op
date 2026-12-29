@@ -559,14 +559,14 @@ If you took a file out of git and ignore it, teammates get it as deleted, whatev
 
 co-op never sends a file whose name, in capitals or not, is one of those below. It looks only at the path, never at what is in the file. A password written in `config/app.yaml` or in a source file is sent with it.
 
-- environment files: `.env*` (`.env.example` too), `*.env`, `*.env.*`;
-- keys and certificates: `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.ppk`, `*.jks`, `*.keystore`, `id_rsa*`, `id_dsa*`, `id_ecdsa*` and `id_ed25519*` but not their `.pub`, JSON files named for a service account (`serviceAccountKey.json`, `*firebase-adminsdk*.json`);
-- logins of tools: `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `.pgpass`, `.htpasswd`, `.dockercfg`, `.dockerconfigjson`, `.docker/config.json`, `.aws/config`, `.kube/config`, `*kubeconfig*`;
+- environment files: `.env*` (`.env.example` too), `*.env`, `*.env.*`, `.dev.vars*` (Cloudflare), `local.settings.json` (Azure Functions);
+- keys and certificates: `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.ppk`, `*.jks`, `*.keystore`, `id_rsa*`, `id_dsa*`, `id_ecdsa*` and `id_ed25519*` but not their `.pub`, JSON files named for a service account (`serviceAccountKey.json`, `*firebase-adminsdk*.json`), `rootkey.csv` (AWS), and the passwords of an Android signing key, `key.properties` and `keystore.properties`;
+- logins of tools: `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `_netrc`, `.pgpass`, `pgpass.conf`, `.htpasswd`, `.dockercfg`, `.dockerconfigjson`, `.docker/config.json`, `.aws/config`, `.kube/config`, `*kubeconfig*`, `kaggle.json`, `wp-config.php` (WordPress), `*.publishsettings` (Azure), `sftp-config.json` and `.vscode/sftp.json` (SFTP in Sublime Text and VS Code), and `auth.json` (Composer) only at the top of the repository;
 - Terraform's values and state: `*.tfvars*`, `*.tfstate*`;
 - `password.*`, `passwords.*`, `*-passwords.*`;
 - any file with `secret` or `credential` in its own name, and any file in a folder with one of them in its name (`secrets/prod.yaml`, `config/credentials/prod.yml`).
 
-Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back only when its own name has `secret`, `credential`, `.tfvars` or `.tfstate` in it, or starts with `.env`. `src/secrets.ts` is held back. `src/credentials/index.ts`, `src/passwords.ts` and `src/prod.env.ts` are not.
+Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back only when its own name has `secret`, `credential`, `.tfvars` or `.tfstate` in it, starts with `.env` or `.dev.vars`, or is `wp-config.php`. `src/secrets.ts` is held back. `src/credentials/index.ts`, `src/passwords.ts` and `src/prod.env.ts` are not.
 
 #### Files that a git filter keeps in another form
 
