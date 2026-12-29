@@ -1,6 +1,6 @@
 // Which daemon speaks for a checkout, and what it does while nobody needs it (#216).
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -121,6 +121,37 @@ test('a daemon that stalls is given time; one that is stuck is replaced, and let
   await waitFor(() => !alive(pid), { timeoutMs: 3_000, what: 'the first daemon to end' });
   for (let i = 0; i < 5; i++) assert.ok(await clash(`s${i}`), `clash ${i}`);
   assert.equal(stateIn(gitDir).pid, next);
+});
+
+test('while one process waits for a silent daemon no other is started, and a daemon that lost the checkout saves nothing', posix, async (t) => {
+  const { world, dev } = await start(t, ['alice']);
+  const [started, note] = [join(world.dir, 'started'), join(world.dir, 'note.cjs')];
+  writeFileSync(note, `if (process.argv[2] === 'daemon') require('node:fs').appendFileSync(${JSON.stringify(started)}, 'one ');`);
+  const alice = dev('alice', undefined, undefined, { NODE_OPTIONS: `--require=${note}` });
+  await alice.hook('SessionStart');
+  await alice.hook('UserPromptSubmit', { prompt: 'the newer words' });
+  const own = join(alice.clone, '.git/coop');
+  const state = stateIn(join(alice.clone, '.git'));
+  const lock = join(own, 'daemon.lock');
+  process.kill(state.pid, 'SIGSTOP');
+  try {
+    // This test is the process that waits, and its lock does not grow old, however slow the machine.
+    writeFileSync(lock, String(process.pid));
+    utimesSync(lock, new Date(), new Date(Date.now() + 3_600_000));
+    await Promise.all([1, 2, 3].map(() => alice.hook('PostToolUse', { tool: 'Bash' })));
+    assert.equal(readFileSync(started, 'utf8'), 'one ');
+  } finally {
+    rmSync(lock, { force: true });
+    process.kill(state.pid, 'SIGCONT');
+  }
+
+  // Another has the checkout now; the first still gets words that were on their way to it.
+  writeFileSync(join(own, 'daemon.json'), JSON.stringify({ ...state, pid: process.pid }));
+  const late = { session_id: 'alice-session', cwd: alice.clone, hook_event_name: 'UserPromptSubmit', prompt: 'the older words' };
+  await fetch(`http://127.0.0.1:${state.port}/hook`, { method: 'POST', headers: { 'x-coop-secret': state.secret }, body: JSON.stringify(late) }).then((res) => res.text(), () => null);
+  const saved = JSON.parse(readFileSync(join(own, 'memory.json'), 'utf8'));
+  writeFileSync(join(own, 'daemon.json'), JSON.stringify(state));
+  assert.deepEqual(saved.sessions.map(({ prompt }) => prompt), ['the newer words']);
 });
 
 test('a command that starts the daemon has the board, over a slow link too; without a relay it does not wait', async (t) => {

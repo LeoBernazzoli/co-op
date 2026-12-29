@@ -185,7 +185,7 @@ function sanitizeCodeReply(raw) {
 // packages/daemon/src/client.ts
 import { spawn } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync as readFileSync4, rmSync as rmSync2 } from "node:fs";
+import { closeSync, openSync, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync3 } from "node:fs";
 import { connect as connect2 } from "node:net";
 import { homedir as homedir2 } from "node:os";
 
@@ -1394,7 +1394,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.4+b46c97b2a6" : "dev";
+var BUILD = true ? "2.0.4+9426245868" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1500,6 +1500,14 @@ function settingsDigest(config) {
 }
 
 // packages/daemon/src/client.ts
+var LOCK_GRACE_MS = 5e3;
+function startingPid(repo) {
+  try {
+    return Date.now() - statSync3(lockPath(repo)).mtimeMs < LOCK_GRACE_MS ? Number(readFileSync4(lockPath(repo), "utf8")) : null;
+  } catch {
+    return null;
+  }
+}
 function readState(repo) {
   try {
     const state = JSON.parse(readFileSync4(statePath(repo), "utf8"));
@@ -1608,13 +1616,13 @@ async function ensureDaemon(repo, options) {
   const script = process.argv[1];
   if (!script) return null;
   if (running2) await request(running2.state, "POST", "/stop", void 0, 300).catch(() => null);
-  let child = spawnDaemon(repo, script, options.origin);
+  let child = !running2 && startingPid(repo) !== null ? null : spawnDaemon(repo, script, options.origin);
   let respawns = 0;
   let spawnedAt = Date.now();
   const deadline = Date.now() + options.timeoutMs;
   while (Date.now() < deadline) {
     await sleep(40);
-    const failed = Boolean(child.exitCode);
+    const failed = Boolean(child?.exitCode);
     let found = await ping(repo, 200);
     if (found && found.state.pid === running2?.state.pid) found = null;
     if (found && await fits(found)) return found.state;
@@ -1671,7 +1679,7 @@ function betweenDeclarations(info, before, after) {
 // packages/daemon/src/daemon.ts
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash6, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync5, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { appendFileSync, existsSync as existsSync5, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename as basename2, dirname as dirname3, extname, join as join10 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -1792,7 +1800,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
 
 // packages/daemon/src/codegraph.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync3, readFileSync as readFileSync6, readdirSync, statSync as statSync3 } from "node:fs";
+import { existsSync as existsSync3, readFileSync as readFileSync6, readdirSync, statSync as statSync4 } from "node:fs";
 import { join as join5, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
@@ -3115,7 +3123,7 @@ var LocalGraph = class _LocalGraph {
   refresh(path) {
     let signature;
     try {
-      const stat = statSync3(join5(this.repo.root, path));
+      const stat = statSync4(join5(this.repo.root, path));
       if (!stat.isFile() || stat.size > MAX_SOURCE_BYTES) throw new Error("not a source file");
       signature = `${stat.mtimeMs}:${stat.size}`;
     } catch {
@@ -5565,7 +5573,6 @@ var REFUSAL_MS = Number(process.env.COOP_REFUSAL_MS) || 1e4;
 var NOTICE_TTL_MS = 60 * 6e4;
 var INTENT_TTL_MS = 2 * 60 * 6e4;
 var REMEMBER_MS = 24 * 60 * 6e4;
-var LOCK_GRACE_MS = 5e3;
 var MAX_LOG_BYTES = 1024 * 1024;
 var MAX_PLAN_FILE_BYTES = 256 * 1024;
 var SEND_TIMEOUT_MS = 4e3;
@@ -5582,6 +5589,7 @@ var TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1200;
 var FIRST_BOARD_MS = Number(process.env.COOP_FIRST_BOARD_MS) || 500;
 var COMMAND_BOARD_MS = 3e3;
 var STALLED_MS = 5e3;
+var PING_MS = 500;
 var MAX_ASKED_AT_ONCE = 4;
 var QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 var MAX_ASKED_AGAIN = 5;
@@ -5634,11 +5642,7 @@ function acquireLock(repo) {
     return take("wx");
   } catch (error) {
     if (noRoom(error)) throw error;
-    try {
-      if (Date.now() - statSync4(path).mtimeMs < LOCK_GRACE_MS) return false;
-    } catch {
-    }
-    return take("w");
+    return [null, process.pid].includes(startingPid(repo)) && take("w");
   }
 }
 function loadClientId(repo, place) {
@@ -5686,15 +5690,17 @@ function isAlive(pid) {
 }
 async function runDaemon(repo, origin) {
   makeStateDir(repo);
-  const deadline = Date.now() + STALLED_MS;
-  for (; ; ) {
+  const unlock = () => {
+    if (startingPid(repo) === process.pid) rmSync6(lockPath(repo), { force: true });
+  };
+  process.on("exit", unlock);
+  for (let silent = PING_MS; ; silent += PING_MS) {
+    if (!acquireLock(repo)) return;
     const asked2 = Date.now();
-    if (await ping(repo, 500)) return;
-    if (Date.now() - asked2 < 450 || Date.now() > deadline || !isAlive(readState(repo)?.pid)) break;
+    if (await ping(repo, PING_MS)) return;
+    if (Date.now() - asked2 < 450 || silent >= STALLED_MS || !isAlive(readState(repo)?.pid)) break;
   }
   if (!acquireLock(repo)) return;
-  const unlock = () => rmSync6(lockPath(repo), { force: true });
-  process.on("exit", unlock);
   for (const name of ["base.index", "restack.index"]) rmSync6(join10(stateDir(repo), `${name}.lock`), { force: true });
   const log = (line) => {
     try {
@@ -5704,7 +5710,7 @@ async function runDaemon(repo, origin) {
     }
   };
   try {
-    if (statSync4(logPath(repo)).size > MAX_LOG_BYTES) writeFileSync5(logPath(repo), "");
+    if (statSync5(logPath(repo)).size > MAX_LOG_BYTES) writeFileSync5(logPath(repo), "");
   } catch {
   }
   const secret = randomBytes(24).toString("hex");
@@ -5806,7 +5812,7 @@ async function runDaemon(repo, origin) {
   const memoryPath = join10(stateDir(repo), "memory.json");
   const lists = /* @__PURE__ */ new Map();
   const remember = () => {
-    if (!config) return;
+    if (!config || !isOurs()) return;
     const { sharePrompt, sharePlan } = config;
     try {
       const saved = {
@@ -5824,7 +5830,7 @@ async function runDaemon(repo, origin) {
   };
   const recall = () => {
     try {
-      if (Date.now() - statSync4(memoryPath).mtimeMs > REMEMBER_MS) return;
+      if (Date.now() - statSync5(memoryPath).mtimeMs > REMEMBER_MS) return;
       const saved = JSON.parse(readFileSync8(memoryPath, "utf8"));
       if (saved.root !== place || !saved.shared) return;
       if (saved.plan && saved.shared !== 2) saved.plan = { tasks: saved.plan.tasks, at: saved.plan.at, sessionId: saved.plan.sessionId };
@@ -5957,11 +5963,11 @@ async function runDaemon(repo, origin) {
   let hidden = /* @__PURE__ */ new Map();
   let hiddenKey = "";
   const indexStamp = () => {
-    const index = statSync4(join10(repo.gitDir, "index"), { throwIfNoEntry: false });
+    const index = statSync5(join10(repo.gitDir, "index"), { throwIfNoEntry: false });
     return [index?.ino, index?.mtimeMs, index?.size].join();
   };
   const gitWrites = () => readdirSync3(repo.gitDir).some((name) => {
-    const lock = /index.*\.lock$/.test(name) && statSync4(join10(repo.gitDir, name), { throwIfNoEntry: false });
+    const lock = /index.*\.lock$/.test(name) && statSync5(join10(repo.gitDir, name), { throwIfNoEntry: false });
     return lock && lock.size === 0 && Date.now() - lock.mtimeMs < 6e4;
   });
   const rulesOf = (paths) => gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync5(join10(repo.gitDir, "info", "sparse-checkout")) ? indexStamp() : ""}`;
@@ -5976,7 +5982,7 @@ async function runDaemon(repo, origin) {
     hiddenKey = key3;
   };
   let diffed = null;
-  const headStamp = () => `${branchOnDisk(repo.gitDir)}|${statSync4(join10(repo.gitDir, "logs", "HEAD"), { throwIfNoEntry: false })?.size}`;
+  const headStamp = () => `${branchOnDisk(repo.gitDir)}|${statSync5(join10(repo.gitDir, "logs", "HEAD"), { throwIfNoEntry: false })?.size}`;
   let looks = 0;
   const lookAtHead = () => ({ nr: ++looks, on: headStamp() });
   let looked2 = { nr: 0, on: "" };
@@ -6080,7 +6086,7 @@ ${state2}`;
         const loose = new Set(untracked);
         const rank = (path) => written.has(path) ? 0 : loose.has(path) ? 2 : 1;
         const timed = files.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TIMED);
-        const changedAt2 = new Map(timed.map((path) => [path, statSync4(join10(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
+        const changedAt2 = new Map(timed.map((path) => [path, statSync5(join10(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
         files = timed.sort((a, b) => rank(a) - rank(b) || changedAt2.get(b) - changedAt2.get(a)).slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
@@ -6131,7 +6137,7 @@ ${state2}`;
         let modified;
         try {
           if (gone.has(path)) throw new Error("deleted");
-          modified = statSync4(join10(repo.root, path)).mtimeMs;
+          modified = statSync5(join10(repo.root, path)).mtimeMs;
           deletedAt.delete(path);
         } catch {
           const committed = hidden.has(path) ? ownCommits.last.get(path)?.at : void 0;
@@ -6841,24 +6847,24 @@ ${state2}`;
     const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && (!isHere(light) || looked2.on !== headStamp()));
     const builtOn = new Set(within(path).map((on) => on.clientId));
     const targets = code?.editTargets(tool, call, path) ?? null;
-    const deadline2 = sleep2(TRIAL_WAIT_MS);
+    const deadline = sleep2(TRIAL_WAIT_MS);
     const known = /* @__PURE__ */ new Map();
     const [, broken, clashes] = await Promise.all([
-      Promise.race([forecastEdit(tool, call, path, known), deadline2]),
-      checkImports(deadline2, { path, tool, call }),
-      checkPackage(path, deadline2, { tool, call }),
-      unknown && Promise.race([freshCommits(), deadline2])
+      Promise.race([forecastEdit(tool, call, path, known), deadline]),
+      checkImports(deadline, { path, tool, call }),
+      checkPackage(path, deadline, { tool, call }),
+      unknown && Promise.race([freshCommits(), deadline])
     ]);
     const forecasts = new Map(known);
     const hits = hitsOf(path, now, s);
-    await noteLanded([path], deadline2, (id) => builtOn.add(id));
+    await noteLanded([path], deadline, (id) => builtOn.add(id));
     const editKey = editKeyOf(tool, call);
     const unchanged = !own.lights.some((light) => light.kind === "edit" && light.path === path);
     const adoptable = new Set(hits.filter((hit) => canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
     if (decision.deny) {
       const added = [...forecasts].flatMap(([id, { before, after }]) => after > before ? peers.get(id) ?? [] : []);
-      const first = await Promise.race([fetchFirst(path, added), deadline2.then(() => void 0)]);
+      const first = await Promise.race([fetchFirst(path, added), deadline.then(() => void 0)]);
       for (const [peerClientId, forecast] of forecasts) {
         const said = !forecast.unsure || decision.deny.includes("This edit conflicts at merge time");
         if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? forecast.count ?? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
@@ -6867,7 +6873,7 @@ ${state2}`;
     }
     const near = nearHits(path, targets);
     const landed = /* @__PURE__ */ new Set();
-    await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline2, (id, other) => landed.add(`${id}|${other}`));
+    await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
     return {
       path,
       notes: [
@@ -6923,17 +6929,17 @@ ${state2}`;
       case "Stop": {
         if (!relay?.connected) return tellPerson(s, null);
         if (s.holds >= MAX_STOP_HOLDS) return null;
-        const deadline2 = sleep2(STOP_WAIT_MS);
-        await Promise.race([rescan(), deadline2]);
+        const deadline = sleep2(STOP_WAIT_MS);
+        await Promise.race([rescan(), deadline]);
         const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const [, imports, above, clashes] = await Promise.all([
-          Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path, false, true))), deadline2]),
-          Promise.race([checkImports(deadline2), deadline2.then(() => [])]),
-          checkAbove(deadline2).catch((error) => {
+          Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path, false, true))), deadline]),
+          Promise.race([checkImports(deadline), deadline.then(() => [])]),
+          checkAbove(deadline).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
             return { hits: [], unfit: [], added: [] };
           }),
-          Promise.race([findClashes(deadline2), deadline2.then(() => [])]).catch((error) => {
+          Promise.race([findClashes(deadline), deadline.then(() => [])]).catch((error) => {
             log(`could not compare the names added here with teammates': ${String(error)}`);
             return [];
           })
@@ -7008,7 +7014,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         let planNote;
         if (EDIT_TOOLS.has(tool) && typeof file === "string" && isPlanFile(file)) {
           try {
-            if (statSync4(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync8(file, "utf8"), file);
+            if (statSync5(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync8(file, "utf8"), file);
           } catch (error) {
             log(`could not read plan file: ${String(error)}`);
           }
@@ -7092,7 +7098,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
   };
   const textOf = (file) => digest("error" in file ? file.error : file.text ?? "\0");
-  const justEmptied = (path, file) => "text" in file && file.text === "" && Date.now() - (statSync4(join10(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0) < EMPTIED_MS;
+  const justEmptied = (path, file) => "text" in file && file.text === "" && Date.now() - (statSync5(join10(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0) < EMPTIED_MS;
   const answerCode = async (from, user, request2, again = false) => {
     const blank = { id: request2.id, ok: false, error: "", path: request2.path, symbol: request2.symbol, status: "modified", base: "", text: "", lines: null, truncated: false };
     const send = (answer) => {
@@ -7398,7 +7404,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (!fork || fork === main2) return false;
         const [start, now] = await Promise.all([fork, main2].map((commit) => fileAt(repo.root, commit, path)));
         if (carries(start, asFile(stack.snapshot(hash) ?? ""), now)) return true;
-        const log2 = statSync4(join10(repo.gitDir, "logs", "HEAD"), { throwIfNoEntry: false })?.size;
+        const log2 = statSync5(join10(repo.gitDir, "logs", "HEAD"), { throwIfNoEntry: false })?.size;
         const whole = once(brought, `${fork}..${main2}|${by}|${log2}`, () => broughtWhole(repo, fork, main2, by));
         const inHistory = await isIn(fork, head ?? "HEAD", path, hash) && await isIn(fork, main2, path, hash);
         return inHistory || (await whole).some(({ files }) => files.includes(path));
@@ -7548,11 +7554,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
     return (await Promise.all(sharingOn(path).map(here))).flat();
   };
-  const noteLanded = (paths, deadline2, note) => {
+  const noteLanded = (paths, deadline, note) => {
     const look2 = async () => {
       await Promise.all([...paths].map(async (path) => (await landedHere(path)).forEach((id) => note(id, path))));
     };
-    return Promise.race([look2().catch((error) => log(`could not tell what of teammates' work is on main: ${String(error)}`)), deadline2]);
+    return Promise.race([look2().catch((error) => log(`could not tell what of teammates' work is on main: ${String(error)}`)), deadline]);
   };
   const sidesOf = async (path, theirs, peer, start = startOf(path)) => {
     const base = await sharedBase(path, theirs, peer, start);
@@ -7564,7 +7570,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const both2 = await mergeFile(below, base, text2);
     return both2.conflicts ? { base, theirs: text2 } : { base: below, theirs: both2.merged };
   };
-  const together = (peer, deadline2, edit, trial) => {
+  const together = (peer, deadline, edit, trial) => {
     const [mine, all] = [own.lights, peer.lights].map((lights2) => lights2.filter((light) => light.kind === "edit" && !secretFile(light.path)));
     const named3 = (light) => Number(basename2(light.path) === basename2(edit?.path ?? ""));
     const lights = all.length > MAX_TOGETHER ? all.sort((a, b) => named3(b) - named3(a)).slice(0, MAX_TOGETHER) : all;
@@ -7584,27 +7590,27 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const from = base && base !== start && await commonBase(repo.root, start, base) ? base : start;
       return mergeBranches(repo.root, { parents: [start].concat(shared2), files: ours }, { parents: [from].concat(shared2), files: theirs });
     };
-    return Promise.race([look2(), deadline2.then(() => void 0)]).catch((error) => {
+    return Promise.race([look2(), deadline.then(() => void 0)]).catch((error) => {
       log(`could not merge this branch with ${peer.user}'s: ${String(error)}`);
       return void 0;
     });
   };
-  const togetherOnce = (deadline2, edit) => {
+  const togetherOnce = (deadline, edit) => {
     const asked2 = /* @__PURE__ */ new Map();
     return (peer) => {
-      const all = asked2.get(peer) ?? together(peer, deadline2, edit?.());
+      const all = asked2.get(peer) ?? together(peer, deadline, edit?.());
       asked2.set(peer, all);
       return all;
     };
   };
-  const crossed = async (peer, deadline2) => {
+  const crossed = async (peer, deadline) => {
     const mine = new Set(own.lights.filter((light) => light.kind === "edit").map((light) => light.path));
     const both2 = peer.lights.filter((light) => light.kind === "edit" && mine.has(light.path));
-    return (await Promise.all(both2.map(async (light) => !existsSync5(join10(repo.root, light.path)) || (await Promise.race([theirVersion(peer, light), deadline2]))?.status === "deleted"))).includes(true);
+    return (await Promise.all(both2.map(async (light) => !existsSync5(join10(repo.root, light.path)) || (await Promise.race([theirVersion(peer, light), deadline]))?.status === "deleted"))).includes(true);
   };
-  const tryMerge = (path, mine, theirs, peer, start = startOf(path), deadline2) => tryInTurn((mine?.length ?? 0) + theirs.text.length, () => tryNow(path, mine, theirs, peer, start, deadline2));
+  const tryMerge = (path, mine, theirs, peer, start = startOf(path), deadline) => tryInTurn((mine?.length ?? 0) + theirs.text.length, () => tryNow(path, mine, theirs, peer, start, deadline));
   const tryInTurn = byTurns();
-  const tryNow = async (path, mine, theirs, peer, start, deadline2) => {
+  const tryNow = async (path, mine, theirs, peer, start, deadline) => {
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
     let trial = await trialMerge(mine, sides.base, sides.theirs, driver);
     const old = conflictCount(trial) ? await replaced(path, peer) : void 0;
@@ -7627,7 +7633,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     const gone = mine === null && theirs.status === "deleted" && sides.base !== null;
     if (!(trial.whole || gone || sides.base === null && trial.conflicts.length) || sharedSnapshot(path, peer) !== void 0) return trial;
-    const wait = deadline2 ?? sleep2(CODE_TIMEOUT_MS);
+    const wait = deadline ?? sleep2(CODE_TIMEOUT_MS);
     const all = await together(peer, wait, { path, text: mine }, start);
     if (gone) {
       const split = all?.split.get(path);
@@ -7781,13 +7787,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return crlf ? text2.replace(/\n/g, "\r\n") : text2;
   };
-  const misfit = async (graph2, file, source, was, now, uses, peer, deadline2, tree) => {
+  const misfit = async (graph2, file, source, was, now, uses, peer, deadline, tree) => {
     const mine = new Set(own.lights.filter((light) => light.kind === "edit" && !tree).map((light) => light.path));
     const versions = async (path) => {
       if (path === source) return [now];
       if (tree?.has(path)) return [tree.get(path) ?? []].flat();
       const light = peer?.lights.find((one) => one.kind === "edit" && one.path === path);
-      const reply2 = light && await Promise.race([theirVersion(peer, light), deadline2]);
+      const reply2 = light && await Promise.race([theirVersion(peer, light), deadline]);
       if (light ? !reply2?.ok || reply2.truncated || reply2.path !== path : (peer?.lights.length ?? 0) >= LIMITS.maxLights) return null;
       const here = light && !mine.has(path) ? { text: null } : readOwn(path);
       if ("error" in here || !light && here.text === null) return null;
@@ -7797,7 +7803,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     for (const name of graph2.removed(source, was, now, uses)) {
       const found = uses.filter((item) => item.imported === name);
       const behind = found.every((item) => item.indirect) ? found.flatMap((item) => item.index ?? []) : [];
-      if (behind.length && peer && await crossed(peer, deadline2)) continue;
+      if (behind.length && peer && await crossed(peer, deadline)) continue;
       const given = await Promise.all(behind.map((index) => graph2.gives(index, versions, peer?.lights.map((light) => light.path) ?? [])));
       if (!behind.length || given.includes(false)) missing.push(name);
     }
@@ -7819,7 +7825,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     });
     const unknown = { missing: [], gained: /* @__PURE__ */ new Map() };
     if (asked2.length > MAX_STOP_TRIALS) return unknown;
-    const replies = await Promise.all(asked2.map((light) => Promise.race([theirVersion(peer, light), deadline2])));
+    const replies = await Promise.all(asked2.map((light) => Promise.race([theirVersion(peer, light), deadline])));
     for (const [i, light] of asked2.entries()) {
       const reply2 = replies[i];
       if (!reply2?.ok || reply2.truncated) return unknown;
@@ -7829,7 +7835,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const still = new Set(settled([...gained.keys()], gained));
     return { missing: settled(missing), gained: new Map([...gained].filter(([name]) => still.has(name))) };
   };
-  const findBrokenImports = async (deadline2, edit) => {
+  const findBrokenImports = async (deadline, edit) => {
     const graph2 = code;
     if (!graph2) return [];
     const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
@@ -7851,9 +7857,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const pending = /* @__PURE__ */ new Map();
     let [asked2, bare] = [0, 0];
     let next;
-    const [mergeAfter, mergeNow] = [togetherOnce(deadline2, () => next), togetherOnce(deadline2)];
+    const [mergeAfter, mergeNow] = [togetherOnce(deadline, () => next), togetherOnce(deadline)];
     const mergeFor = (consumer, peer) => (consumer === edit?.path || edit && !existsSync5(join10(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
-    const comesAfter = (peer) => Promise.race([follows(peer), deadline2.then(() => pathTo(peer.clientId, clientId) !== null)]);
+    const comesAfter = (peer) => Promise.race([follows(peer), deadline.then(() => pathTo(peer.clientId, clientId) !== null)]);
     const looked3 = /* @__PURE__ */ new Set();
     const lookFor = async (consumer, peer) => {
       const key3 = `${peer.clientId}|${consumer}`;
@@ -7866,7 +7872,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
     for (const consumer of consumers) {
       if (!graph2.isSupported(consumer) || unsafeToWrite(consumer)) continue;
-      for (const { peer, light } of sharingOn(consumer)) checks.push(Promise.race([theirVersion(peer, light), deadline2]).then((reply2) => reply2?.status === "deleted" ? lookFor(consumer, peer) : []));
+      for (const { peer, light } of sharingOn(consumer)) checks.push(Promise.race([theirVersion(peer, light), deadline]).then((reply2) => reply2?.status === "deleted" ? lookFor(consumer, peer) : []));
       const disk = readOwn(consumer);
       if ("error" in disk) continue;
       const text2 = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
@@ -7897,16 +7903,16 @@ If it changes what you are about to hand over, deal with it now or say so in you
             pending.set(key3, version3);
           }
           const dropped = (reply2) => reply2?.status === "deleted" && !movesFreely(source);
-          checks.push(Promise.race([version3, deadline2]).then((found) => dropped(found?.reply) ? lookFor(consumer, peer) : []));
+          checks.push(Promise.race([version3, deadline]).then((found) => dropped(found?.reply) ? lookFor(consumer, peer) : []));
           checks.push(
-            Promise.race([version3, deadline2]).then(async (found) => {
+            Promise.race([version3, deadline]).then(async (found) => {
               if (!found) return [];
               const { reply: reply2 } = found;
               let [was, there] = [found.was, reply2.text];
               const told = (names2) => names2.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...await comesAfter(peer) ? { follows: true } : {} };
               const against = async (uses2, as, path = consumer) => {
-                const { missing, gained } = await misfit(graph2, { path, text: as }, source, was, there, dropped(reply2) ? uses2.filter((item) => item.index) : uses2, peer, deadline2);
+                const { missing, gained } = await misfit(graph2, { path, text: as }, source, was, there, dropped(reply2) ? uses2.filter((item) => item.index) : uses2, peer, deadline);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               let hits = await against(imports, text2);
@@ -7917,7 +7923,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
                 hits = await against(imports, text2);
               }
               if (!hits.length || reply2.base === ownBase && toLf(await checkedOutAt(repo.root, reply2.base, source)) !== toLf(local)) return [];
-              const all = await crossed(peer, deadline2) ? await mergeFor(consumer, peer) : void 0;
+              const all = await crossed(peer, deadline) ? await mergeFor(consumer, peer) : void 0;
               const placed = all && inMerge(all, consumer);
               if (placed) return against(graph2.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at);
               const changed = (by) => by?.lights.find((l) => l.kind === "edit" && l.path === consumer);
@@ -7925,9 +7931,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
               const holder = from ? peers.get(from.clientId) : peer;
               const both2 = changed(holder);
               if (!holder || !both2) return hits;
-              const theirs = await Promise.race([theirVersion(holder, both2), deadline2]);
+              const theirs = await Promise.race([theirVersion(holder, both2), deadline]);
               if (!theirs?.ok || theirs.truncated) return from ? hits : [];
-              const { merged } = await tryMerge(consumer, text2, theirs, holder, void 0, deadline2);
+              const { merged } = await tryMerge(consumer, text2, theirs, holder, void 0, deadline);
               return merged === void 0 ? hits : against(graph2.mergedImports(consumer, merged, [text2, theirs.text]).get(source) ?? [], merged);
             })
           );
@@ -7942,11 +7948,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const base = ownBase && await fileAt(repo.root, ownBase, consumer);
     return graph2.nowhere(all, consumer, whose2, changed, base).filter(({ source }) => sharedSnapshot(source, peer) === void 0);
   };
-  const checkImports = (deadline2, edit) => findBrokenImports(deadline2, edit).catch((error) => {
+  const checkImports = (deadline, edit) => findBrokenImports(deadline, edit).catch((error) => {
     log(`could not check imports against teammates' versions: ${String(error)}`);
     return [];
   });
-  const checkAbove = async (deadline2) => {
+  const checkAbove = async (deadline) => {
     const graph2 = code;
     const base = ownBase;
     const taken2 = stack.adopted(own.branch);
@@ -7956,7 +7962,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const before = /* @__PURE__ */ new Map();
     const checks = [];
     const deleted = new Set([...mine].filter((path) => !movesFreely(path) && !existsSync5(join10(repo.root, path))));
-    const mergeWith = togetherOnce(deadline2);
+    const mergeWith = togetherOnce(deadline);
     const isApart = (peer) => !taken2.some((item) => item.from === peer.clientId);
     const matters = (path) => mine.has(path) || graph2?.code.reaches(path, mine) === true;
     const mayUse = (path) => graph2?.isSupported(path) === true && !graph2.code.file(path);
@@ -7967,15 +7973,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
     const gone = own.lights.filter((light) => light.kind === "edit").flatMap(
       ({ path }) => sharingOn(path).filter(({ peer }) => isApart(peer) && canAdoptFrom(peer, path)).map(async ({ peer, light }) => {
-        const reply2 = await Promise.race([theirVersion(peer, light), deadline2]);
+        const reply2 = await Promise.race([theirVersion(peer, light), deadline]);
         const here = readOwn(path);
         if (!reply2?.ok || reply2.status !== "deleted" || reply2.path !== path || "error" in here) return;
-        const { whole, at } = await tryMerge(path, here.text, reply2, peer, void 0, deadline2);
+        const { whole, at } = await tryMerge(path, here.text, reply2, peer, void 0, deadline);
         if (whole === "deleted-there") found.unfit.push({ peer, path, whole, unsure: at === null, count: 1, apart: true });
       })
     );
     const stranded = [...peers.values()].filter((peer) => peer.online && peer.code && isApart(peer)).map(async (peer) => {
-      const all = await crossed(peer, deadline2) ? await mergeWith(peer) : void 0;
+      const all = await crossed(peer, deadline) ? await mergeWith(peer) : void 0;
       for (const [path, to] of all?.moved ?? []) if (all?.conflicts.has(to) && all.ours.get(path) != null && !all.theirs.has(path) && canAdoptFrom(peer, path)) found.unfit.push({ peer, path, to, whole: "deleted-there", count: 1, apart: true });
     });
     const files = [];
@@ -7993,7 +7999,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (checks.length >= MAX_STOP_TRIALS) break;
       if (unsafeToWrite(light.path) || apart && !canAdoptFrom(peer, light.path)) continue;
       checks.push(
-        Promise.race([theirVersion(peer, light), deadline2]).then(async (reply2) => {
+        Promise.race([theirVersion(peer, light), deadline]).then(async (reply2) => {
           const { hits } = found;
           if (!reply2?.ok || reply2.truncated || reply2.path !== light.path) return;
           const item = taken2.find((entry) => entry.path === light.path && entry.from === peer.clientId);
@@ -8005,14 +8011,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
             const shared2 = await sharedBase(light.path, reply2, peer);
             if (!item && sameText(shared2, reply2)) return;
             const start = startOf(light.path);
-            const trial = "error" in here ? null : await tryMerge(light.path, here.text, reply2, peer, start, deadline2);
+            const trial = "error" in here ? null : await tryMerge(light.path, here.text, reply2, peer, start, deadline);
             isNew = !apart && shared2 === null && !("error" in here) && here.text === null;
             text2 = trial?.merged ?? text2;
             if (trial?.merged !== void 0 && "text" in here) sides = [here.text ?? "", reply2.text];
             if (trial && conflictCount(trial) > 0 && (apart || hasLeft(peer, light.path))) return;
             if (trial && conflictCount(trial) > 0 && !trial.split) {
               const before2 = item ? asFile(stack.snapshot(item.baseHash) ?? GONE) : null;
-              const below = before2 === null ? [] : await Promise.race([trial.notMine?.(before2), deadline2]);
+              const below = before2 === null ? [] : await Promise.race([trial.notMine?.(before2), deadline]);
               found.unfit.push({ peer, path: light.path, count: trial.conflicts.filter((one) => !one.main && !below?.includes(one)).length, ...trial.whole ? { whole: trial.whole, unsure: trial.at === null, count: 1 } : {} });
             }
           }
@@ -8024,9 +8030,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
               const used = [...new Set(names)].filter((name) => changed?.some((symbol) => symbolsOverlap(symbol, name)) && name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               if (used.length) uses.push({ peer, path: light.path, source, names: used });
             }
-            if (uses.length && !await isMoved(peer, light.path, reply2.text, deadline2)) found.added.push(...uses);
+            if (uses.length && !await isMoved(peer, light.path, reply2.text, deadline)) found.added.push(...uses);
           }
-          const moves = await crossed(peer, deadline2);
+          const moves = await crossed(peer, deadline);
           const all = moves || graph2.lost(light.path, text2, deleted, [...mine]).size ? await mergeWith(peer) : void 0;
           for (const { source, at: at2 } of all ? await leadNowhere(graph2, all, light.path, "theirs", peer) : []) hits.push({ consumer: light.path, source, peer, missing: [""], adoptable: true, ...at2 ? { at: at2 } : {}, ...apart ? { apart } : {} });
           const placed = moves && all ? inMerge(all, light.path) : void 0;
@@ -8039,7 +8045,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
             if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
             const was = await before.get(source);
             if (was == null) continue;
-            const fits = await misfit(graph2, { path: at, text: text2 }, source, was, here.text ?? "", imports, peer, deadline2);
+            const fits = await misfit(graph2, { path: at, text: text2 }, source, was, here.text ?? "", imports, peer, deadline);
             const missing = fits.missing.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
             const how = { adoptable: true, ...apart ? { apart } : {} };
             if (missing.length) hits.push({ consumer: light.path, source, peer, missing, ...how });
@@ -8051,18 +8057,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
         })
       );
     }
-    await Promise.race([Promise.all([...checks, ...gone, ...stranded]), deadline2]);
+    await Promise.race([Promise.all([...checks, ...gone, ...stranded]), deadline]);
     return found;
   };
   const mostlySame = (one, other) => Math.min(landedScore(null, one, other), landedScore(null, other, one)) >= LANDED;
-  const isMoved = async (peer, path, text2, deadline2) => {
+  const isMoved = async (peer, path, text2, deadline) => {
     const candidate = (old) => old !== path && isTest(old) && extname(old) === extname(path);
     const taken2 = stack.adopted(own.branch).filter((item) => item.from === peer.clientId && candidate(item.path) && !peer.lights.some((light) => light.kind === "edit" && light.path === item.path));
     if (taken2.some((item) => mostlySame(stack.snapshot(item.hash) ?? "", text2))) return true;
     const named3 = (light) => Number(basename2(light.path) === basename2(path));
     const lights = peer.lights.filter((light) => light.kind === "edit" && candidate(light.path)).sort((a, b) => named3(b) - named3(a));
     for (const light of lights.slice(0, MAX_STOP_TRIALS)) {
-      const gone = await Promise.race([theirVersion(peer, light), deadline2]);
+      const gone = await Promise.race([theirVersion(peer, light), deadline]);
       if (!gone) return true;
       if (gone.ok && gone.status === "deleted" && mostlySame(await sharedBase(light.path, gone, peer) ?? "", text2)) return true;
     }
@@ -8076,7 +8082,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const told = names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
     return told.length ? [{ path, source, peer, names: told, adoptable: canAdoptFrom(peer, source) }] : [];
   };
-  const checkPackage = async (path, deadline2, edit, since = Infinity) => {
+  const checkPackage = async (path, deadline, edit, since = Infinity) => {
     const graph2 = code;
     if (!graph2 || !path.endsWith(".go")) return [];
     const near = [...peers.values()].flatMap(
@@ -8113,21 +8119,21 @@ If it changes what you are about to hand over, deal with it now or say so in you
       );
       return found.flat();
     };
-    return Promise.race([look2(), deadline2.then(() => [])]).catch((error) => {
+    return Promise.race([look2(), deadline.then(() => [])]).catch((error) => {
       log(`could not compare the names of ${path} with teammates': ${String(error)}`);
       return [];
     });
   };
-  const findClashes = async (deadline2) => {
+  const findClashes = async (deadline) => {
     const found = await Promise.all(
       own.lights.filter((light) => light.kind === "edit" && code?.isSupported(light.path)).slice(0, MAX_STOP_TRIALS).map(async ({ path, touchedAt }) => {
         const mine = readOwn(path);
         const same = sharingOn(path).filter(({ light }) => light.touchedAt <= touchedAt).map(async ({ peer, light }) => {
-          const theirs = await Promise.race([theirVersion(peer, light), deadline2]);
+          const theirs = await Promise.race([theirVersion(peer, light), deadline]);
           if (!theirs?.ok || theirs.truncated || "error" in mine) return [];
-          return clashIn(path, path, peer, twiceIn(path, await tryMerge(path, mine.text, theirs, peer, void 0, deadline2), mine.text, theirs).twice ?? []);
+          return clashIn(path, path, peer, twiceIn(path, await tryMerge(path, mine.text, theirs, peer, void 0, deadline), mine.text, theirs).twice ?? []);
         });
-        return [...(await Promise.all(same)).flat(), ...await checkPackage(path, deadline2, void 0, touchedAt)];
+        return [...(await Promise.all(same)).flat(), ...await checkPackage(path, deadline, void 0, touchedAt)];
       })
     );
     return found.flat();
@@ -8350,7 +8356,7 @@ ${toLf(theirs.text)}
     const back = /* @__PURE__ */ new Map();
     const [gone, stands] = [[], /* @__PURE__ */ new Set()];
     for (const item of stack.recorded(branch)) {
-      const stat = statSync4(join10(repo.root, item.path), { throwIfNoEntry: false });
+      const stat = statSync5(join10(repo.root, item.path), { throwIfNoEntry: false });
       const [of, key3] = [[item.path, item.baseHash, item.was, ...item.before.map((old) => old.baseHash)].join("|"), `${fork}|${stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : digest(hidden.get(item.path) ?? "")}`];
       let known = undoneAt.get(of);
       if (known?.key !== key3 || known.head !== null && known.head !== head) {
@@ -8519,7 +8525,7 @@ ${toLf(theirs.text)}
       const folders = /* @__PURE__ */ new Set();
       for (const path of known) for (let folder = dirname3(path); folder !== "." && !folders.has(folder); folder = dirname3(folder)) folders.add(folder);
       const sameFile = (path) => {
-        const at = (name) => statSync4(join10(repo.root, name), { throwIfNoEntry: false })?.ino;
+        const at = (name) => statSync5(join10(repo.root, name), { throwIfNoEntry: false })?.ino;
         const other = spelled.get(path.toLowerCase())?.find((name) => name !== path && at(path) !== void 0 && at(name) === at(path));
         if (other) return other;
         for (let folder = dirname3(path); folder !== dirname3(folder); folder = dirname3(folder)) {
@@ -9099,7 +9105,7 @@ ${toLf(theirs.text)}
   let viewPage = null;
   const readViewPage = () => {
     const file = new URL("./view.html", import.meta.url);
-    const mtime = statSync4(file).mtimeMs;
+    const mtime = statSync5(file).mtimeMs;
     if (viewPage?.mtime !== mtime) viewPage = { html: readFileSync8(file, "utf8"), mtime };
     return viewPage.html;
   };

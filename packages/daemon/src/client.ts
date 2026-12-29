@@ -1,13 +1,24 @@
 /** Talking to the checkout's daemon from a short-lived process (a hook or a CLI command). */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
-import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { BUILD } from './config.ts';
 import type { DaemonState } from './daemon.ts';
 import { gitVersion, tooOldGit } from './git.ts';
-import { logPath, makeStateDir, placeOf, statePath, stoppedPath, type Repo } from './repo.ts';
+import { lockPath, logPath, makeStateDir, placeOf, statePath, stoppedPath, type Repo } from './repo.ts';
+
+const LOCK_GRACE_MS = 5_000;
+
+/** The process that starts as this checkout's daemon, or waits for a silent one to answer; null when there is none: the lock of one that serves is old. */
+export function startingPid(repo: Repo): number | null {
+  try {
+    return Date.now() - statSync(lockPath(repo)).mtimeMs < LOCK_GRACE_MS ? Number(readFileSync(lockPath(repo), 'utf8')) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The daemon serving this checkout; null when there is none, or the file came with a copy and names another checkout's. */
 export function readState(repo: Repo): DaemonState | null {
@@ -191,7 +202,8 @@ export async function ensureDaemon(
   if (!script) return null;
   // A daemon left over from an older plugin version, started with other settings, or by a command: replace it.
   if (running) await request(running.state, 'POST', '/stop', undefined, 300).catch(() => null);
-  let child = spawnDaemon(repo, script, options.origin);
+  // Many calls may come at once while it is silent: one process is enough to wait for it.
+  let child = !running && startingPid(repo) !== null ? null : spawnDaemon(repo, script, options.origin);
 
   let respawns = 0;
   let spawnedAt = Date.now();
@@ -199,7 +211,7 @@ export async function ensureDaemon(
   while (Date.now() < deadline) {
     await sleep(40);
     // One that ends with 0 left the checkout to another daemon, which may still be starting.
-    const failed = Boolean(child.exitCode);
+    const failed = Boolean(child?.exitCode);
     let found = await ping(repo, 200);
     if (found && found.state.pid === running?.state.pid) found = null;
     if (found && (await fits(found))) return found.state;

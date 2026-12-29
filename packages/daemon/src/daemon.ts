@@ -35,7 +35,7 @@ import {
   type Presence,
   type ServerMessage,
 } from '@coop/protocol';
-import { ping, proofOf, readState, type Origin } from './client.ts';
+import { ping, proofOf, readState, startingPid, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
 import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap, type ImportInfo } from '@coop/graph/model';
 import { besideScript, byNamespace, holdsModule, movesFreely, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
@@ -174,7 +174,6 @@ const NOTICE_TTL_MS = 60 * 60_000;
 const INTENT_TTL_MS = 2 * 60 * 60_000;
 /** A plan and a task survive a restart of the daemon (a plugin update, an idle exit) for this long. */
 const REMEMBER_MS = 24 * 60 * 60_000;
-const LOCK_GRACE_MS = 5_000;
 const MAX_LOG_BYTES = 1024 * 1024;
 const MAX_PLAN_FILE_BYTES = 256 * 1024;
 const SEND_TIMEOUT_MS = 4_000;
@@ -202,6 +201,7 @@ const FIRST_BOARD_MS = Number(process.env.COOP_FIRST_BOARD_MS) || 500;
 const COMMAND_BOARD_MS = 3_000;
 /** How long a daemon that is there and does not answer has before another takes its place. */
 const STALLED_MS = 5_000;
+const PING_MS = 500;
 /** How many files `coop adopt` asks a teammate's checkout for at a time: each starts several git processes there, which its own hooks wait behind. */
 const MAX_ASKED_AT_ONCE = 4;
 /** A checkout that did not answer is not asked again for this long, unless it is heard from. */
@@ -619,7 +619,8 @@ interface Notice {
 /**
  * Only one daemon per checkout. The lock file settles races between hooks that
  * start at the same moment; a lock older than the grace period with no daemon
- * answering is a leftover from a crash and is taken over.
+ * answering is a leftover from a crash and is taken over. The one that has it
+ * keeps it young by taking it again.
  */
 function acquireLock(repo: Repo): boolean {
   const path = lockPath(repo);
@@ -638,12 +639,7 @@ function acquireLock(repo: Repo): boolean {
     return take('wx');
   } catch (error) {
     if (noRoom(error)) throw error;
-    try {
-      if (Date.now() - statSync(path).mtimeMs < LOCK_GRACE_MS) return false;
-    } catch {
-      // Vanished in between: fall through and take it.
-    }
-    return take('w');
+    return [null, process.pid].includes(startingPid(repo)) && take('w');
   }
 }
 
@@ -708,18 +704,22 @@ function isAlive(pid: number | undefined): boolean {
 
 export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   makeStateDir(repo);
-  // A healthy daemon already serves this checkout (its lock is old, so the lock alone cannot tell).
-  const deadline = Date.now() + STALLED_MS;
-  for (;;) {
-    const asked = Date.now();
-    if (await ping(repo, 500)) return;
-    // One that is alive and silent may only be slow. Refused at once: its process id is another program's by now.
-    if (Date.now() - asked < 450 || Date.now() > deadline || !isAlive(readState(repo)?.pid)) break;
-  }
-  if (!acquireLock(repo)) return;
-  // One that fails before it serves leaves no lock behind: the next would take it for a daemon that is starting.
-  const unlock = (): void => rmSync(lockPath(repo), { force: true });
+  // One that ends before it serves leaves no lock behind: the next would take it for a daemon that is starting.
+  const unlock = (): void => {
+    if (startingPid(repo) === process.pid) rmSync(lockPath(repo), { force: true });
+  };
   process.on('exit', unlock);
+  // A healthy daemon may already serve this checkout (its lock is old, so the lock alone cannot tell). One that is alive and silent
+  // may only be slow: it is asked for STALLED_MS, counted and not by the clock, which goes on while the computer sleeps.
+  for (let silent = PING_MS; ; silent += PING_MS) {
+    if (!acquireLock(repo)) return;
+    const asked = Date.now();
+    if (await ping(repo, PING_MS)) return;
+    // Refused at once: its process id is another program's by now.
+    if (Date.now() - asked < 450 || silent >= STALLED_MS || !isAlive(readState(repo)?.pid)) break;
+  }
+  // Several may have found the same old lock at once: the last that wrote has it.
+  if (!acquireLock(repo)) return;
   // Left by a git that was killed: only this daemon writes these two, and with a lock beside them never again.
   for (const name of ['base.index', 'restack.index']) rmSync(join(stateDir(repo), `${name}.lock`), { force: true });
 
@@ -891,8 +891,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Each session's task list, by task id, when it is built one call at a time. Apart from the session, which may be resumed after its end (#415). */
   const lists = new Map<string, Map<string, PlanTask>>();
   const remember = (): void => {
-    // Saved once the settings are read.
-    if (!config) return;
+    // Saved once the settings are read, and not over what a daemon that took this checkout over knows by now.
+    if (!config || !isOurs()) return;
     const { sharePrompt, sharePlan } = config;
     try {
       const saved = {
