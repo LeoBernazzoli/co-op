@@ -3303,7 +3303,27 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * `tree`: the files as they are to be, where that is not as they are here.
    */
   const misfit = async (graph: LocalGraph, file: { path: string; text: string }, source: string, was: string, now: string, uses: ImportInfo[], peer?: Presence, deadline?: Promise<void>, tree?: ReadonlyMap<string, string | null>): Promise<{ missing: string[]; gained: Map<string, string[]> }> => {
-    const missing = graph.removed(source, was, now, uses);
+    const mine = new Set(own.lights.filter((light) => light.kind === 'edit' && !tree).map((light) => light.path));
+    /** The texts `path` can have in the merge: `LocalGraph.gives` asks for them. */
+    const versions = async (path: string): Promise<string[] | null> => {
+      if (path === source) return [now];
+      if (tree?.has(path)) return [tree.get(path) ?? []].flat();
+      const light = peer?.lights.find((one) => one.kind === 'edit' && one.path === path);
+      const reply = light && (await Promise.race([theirVersion(peer as Presence, light), deadline]));
+      if (light ? !reply?.ok || reply.truncated || reply.path !== path : (peer?.lights.length ?? 0) >= LIMITS.maxLights) return null;
+      const here = light && !mine.has(path) ? { text: null } : readOwn(path);
+      if ('error' in here || (!light && here.text === null)) return null;
+      return [here.text, reply?.status === 'deleted' ? null : reply?.text].filter((text) => typeof text === 'string');
+    };
+    const missing: string[] = [];
+    for (const name of graph.removed(source, was, now, uses)) {
+      const found = uses.filter((item) => item.imported === name);
+      const behind = found.every((item) => item.indirect) ? found.flatMap((item) => item.index ?? []) : [];
+      // With a file that one side moved and the other changed, git may have any of them at another path.
+      if (behind.length && peer && (await crossed(peer, deadline as Promise<void>))) continue;
+      const given = await Promise.all(behind.map((index) => graph.gives(index, versions, peer?.lights.map((light) => light.path) ?? [])));
+      if (!behind.length || given.includes(false)) missing.push(name);
+    }
     // An argument too many is told only of what `coop adopt` takes, and never of JavaScript: there, and through `require`, it is no error.
     const gained = graph.gained(source, was, now, uses, tree && !/\.[cm]?jsx?$/.test(file.path) && !/\brequire\(/.test(file.text));
     if (!movesFreely(source) || (!missing.length && !gained.size)) return { missing, gained };
@@ -3332,7 +3352,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!reply?.ok || reply.truncated) return unknown;
       theirs.set(light.path, reply.status === 'deleted' ? null : reply.text);
     }
-    const mine = new Set(own.lights.filter((light) => light.kind === 'edit' && !tree).map((light) => light.path));
     const settled = (names: string[], asks?: Map<string, string[]>) => graph.settled(file.path, file.text, source, names, uses, theirs, mine, asks);
     const still = new Set(settled([...gained.keys()], gained));
     return { missing: settled(missing), gained: new Map([...gained].filter(([name]) => still.has(name))) };
@@ -3416,6 +3435,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             });
             pending.set(key, version);
           }
+          const dropped = (reply?: CodeReply) => reply?.status === 'deleted' && !movesFreely(source);
+          checks.push(Promise.race([version, deadline]).then((found) => (dropped(found?.reply) ? lookFor(consumer, peer) : [])));
           checks.push(
             Promise.race([version, deadline]).then(async (found) => {
               if (!found) return [];
@@ -3423,10 +3444,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               let [was, there] = [found.was, reply.text];
               const told = (names: string[]) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) };
-              // Where a name is free to be in another file, `settled` looks for it.
-              if (reply.status === 'deleted' && !movesFreely(source)) return lookFor(consumer, peer);
+              // Where a name is free to be in another file, `settled` looks for it. Of one that is gone, `lookFor` tells all but what comes through an index.
               const against = async (uses: ImportInfo[], as: string, path = consumer): Promise<BrokenImport[]> => {
-                const { missing, gained } = await misfit(graph, { path, text: as }, source, was, there, uses, peer, deadline);
+                const { missing, gained } = await misfit(graph, { path, text: as }, source, was, there, dropped(reply) ? uses.filter((item) => item.index) : uses, peer, deadline);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               let hits = await against(imports, text);

@@ -724,7 +724,7 @@ test('require() and import() with a literal path are imports; anything else is i
     assert.deepEqual([...info.namedExports.keys()], ['f'], value);
   }
   const destructured = extract('m.js', "export const { f } = require('./lib/a');\n", 'exports');
-  assert.deepEqual([destructured.symbols, [...destructured.namedExports.keys()]], [[], ['*']], 'as before #12');
+  assert.deepEqual([destructured.symbols, [...destructured.namedExports.keys()]], [[], ['*', '?']], 'as before #12');
 });
 
 test('tsconfig: a relative extends is followed, the child wins, and a file takes the nearest config above it', (t) => {
@@ -1501,4 +1501,33 @@ test('the graph keeps the names of a file in memory, not its text', async (t) =>
   assert(graph.code.symbol('m7.ts#aNameThatIsNotShort7'));
   const grown = (process.memoryUsage().heapUsed - before) / 1e6;
   assert(grown < 5, `${grown.toFixed(1)} MB for 40 names`);
+});
+
+test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
+  const given = async (files, name = 'total') => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-index-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+    await graph.sync();
+    return graph.gives({ path: Object.keys(files)[0], name }, async (path) => (files[path] === undefined ? null : [files[path]]), []);
+  };
+  const index = { 'index.ts': "export * from './a';\nexport * from './b';\n", 'a.ts': 'export const sum = 1;\n' };
+  assert.equal(await given({ ...index, 'b.ts': 'export const other = 1;\n' }), false);
+  assert.equal(await given({ ...index, 'b.ts': "export * from './index';\nexport { sum as all } from './a';\n" }), false, 'a circle');
+  for (const [file, text] of [
+    ['b.ts', 'export function total() {}\n'],
+    ['b.ts', 'const x = 1;\nexport { x as total };\n'],
+    ['b.ts', "export { sum as total } from './a';\n"],
+    ['b.ts', 'export const { total } = make();\n'],
+    ['b.ts', 'export const total = ;\n'],
+    ['b.ts', "export * from 'some-package';\n"],
+    ['b.js', 'module.exports = { total: 1 };\n'],
+    ['b.d.ts', 'declare const total: number;\n'],
+    ['c.ts', ''],
+  ]) assert.equal(await given({ ...index, [file]: text }), true, `${file} ${text}`);
+  const python = { '__init__.py': 'from .a import *\nfrom .b import *\n', 'a.py': 'sum = 1\n' };
+  assert.equal(await given({ ...python, 'b.py': 'x = 1\n' }), false);
+  for (const text of ['def total(): pass\n', 'from .a import sum as total\n', 'def __getattr__(name): ...\n', 'from package import *\n']) assert.equal(await given({ ...python, 'b.py': text }), true, text);
 });

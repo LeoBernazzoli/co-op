@@ -319,7 +319,7 @@ function exportInto(node: Node, info: FileInfo, localExports: LocalExports): voi
     const names = declare(declaration, node, info, true);
     if (!isDefault) {
       // An unrecognized declaration (e.g. destructuring) can still export the old name.
-      if (!names.length) info.namedExports?.set('*', null);
+      if (!names.length) info.namedExports?.set('*', null).set('?', null);
       for (const name of names) info.namedExports?.set(name, null);
       return;
     }
@@ -482,7 +482,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
   // A name bound twice is one or the other: what is known of it no longer holds.
   const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null): void => {
     // A module with `__getattr__` can supply any name.
-    if (name === '__getattr__') name = '*';
+    if (name === '__getattr__') bind('?'), (name = '*');
     const again = info.namedExports?.has(name);
     info.namedExports?.set(name, again ? null : fields);
     info.signatures?.delete(name);

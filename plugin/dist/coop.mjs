@@ -1390,7 +1390,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+47dc67ab03" : "dev";
+var BUILD = true ? "2.0.3+79d96df953" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2436,6 +2436,7 @@ var LocalGraph = class _LocalGraph {
       if (!result.has(source)) result.set(source, []);
       result.get(source).push(item);
     };
+    const others = new Set(also);
     const objects = /* @__PURE__ */ new Set();
     for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
       if (item.imported === "default" || item.imported === "*" || !item.local && !passed) continue;
@@ -2448,7 +2449,12 @@ var LocalGraph = class _LocalGraph {
       if (!source || source === path || objects.has(item.from)) continue;
       add(source, item);
       const origin = this.graph.origin(source, item.imported);
-      if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
+      const passes = item.indirect ? [] : this.graph.file(source)?.reexports ?? [];
+      const stars = passes.some((one) => one.exported === item.imported) ? [] : passes.filter((one) => one.exported === "*");
+      const behind = origin.symbol ? [origin] : stars.map((one) => ({ path: this.graph.resolve(source, one.from, others) ?? source, symbol: item.imported }));
+      for (const { path: at, symbol } of behind) {
+        if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...stars[0] && { index: { path: source, name: item.imported } } });
+      }
       for (const { at, gives } of item.literals ?? []) {
         const type = at.length ? this.typeAt(origin, at) : null;
         if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
@@ -2915,6 +2921,25 @@ var LocalGraph = class _LocalGraph {
     const exports = this.inspect(path, readFileSync6(join5(this.repo.root, path), "utf8"), "exports")?.namedExports;
     return !exports || exports.has(name) || exports.has("*");
   }
+  /**
+   * Whether the index `path` still gives `name` to those who import it, by what it re-exports with `export *` too, or that cannot be told.
+   * `versions`: the texts a file can have after the merge, none when it is gone, null when that is not known. `also`: files that may be there besides those here.
+   */
+  async gives({ path, name }, versions, also, among = /* @__PURE__ */ new Set([...this.known, ...also]), seen = /* @__PURE__ */ new Set()) {
+    if (seen.has(path)) return false;
+    seen.add(path);
+    const texts = path.endsWith(".d.ts") ? null : await versions(path);
+    if (!texts) return true;
+    for (const text2 of texts) {
+      const info = this.inspect(path, text2, "exports");
+      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has("?") || /\bexports\b|\bexport =/.test(text2)) return true;
+      for (const { exported, from } of info.reexports) {
+        const next = exported === "*" ? this.graph.resolve(path, from, among, true) : void 0;
+        if (next === null || next && await this.gives({ path: next, name }, versions, also, among, seen)) return true;
+      }
+    }
+    return false;
+  }
   /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name. */
   removed(path, here, there, imports) {
     const was = this.inspect(path, here, "exports");
@@ -2944,10 +2969,10 @@ var LocalGraph = class _LocalGraph {
         if (call.count > places(next) && !short.length) missing.add(`${item.imported}(${old.map((arg) => arg.name).join(", ")})`);
       }
     }
-    for (const { imported, fields = [], literals = [], indirect, spaces } of imports) {
+    for (const { imported, fields = [], literals = [], indirect, index, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
-        if (!indirect) missing.add(imported);
+        if (!indirect || index) missing.add(imported);
       } else {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) {
@@ -7535,7 +7560,25 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return crlf ? text2.replace(/\n/g, "\r\n") : text2;
   };
   const misfit = async (graph2, file, source, was, now, uses, peer, deadline2, tree) => {
-    const missing = graph2.removed(source, was, now, uses);
+    const mine = new Set(own.lights.filter((light) => light.kind === "edit" && !tree).map((light) => light.path));
+    const versions = async (path) => {
+      if (path === source) return [now];
+      if (tree?.has(path)) return [tree.get(path) ?? []].flat();
+      const light = peer?.lights.find((one) => one.kind === "edit" && one.path === path);
+      const reply2 = light && await Promise.race([theirVersion(peer, light), deadline2]);
+      if (light ? !reply2?.ok || reply2.truncated || reply2.path !== path : (peer?.lights.length ?? 0) >= LIMITS.maxLights) return null;
+      const here = light && !mine.has(path) ? { text: null } : readOwn(path);
+      if ("error" in here || !light && here.text === null) return null;
+      return [here.text, reply2?.status === "deleted" ? null : reply2?.text].filter((text2) => typeof text2 === "string");
+    };
+    const missing = [];
+    for (const name of graph2.removed(source, was, now, uses)) {
+      const found = uses.filter((item) => item.imported === name);
+      const behind = found.every((item) => item.indirect) ? found.flatMap((item) => item.index ?? []) : [];
+      if (behind.length && peer && await crossed(peer, deadline2)) continue;
+      const given = await Promise.all(behind.map((index) => graph2.gives(index, versions, peer?.lights.map((light) => light.path) ?? [])));
+      if (!behind.length || given.includes(false)) missing.push(name);
+    }
     const gained = graph2.gained(source, was, now, uses, tree && !/\.[cm]?jsx?$/.test(file.path) && !/\brequire\(/.test(file.text));
     if (!movesFreely(source) || !missing.length && !gained.size) return { missing, gained };
     const theirs = new Map(tree);
@@ -7560,7 +7603,6 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!reply2?.ok || reply2.truncated) return unknown;
       theirs.set(light.path, reply2.status === "deleted" ? null : reply2.text);
     }
-    const mine = new Set(own.lights.filter((light) => light.kind === "edit" && !tree).map((light) => light.path));
     const settled = (names, asks) => graph2.settled(file.path, file.text, source, names, uses, theirs, mine, asks);
     const still = new Set(settled([...gained.keys()], gained));
     return { missing: settled(missing), gained: new Map([...gained].filter(([name]) => still.has(name))) };
@@ -7630,6 +7672,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
             });
             pending.set(key3, version3);
           }
+          const dropped = (reply2) => reply2?.status === "deleted" && !movesFreely(source);
+          checks.push(Promise.race([version3, deadline2]).then((found) => dropped(found?.reply) ? lookFor(consumer, peer) : []));
           checks.push(
             Promise.race([version3, deadline2]).then(async (found) => {
               if (!found) return [];
@@ -7637,9 +7681,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
               let [was, there] = [found.was, reply2.text];
               const told = (names2) => names2.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...pathTo(peer.clientId, clientId) ? { follows: true } : {} };
-              if (reply2.status === "deleted" && !movesFreely(source)) return lookFor(consumer, peer);
               const against = async (uses2, as, path = consumer) => {
-                const { missing, gained } = await misfit(graph2, { path, text: as }, source, was, there, uses2, peer, deadline2);
+                const { missing, gained } = await misfit(graph2, { path, text: as }, source, was, there, dropped(reply2) ? uses2.filter((item) => item.index) : uses2, peer, deadline2);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               let hits = await against(imports, text2);

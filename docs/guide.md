@@ -926,6 +926,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **TypeScript, JavaScript and Python**
 
 - Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`. In Python also a name used through its module: `views.index` after `from . import views`.
+- The same names when they come through an index with `export * from './format'` or `from .format import *`. co-op then asks whether another file behind that index gives the name in the merge, his new ones included. It says nothing when it cannot read one of them: a package that is not in the repository, a file that uses `module.exports`.
 - A file they import that he deleted or moved, when nothing else is at that path after the merge.
 - An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
 
@@ -974,7 +975,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 - A type or a result that changed under the same name. The compiler tells you that.
 - What is on `main` already. co-op compares with work that is not merged yet, so on a branch that stays open for days, merge `main` often and build. Only `coop adopt` looks at `main` too, when [the teammate's branch starts from a newer one](#rarer-cases-when-you-take-his-version).
-- A teammate's file that does not parse at that moment, or that re-exports with `export *`.
+- A teammate's file that does not parse at that moment, or that has an `export *` itself.
 - A declaring file that both sides changed, unless he moved or deleted it. The [trial merge](#unmerged-code-on-request) speaks only when the two changes collide. If they merge, your agent may hear nothing of a name that is gone.
 - A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
 - A declaring file where a teammate's change conflicts with the `main` your branch is on. That is theirs to resolve when they merge `main`, and it is compared from then on.
@@ -986,7 +987,8 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **TypeScript, JavaScript and Python**
 
-- A name that reaches the code through a re-export or an inferred type (`const doc = load()`).
+- A name that reaches the code through an inferred type (`const doc = load()`).
+- A name that an index passes on by name (`export { size } from './format'`), when he removed it from `format.ts` and left that line: his own branch does not build then.
 - A member of a class, except the Python fields above.
 
 **TypeScript and JavaScript**

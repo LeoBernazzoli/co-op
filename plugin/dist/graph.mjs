@@ -6013,7 +6013,7 @@ function exportInto(node, info2, localExports) {
   if (declaration) {
     const names = declare(declaration, node, info2, true);
     if (!isDefault) {
-      if (!names.length) info2.namedExports?.set("*", null);
+      if (!names.length) info2.namedExports?.set("*", null).set("?", null);
       for (const name2 of names) info2.namedExports?.set(name2, null);
       return;
     }
@@ -6145,7 +6145,7 @@ function extractPython(root, check) {
   }
   const handled = /* @__PURE__ */ new Set();
   const bind = (name2, fields = null, signature = null) => {
-    if (name2 === "__getattr__") name2 = "*";
+    if (name2 === "__getattr__") bind("?"), name2 = "*";
     const again = info2.namedExports?.has(name2);
     info2.namedExports?.set(name2, again ? null : fields);
     info2.signatures?.delete(name2);
