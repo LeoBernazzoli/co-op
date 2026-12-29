@@ -3,6 +3,10 @@ import type { Node } from 'web-tree-sitter';
 import type { FileInfo, SymbolInfo, SymbolKind } from './model.ts';
 
 export const MAX_REFS = 500;
+/** Of a statement that declares many names (`a, b, c = f()`), the references that are kept in all: each name has the same ones. */
+export const MAX_TOGETHER = 50_000;
+/** Types and modules written inside one another that are read: each is read again for all those it is in. */
+export const MAX_NESTED = 10;
 
 export const named = (node: Node | null | undefined): Node[] => (node?.namedChildren ?? []).filter((child): child is Node => child !== null && !child.type.endsWith('comment'));
 export const field = (node: Node, name: string): Node[] => node.childrenForFieldName(name).filter((child): child is Node => child !== null && child.isNamed);

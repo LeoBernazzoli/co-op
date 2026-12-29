@@ -4,7 +4,7 @@
  */
 import type { Node } from 'web-tree-sitter';
 import { shapeOf, type FileInfo, type ImportInfo, type SymbolKind } from './model.ts';
-import { emptyInfo, named, namesUnder, symbolOf, type At } from './syntax.ts';
+import { MAX_NESTED, emptyInfo, named, namesUnder, symbolOf, type At } from './syntax.ts';
 
 const ITEMS: Record<string, SymbolKind> = {
   function_item: 'function',
@@ -59,11 +59,17 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
     return whole;
   };
 
-  /** The items around a node that are modules written in this file: a `super` there leads out of the innermost one. */
+  /** The items around a node that are modules written in this file: a `super` there leads out of the innermost one. Asked of one node after the other, as `node.parent` looks for it from the root down. */
+  const modules = root.descendantsOfType('mod_item').filter((node): node is Node => node !== null).reverse();
+  const around: Node[] = [];
   const modulesAround = (node: Node): number => {
-    let count = 0;
-    for (let at = node.parent; at; at = at.parent) if (at.type === 'mod_item') count++;
-    return count;
+    const leave = (at: number): void => { while (around.length && around.at(-1)!.endIndex <= at) around.pop(); };
+    while (modules.length && modules.at(-1)!.startIndex < node.startIndex) {
+      leave(modules.at(-1)!.startIndex);
+      around.push(modules.pop()!);
+    }
+    leave(node.startIndex);
+    return around.length;
   };
   const fromFile = (path: string[], depth: number): string[] => {
     let up = 0;
@@ -114,6 +120,7 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
   let of = new Set<string>();
   const types = new Set(named(root).flatMap((node) => (/^(struct|union|enum|trait|type)_item$/.test(node.type) ? [node.childForFieldName('name')?.text] : [])));
   const items = (body: Node | null, owner: string, depth: number, open: boolean): void => {
+    if (owner.split('.').length > MAX_NESTED) return;
     /** Its attributes, which are written before it. */
     let first: Node | undefined;
     for (const node of named(body)) {
@@ -314,9 +321,13 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
   }
   /** What the functions of this file give, `Desk.open()` for one of a type. */
   const given: Names = new Map();
+  const owners = new Map<number, string>();
+  for (const node of root.descendantsOfType('impl_item')) {
+    const type = /^\w+/.exec(node?.childForFieldName('type')?.text ?? '')?.[0];
+    for (const item of named(node?.childForFieldName('body'))) owners.set(item.id, `${type}.`);
+  }
   for (const node of root.descendantsOfType('function_item')) {
-    const owner = node?.parent?.parent?.type === 'impl_item' ? `${/^\w+/.exec(node.parent.parent.childForFieldName('type')?.text ?? '')?.[0]}.` : '';
-    bind(given, `${owner}${node?.childForFieldName('name')?.text}()`, typePath(node?.childForFieldName('return_type')?.text));
+    bind(given, `${(node && owners.get(node.id)) ?? ''}${node?.childForFieldName('name')?.text}()`, typePath(node?.childForFieldName('return_type')?.text));
   }
 
   let names: Names = new Map();

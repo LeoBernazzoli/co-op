@@ -18,6 +18,7 @@ import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
 import { extractRust } from './rust.ts';
+import { MAX_REFS, MAX_TOGETHER } from './syntax.ts';
 import { extractTypes } from './types.ts';
 
 type Grammar = 'typescript' | 'tsx' | 'python' | 'go' | 'java' | 'c_sharp' | 'rust';
@@ -125,7 +126,7 @@ export function loadExtractor(): Promise<Extractor> {
   return loading;
 }
 
-const MAX_REFS = 500;
+const NOTHING: Used = { refs: [], memberRefs: [] };
 const REFERENCE_TYPES = new Set(['identifier', 'type_identifier', 'shorthand_property_identifier']);
 const FUNCTION_VALUES = new Set(['arrow_function', 'function_expression', 'function', 'generator_function']);
 const DECLARATION_KINDS: Record<string, SymbolKind> = {
@@ -181,11 +182,13 @@ function requireInto(declarator: Node, info: FileInfo): boolean {
   return true;
 }
 
+type Used = { refs: string[]; memberRefs: string[] };
+
 /**
  * Every name used under `node`, walked with a cursor so no node objects are built for the tree.
  * A `require()` or `import()` met on the way becomes an import of the whole file, used by this node.
  */
-function references(node: Node, self: string, info: FileInfo): { refs: string[]; memberRefs: string[] } {
+function references(node: Node, info: FileInfo): Used {
   const refs = new Set<string>();
   const memberRefs = new Set<string>();
   const nested: ImportInfo[] = [];
@@ -194,7 +197,13 @@ function references(node: Node, self: string, info: FileInfo): { refs: string[];
   walk: for (;;) {
     const type = cursor.nodeType;
     if (type === 'import' || (type === 'identifier' && cursor.nodeText === 'require')) {
-      const from = requested(cursor.currentNode.parent);
+      let from: string | null = null;
+      if (cursor.currentFieldName === 'function') {
+        // The call it is the start of. Not `node.parent`, which looks for it from the root down.
+        cursor.gotoParent();
+        from = requested(cursor.currentNode);
+        cursor.gotoFirstChild();
+      }
       // No identifier has a space: the name cannot meet a real one.
       const local = `import ${from}`;
       if (from && refs.size < MAX_REFS) {
@@ -223,25 +232,29 @@ function references(node: Node, self: string, info: FileInfo): { refs: string[];
     }
   }
   cursor.delete();
-  refs.delete(self);
-  for (const item of nested) {
+  const members = [...memberRefs];
+  // The same import again, in another method of a class, says nothing new.
+  for (const item of new Map(nested.map((one) => [`${one.local} ${one.imported} ${one.from}`, one])).values()) {
+    // shortcut: of thousands in one declaration the first ones, until there is code that has them.
+    if (refs.size + memberRefs.size > 4 * MAX_REFS) break;
     // Python: an import in a function binds the name there only, so it gets one that no other code can have.
     const local = `import ${info.imports.length} ${item.local}`;
     info.imports.push({ ...item, local });
     refs.add(local);
-    for (const member of [...memberRefs]) if (member.startsWith(`${item.local}.`)) memberRefs.add(local + member.slice(item.local.length));
+    for (const member of members) if (member.startsWith(`${item.local}.`)) memberRefs.add(local + member.slice(item.local.length));
   }
   return { refs: [...refs], memberRefs: [...memberRefs] };
 }
 
-function add(info: FileInfo, name: string, kind: SymbolKind, range: Node, exported: boolean, body: Node, self = name): void {
+function add(info: FileInfo, name: string, kind: SymbolKind, range: Node, exported: boolean, body: Node, self = name, used = references(body, info)): void {
   info.symbols.push({
     name,
     kind,
     startLine: range.startPosition.row + 1,
     endLine: range.endPosition.row + 1,
     exported,
-    ...references(body, self, info),
+    refs: used.refs.filter((ref) => ref !== self),
+    memberRefs: used.memberRefs,
   });
 }
 
@@ -377,7 +390,7 @@ function extract(root: Node, check?: Check): FileInfo {
       const inner = named(statement)[0];
       if (inner && (inner.type === 'internal_module' || inner.type === 'module')) declare(inner, statement, info, false);
       // `require('./setup')`, `import('./a').then(...)` at the top level: used by the file.
-      else references(statement, '', info);
+      else references(statement, info);
     } else declare(statement, statement, info, false);
   }
   for (const [local, exported] of localExports) {
@@ -435,17 +448,21 @@ function pythonTargets(assignment: Node): string[] {
   return names;
 }
 
-/** Whether an import is in a `try` that goes on without it: `except ImportError:`. With `then`, also whether it is what is done instead. */
-function isHandled(node: Node, then = false): boolean {
+/** Whether an import is in a `try` that goes on without it: `except ImportError:`. With `then`, also whether it is what is done instead. `known`: what each clause and `try` said, asked once for all the imports in it. */
+function isHandled(node: Node, known: Map<number, boolean>, then = false): boolean {
+  const once = (at: Node, ask: () => boolean): boolean => {
+    if (!known.has(at.id)) known.set(at.id, ask());
+    return known.get(at.id)!;
+  };
   let child = node;
   for (let at = node.parent; at && at.type !== 'function_definition'; child = at, at = at.parent) {
-    if (then && at.type === 'except_clause' && /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text)) return true;
+    if (then && at.type === 'except_clause' && once(at, () => /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text))) return true;
     if (at.type !== 'try_statement' || at.childForFieldName('body')?.id !== child.id) continue;
-    for (const clause of named(at)) {
-      if (clause.type !== 'except_clause') continue;
+    const goesOn = (clause: Node): boolean => {
       const caught = named(clause).filter((part) => part.type !== 'block' && part.type !== 'comment');
-      if (!caught.length || caught.some((part) => /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/.test(part.text))) return true;
-    }
+      return !caught.length || caught.some((part) => /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/.test(part.text));
+    };
+    if (once(at, () => named(at).some((clause) => clause.type === 'except_clause' && goesOn(clause)))) return true;
   }
   return false;
 }
@@ -479,6 +496,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
     info.signatures = new Map();
   }
   const handled = new Set<ImportInfo>();
+  const known = new Map<number, boolean>();
   // A name bound twice is one or the other: what is known of it no longer holds.
   const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null): void => {
     // A module with `__getattr__` can supply any name.
@@ -499,7 +517,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
           // A name imported at module level can be imported from here in turn.
           if (item.imported !== '*') info.reexports.push({ exported: item.local, imported: item.imported, from: item.from });
           bind(item.local);
-          if (check === 'imports' && isHandled(node)) handled.add(item);
+          if (check === 'imports' && isHandled(node, known)) handled.add(item);
         }
         const from = pythonModule(node.childForFieldName('module_name')?.text ?? '');
         if (named(node).some((child) => child.type === 'wildcard_import')) {
@@ -529,8 +547,11 @@ function extractPython(root: Node, check?: Check): FileInfo {
         if (!owner) bind(name);
       } else if (node.type === 'expression_statement') {
         for (const assignment of named(node)) {
-          for (const name of pythonTargets(assignment)) {
-            if (top) add(info, owner ? `${owner}.${name}` : name, owner ? 'field' : 'variable', statement, true, assignment, name);
+          const names = pythonTargets(assignment);
+          // `A = B = f()`: read once for all of them.
+          const used = top && names.length ? references(assignment, info) : undefined;
+          for (const [i, name] of names.entries()) {
+            if (top) add(info, owner ? `${owner}.${name}` : name, owner ? 'field' : 'variable', statement, true, assignment, name, used && i * used.refs.length > MAX_TOGETHER ? NOTHING : used);
             if (!owner) bind(name);
           }
           // `Loan.taken = property(...)`: the class has more than its body says.
@@ -550,8 +571,8 @@ function extractPython(root: Node, check?: Check): FileInfo {
     info.modules = [];
     const inner: ImportInfo[] = [];
     for (const node of root.descendantsOfType(['import_statement', 'import_from_statement'])) {
-      if (node && isInner(node) && !isHandled(node)) inner.push(...pythonImports(node));
-      if (!node || isHandled(node, true)) continue;
+      if (node && isInner(node) && !isHandled(node, known)) inner.push(...pythonImports(node));
+      if (!node || isHandled(node, known, true)) continue;
       const module = node.childForFieldName('module_name');
       const names = node.childrenForFieldName('name').flatMap((item) => (item ? [item.childForFieldName('name')?.text ?? item.text] : []));
       if (module) info.modules.push({ from: pythonModule(module.text), names });

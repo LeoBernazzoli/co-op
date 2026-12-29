@@ -4,7 +4,7 @@
  */
 import type { Node } from 'web-tree-sitter';
 import type { FileInfo, Literal, Signature, SymbolInfo, SymbolKind, Use } from './model.ts';
-import { MAX_REFS, emptyInfo, field, named } from './syntax.ts';
+import { MAX_REFS, MAX_TOGETHER, emptyInfo, field, named } from './syntax.ts';
 
 /** Always there: a name of these that goes away from a package may still mean something. */
 const PREDECLARED = new Set(
@@ -270,30 +270,38 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     }
   };
 
-  const add = (name: string, kind: SymbolKind, range: Node, inside: () => void, result?: string): void => {
+  /** What `inside` reads refers to. */
+  const used = (inside: () => void): { refs: string[]; memberRefs: string[] } => {
     refs = new Set();
     memberRefs = new Set();
     scopes = [];
     if (check !== 'exports') inside();
-    refs.delete(name);
+    return { refs: [...refs], memberRefs: [...memberRefs] };
+  };
+  const add = (name: string, kind: SymbolKind, range: Node, { refs, memberRefs }: { refs: string[]; memberRefs: string[] }, result?: string): void => {
     const symbol: SymbolInfo = {
       name,
       kind,
       startLine: range.startPosition.row + 1,
       endLine: range.endPosition.row + 1,
       exported: /^\p{Lu}/u.test(name.slice(name.lastIndexOf('.') + 1)),
-      refs: [...refs],
-      memberRefs: [...memberRefs],
+      refs: refs.filter((ref) => ref !== name),
+      memberRefs,
     };
     if (result) symbol.result = result;
     if (name !== '_') info.symbols.push(symbol);
+  };
+  /** `var a, b = f()`: read once for all of them. */
+  const addAll = (names: string[], kind: SymbolKind, range: Node, inside: () => void, result?: string): void => {
+    const all = used(inside);
+    for (const [i, name] of names.entries()) add(name, kind, range, i * (all.refs.length + all.memberRefs.length) > MAX_TOGETHER ? { refs: [], memberRefs: [] } : all, result);
   };
 
   const declareType = (spec: Node, range: Node): void => {
     const name = spec.childForFieldName('name')?.text;
     const type = spec.childForFieldName('type');
     if (!name || !type) return;
-    add(name, type.type === 'interface_type' ? 'interface' : 'type', range, () => visit(spec));
+    add(name, type.type === 'interface_type' ? 'interface' : 'type', range, used(() => visit(spec)));
     // The fields and methods of another type, which nothing here tells: `type A = B`, `type A B`, an embedded type.
     let open = spec.type === 'type_alias' || (goType(type.text)?.many === false && !PREDECLARED.has(type.text));
     // Once is enough for a check: its text was read with the type.
@@ -304,13 +312,13 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       const names = field(member, 'name');
       const memberType = member.childForFieldName('type');
       if (member.type === 'method_elem') {
-        add(`${name}.${names[0]?.text}`, 'method', member, inner(member), result(member));
+        add(`${name}.${names[0]?.text}`, 'method', member, used(inner(member)), result(member));
         if (check === 'exports') (info.signatures ??= new Map()).set(`${name}.${names[0]?.text}`, asks(member));
-      } else if (names.length && memberType) for (const id of names) add(`${name}.${id.text}`, 'field', member, inner(memberType), own(spec, memberType.text));
+      } else if (names.length && memberType) addAll(names.map((id) => `${name}.${id.text}`), 'field', member, inner(memberType), own(spec, memberType.text));
       else {
         open = true;
         const embedded = goType(memberType?.text ?? '');
-        if (embedded && member.type === 'field_declaration') add(`${name}.${embedded.name}`, 'field', member, inner(member));
+        if (embedded && member.type === 'field_declaration') add(`${name}.${embedded.name}`, 'field', member, used(inner(member)));
       }
     }
     if (open) info.open?.push(name);
@@ -355,7 +363,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       const receiver = statement.type === 'method_declaration' ? goType(named(statement.childForFieldName('receiver'))[0]?.childForFieldName('type')?.text ?? '') : null;
       if (!name || (statement.type === 'method_declaration' && !receiver)) continue;
       const full = receiver ? `${receiver.name}.${name}` : name;
-      add(full, receiver ? 'method' : 'function', statement, () => callable(statement), result(statement));
+      add(full, receiver ? 'method' : 'function', statement, used(() => callable(statement)), result(statement));
       if (check === 'exports') (info.signatures ??= new Map()).set(full, asks(statement));
     } else if (statement.type === 'type_declaration' || statement.type === 'const_declaration' || statement.type === 'var_declaration') {
       const specs = statement.descendantsOfType(['type_spec', 'type_alias', 'const_spec', 'var_spec']).filter((spec): spec is Node => spec !== null);
@@ -364,7 +372,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       for (const spec of direct) {
         const range = direct.length === 1 ? statement : spec;
         if (spec.type.startsWith('type')) declareType(spec, range);
-        else for (const [i, name] of field(spec, 'name').entries()) add(name.text, 'variable', range, () => { if (!i || !check) visit(spec); }, spec.childForFieldName('type')?.text);
+        else addAll(field(spec, 'name').map((name) => name.text), 'variable', range, () => visit(spec), spec.childForFieldName('type')?.text);
       }
     }
   }

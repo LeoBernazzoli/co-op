@@ -3,8 +3,8 @@
  * tells and which its files share without an import. What a name means is looked for in graph.ts, by `sees`.
  */
 import type { Node } from 'web-tree-sitter';
-import { rootSymbol, shapeOf, type FileInfo, type Form, type SymbolKind, type Use } from './model.ts';
-import { emptyInfo, field, named, namesUnder, symbolOf, type At } from './syntax.ts';
+import { rootSymbol, shapeOf, type FileInfo, type Form, type SymbolInfo, type SymbolKind, type Use } from './model.ts';
+import { MAX_NESTED, MAX_TOGETHER, emptyInfo, field, named, namesUnder, symbolOf, type At } from './syntax.ts';
 
 const TYPES: Record<string, SymbolKind> = {
   class_declaration: 'class',
@@ -57,11 +57,12 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
     return own && field() === 'name' ? '' : name;
   };
 
-  const add = (name: string, kind: SymbolKind, range: Node, space: string, result?: string): void => {
+  const add = (name: string, kind: SymbolKind, range: Node, space: string, result?: string): SymbolInfo => {
     const symbol = symbolOf(name, kind, range, check ? new Set() : namesUnder(range, pick), !range.children.some((child) => /^(modifiers?)$/.test(child?.type ?? '') && /\bprivate\b/.test(child?.text ?? '')));
     if (space) symbol.namespace = space;
     if (result) symbol.result = result;
     info.symbols.push(symbol);
+    return symbol;
   };
 
   const members = (body: Node | null, owner: string, space: string): void => {
@@ -82,12 +83,17 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
       const holder = java || !list.length ? node : named(node).find((child) => child.type === 'variable_declaration');
       // `int size[]` in Java: its name says a part of its type.
       const result = list.some((item) => item.childForFieldName('dimensions')) || node.type === 'indexer_declaration' ? undefined : (holder?.childForFieldName('returns') ?? holder?.childForFieldName('type'))?.text;
-      for (const name of names) if (name) add(`${owner}.${name}`, kind, node, space, result);
+      // `int a, b, c`: read once for all of them.
+      let one: SymbolInfo | undefined;
+      for (const [i, name] of names.entries()) {
+        if (one && name) info.symbols.push({ ...one, name: `${owner}.${name}`, ...(i * one.refs.length > MAX_TOGETHER && { refs: [] }) });
+        else if (name) one = add(`${owner}.${name}`, kind, node, space, result);
+      }
     }
   };
   const declare = (node: Node, owner: string, space: string): void => {
     const own = node.childForFieldName('name')?.text;
-    if (!own) return;
+    if (!own || owner.split('.').length > MAX_NESTED) return;
     const name = owner ? `${owner}.${own}` : own;
     ((info.bases ??= {})[name] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
     add(name, TYPES[node.type] as SymbolKind, node, space);
@@ -124,8 +130,8 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
       else if (child.type.endsWith('namespace_declaration')) {
         const name = plain(child.childForFieldName('name')?.text ?? '');
         const full = space ? `${space}.${name}` : name;
-        // `namespace A.B` sees what is in `A` too.
-        for (let at = full; at; at = at.slice(0, Math.max(0, at.lastIndexOf('.')))) spaces.push(at);
+        // `namespace A.B` sees what is in `A` too, and in what is around it, which is there already.
+        for (let at = full; at && at !== space; at = at.slice(0, Math.max(0, at.lastIndexOf('.')))) spaces.push(at);
         inside(child.childForFieldName('body') ?? child, full);
       } else if (TYPES[child.type]) declare(child, '', space);
       else if (AROUND.has(child.type)) inside(child, space);
@@ -443,7 +449,8 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   };
   /** What a type of this file has to have, or says it takes over, from each type it is made on. */
   const inherit = (node: Node, bases: string[], given: string[]): void => {
-    if (bases.includes('?')) return;
+    // shortcut: each base with all the others; of a type made on hundreds nothing is asked, until there is code that has one.
+    if (bases.includes('?') || bases.length > 100) return;
     const members = membersOf(node, java);
     const whole = node.type !== 'interface_declaration' && !/\babstract\b/.test(modifiersOf(node)) && !(java && node.descendantsOfType('enum_constant').some((item) => item?.childForFieldName('body')));
     for (const base of bases) {
@@ -460,6 +467,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     if (above && bases.includes(above) && /^(?!I\p{Lu})\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(above)) for (const given of givenAbove(node, java)) use(`${above}.${above.slice(above.lastIndexOf('.') + 1)}`, given);
   };
   const declare = (node: Node): void => {
+    if (scopes.length > MAX_NESTED) return;
     const before = { scopes, locals };
     inherit(node, basesOf(node, java), givenBy(node, java));
     const fields: Names = new Map();

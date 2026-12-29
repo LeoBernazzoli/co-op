@@ -62,27 +62,48 @@ export function repeated(root: Node): string[] {
 /** What a name directly in one of these is bound by: patterns, and Python's parameters, targets and imports. */
 const BINDS = /_pattern$|^(infer_type|parameters|lambda_parameters|typed_parameter|pattern_list|as_pattern_target|dotted_name|aliased_import|global_statement|nonlocal_statement)$/;
 
+const NAMES = new Set(['identifier', 'type_identifier', 'shorthand_property_identifier', 'shorthand_property_identifier_pattern']);
+
 /** The names a file uses and binds in none of its scopes, its imports aside. One that is bound anywhere is left out, wherever it is used. */
 export function freeNames(root: Node): string[] {
   const used = new Set<string>();
   const bound = new Set<string>();
-  for (const node of root.descendantsOfType(['identifier', 'type_identifier', 'shorthand_property_identifier', 'shorthand_property_identifier_pattern'])) {
-    const parent = node?.parent;
+  /** The nodes around, innermost last, and for a tuple or a list what it is a part of. Not `node.parent`, which looks for it from the root down. */
+  const around: { node: Node; target: Node }[] = [];
+  const read = (node: Node, { node: parent, target }: { node: Node; target: Node }): void => {
     // `React.ReactNode` is a type of a global when React is not imported.
-    if (!node || !parent || /^(import_specifier|import_clause|namespace_import|nested_type_identifier)$/.test(parent.type)) continue;
+    if (/^(import_specifier|import_clause|namespace_import|nested_type_identifier)$/.test(parent.type)) return;
     // `<label>` is a tag of HTML, whatever is named so.
-    if (/^jsx_.*_element$/.test(parent.type) && /^[a-z]/.test(node.text)) continue;
+    if (/^jsx_.*_element$/.test(parent.type) && /^[a-z]/.test(node.text)) return;
     const is = (field: string) => parent.childForFieldName(field)?.id === node.id;
     // Python: `f(name=1)`, `a.name`.
-    if ((parent.type === 'keyword_argument' && is('name')) || is('attribute')) continue;
+    if ((parent.type === 'keyword_argument' && is('name')) || is('attribute')) return;
     // Python: `with x as (a, b)`, `def f[T]`.
-    let target = parent;
-    while (/^(tuple|list)$/.test(target.type) && target.parent) target = target.parent;
-    const isParameter = parent.type === 'type' && parent.parent?.type === 'type_parameter' && parent.parent.parent?.type.endsWith('_definition') === true;
+    const isParameter = parent.type === 'type' && around.at(-2)?.node.type === 'type_parameter' && around.at(-3)?.node.type.endsWith('_definition') === true;
     const binds =
       isParameter || target.type === 'as_pattern_target' || node.type.endsWith('_pattern') || BINDS.test(parent.type) || is('pattern') || is('parameter') || (is('name') && !parent.type.startsWith('jsx_')) || (/^(for_(in_)?statement|for_in_clause|(augmented_)?assignment)$/.test(parent.type) && is('left'));
     (binds ? bound : used).add(node.text);
+  };
+  const cursor = root.walk();
+  walk: for (;;) {
+    const above = around.at(-1);
+    if (NAMES.has(cursor.nodeType)) {
+      if (above) read(cursor.currentNode, above);
+    } else if (cursor.nodeIsNamed) {
+      const node = cursor.currentNode;
+      if (cursor.gotoFirstChild()) {
+        around.push({ node, target: above && /^(tuple|list)$/.test(node.type) ? above.target : node });
+        continue;
+      }
+    }
+    for (;;) {
+      if (!around.length) break walk;
+      if (cursor.gotoNextSibling()) break;
+      cursor.gotoParent();
+      around.pop();
+    }
   }
+  cursor.delete();
   return [...used].filter((name) => !bound.has(name));
 }
 
@@ -166,6 +187,8 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
   type Binding = { item?: ImportInfo; fields?: Map<string, Binding | null>; array: boolean };
   const bindings = new Map<string, Binding | null>();
   const scopes: Map<string, Binding | null>[] = [];
+  /** In how many scopes under the top of the file each name is bound. */
+  const inner = new Map<string, number>();
   const bind = (id: Node | null, binding: Binding | null) => {
     // The keys and default values of a pattern bind nothing.
     if (id?.type.endsWith('_pattern') && id.type !== 'shorthand_property_identifier_pattern') {
@@ -175,8 +198,12 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
     }
     if (id?.type !== 'identifier' && id?.type !== 'shorthand_property_identifier_pattern') return;
     const scope = scopes.at(-1)!;
-    if (!scope.has(id.text)) scope.set(id.text, bindings.get(id.text) ?? null);
+    if (!scope.has(id.text)) {
+      scope.set(id.text, bindings.get(id.text) ?? null);
+      if (scopes.length > 1) inner.set(id.text, (inner.get(id.text) ?? 0) + 1);
+    }
     bindings.set(id.text, binding);
+    values.clear();
   };
   /** Reads a field: what it holds, when the type is written in this file. */
   const fieldOf = (of: Binding | null, key: Node | null): Binding | null => {
@@ -184,30 +211,31 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
     if (of.item) (of.item.fields ??= []).push(key!.text);
     return of.fields?.get(key!.text) ?? null;
   };
+  /** What `valueOf` said since a name was last bound: of `a.b.c.d` each part is asked for all that is before it. */
+  const values = new Map<number, Binding | null>();
   /** `doc`, `props.doc`, without counting it as read. */
   const valueOf = (node: Node | null | undefined): Binding | null => {
     if (node?.type === 'identifier') return bindings.get(node.text) ?? null;
-    if (node?.type === 'await_expression' || node?.type === 'non_null_expression') return valueOf(node.firstNamedChild);
-    const of = node?.type === 'member_expression' ? valueOf(node.childForFieldName('object')) : null;
-    return (!of?.array && of?.fields?.get(node!.childForFieldName('property')?.text ?? '')) || null;
+    if (!node || !/^(await|non_null|member)_expression$/.test(node.type)) return null;
+    const known = values.get(node.id);
+    if (known !== undefined) return known;
+    const member = node.type === 'member_expression';
+    const of = valueOf(member ? node.childForFieldName('object') : node.firstNamedChild);
+    const value = member ? (!of?.array && of?.fields?.get(node.childForFieldName('property')?.text ?? '')) || null : of;
+    values.set(node.id, value);
+    return value;
   };
-  // Both "rows.map(row => ...)" and "rows.map((row) => ...)".
-  const element = (arrow: Node | null): Binding | null => {
-    if (arrow?.type !== 'arrow_function') return null;
-    const args = arrow.parent;
-    if (args?.type !== 'arguments' || args.firstNamedChild?.id !== arrow.id) return null;
-    const method = args.parent?.childForFieldName('function');
-    if (!/^(map|filter|find|some|every|forEach|flatMap)$/.test(method?.childForFieldName('property')?.text ?? '')) return null;
-    const list = valueOf(method?.childForFieldName('object'));
-    return list?.array ? { ...list, array: false } : null;
-  };
+  /** What a callback is called with, by its node and then by that of its first parameter: "rows.map(row => ...)" and "rows.map((row) => ...)". */
+  const elements = new Map<number, Binding>();
   /** The object types of this file, each read when it is first named: one may hold another, or itself. */
   const own = new Map<string, Node[]>();
   for (const statement of root.namedChildren) {
     const node = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement;
     const name = /^(interface|type_alias)_declaration$/.test(node?.type ?? '') ? node?.childForFieldName('name')?.text : undefined;
     const body = node?.childForFieldName('body') ?? node?.childForFieldName('value');
-    if (name && body) own.set(name, [...(own.get(name) ?? []), ...(body.type === 'intersection_type' ? body.namedChildren : [body])].filter((part): part is Node => part !== null));
+    if (!name || !body) continue;
+    if (!own.has(name)) own.set(name, []);
+    for (const part of body.type === 'intersection_type' ? body.namedChildren : [body]) if (part) own.get(name)!.push(part);
   }
   const known = new Map<string, Binding>();
   const fieldsIn = (bodies: Node[], fields: Map<string, Binding | null>): Binding => {
@@ -266,6 +294,8 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
   };
   /** What the function around each scope returns, where it says so. */
   const returns: (Binding | null)[] = [];
+  /** Whether the element just begun has something between its tags. */
+  let filled = false;
   const cursor = root.walk();
   let depth = 0;
   const scoped = new Set(['program', 'statement_block', 'catch_clause', 'function_declaration', 'function_expression', 'generator_function_declaration', 'generator_function', 'arrow_function', 'method_definition', 'for_in_statement', 'function_type', 'constructor_type', 'function_signature', 'method_signature', 'abstract_method_signature', 'call_signature', 'construct_signature']);
@@ -279,8 +309,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       const node = cursor.currentNode;
       const type = node.childForFieldName('type');
       const binding = typeOf(type);
-      const params = !type && kind === 'required_parameter' ? node.parent : null;
-      const inferred = params?.firstNamedChild?.id === node.id ? element(params.parent) : null;
+      const inferred = !type && kind === 'required_parameter' ? elements.get(node.id) : null;
       const value = node.childForFieldName('value');
       bind(node.childForFieldName('pattern') ?? node.childForFieldName('name'), binding ?? inferred ?? (type || kind !== 'variable_declarator' ? null : valueOf(value)));
       // `const [docs, setDocs] = useState<Doc[]>([])`
@@ -298,7 +327,10 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
     } else if (kind === 'arrow_function') {
       const arrow = cursor.currentNode;
       const parameter = arrow.childForFieldName('parameter');
-      if (parameter) bind(parameter, element(arrow));
+      const given = elements.get(arrow.id);
+      const first = given && arrow.childForFieldName('parameters')?.firstNamedChild;
+      if (parameter) bind(parameter, given ?? null);
+      else if (first) elements.set(first.id, given);
       checked(arrow.childForFieldName('body'), returns.at(-1));
     } else if (kind === 'for_in_statement') {
       const node = cursor.currentNode;
@@ -307,18 +339,24 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
     } else if (kind === 'member_expression') {
       const node = cursor.currentNode;
       fieldOf(valueOf(node.childForFieldName('object')), node.childForFieldName('property'));
-    } else if (kind === 'jsx_self_closing_element' || kind === 'jsx_opening_element' || kind === 'call_expression') {
+    } else if (kind === 'jsx_element') filled = cursor.currentNode.namedChildCount > 2;
+    else if (kind === 'jsx_self_closing_element' || kind === 'jsx_opening_element' || kind === 'call_expression') {
       // How an imported function is used: what its signature is checked against (#85).
       const node = cursor.currentNode;
       const callee = node.childForFieldName('name') ?? node.childForFieldName('function');
       // At the top of the file `const { f } = require('./a')` is the import itself.
-      const item = callee?.type === 'identifier' && !scopes.slice(1).some((scope) => scope.has(callee.text)) ? byName.get(callee.text) : null;
+      const item = callee?.type === 'identifier' && !inner.get(callee.text) ? byName.get(callee.text) : null;
       const args = node.childForFieldName('arguments');
+      const arrow = args?.type === 'arguments' ? args.firstNamedChild : null;
+      if (arrow?.type === 'arrow_function' && /^(map|filter|find|some|every|forEach|flatMap)$/.test(callee?.childForFieldName('property')?.text ?? '')) {
+        const list = valueOf(callee?.childForFieldName('object'));
+        if (list?.array) elements.set(arrow.id, { ...list, array: false });
+      }
       const given = (kind === 'call_expression' ? (args?.type === 'arguments' ? args.namedChildren : null) : node.childrenForFieldName('attribute'))?.filter((child) => child?.type !== 'comment');
       if (item && given && !given.some((child) => child?.type === 'jsx_expression' || child?.type === 'spread_element')) {
         if (kind === 'call_expression') (item.calls ??= []).push(given.length);
         // What stands between the tags is the `children` prop.
-        else (item.jsx ??= []).push([...given.map((child) => child?.firstNamedChild?.text ?? ''), ...((node.parent?.namedChildCount ?? 0) > 2 && kind === 'jsx_opening_element' ? ['children'] : [])]);
+        else (item.jsx ??= []).push([...given.map((child) => child?.firstNamedChild?.text ?? ''), ...(filled && kind === 'jsx_opening_element' ? ['children'] : [])]);
       }
     }
     if (cursor.gotoFirstChild()) {
@@ -327,7 +365,11 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
     }
     for (;;) {
       if (scoped.has(cursor.nodeType)) {
-        for (const [id, previous] of scopes.pop()!) bindings.set(id, previous);
+        for (const [id, previous] of scopes.pop()!) {
+          bindings.set(id, previous);
+          if (scopes.length) inner.set(id, inner.get(id)! - 1);
+        }
+        values.clear();
         returns.pop();
       }
       if (depth === 0) break walk;
@@ -431,9 +473,11 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
       // `[x for x in x]` must not ask for itself.
       at.names.set(name, null);
       const found = value?.() ?? null;
-      at.names.set(name, value);
+      // Asked for again, also from a scope inside this one, it is known: nothing is bound any more.
+      for (const { names } of [at, from]) names.set(name, found && (() => found));
       return found;
     }
+    from.names.set(name, null);
     return null;
   };
   /** The import that `text`, a name or `module.name`, stands for. */

@@ -1531,3 +1531,47 @@ test('a name behind `export *` is gone when no file the index leads to gives it,
   assert.equal(await given({ ...python, 'b.py': 'x = 1\n' }), false);
   for (const text of ['def total(): pass\n', 'from .a import sum as total\n', 'def __getattr__(name): ...\n', 'from package import *\n']) assert.equal(await given({ ...python, 'b.py': text }), true, text);
 });
+
+test('a file eight times as large takes about eight times as long to read, whatever is written in it', async (t) => {
+  const inside = (before, open, middle, close, after = '') => (n) => before + open.repeat(n) + middle + close.repeat(n) + after;
+  const lines = (before, line, after = '') => (n) => before + Array.from({ length: n }, (_, i) => line(i)).join('') + after;
+  const Q = "import { q, Q } from './b';\n";
+  const members = lines('', (i) => ` x.a${i}\n`)(500);
+  const shapes = {
+    'a long chain of fields': ['a.ts', 'imports', 250, inside(`${Q}function f(x: Q) { return x`, '.b', '', '', '; }')],
+    'a type declared many times': ['a.ts', 'imports', 2500, lines(Q, () => 'interface A { a: Q }\n')],
+    'functions in functions': ['a.ts', 'imports', 500, inside(Q, 'function f(a: Q) { q(a.b);', '', '}')],
+    'callbacks in callbacks': ['a.ts', 'imports', 250, inside(`${Q}function f(a: Q[]) { `, 'a.map(a => ', 'a.b', ')', '}')],
+    'elements in elements': ['a.tsx', 'imports', 800, inside(`${Q}let a = `, '<Q a="1">', '', '</Q>')],
+    'calls in calls': ['a.ts', 'names', 250, inside(`${Q}let a = `, 'q(', '1', ')')],
+    'a require in a require': ['a.ts', undefined, 400, inside('let a = ', "f(require('./a'), ", '1', ')')],
+    'a Python function with many imports': ['a.py', undefined, 80, lines(`def f():\n${members}`, () => ' import x\n')],
+    'a Python function with many different imports': ['a.py', undefined, 60, lines(`def f():\n${members}`, (i) => ` import x${i} as x\n`)],
+    'Python tuples in tuples': ['a.py', 'names', 60, inside('a = ', '(q, ', 'q', ')')],
+    'a Python value with many names': ['a.py', undefined, 250, lines('a = ', (i) => `a${i} = `, '1\n')],
+    'a Python try with many imports and clauses': ['a.py', 'imports', 60, (n) => `try:\n${' import x\n'.repeat(n)}${'except E: pass\n'.repeat(n)}`],
+    'Python loops over what a loop gave': ['a.py', 'imports', 250, (n) => `from b import Q\n${lines('', (i) => `for a${i + 1} in a${i}: pass\n`)(n)}${`a${n}.b\n`.repeat(n)}`],
+    'a Go var with many names': ['a.go', undefined, 250, lines('package a\nvar a', (i) => `, a${i}`, ' q.T\n')],
+    'a Java field with many names': ['A.java', undefined, 250, lines('class A { Q a', (i) => `, a${i}`, '; }')],
+    'Java classes in classes': ['A.java', undefined, 60, inside('', 'class A { Q a; void f() { a.b(); } ', '', '}')],
+    'the uses of Java classes in classes': ['A.java', 'imports', 60, inside('', 'class A { Q a; void f() { a.b(); } ', '', '}')],
+    'a Java class made on many types': ['A.java', 'imports', 250, lines('class A implements Q', (i) => `, Q${i}`, ' {}')],
+    'C# namespaces in namespaces': ['A.cs', 'imports', 100, inside('', 'namespace A {', '', '}')],
+    'Rust modules in modules': ['a.rs', undefined, 40, inside('', 'mod a { use super::q; ', '', '}')],
+    'Rust functions in functions': ['a.rs', 'imports', 250, inside('mod a { ', 'fn f(a: Q) { a.b(); ', '', '}', '}')],
+  };
+  // The best of three, as another program may take the processor.
+  const time = (path, text, check) => Math.min(...[1, 2, 3].map(() => {
+    const from = performance.now();
+    assert(extract(path, text, check));
+    return performance.now() - from;
+  }));
+  for (const [what, [path, check, n, text]] of Object.entries(shapes)) {
+    await t.test(what, () => {
+      // Reading that grows with the square of the size takes 64 times as long, however often it is tried; a busy machine only now and then.
+      let times = Infinity;
+      for (let i = 0; i < 10 && times >= 20; i++) times = time(path, text(8 * n), check) / time(path, text(n), check);
+      assert(times < 20, `${times.toFixed(1)} times as long`);
+    });
+  }
+});
