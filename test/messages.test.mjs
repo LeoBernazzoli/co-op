@@ -115,6 +115,31 @@ test('of one who has another change in the file by then, it is said that the one
   }
 });
 
+test('a conflict goes with the changes to the branch that is made for them: not over once that one is left, over once they are taken back (#477)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const inBob = (...args) => git(bob.clone, ...args);
+  const on = async (branch) => {
+    await bob.put({});
+    await waitFor(async () => (await alice.who()).peers[0].branch === branch, { what: `alice to see ${branch}` });
+  };
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await inBob('switch', '-q', 'main');
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+  await sees(alice, 'src/cart.ts');
+  await alice.heard(/would not merge with bob's unmerged version/);
+  await inBob('switch', '-qc', 'feat/next');
+  await on('feat/next');
+  await inBob('commit', '-qam', 'his');
+  await inBob('switch', '-q', 'main');
+  await on('main');
+  await sees(alice, 'src/cart.ts', false);
+  assert.equal(await alice.said(), '', 'his commit is on the other branch');
+  await inBob('switch', '-q', 'feat/next');
+  await on('feat/next');
+  await bob.put({ 'src/cart.ts': CART.replace('return 2', 'return 3') });
+  await alice.heard(/src\/cart\.ts now merges cleanly with bob's unmerged version/);
+});
+
 test('after a stash or a switch of branch by hand, the edit that follows a prompt is judged by the tree as it is (#464)', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
   await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });

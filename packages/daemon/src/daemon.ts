@@ -1484,6 +1484,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const [key, told] of toldTrial) {
       const [id, ...rest] = key.split('|');
       const path = rest.join('|');
+      // Renamed, or made with the changes in it (`git switch -c`): the work that was told is on the new branch. What was committed stays on the old one too.
+      if (id === peer.clientId && previous?.branch === told.branch && !isDetached(peer.branch) && previous.lights.some((l) => l.kind === 'edit' && l.path === path && !l.commit && l.touchedAt === theirs.get(path))) told.branch = peer.branch;
       if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
         toldTrial.delete(key);
         triedAt.delete(key);
