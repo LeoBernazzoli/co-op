@@ -1136,6 +1136,7 @@ var REFUSALS = {
   // In this order: after `coop stop` the next tool call starts a daemon, which would read the old id (#434).
   client: "this checkout was first used with another person's invite (to use it with yours: delete .git/coop/client-id, then run coop stop, then start a new session)",
   user: "it did not accept the user name",
+  message: "something fails on its side, for example a full disk. Whoever runs it finds in its log what it is",
   checkouts: "you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)"
 };
 var UNREACHABLE = "cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open";
@@ -1331,7 +1332,7 @@ var Relay = class {
         this.handlers.log(silent ? "relay: no answer to a ping, dropping the link" : "relay: connection lost");
         this.handlers.onDown();
       }
-      this.retryLater();
+      this.retryLater(refused);
     };
     this.dropSilent = () => {
       down(true);
@@ -1377,9 +1378,9 @@ var Relay = class {
     if (problem && problem !== this.problem) this.handlers.log(`relay: ${problem}`);
     this.problem = problem ?? UNREACHABLE;
   }
-  retryLater() {
+  retryLater(refused) {
     if (this.stopped || this.timer) return;
-    const delay = Math.min(3e4, 500 * 2 ** Math.min(this.attempts++, 6));
+    const delay = Math.min(refused ? 3e4 : 8e3, 500 * 2 ** Math.min(this.attempts++, 6));
     this.timer = setTimeout(() => {
       this.timer = null;
       this.open();
@@ -1388,7 +1389,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+f4ab2aaa73" : "dev";
+var BUILD = true ? "2.0.3+366bc7a163" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5438,7 +5439,7 @@ var MAX_LOG_BYTES = 1024 * 1024;
 var MAX_PLAN_FILE_BYTES = 256 * 1024;
 var SEND_TIMEOUT_MS = 4e3;
 var NOTE_HISTORY = 50;
-var MAX_PLANNERS_TOLD = 4;
+var MAX_SAME_NEWS = 4;
 var MAX_FILES_TOLD = 4;
 var FILES_TOLD_MS = 5 * 6e4;
 var GRAPH_SYNC_MS = 5 * 6e4;
@@ -6342,6 +6343,7 @@ ${state2}`;
       case "overlap": {
         const user = fromName(peers.get(message.clientId) ?? { user: person(message.user) || "another developer" });
         const path = text(message.path, LIMITS.maxPathLength);
+        if (own.branch && !own.lights.some((light) => light.path === path)) break;
         const about = `overlap|${path}|${message.clientId}|`;
         if (peers.get(message.clientId)?.code && !secretFile(path)) break;
         if (notices.some((n) => n.id.startsWith(about) && isCurrent(n))) break;
@@ -6529,7 +6531,7 @@ ${state2}`;
       const key3 = trialKey(n);
       if (isCurrent(n)) return true;
       if (key3 === null || !toldTrial.has(key3)) return false;
-      if ([...sessions.values()].some((s2) => [s2, ...s2.subagents?.values() ?? []].some((one) => one.seen.has(`notice|${n.id}`)))) return true;
+      if ([...sessions.values()].some((s2) => [s2, ...s2.subagents?.values() ?? []].some((one2) => one2.seen.has(`notice|${n.id}`)))) return true;
       toldTrial.delete(key3);
       triedAt.delete(key3);
       return false;
@@ -6542,8 +6544,13 @@ ${state2}`;
       if (n.moved !== all[0]) return [];
       return [{ ...n, id: `taken|${n.moved?.peerId}`, text: noteMoved(fromName(peers.get(n.moved?.peerId ?? "") ?? { user: "a teammate" }), all), files: all.length }];
     });
-    const planners = [...new Set(fresh.filter((n) => n.id.startsWith("intent|")).map((n) => n.id.split("|")[1]))];
-    const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
+    const newest = (kind) => fresh.filter((n) => n.id.startsWith(`${kind}|`)).slice(-MAX_SAME_NEWS);
+    const plans2 = newest("intent");
+    const one = /* @__PURE__ */ new Set([...plans2, ...newest("overlap")]);
+    const older = new Set(fresh.filter((n) => /^(intent|overlap)\|/.test(n.id) && !one.has(n)));
+    const untold = new Set([...older].filter((n) => n.id.startsWith("intent|")).map((n) => n.id.split("|")[1]));
+    for (const n of plans2) untold.delete(n.id.split("|")[1]);
+    const goingOn = [...older].filter((n) => n.id.startsWith("overlap|")).length;
     const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id)).sort((a, b) => Number(a.main ?? false) - Number(b.main ?? false));
     const ownEdit = (n) => edited.some((path) => `${n.id}|`.includes(`|${path}|`));
     const recent = (s.filesTold ?? []).filter((at) => at > Date.now() - FILES_TOLD_MS);
@@ -6551,7 +6558,7 @@ ${state2}`;
     s.filesTold = [...recent, ...others.map(() => Date.now())];
     const inFull = [...aboutFiles.filter(ownEdit).slice(0, MAX_FILES_TOLD), ...others];
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
-    const lines = [...new Set(fresh.filter((n) => !counted.has(n) && (!n.id.startsWith("intent|") || !untold.has(n.id.split("|")[1]))).map(({ text: text2, again }) => {
+    const lines = [...new Set(fresh.filter((n) => !counted.has(n) && !older.has(n)).map(({ text: text2, again }) => {
       if (!again) return text2;
       if (s.toldLast?.get(again.topic) === again.state) return again.text;
       (s.toldLast ??= /* @__PURE__ */ new Map()).set(again.topic, again.state);
@@ -6577,6 +6584,7 @@ ${state2}`;
       }));
     }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? " plans" : "s plan"} to change files where you have unmerged changes: coop who`);
+    if (goingOn) lines.push(`coop: teammates' agents go on with ${goingOn} more edit${goingOn === 1 ? "" : "s"} of files you are changing: coop who`);
     if (inbox.length > 0 && !s.isSubagent && !visiting) {
       const now = serverNow();
       lines.push(describeNotes(inbox, now));
@@ -7034,14 +7042,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
         quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
         resolve5(failed(`${peer.user}'s checkout did not answer in time`));
       }, limit);
-      awaitingCode.set(id, {
-        from: peer.clientId,
-        done: (answer) => {
-          clearTimeout(timer);
-          awaitingCode.delete(id);
-          resolve5(read2(answer));
-        }
-      });
+      const done = (answer) => {
+        clearTimeout(timer);
+        awaitingCode.delete(id);
+        resolve5(read2(answer));
+      };
+      awaitingCode.set(id, { from: peer.clientId, done, lost: () => done(failed("the relay link went down meanwhile: try again")) });
     });
   };
   const toAskAgain = (id) => [...missed.get(id) ?? []].filter(([, file]) => file.again < MAX_ASKED_AGAIN);
@@ -8816,6 +8822,9 @@ ${toLf(theirs.text)}
             peers.clear();
             plans.clear();
             lostLink = true;
+            for (const { lost } of awaitingCode.values()) lost?.();
+            for (const done of awaitingSent.values()) done({ ok: false, online: 0, error: "the relay did not answer" });
+            for (const done of awaitingDecided.values()) done("the relay did not answer");
           },
           log
         }

@@ -1469,7 +1469,7 @@ Later:
 - **By hand, not as a service.** Invite someone first, with `--address`, then run `node packages/server/dist/coop-server.cjs --host 0.0.0.0`.
 - **With nobody invited yet.** A relay on a network interface starts only with someone invited, a team token, or `--invited-only`. The last one lets nobody in until someone is invited.
 - **For your own machine alone.** Start it without `--host`: it then listens on loopback, which only this machine reaches. With nobody invited and no team token, anyone on the machine gets in, until the first `invite`.
-- **With another database.** The board is in one SQLite file, `~/.coop/server.db`, or the one you give with `--db`. One file serves one relay. A second one started on it, at another address, marks as offline everyone who is connected to the first.
+- **With another database.** The board is in one SQLite file, `~/.coop/server.db`, or the one you give with `--db`. One file serves one relay: a second one started on it says so and stops. The relay holds an empty file next to it for that, `server.db-lock`.
 
 #### One team token instead
 
@@ -1625,7 +1625,7 @@ docker compose -f deploy/compose.yml exec relay rm /data/copy.db
 
 #### Restoring a copy
 
-Stop the relay and put the copy in place of the database, without the two files that may be next to it. Then start the relay again.
+Stop the relay and put the copy in place of the database, without the `-wal` and `-shm` files that may be next to it. Then start the relay again.
 
 **An old copy brings back the people you removed since**: their secret opens the relay again. So look at what `people` lists before you run the last command, which starts the relay. `remove` them again: that works on a relay that is stopped too.
 
