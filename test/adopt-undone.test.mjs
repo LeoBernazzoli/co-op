@@ -20,8 +20,9 @@ test('an adoption is undone when nothing of it is left and what it replaced is b
   assert.equal(isUndone(fork, text('one()', 'two()', 'added()', 'three()'), text('one()', 'two()', 'other()', 'three()')), false);
   assert.equal(isUndone(null, taken, null), true);
   assert.equal(isUndone(fork, GONE, fork), true);
-  assert.equal(isUndone(fork, GONE, text('one()', 'mine()', 'three()')), true, 'and a line changed since');
-  assert.equal(isUndone(fork, GONE, text('one()', 'mine()', 'more()')), false, 'a new file');
+  assert.equal(isUndone(fork, GONE, text('one()', 'mine()', 'three()'), false, true), true, 'and a line changed since');
+  assert.equal(isUndone(fork, GONE, text('one()', 'mine()', 'more()'), false, true), false, 'a new file');
+  assert.equal(isUndone(fork, GONE, text('one()', 'mine()', 'three()')), false, 'it stayed beside the deletion');
 });
 
 test('what was undone of a version comes back with main, and what was moved or rewritten does not', async () => {

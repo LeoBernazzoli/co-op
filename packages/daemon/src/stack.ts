@@ -373,11 +373,12 @@ export class Stack {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
       const written = remove || (text !== null && (original == null || textHash(original) !== textHash(text)));
-      const was = original == null || !written ? '' : textHash(original);
       // The one that stood here last: where git had put an earlier one back, that one.
       const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...(back?.has(item) ? [back.get(item) as Adopted] : [])]);
       // Nothing came into the file: what git did to it since the version before was taken still counts.
       const since = old.findLast((item) => item.from === from);
+      // Taken once more while the file is away: the first time took it from the disk.
+      const was = original === null && since?.baseHash === baseHash ? since.was : original == null || !written ? '' : textHash(original);
       const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
       return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was, mark: written ? mark : (since?.mark ?? mark), seen: '' };
     });
@@ -709,13 +710,14 @@ export async function landedAlone(fork: string | null, versions: readonly string
 /**
  * Whether nothing of what `taken` made of `fork` is left in `text`, and what it had replaced is back. Where it only added lines,
  * the text says as much of someone who rewrote them all: then it takes that git was seen to go back (`reset`).
+ * `away`: a deletion had taken the file from this disk. One that stayed beside it was never away, and nothing brought it back.
  */
-export function isUndone(fork: string | null, taken: string, text: string | null, reset = false): boolean {
+export function isUndone(fork: string | null, taken: string, text: string | null, reset = false, away = false): boolean {
   if (text === asFile(taken)) return false;
   if (text === fork) return true;
   if (text === null || fork === null) return false;
   // With more than half of its lines back it is that file, changed since: of a new one under its name there are fewer (#283).
-  if (taken === GONE) return shared(lineCounts(fork), lineCounts(text)) * 2 > size(lineCounts(fork));
+  if (taken === GONE) return away && shared(lineCounts(fork), lineCounts(text)) * 2 > size(lineCounts(fork));
   const { replaced, back, kept } = remains(fork, taken, text);
   return (replaced > 0 || reset) && back === replaced && kept === 0;
 }

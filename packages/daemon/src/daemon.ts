@@ -3958,7 +3958,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const [gone, stands]: [Adopted[], Set<string>] = [[], new Set()];
     for (const item of stack.recorded(branch)) {
       const stat = statSync(join(repo.root, item.path), { throwIfNoEntry: false });
-      const [of, key] = [[item.path, item.baseHash, ...item.before.map((old) => old.baseHash)].join('|'), `${fork}|${stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : digest(hidden.get(item.path) ?? '')}`];
+      const [of, key] = [[item.path, item.baseHash, item.was, ...item.before.map((old) => old.baseHash)].join('|'), `${fork}|${stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : digest(hidden.get(item.path) ?? '')}`];
       let known = undoneAt.get(of);
       if (known?.key !== key || (known.head !== null && known.head !== head)) {
         const disk = readOwn(item.path);
@@ -3969,13 +3969,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         let asked: string | null = null;
         let guess = false;
         let proof: boolean | undefined;
+        const undoneTo = (before: string | null, taken: string, reset = false): boolean => isUndone(before, taken, text, reset, at.was !== '');
         /**
          * Whether git took `taken` out of the file and `before`, which `since` replaced, is back. `guess` is set when only the text says so.
          * Whoever changes a line back leaves the same text as git, so `proof` takes a commit without it that git went to: see `others` in `restack`.
          */
         const wentBack = async (before: string | null, taken: string, since: Adopted, version = ''): Promise<boolean> => {
           const exact = is !== '' && since.was === is;
-          if (!exact && !isUndone(before, taken, text, true)) return false;
+          if (!exact && !undoneTo(before, taken, true)) return false;
           const seen = version !== '' && (exact || item.seen === version);
           asked = head;
           const has = (text: string | null): boolean => holds(before, taken, text);
@@ -3987,7 +3988,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const out = tookOut(await headMoves(repo.root, item.path, at.mark, at.at), has);
           if (out?.by === 'hand') return false;
           const sure = exact || seen || out?.by === 'git' || (out?.by === 'reset' && out.text === text);
-          if (!sure && !out && !isUndone(before, taken, text)) return false;
+          if (!sure && !out && !undoneTo(before, taken)) return false;
           guess ||= !sure;
           proof = proof !== false && out?.by === 'git';
           return true;
@@ -4002,7 +4003,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (await wentBack(asFile(version), taken, chain[i + 1] as Adopted, old.baseHash)) [taken, at] = [version, old];
         }
         if (!guess) stack.saw(item, at === item ? '' : at.baseHash);
-        const undone = asFile(taken) !== start && (isUndone(start, taken, text) || (await wentBack(start, taken, at)));
+        const undone = asFile(taken) !== start && (undoneTo(start, taken) || (await wentBack(start, taken, at)));
         undoneAt.set(of, (known = { key, is: undone, at: at.baseHash, head: asked, guess, proof: proof === true }));
       }
       if (known.guess) guessed.add(item.path);
@@ -4832,7 +4833,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Taken or given on a main that this branch left again, and not put on this one: as the base it would take that main's lines out.
         const stale = !movedHere && item.fork !== fork && !(await stillOn(item.fork, head));
         const back = item.role === 'taken' && atHead !== null && !last.has(item.path) && !stack.adopted(branch).some((entry) => entry.path === item.path);
-        while (versions.length && (stale || back || atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2) as string) : start, versions.at(-1) as string, atHead))) versions.pop();
+        while (versions.length && (stale || back || atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2) as string) : start, versions.at(-1) as string, atHead, false, item.role === 'taken' && item.was !== ''))) versions.pop();
         if (!versions.length) {
           const there = said || share >= LANDED;
           files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });

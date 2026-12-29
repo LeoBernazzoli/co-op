@@ -206,7 +206,7 @@ test('git took a deletion back and he goes on in the file: only his line is his,
   const mine = (from) => from.replace('  third,\n', '  thirdOfBob,\n');
   const HIS = ['-  third,', '+  thirdOfBob,'];
   const deletes = async () => {
-    rmSync(join(alice.clone, LIST));
+    rmSync(join(alice.clone, LIST), { force: true });
     await alice.who();
     await w.adopt(bob, LIST, '--from', 'alice');
     assert.equal(existsSync(join(bob.clone, LIST)), false);
@@ -218,6 +218,18 @@ test('git took a deletion back and he goes on in the file: only his line is his,
   assert.deepEqual(await w.own(bob), HIS);
   // As git says of the two.
   assert.match((await bob.coop('merge-check')).stdout, /src\/list\.ts with alice's unmerged version: conflict, alice deleted the file and you changed it/);
+
+  // Taken again on top of his change, as the stop tells him to: it stays beside the deletion, all his, and there is no conflict any more.
+  await w.adopt(bob, LIST, '--from', 'alice');
+  assert.deepEqual(await w.own(bob), mine(FILES[LIST]).trimEnd().split('\n').map((line) => `+${line}`));
+  assert.match((await bob.coop('merge-check')).stdout, /src\/list\.ts with alice's unmerged version: merges cleanly/);
+  // Taken twice while the file is away, and back.
+  await g('checkout', '-q', 'HEAD', '--', LIST);
+  await deletes();
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await g('checkout', '-q', 'HEAD', '--', LIST);
+  await w.write(bob, LIST, mine(FILES[LIST]));
+  assert.deepEqual(await w.own(bob), HIS);
 
   // A new file under the same name is all his, and so is what he brings back of an older commit of his own.
   const other = 'export function other() {\n  one()\n  two()\n}\n';
@@ -254,4 +266,10 @@ test('git took a deletion back and he goes on in the file: only his line is his,
   // Also when he then takes the only line of hers out.
   await w.write(bob, LIST, mine(FILES[LIST]));
   assert.deepEqual(await w.own(bob), ['-  extra,', ...HIS]);
+  // Once the deletion is on main, restack says what a plain merge says.
+  await w.write(bob, LIST, mine(hers));
+  await w.commit(bob);
+  await w.commit(alice);
+  await w.land(alice);
+  assert.deepEqual((await w.restack(bob)).conflicts, [{ path: LIST, count: 1, deleted: 'there' }]);
 });

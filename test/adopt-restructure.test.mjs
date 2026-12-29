@@ -94,6 +94,36 @@ test('the other side deleted the file: the stop and the note offer its restructu
   );
 });
 
+test('a file kept beside a deletion that was taken is all hers, however much of it is as on main, and also when a look at the checkout takes long (#283)', { skip: process.platform === 'win32' && 'the stand-in for git is a shell script' }, async (t) => {
+  // While `held` is there, git does not say what changed: a file is then tried before the scan that sees the change.
+  const bin = mkdtempSync(join(tmpdir(), 'coop-git-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const held = join(bin, 'held');
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" status "*) while [ -e '${held}' ]; do sleep 0.05; done;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  const { alice, bob, sees, heard, adopt, states, land } = await setup(t, {}, { PATH: `${bin}:${process.env.PATH}` });
+  const rename = 'export const rename = (title: string) => title.trim();\n';
+  put(alice.clone, 'src/lib/documents.ts', helpers + rename);
+  await alice.hook('PostToolUse', { tool: 'Edit', file: 'src/lib/documents.ts' });
+  for (const [path, text] of Object.entries(restructured)) put(bob.clone, path, text);
+  for (const path of deleted) rmSync(join(bob.clone, path));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, [...Object.keys(restructured), ...deleted]);
+  await heard(alice, /bob deleted src\/lib\/documents\.ts/);
+  assert.equal(states(await adopt(alice, '--all', '--from', 'bob'))['src/lib/documents.ts'], 'orphan');
+  // It was never away, so nothing brought it back.
+  const own = async () => (await alice.coop('diff')).stdout.split('\n').filter((line) => /^[+-](?![+-])/.test(line));
+  assert.deepEqual(await own(), (helpers + rename).trimEnd().split('\n').map((line) => `+${line}`));
+  const check = JSON.parse((await alice.coop('merge-check', '--json')).stdout);
+  assert.deepEqual((check.files ?? []).filter((file) => file.conflicts?.length || file.whole), []);
+
+  writeFileSync(held, '');
+  put(alice.clone, 'src/lib/documents.ts', rename);
+  const written = (await alice.hook('PostToolUse', { tool: 'Write', file: 'src/lib/documents.ts' })).stdout;
+  rmSync(held);
+  if (!written.includes('now merges cleanly')) await heard(alice, /src\/lib\/documents\.ts now merges cleanly/);
+  assert.ok((await land()).includes('src/lib/documents.ts'));
+});
+
 test('taken in the middle of a restructure: a file deleted afterwards is taken as a deletion too', async (t) => {
   const { alice, bob, sees, heard, adopt, states, land, said } = await setup(t);
   // bob has written the new files and still has the old ones, one of them changed.
