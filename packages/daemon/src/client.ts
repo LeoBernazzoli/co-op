@@ -1,5 +1,6 @@
 /** Talking to the checkout's daemon from a short-lived process (a hook or a CLI command). */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createHmac, randomUUID } from 'node:crypto';
 import { closeSync, openSync, readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
@@ -88,9 +89,18 @@ export interface Running {
   oldGit: boolean;
 }
 
+/** What only the daemon that has this secret can answer to `asked`. */
+export const proofOf = (secret: string, asked: string): string => createHmac('sha256', secret).update(asked).digest('hex');
+
 export async function ping(repo: Repo, timeoutMs: number): Promise<Running | null> {
   const state = readState(repo);
   if (!state) return null;
+  // After a crash the port can be another program's: only the checkout's own daemon is told anything, or listened to.
+  if (state.proves) {
+    const asked = randomUUID();
+    const proof = await request<string>({ ...state, secret: '' }, 'GET', `/proof?${asked}`, undefined, timeoutMs).catch(() => null);
+    if (proof !== proofOf(state.secret, asked)) return null;
+  }
   const pong = await request<Pong>(state, 'GET', '/ping', undefined, timeoutMs).catch(() => null);
   // A daemon too old to say what started it is treated as started by a session: nothing but a session replaces it.
   return pong?.ok ? { state, build: pong.build, settings: pong.settings ?? '', origin: ORIGINS.includes(pong.origin as Origin) ? (pong.origin as Origin) : 'start', oldGit: Boolean(pong.oldGit) } : null;

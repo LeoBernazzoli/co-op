@@ -1325,7 +1325,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 - **It crosses the network unencrypted**, unless the relay speaks [TLS](#tls).
 - **In `~/.coop/config.json`**, if you keep it there for an agent without plugin options, that file is yours to protect.
 - **In Claude Code**, `/plugin configure` stores it as a secret.
-- **In a prompt:** an invite pasted there reaches the board without its secret. It has still gone to the model.
+- **In a prompt, a plan or a task list:** an invite there reaches the board without its secret. It has still gone to the model.
 - **On the relay's machine** the database is readable by its owner only. Whoever can write to it decides who gets in.
 
 #### What the relay sees
@@ -1358,7 +1358,7 @@ What arrives is code nobody has reviewed, from anyone with access to the reposit
 - **What it does:** it writes source files that their checkout changed against `main`. It removes a file that their checkout deleted, when your copy of it has no change of yours; one you changed is left as it is. Nothing else.
 - **Your changes** stay in every file, except in a lock file that does not merge, which theirs replaces. The install that follows can run the install scripts of packages they added.
 - **You see all of it before anything is kept:** at most 200 files at a time, none of them committed or staged. `git diff` shows the changes and removals, `git status` the new files too. `git checkout -- <file>` brings a removed file back.
-- **What runs later:** the scripts of a `package.json`, a `Makefile`, the settings of a build or a test tool. They run at the next install, build or test, as they would on their branch. A file that your own instructions import is read with them.
+- **What runs later:** the scripts of a `package.json`, a `Makefile`, the settings of a build or a test tool, git hooks kept in a folder that is not hidden (`githooks/`, `lefthook.yml`). They run at the next install, build, test or commit, as they would on their branch. A file that your own instructions import is read with them.
 - **To switch it off:** `COOP_ADOPT=off` or the plugin option `adopt` for a checkout, `"adopt": false` in `.coop.json` for a repository.
 
 It never writes:
@@ -1367,7 +1367,7 @@ It never writes:
 - one that an agent co-op supports reads by its name as instructions or settings, in capitals or not: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.local.md`, `AGENTS.override.md`, `AGENT.md`, `GEMINI.md`, `REVIEW.md`, `opencode.json`, `opencode.jsonc`, `_agents/`, `_agent/`;
 - a file whose name says it holds secrets, or that git ignores here;
 - a name that Windows reads as another one (`GIT~1`, one with `:`, one that ends with a dot or a space);
-- a path that leaves the repository through a link.
+- a path that leaves the repository through a link, or that is in a submodule.
 
 #### Text from teammates in your agent's context
 
@@ -1388,7 +1388,7 @@ co-op can stop an edit once; it can never approve one. It never returns `allow`,
 - **[Amp](#amp)** is the one exception, in words and not in effect. It wants an `allow` from every plugin that does not stop a call. That `allow` skips no question to you, because Amp asks none that it would skip.
 - **Another repository on your machine** is left alone until you work in it. The **daemon**, co-op's background process, starts for the checkout your session is in, and for another one when your agent edits a file there. Reading a file elsewhere starts nothing. If a daemon runs there already, the agent is told what it knows, except [notes](#notes-to-a-teammate): those wait for a session there, or for an edit. A message about it that names a `coop` command starts with the folder of that checkout, where the command is to be run.
 - **Programs that git settings name.** co-op's git never runs one named by `core.fsmonitor`; git's own monitor (`true`) stays on. Others, such as filters, run as they do with any git command in that repository.
-- **The daemon listens on loopback only**, on a random port, and wants a per-run secret. Requests that name another host are refused. Hooks and `coop` commands reach it directly, whatever proxy the environment names: only the link to the relay follows one. The live view gets a separate key that can only read.
+- **The daemon listens on loopback only**, on a random port, and wants a per-run secret. Hooks and `coop` commands give it only to a daemon that shows it knows it. Requests that name another host are refused. Hooks and `coop` commands reach it directly, whatever proxy the environment names: only the link to the relay follows one. The live view gets a separate key that can only read.
 
 #### What co-op keeps in a checkout
 
