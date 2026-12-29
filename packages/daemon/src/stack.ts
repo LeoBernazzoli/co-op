@@ -20,7 +20,7 @@ import { goPackage, packageFolder, pythonModule, resolveAmong, type Aliases } fr
 import { LIMITS, isSnapshotHash, type Light } from '@coop/protocol';
 import { diffTexts } from './delta.ts';
 import { writeBatch, type FileWrite } from './file-batch.ts';
-import { cameFrom, commitWithFiles, resolveCommit, setRef } from './git.ts';
+import { cameFrom, commitWithFiles, fileAt, fileSteps, headMoves, resolveCommit, setRef } from './git.ts';
 import { mergeFile } from './merge.ts';
 import { branchName, personName } from './policy.ts';
 import { stateDir, type Repo } from './repo.ts';
@@ -112,15 +112,20 @@ const MAX_REPLACED = 16;
 const MAX_SERVED = 10 * LIMITS.maxAdopted;
 /** How many times that main came in can be taken back. */
 const MAX_PAST = 8;
+const MAX_DROPPED = 1000;
 const SERVED_TTL_MS = 60 * 24 * 3_600_000;
 
 /** A branch name as part of a ref name: git refuses some characters there. */
 const refPart = (branch: string): string => branch.replace(/[^A-Za-z0-9._/-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^[-/.]+|[-/.]+$/g, '') || 'branch';
 
+const droppedKey = (branch: string, { path, hash }: Adopted): string => `${branch}|${path}|${hash}`;
+
 export class Stack {
   private branches = new Map<string, BranchStack>();
   /** The branch the checkout was last seen on. */
   private on = '';
+  /** What was dropped, as `droppedKey` names it, the oldest first: another branch here may still have it, see `follow`. */
+  private dropped: string[] = [];
   /** By branch, the files taken that the working tree has as main does: see `setUndone`. */
   private readonly undone = new Map<string, ReadonlySet<string>>();
   /** By branch, the entries whose file is at a version taken earlier, with that one. */
@@ -147,8 +152,9 @@ export class Stack {
 
   private load(): void {
     try {
-      const saved = JSON.parse(readFileSync(this.file, 'utf8')) as { on?: unknown; branches?: Record<string, { adopted?: unknown; served?: unknown; past?: unknown }> };
+      const saved = JSON.parse(readFileSync(this.file, 'utf8')) as { on?: unknown; dropped?: unknown; branches?: Record<string, { adopted?: unknown; served?: unknown; past?: unknown }> };
       if (typeof saved.on === 'string') this.on = saved.on;
+      if (Array.isArray(saved.dropped)) this.dropped = saved.dropped;
       for (const [branch, raw] of Object.entries(saved.branches ?? {})) {
         const entry = (item: unknown): Record<string, unknown> | null => {
           const r = typeof item === 'object' && item !== null ? (item as Record<string, unknown>) : null;
@@ -207,7 +213,7 @@ export class Stack {
       if (entry.adopted.length || served.length || past.length) branches.set(branch, { ...entry, served, past });
       else branches.delete(branch);
     }
-    changes.push({ file: this.file, text: JSON.stringify({ v: 1, on: this.on, branches: Object.fromEntries(branches) }), mode: 0o600 });
+    changes.push({ file: this.file, text: JSON.stringify({ v: 1, on: this.on, dropped: this.dropped, branches: Object.fromEntries(branches) }), mode: 0o600 });
     writeBatch(this.repo.root, changes, this.log);
     this.branches = branches;
     // The stack is committed. A cleanup failure must never undo the working tree.
@@ -264,6 +270,59 @@ export class Stack {
       }
     }
     if (this.branches.size) this.save();
+  }
+
+  /**
+   * A commit made on another branch here was moved to this one (`git cherry-pick`, or a branch made on it before the other was reset):
+   * the versions taken that it has go with it. `touched`: the files that the commits of this branch, `fork..head`, changed.
+   */
+  async follow(branch: string, fork: string, head: string, touched: () => Promise<ReadonlyMap<string, unknown>>): Promise<void> {
+    // Of one that landed, or was dropped, the commit can still be here.
+    const past = this.branches.get(branch)?.past.flatMap((one) => one.adopted.map((item) => droppedKey(branch, item))) ?? [];
+    const had = new Set([...past, ...this.dropped]);
+    const has = ({ path }: Adopted): boolean => this.recorded(branch).some((one) => one.path === path);
+    const others = [...this.branches].flatMap(([from, { adopted }]) => adopted.filter((item) => !has(item) && !had.has(droppedKey(branch, item))).map((item) => ({ from, item })));
+    if (!others.length) return;
+    const files = await touched();
+    const moved = await Promise.all(others.map(async ({ from, item }) => files.has(item.path) && (await this.isMoved(from, item, fork, head))));
+    const came: Adopted[] = [];
+    for (const { from, item } of others.filter((_, i) => moved[i]).sort((a, b) => b.item.at - a.item.at)) {
+      if (has(item) || came.some((one) => one.path === item.path)) continue;
+      came.push(structuredClone(item));
+      this.log(`stack: a commit moved from ${from} to ${branch} brought ${item.path} as it was taken from ${item.user}`);
+    }
+    if (!came.length) return;
+    const entry = this.branch(branch);
+    entry.adopted = [...entry.adopted, ...came].sort((a, b) => a.path.localeCompare(b.path));
+    this.save();
+  }
+
+  /** Whether all that a commit of the branch `from`, with this version in it, had made of the file is in `head`, by a commit made in this checkout. */
+  private async isMoved(from: string, item: Adopted, fork: string, head: string): Promise<boolean> {
+    const [root, path, first, last] = [this.repo.root, item.path, item.before[0], item.before.at(-1)];
+    const taken = this.snapshot(item.baseHash);
+    const main = item.fork ? await fileAt(root, item.fork, path) : null;
+    const previous = last ? this.snapshot(last.baseHash) : main;
+    if (!item.fork || taken === null || (last && previous === null)) return false;
+    const has = (text: string | null): boolean => holds(previous && asFile(previous), taken, text);
+    const now = await fileAt(root, head, path);
+    if (!has(now)) return false;
+    const moves = await headMoves(root, path, item.mark, item.at);
+    const [start] = first ? await headMoves(root, path, first.mark, first.at) : moves;
+    // Not known what the file was before anything was taken.
+    if (!start || start.what) return false;
+    const steps = await fileSteps(root, fork, head, path);
+    const brought = steps.find(({ after }) => has(after))?.commit;
+    // On a teammate's own branch it came by a commit of theirs, whatever was put on top of it here.
+    if (!moves.some(({ commit, what }) => commit === brought && /^(commit|cherry-pick|rebase)/.test(what))) return false;
+    let on = from;
+    for (const { what, text } of moves.slice(1)) {
+      on = /^checkout: moving from \S+ to (\S+)$/.exec(what)?.[1] ?? on;
+      if (on !== from || !has(text) || landedScore(start.text, text ?? GONE, now) < 1) continue;
+      // Where only a part of the version was committed, a merge from it would take the rest out of main.
+      if (text === null || (await mergeFile(text, main ?? '', taken, ['--ours'])).merged === text) return true;
+    }
+    return false;
   }
 
   // ---- the texts ------------------------------------------------------------------------------
@@ -403,8 +462,10 @@ export class Stack {
   drop(branch: string, paths: readonly string[] | 'all'): string[] {
     const entry = this.branches.get(branch);
     if (!entry) return [];
-    const gone = entry.adopted.filter((item) => paths === 'all' || paths.includes(item.path)).map((item) => item.path);
+    const items = entry.adopted.filter((item) => paths === 'all' || paths.includes(item.path));
+    const gone = items.map((item) => item.path);
     if (gone.length === 0) return [];
+    this.dropped = [...this.dropped, ...items.map((item) => droppedKey(branch, item))].slice(-MAX_DROPPED);
     for (const part of [entry, ...entry.past]) part.adopted = part.adopted.filter((item) => !gone.includes(item.path));
     this.save();
     return gone;

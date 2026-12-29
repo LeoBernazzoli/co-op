@@ -244,10 +244,10 @@ export async function broughtWhole({ root, gitDir }: Repo, base: string, head: s
 }
 
 /**
- * What HEAD's reflog lists since `mark` was its newest entry, the oldest first, each with the file as it is in the commit
- * HEAD was then on; before them the commit it was on at `mark`. Without a mark (taken with an older co-op), since `at`.
+ * What HEAD's reflog lists since `mark` was its newest entry, the oldest first, each with the commit HEAD was then on and the
+ * file as it is there; before them the commit it was on at `mark`. Without a mark (taken with an older co-op), since `at`.
  */
-export async function headMoves(root: string, path: string, mark: string | null, at: number): Promise<{ what: string; text: string | null }[]> {
+export async function headMoves(root: string, path: string, mark: string | null, at: number): Promise<{ commit: string; what: string; text: string | null }[]> {
   const log = await headLog(root, 500);
   const time = (line: string) => Number(/@\{(\d+)\}/.exec(line)?.[1]);
   // Of two alike the older: they are of the same second and the same commit.
@@ -255,7 +255,7 @@ export async function headMoves(root: string, path: string, mark: string | null,
   const before = mark === '' ? -1 : known >= 0 ? known : log.findIndex((line) => time(line) < Math.floor(at / 1000));
   const since = (before < 0 ? log : log.slice(0, before + 1)).reverse().map((line) => line.split('\t'));
   const texts = await filesAt(root, since.map(([commit]) => `${commit}:${path}`));
-  return texts ? since.map(([, , what = ''], i) => ({ what: before >= 0 && i === 0 ? '' : what, text: texts[i] as string | null })) : [];
+  return texts ? since.map(([commit = '', , what = ''], i) => ({ commit, what: before >= 0 && i === 0 ? '' : what, text: texts[i] as string | null })) : [];
 }
 
 /** The branch HEAD is on, without a look at the files; '' when it is on none. Not with `--short`: beside a tag of the same name that says `heads/<branch>`. */

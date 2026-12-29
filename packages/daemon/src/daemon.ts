@@ -817,6 +817,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const notLanded = new Map<string, string>();
   /** The branch and the commit for which `Stack.cameIn` was last looked at. */
   let settledAt = '';
+  /** The same for `Stack.follow`. */
+  let followedAt = '';
   /** Whether a file taken was as on main when last looked at, by path and version, and what that holds for. */
   const undoneAt = new Map<string, { key: string; is: boolean; at: string; head: string | null; guess: boolean; proof: boolean }>();
   /** The teammate's checkout this one is taking files from at this moment. */
@@ -1168,6 +1170,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const fork = trunk?.base ?? null;
       head = at;
       if (!isDetached(branch)) await stack.arrive(branch);
+      if (fork && at && fork !== at && !rebasing && !isDetached(branch) && followedAt !== `${branch}|${at}`) {
+        await stack.follow(branch, fork, at, () => readCommits(fork, at).then(() => ownCommits.last));
+        followedAt = `${branch}|${at}`;
+      }
       // A merge can still be aborted, and a rebase given up: what they bring counts as landed once they end.
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
       const recorded = stack.recorded(branch).map((item) => item.path);

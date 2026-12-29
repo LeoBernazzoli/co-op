@@ -430,7 +430,7 @@ async function headMoves(root, path, mark, at) {
   const before = mark === "" ? -1 : known >= 0 ? known : log.findIndex((line) => time(line) < Math.floor(at / 1e3));
   const since = (before < 0 ? log : log.slice(0, before + 1)).reverse().map((line) => line.split("	"));
   const texts = await filesAt(root, since.map(([commit]) => `${commit}:${path}`));
-  return texts ? since.map(([, , what = ""], i) => ({ what: before >= 0 && i === 0 ? "" : what, text: texts[i] })) : [];
+  return texts ? since.map(([commit = "", , what = ""], i) => ({ commit, what: before >= 0 && i === 0 ? "" : what, text: texts[i] })) : [];
 }
 var branchNow = async (root) => (await tryGit(root, ["symbolic-ref", "--quiet", "HEAD"]))?.trim().replace(/^refs\/heads\//, "") ?? "";
 var isDetached = (branch) => branch.startsWith("detached@");
@@ -1362,7 +1362,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+0bf5e7c3e5" : "dev";
+var BUILD = true ? "2.0.3+eaf83c87eb" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4022,12 +4022,16 @@ var MAX_SERVED_VERSIONS = 16;
 var MAX_REPLACED = 16;
 var MAX_SERVED = 10 * LIMITS.maxAdopted;
 var MAX_PAST = 8;
+var MAX_DROPPED = 1e3;
 var SERVED_TTL_MS = 60 * 24 * 36e5;
 var refPart = (branch) => branch.replace(/[^A-Za-z0-9._/-]+/g, "-").replace(/\.{2,}/g, ".").replace(/^[-/.]+|[-/.]+$/g, "") || "branch";
+var droppedKey = (branch, { path, hash }) => `${branch}|${path}|${hash}`;
 var Stack = class {
   branches = /* @__PURE__ */ new Map();
   /** The branch the checkout was last seen on. */
   on = "";
+  /** What was dropped, as `droppedKey` names it, the oldest first: another branch here may still have it, see `follow`. */
+  dropped = [];
   /** By branch, the files taken that the working tree has as main does: see `setUndone`. */
   undone = /* @__PURE__ */ new Map();
   /** By branch, the entries whose file is at a version taken earlier, with that one. */
@@ -4054,6 +4058,7 @@ var Stack = class {
     try {
       const saved = JSON.parse(readFileSync7(this.file, "utf8"));
       if (typeof saved.on === "string") this.on = saved.on;
+      if (Array.isArray(saved.dropped)) this.dropped = saved.dropped;
       for (const [branch, raw] of Object.entries(saved.branches ?? {})) {
         const entry = (item) => {
           const r = typeof item === "object" && item !== null ? item : null;
@@ -4108,7 +4113,7 @@ var Stack = class {
       if (entry.adopted.length || served.length || past.length) branches.set(branch, { ...entry, served, past });
       else branches.delete(branch);
     }
-    changes.push({ file: this.file, text: JSON.stringify({ v: 1, on: this.on, branches: Object.fromEntries(branches) }), mode: 384 });
+    changes.push({ file: this.file, text: JSON.stringify({ v: 1, on: this.on, dropped: this.dropped, branches: Object.fromEntries(branches) }), mode: 384 });
     writeBatch(this.repo.root, changes, this.log);
     this.branches = branches;
     try {
@@ -4160,6 +4165,53 @@ var Stack = class {
       }
     }
     if (this.branches.size) this.save();
+  }
+  /**
+   * A commit made on another branch here was moved to this one (`git cherry-pick`, or a branch made on it before the other was reset):
+   * the versions taken that it has go with it. `touched`: the files that the commits of this branch, `fork..head`, changed.
+   */
+  async follow(branch, fork, head, touched) {
+    const past = this.branches.get(branch)?.past.flatMap((one) => one.adopted.map((item) => droppedKey(branch, item))) ?? [];
+    const had = /* @__PURE__ */ new Set([...past, ...this.dropped]);
+    const has = ({ path }) => this.recorded(branch).some((one) => one.path === path);
+    const others = [...this.branches].flatMap(([from, { adopted }]) => adopted.filter((item) => !has(item) && !had.has(droppedKey(branch, item))).map((item) => ({ from, item })));
+    if (!others.length) return;
+    const files = await touched();
+    const moved = await Promise.all(others.map(async ({ from, item }) => files.has(item.path) && await this.isMoved(from, item, fork, head)));
+    const came = [];
+    for (const { from, item } of others.filter((_, i) => moved[i]).sort((a, b) => b.item.at - a.item.at)) {
+      if (has(item) || came.some((one) => one.path === item.path)) continue;
+      came.push(structuredClone(item));
+      this.log(`stack: a commit moved from ${from} to ${branch} brought ${item.path} as it was taken from ${item.user}`);
+    }
+    if (!came.length) return;
+    const entry = this.branch(branch);
+    entry.adopted = [...entry.adopted, ...came].sort((a, b) => a.path.localeCompare(b.path));
+    this.save();
+  }
+  /** Whether all that a commit of the branch `from`, with this version in it, had made of the file is in `head`, by a commit made in this checkout. */
+  async isMoved(from, item, fork, head) {
+    const [root, path, first, last] = [this.repo.root, item.path, item.before[0], item.before.at(-1)];
+    const taken2 = this.snapshot(item.baseHash);
+    const main2 = item.fork ? await fileAt(root, item.fork, path) : null;
+    const previous = last ? this.snapshot(last.baseHash) : main2;
+    if (!item.fork || taken2 === null || last && previous === null) return false;
+    const has = (text2) => holds(previous && asFile(previous), taken2, text2);
+    const now = await fileAt(root, head, path);
+    if (!has(now)) return false;
+    const moves = await headMoves(root, path, item.mark, item.at);
+    const [start] = first ? await headMoves(root, path, first.mark, first.at) : moves;
+    if (!start || start.what) return false;
+    const steps = await fileSteps(root, fork, head, path);
+    const brought = steps.find(({ after }) => has(after))?.commit;
+    if (!moves.some(({ commit, what }) => commit === brought && /^(commit|cherry-pick|rebase)/.test(what))) return false;
+    let on = from;
+    for (const { what, text: text2 } of moves.slice(1)) {
+      on = /^checkout: moving from \S+ to (\S+)$/.exec(what)?.[1] ?? on;
+      if (on !== from || !has(text2) || landedScore(start.text, text2 ?? GONE, now) < 1) continue;
+      if (text2 === null || (await mergeFile(text2, main2 ?? "", taken2, ["--ours"])).merged === text2) return true;
+    }
+    return false;
   }
   // ---- the texts ------------------------------------------------------------------------------
   /** Where a snapshot is kept on disk: a plain file, readable by this user only. */
@@ -4279,8 +4331,10 @@ var Stack = class {
   drop(branch, paths) {
     const entry = this.branches.get(branch);
     if (!entry) return [];
-    const gone = entry.adopted.filter((item) => paths === "all" || paths.includes(item.path)).map((item) => item.path);
+    const items = entry.adopted.filter((item) => paths === "all" || paths.includes(item.path));
+    const gone = items.map((item) => item.path);
     if (gone.length === 0) return [];
+    this.dropped = [...this.dropped, ...items.map((item) => droppedKey(branch, item))].slice(-MAX_DROPPED);
     for (const part of [entry, ...entry.past]) part.adopted = part.adopted.filter((item) => !gone.includes(item.path));
     this.save();
     return gone;
@@ -5542,6 +5596,7 @@ async function runDaemon(repo, origin) {
   const waitsForMain = /* @__PURE__ */ new WeakSet();
   const notLanded = /* @__PURE__ */ new Map();
   let settledAt = "";
+  let followedAt = "";
   const undoneAt = /* @__PURE__ */ new Map();
   let adopting = null;
   let lostLink = false;
@@ -5791,6 +5846,10 @@ async function runDaemon(repo, origin) {
       const fork = trunk?.base ?? null;
       head = at;
       if (!isDetached(branch)) await stack.arrive(branch);
+      if (fork && at && fork !== at && !rebasing && !isDetached(branch) && followedAt !== `${branch}|${at}`) {
+        await stack.follow(branch, fork, at, () => readCommits(fork, at).then(() => ownCommits.last));
+        followedAt = `${branch}|${at}`;
+      }
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
       const recorded = stack.recorded(branch).map((item) => item.path);
       await findHidden([...recorded, ...diffed?.files ?? []]);
