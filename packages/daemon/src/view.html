@@ -136,6 +136,7 @@
   .row { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--border); background: none; padding: 4px 10px 5px; cursor: pointer; scroll-margin: 44px 20px; }
   .card-h + .row { border-top: 0; }
   .row:hover, .row.hov { background: var(--wash); }
+  .row:focus-visible { outline-offset: -2px; }
   .row.sel { box-shadow: inset 3px 0 0 var(--text); background: var(--wash); }
   .row.dim { opacity: 0.4; }
   .row .first { display: flex; align-items: baseline; gap: 7px; min-height: 18px; }
@@ -204,7 +205,7 @@
     </div>
     <div id="legend" class="legend"></div>
   </div>
-  <aside id="side" aria-label="Overlaps, decisions and notes"></aside>
+  <aside id="side" tabindex="-1" aria-label="Overlaps, decisions and notes"></aside>
 </main>
 <script>
 'use strict';
@@ -325,7 +326,7 @@ function renderHeader() {
   const g = state.graph;
   if (g.available) items.push(['', '', g.indexing ? `Reading the code: ${g.indexed} of ${g.total} files` : `${g.indexed} files in the code graph`]);
   else items.push(['', '', g.loading ? 'Reading the code…' : 'Code graph off: shown per file']);
-  $('status').replaceChildren(...items.map(([cls, mark, text]) => h('span', { class: cls }, mark && h('span', { class: 'mark', 'aria-hidden': 'true' }, mark), text)));
+  patch($('status'), items.map(([cls, mark, text]) => h('span', { class: cls }, mark && h('span', { class: 'mark', 'aria-hidden': 'true' }, mark), text)));
 }
 
 // ---- people ---------------------------------------------------------------------------------
@@ -639,7 +640,7 @@ function renderSide() {
   if (selected !== null) {
     const node = state.nodes.find((n) => n.id === selected);
     const full = detail?.id === selected ? detail : null;
-    const box = h('section', {}, h('button', { class: 'close', title: 'Close', 'aria-label': 'Close the selection', onclick: () => select(null) }, '✕'), h('h2', {}, 'Selected'), h('div', { class: 'sel-id' }, selected));
+    const box = h('section', {}, h('button', { class: 'close', title: 'Close', 'aria-label': 'Close the selection', onclick: () => { select(null); $('side').focus(); } }, '✕'), h('h2', {}, 'Selected'), h('div', { class: 'sel-id' }, selected));
     const facts = [full?.kind ?? node?.kind, full?.lines ? `lines ${full.lines[0]}–${full.lines[1]}` : node?.lines ? `lines ${node.lines[0]}–${node.lines[1]}` : '', node?.missing ? 'not in your copy' : ''].filter((f) => f && f !== 'unknown');
     if (facts.length) box.append(h('div', { class: 'meta' }, facts.join(' · ')));
     if (node?.lights.length) {
@@ -725,6 +726,8 @@ async function select(id) {
 
 let searchTimer = 0;
 function hideResults() { $('results').hidden = true; }
+/** The keyboard stays in the box: the result it was on goes away. */
+function closeSearch() { hideResults(); $('search').value = ''; $('search').focus(); }
 async function search(q) {
   const box = $('results');
   if (!q.trim()) return hideResults();
@@ -734,7 +737,7 @@ async function search(q) {
   box.hidden = false;
   if (!report.available) box.replaceChildren(h('div', { class: 'none' }, report.loading ? 'The code graph is still being read.' : 'The code graph is off for this checkout.'));
   else if (report.matches.length === 0) box.replaceChildren(h('div', { class: 'none' }, 'Nothing with that name in the code graph, which reads TypeScript, JavaScript, Python, Go, Java, C# and Rust files. Type a path, a name, or path#Name.'));
-  else box.replaceChildren(...report.matches.map((id) => h('button', { onclick: () => { hideResults(); $('search').value = ''; select(id); } }, id)));
+  else box.replaceChildren(...report.matches.map((id) => h('button', { onclick: () => { closeSearch(); select(id); } }, id)));
 }
 $('search').addEventListener('input', (event) => {
   clearTimeout(searchTimer);
@@ -742,7 +745,6 @@ $('search').addEventListener('input', (event) => {
   searchTimer = setTimeout(() => search(q), 220);
 });
 $('search').addEventListener('keydown', async (event) => {
-  if (event.key === 'Escape') { event.target.value = ''; hideResults(); }
   if (event.key === 'Enter') {
     // The list may still be the one of the previous search.
     clearTimeout(searchTimer);
@@ -751,7 +753,8 @@ $('search').addEventListener('keydown', async (event) => {
     if ($('search').value === q && !$('results').hidden) $('results').querySelector('button')?.click();
   }
 });
-document.addEventListener('click', (event) => { if (!event.target.closest('.search')) hideResults(); });
+$('search').parentElement.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeSearch(); });
+for (const left of ['click', 'focusin']) document.addEventListener(left, (event) => { if (!event.target.closest('.search')) hideResults(); });
 
 // ---- the loop -------------------------------------------------------------------------------
 
@@ -765,7 +768,8 @@ function render() {
 function banner(text) {
   const el = $('banner');
   el.classList.toggle('on', Boolean(text));
-  el.replaceChildren(...(text ? [h('span', { class: 'mark', 'aria-hidden': 'true' }, '✕'), text] : []));
+  // Patched, not written again: a screen reader reads an alert out each time it is written.
+  patch(el, text ? [h('div', {}, h('span', { class: 'mark', 'aria-hidden': 'true' }, '✕'), text)] : []);
 }
 
 let timer = 0;

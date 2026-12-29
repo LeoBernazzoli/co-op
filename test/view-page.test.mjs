@@ -14,6 +14,7 @@ class El {
   /** How often its content was written: what a screen reader reads out again, in a live region. */
   writes = 0;
   constructor(tag) { this.tag = tag; }
+  get parentElement() { return this.parent ?? new El('div'); }
   get children() { return this.kids.filter((kid) => kid instanceof El); }
   get textContent() { return this.kids.map((kid) => kid.textContent ?? kid).join(''); }
   set textContent(text) { this.kids = [text]; }
@@ -84,4 +85,16 @@ test('a page whose daemon stopped says from when what it shows is, and what to d
   await poll(null);
   // `coop` is not a command of a person's own terminal when it comes with Claude Code.
   assert.match($('banner').textContent, /not answering.* What you see is from .*\d.* Ask your agent for “coop view” again\./);
+});
+
+test('what a screen reader reads out by itself is written once, not at every look at the board', async () => {
+  const { $, poll } = open();
+  await poll(board());
+  const said = $('status').writes;
+  await poll(board({ people: [person('alice', { own: true }), person('bob')] }));
+  assert.equal($('status').writes, said);
+  await poll(null);
+  const alerts = $('banner').writes;
+  await poll(null);
+  assert.equal($('banner').writes, alerts);
 });
