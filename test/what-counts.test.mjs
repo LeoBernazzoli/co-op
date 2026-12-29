@@ -233,6 +233,12 @@ test('where a release only moves main up to develop, a hotfix squashed on main a
   const edit = await bob.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: 'prepare()', new_string: 'prepare(later)' } });
   assert.equal(edit.stdout, '');
 
+  // Another hotfix on main, not merged back yet, does not bring it back (#524).
+  await land('main', 'second.ts');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await at(release, MAIN, 'another one on main');
+  assert.deepEqual((await alice.who()).own, []);
+
   // What develop brings in is not the hotfix's, while that merge waits either.
   await git(alice.clone, 'merge', '-q', '--no-commit', 'origin/develop');
   await at((await git(alice.clone, 'rev-parse', 'origin/develop')).trim(), DEVELOP, 'develop coming in');

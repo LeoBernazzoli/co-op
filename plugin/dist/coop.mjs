@@ -611,8 +611,11 @@ ${listed}`;
   }
   const main2 = trunk.base ? tips.get(trunk.ref) : null;
   const cameBy = async (tip) => {
-    if (trunk.base === head || await leftAt2(tip, ["--exclude-first-parent-only", `^${main2}`]) === tip || await leftAt2(tip, [`^${main2}`]) !== tip) return false;
-    const [tree, ...merged] = await Promise.all([tryGit(root, ["rev-parse", `${tip}^{tree}`]), ...heads.map((commit) => tryGit(root, ["merge-tree", "--write-tree", tip, commit]))]);
+    if (trunk.base === head) return false;
+    const own = await leftAt2(tip, ["--exclude-first-parent-only", `^${main2}`]);
+    const back = own === tip ? own : await leftAt2(tip, [`^${main2}`]);
+    if (!back || back === own) return false;
+    const [tree, ...merged] = await Promise.all([tryGit(root, ["rev-parse", `${back}^{tree}`]), ...heads.map((commit) => tryGit(root, ["merge-tree", "--write-tree", back, commit]))]);
     return tree !== null && merged.every((result) => result === tree);
   };
   for (const ref of [...developRefs, ...mainRefs]) {
@@ -1340,7 +1343,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+6a51911c5d" : "dev";
+var BUILD = true ? "2.0.3+033543b398" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();

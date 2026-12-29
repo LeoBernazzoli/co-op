@@ -521,10 +521,14 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
     break;
   }
   const main = trunk.base ? (tips.get(trunk.ref as string) as string) : null;
-  /** Whether this checkout's commits came to `main` as another commit, by a merge of `tip`, where they landed: merging them there changes nothing. Before git 2.38: no. */
+  /** Whether this checkout's commits came to `main` as another commit, by a merge of `tip`'s branch, where they landed: merging them there changes nothing. Before git 2.38: no. */
   const cameBy = async (tip: string): Promise<boolean> => {
-    if (trunk.base === head || (await leftAt(tip, ['--exclude-first-parent-only', `^${main}`])) === tip || (await leftAt(tip, [`^${main}`])) !== tip) return false;
-    const [tree, ...merged] = await Promise.all([tryGit(root, ['rev-parse', `${tip}^{tree}`]), ...heads.map((commit) => tryGit(root, ['merge-tree', '--write-tree', tip, commit]))]);
+    if (trunk.base === head) return false;
+    // The newest commit of that branch that is on `main`'s own history, and the newest that `main` has at all: there may be later ones, not merged back yet.
+    const own = await leftAt(tip, ['--exclude-first-parent-only', `^${main}`]);
+    const back = own === tip ? own : await leftAt(tip, [`^${main}`]);
+    if (!back || back === own) return false;
+    const [tree, ...merged] = await Promise.all([tryGit(root, ['rev-parse', `${back}^{tree}`]), ...heads.map((commit) => tryGit(root, ['merge-tree', '--write-tree', back, commit]))]);
     return tree !== null && merged.every((result) => result === tree);
   };
   for (const ref of [...developRefs, ...mainRefs]) {
