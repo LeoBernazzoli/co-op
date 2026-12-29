@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Stack, snapshotHash } from '../packages/daemon/src/stack.ts';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { FILES, LIST, NOTE, setup as setup3 } from './three.mjs';
 
 const flow = 'start()\nvalidate()\nprocessData()\nfinish()\n';
 const local = flow.replace('start()', 'localStart()');
@@ -120,6 +121,72 @@ test('a snapshot write failure leaves no unrecorded edits or new snapshots', asy
   assert.deepEqual(readdirSync(snapshots), [blocked]);
   assert.equal(await stack(), null);
   await checkGit();
+});
+
+const BOTH = '  extra,\n  another,\n';
+const gone = (path, lines) => new RegExp(`had written too, and not committed, are gone here.*\\n(?:.*\\n)?  ${path} +${lines} lines?, in the file as you had it: git show ([0-9a-f]+)`);
+
+test('lines that both wrote and only she takes out again go as in git, and adopt says where the file with them is', async (t) => {
+  const w = await setup3(t);
+  const { alice, bob, carol } = w;
+  const also = FILES[LIST].replace('  third,\n', `  third,\n${BOTH}`);
+  for (const dev of [bob, carol]) await w.write(dev, LIST, also.replace('  fifth,\n', '  fifth,\n  mine,\n'));
+  await w.write(alice, LIST, also.replace('  first,\n', '  firstOfAll,\n'));
+  for (const dev of [bob, carol]) assert.doesNotMatch(await w.adopt(dev, LIST, '--from', 'alice'), /gone here/);
+  // She goes on with lines of her own: nothing to say.
+  await w.write(alice, LIST, also.replace('  first,\n', '  firstNow,\n'));
+  for (const dev of [bob, carol]) assert.doesNotMatch(await w.adopt(dev, LIST, '--from', 'alice'), /gone here/);
+  const had = w.read(bob, LIST);
+  assert.match(had, /firstNow,[^]*extra,\n {2}another,[^]*mine,/);
+  await w.commit(carol);
+  await w.write(alice, LIST, FILES[LIST].replace('  first,\n', '  firstNow,\n'));
+  const told = gone(LIST, 2).exec(await w.adopt(bob, LIST, '--from', 'alice'));
+  assert.ok(told);
+  assert.equal(w.read(bob, LIST), had.replace(BOTH, ''));
+  assert.equal(await git(bob.clone, 'show', told[1]), had);
+  assert.doesNotMatch(await w.adopt(carol, LIST, '--from', 'alice'), /gone here/, 'her last commit has them');
+  // Put back, they are his own change on top of hers.
+  await w.write(bob, LIST, had);
+  await w.write(alice, LIST, FILES[LIST].replace('  first,\n', '  firstAgain,\n'));
+  assert.doesNotMatch(await w.adopt(bob, LIST, '--from', 'alice'), /gone here/);
+  assert.equal(w.read(bob, LIST), had.replace('firstNow', 'firstAgain'));
+});
+
+test('a line that each wrote for itself, such as the end of a test, is not said to go when only hers does', async (t) => {
+  const w = await setup3(t);
+  const { alice, bob } = w;
+  const add = (after, name) => (text) => text.replace(`  ${after},\n`, `  ${after},\n  ...[\n    ${name},\n  ],\n`);
+  const [his, hers] = [add('first', 'his'), add('fifth', 'hers')];
+  await w.write(bob, LIST, his(FILES[LIST]));
+  // Taken twice: her copy of the line is in his file by the second time.
+  for (const more of ['', '  // more\n']) {
+    await w.write(alice, LIST, hers(FILES[LIST]) + more);
+    assert.doesNotMatch(await w.adopt(bob, LIST, '--from', 'alice'), /gone here/);
+  }
+  await w.write(alice, LIST, FILES[LIST].replace('  fifth,\n', '  fifthNow,\n'));
+  assert.doesNotMatch(await w.adopt(bob, LIST, '--from', 'alice'), /gone here/);
+  assert.equal(w.read(bob, LIST), his(FILES[LIST]).replace('  fifth,\n', '  fifthNow,\n'));
+});
+
+test('a version that is the file as it is here, and then one without what was written here, or no file: adopt says where the file is', async (t) => {
+  const w = await setup3(t);
+  const { alice, bob } = w;
+  const [list, note] = [FILES[LIST].replace('  third,\n', `  third,\n${BOTH}`), `${FILES[NOTE]}export const more = 2\n`];
+  for (const dev of [bob, alice]) {
+    await w.write(dev, LIST, list);
+    await w.write(dev, NOTE, note);
+  }
+  assert.doesNotMatch(await w.adopt(bob, '--all', '--from', 'alice'), /gone here/);
+  await w.write(alice, LIST, FILES[LIST].replace('  first,\n', '  firstOfAll,\n'));
+  await git(alice.clone, 'rm', '-qf', NOTE);
+  await alice.who();
+  const out = await w.adopt(bob, '--all', '--from', 'alice');
+  assert.equal(existsSync(join(bob.clone, NOTE)), false);
+  for (const [path, lines, text] of [[LIST, 2, list], [NOTE, 1, note]]) {
+    const told = gone(path, lines).exec(out);
+    assert.ok(told, out);
+    assert.equal(await git(bob.clone, 'show', told[1]), text);
+  }
 });
 
 test('failure to discard an unused snapshot does not undo a saved adoption', (t) => {

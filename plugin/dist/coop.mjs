@@ -1394,7 +1394,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.4+8b92402526" : "dev";
+var BUILD = true ? "2.0.4+25cc6cebc3" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4193,7 +4193,8 @@ var Stack = class {
             before: read(r.before),
             was: isSnapshotHash(r.was) ? r.was : "",
             mark: typeof r.mark === "string" ? r.mark : null,
-            seen: isSnapshotHash(r.seen) ? r.seen : ""
+            seen: isSnapshotHash(r.seen) ? r.seen : "",
+            own: isSnapshotHash(r.own) ? r.own : ""
           };
         });
         const readServed = (value) => (Array.isArray(value) ? value : []).flatMap((item) => {
@@ -4230,7 +4231,7 @@ var Stack = class {
       const used = /* @__PURE__ */ new Set();
       for (const entry of this.branches.values()) {
         const adopted = [entry, ...entry.past].flatMap((part) => part.adopted).flatMap((item) => [item, ...item.before]);
-        for (const item of adopted) used.add(item.baseHash);
+        for (const item of adopted) used.add(item.baseHash).add(item.own);
         for (const item of [...adopted, ...[entry, ...entry.past].flatMap((part) => part.served)]) for (const hash of [item.hash, ...item.under]) used.add(hash);
       }
       for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync2(join8(this.snapshots, name));
@@ -4400,6 +4401,7 @@ var Stack = class {
    * Install the merged files and their snapshots together. Publish the new stack only after all writes succeed.
    * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
    * `beside`: of a file deleted here, what was taken from others stays: a deletion can be built on several.
+   * `yours`: uncommitted lines of this checkout went with the version before. Whoever has them back put them there, not git: they are a change of its own.
    */
   adopt(branch, from, user, fork, files, theirBranch = "", mark = null) {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [], past: [] };
@@ -4412,15 +4414,15 @@ var Stack = class {
     const back = this.back.get(branch);
     const stays = (item) => !taking.has(item.path) || taking.get(item.path)?.beside === true && item.from !== from;
     const at = Date.now();
-    const taken2 = files.map(({ path, text: text2, remove, snapshot, onFork, under = [], added, original }) => {
+    const taken2 = files.map(({ path, text: text2, remove, snapshot, onFork, under = [], added, original, own, yours }) => {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
       const written = remove || text2 !== null && (original == null || textHash(original) !== textHash(text2));
-      const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...back?.has(item) ? [back.get(item)] : []]);
+      const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...back?.has(item) ? [back.get(item)] : []]).filter((item) => !yours || !item.own);
       const since = old.findLast((item) => item.from === from);
-      const was = original === null && since?.baseHash === baseHash ? since.was : original == null || !written ? "" : textHash(original);
+      const was = original === null && since?.baseHash === baseHash ? since.was : original == null || !written || yours ? "" : textHash(original);
       const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version2) => this.keep(version2, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => i || before.length <= MAX_REPLACED ? item : { ...item, was: "" }), was, mark: written ? mark : since?.mark ?? mark, seen: "" };
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version2) => this.keep(version2, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => i || before.length <= MAX_REPLACED ? item : { ...item, was: "" }), was, mark: written ? mark : since?.mark ?? mark, seen: "", own: own ? this.keep(own, changes) : "" };
     });
     const adopted = [...taken2, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
@@ -4707,6 +4709,13 @@ function tookOut(moves, has) {
   }
   return out;
 }
+function alsoOwn(had, base, mine, theirs) {
+  const [before, here, there] = [lineCounts(base), lineCounts(mine), lineCounts(theirs)];
+  const own = both(lineCounts(had), here);
+  const lines = /* @__PURE__ */ new Set([...both(own, there).keys(), ...both(more(before, here), more(before, there)).keys()]);
+  return [...lines].flatMap((line) => Array(own.get(line) ?? here.get(line) ?? 0).fill(line)).join("\n");
+}
+var ownLost = (had, mine, result, head) => size(both(more(lineCounts(result), both(lineCounts(had), lineCounts(mine))), more(lineCounts(head), lineCounts(mine))));
 var lostLines = (fork, side, result) => both(more(lineCounts(fork), lineCounts(side)), more(lineCounts(result), lineCounts(side)));
 var lacks2 = (fork, side, result) => size(lostLines(fork, side, result)) > 0;
 async function lostInMerge(fork, previous, version2, side, other, result, diff2, steps) {
@@ -8559,6 +8568,7 @@ ${toLf(theirs.text)}
         const before = stack.adopted(branch).find((item) => item.path === path);
         const previous = before ? stack.snapshot(before.baseHash) : null;
         if (before && previous === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who3);
+        const had = before && !isLockFile(path) ? stack.snapshot(before.own) : null;
         const shared2 = before ? void 0 : sharedCommit(peer);
         const atShared = shared2 ? await adoptionFile(shared2, path) : atFork;
         if (atShared === void 0) return fail(`cannot read ${path} at ${shared2.slice(0, 10)}, a commit both branches have: nothing was taken`, who3);
@@ -8593,7 +8603,7 @@ ${toLf(theirs.text)}
           }
           if (!before && atFork === null && !reply2.under) continue;
           if (before && before.from !== peer.clientId && mine.text === null) continue;
-          const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, under, added: false, because, text: null };
+          const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, under, added: false, because, text: null, had };
           if (mine.text === null) writes.push({ ...gone, state: "same" });
           else if (toLf(mine.text) === toLf(base)) writes.push({ ...gone, remove: true, state: "deleted" });
           else writes.push({ ...gone, state: "orphan" });
@@ -8620,7 +8630,7 @@ ${toLf(theirs.text)}
           onFork = aligned2.merged;
         }
         if (!before && onFork === atFork && atShared === atFork) continue;
-        const entry = { path, original: mine.text, snapshot: reply2.text, onFork, under, added: atFork === null, because };
+        const entry = { path, original: mine.text, snapshot: reply2.text, onFork, under, added: atFork === null, because, had, own: alsoOwn(had, base, mine.text ?? "", onFork) };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: "same" });
         else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply2.text ? "taken" : "merged" });
         else if (mine.text === null) writes.push({ ...entry, text: null, state: "gone", beside: true });
@@ -8665,6 +8675,16 @@ ${toLf(theirs.text)}
       if (conflicts.length > 0) {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(", ")} does not merge cleanly with ${peer.user}'s`, { ...who3, conflicts, skipped });
       }
+      const last = await headCommit(repo.root);
+      for (const write of writes) {
+        const { path, original, text: text2, remove, had } = write;
+        if (!had || original === null || text2 === null && !remove) continue;
+        const lines = ownLost(had, original, text2, last && await fileAt(repo.root, last, path));
+        if (!lines) continue;
+        const blob = await gitResult(repo.root, ["hash-object", "-w", "--stdin"], { input: original });
+        if (blob.code !== 0) return fail(`cannot keep a copy of your ${path}, which has lines of yours that ${peer.user}'s version takes out: nothing was taken`, who3);
+        write.yours = { lines, blob: blob.stdout.trim() };
+      }
       const fits = new Map(writes.map(({ path, original, text: text2, remove }) => [path, { here: original, there: remove ? null : text2 ?? original }]));
       const newer = common === fork && peerFork !== fork ? await newerMain(fork, peerFork, fits, theirs).catch(() => []) : [];
       const mark = await headMark(repo.root);
@@ -8702,7 +8722,7 @@ ${toLf(theirs.text)}
       return {
         ok: true,
         ...who3,
-        files: writes.map(({ path, state: state2, added, because }) => ({ path, state: state2, added, because })),
+        files: writes.map(({ path, state: state2, added, because, yours }) => ({ path, state: state2, added, because, yours })),
         skipped,
         lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
         lost: await lostIn(peer, writes.map((write) => write.path)).catch((error) => {
@@ -10182,6 +10202,8 @@ async function adopt(args) {
   }
   if (news.length && news.length < r.files.length) lines.push(`  nothing newer in the other ${count(r.files.length - news.length, "file")}`);
   lines.push(...left);
+  const yours = r.files.flatMap(({ path, yours: yours2 }) => yours2 ? [`  ${safeName(path)}  ${count(yours2.lines, "line")}, in the file as you had it: git show ${yours2.blob}`] : []);
+  if (yours.length) lines.push(`Lines that you had written too, and not committed, are gone here: the version you took before had them, and this one does not. Put back what your task needs, and say so in your final answer:`, ...yours);
   if (r.lacking.length) {
     lines.push(
       ...r.lacking.slice(0, MAX_FILES_SHOWN).map(({ path, source, names }) => `  ${safeName(path)} uses ${nameList(names)}, which ${r.user}'s ${safeName(source)} has and the one here has not`),

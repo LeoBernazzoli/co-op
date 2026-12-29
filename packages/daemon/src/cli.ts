@@ -786,6 +786,8 @@ async function adopt(args: string[]): Promise<void> {
   }
   if (news.length && news.length < r.files.length) lines.push(`  nothing newer in the other ${count(r.files.length - news.length, 'file')}`);
   lines.push(...left);
+  const yours = r.files.flatMap(({ path, yours }) => (yours ? [`  ${safeName(path)}  ${count(yours.lines, 'line')}, in the file as you had it: git show ${yours.blob}`] : []));
+  if (yours.length) lines.push(`Lines that you had written too, and not committed, are gone here: the version you took before had them, and this one does not. Put back what your task needs, and say so in your final answer:`, ...yours);
   if (r.lacking.length) {
     lines.push(
       ...r.lacking.slice(0, MAX_FILES_SHOWN).map(({ path, source, names }) => `  ${safeName(path)} uses ${nameList(names)}, which ${r.user}'s ${safeName(source)} has and the one here has not`),

@@ -69,6 +69,8 @@ export interface Adopted {
   mark: string | null;
   /** The `baseHash` of the version in `before` that a scan has seen git put back; empty when none was seen. */
   seen: string;
+  /** The snapshot of the lines that this checkout had written too (`alsoOwn`). Empty when there are none, or unknown. */
+  own: string;
 }
 
 /** A version of a file of this branch that a teammate took to build on. */
@@ -181,6 +183,7 @@ export class Stack {
               was: isSnapshotHash(r.was) ? r.was : '',
               mark: typeof r.mark === 'string' ? r.mark : null,
               seen: isSnapshotHash(r.seen) ? r.seen : '',
+              own: isSnapshotHash(r.own) ? r.own : '',
             };
           });
         const readServed = (value: unknown): Served[] => (Array.isArray(value) ? value : []).flatMap((item) => {
@@ -222,7 +225,7 @@ export class Stack {
       const used = new Set<string>();
       for (const entry of this.branches.values()) {
         const adopted = [entry, ...entry.past].flatMap((part) => part.adopted).flatMap((item) => [item, ...item.before]);
-        for (const item of adopted) used.add(item.baseHash);
+        for (const item of adopted) used.add(item.baseHash).add(item.own);
         for (const item of [...adopted, ...[entry, ...entry.past].flatMap((part) => part.served)]) for (const hash of [item.hash, ...item.under]) used.add(hash);
       }
       for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync(join(this.snapshots, name));
@@ -416,8 +419,9 @@ export class Stack {
    * Install the merged files and their snapshots together. Publish the new stack only after all writes succeed.
    * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
    * `beside`: of a file deleted here, what was taken from others stays: a deletion can be built on several.
+   * `yours`: uncommitted lines of this checkout went with the version before. Whoever has them back put them there, not git: they are a change of its own.
    */
-  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean; original?: string | null }[], theirBranch = '', mark: string | null = null): void {
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean; original?: string | null; own?: string; yours?: object }[], theirBranch = '', mark: string | null = null): void {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [], past: [] };
     const changes: FileWrite[] = [];
     for (const { path, text, remove } of files) {
@@ -428,18 +432,18 @@ export class Stack {
     const back = this.back.get(branch);
     const stays = (item: Adopted): boolean => !taking.has(item.path) || (taking.get(item.path)?.beside === true && item.from !== from);
     const at = Date.now();
-    const taken = files.map(({ path, text, remove, snapshot, onFork, under = [], added, original }) => {
+    const taken = files.map(({ path, text, remove, snapshot, onFork, under = [], added, original, own, yours }) => {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
       const written = remove || (text !== null && (original == null || textHash(original) !== textHash(text)));
       // The one that stood here last: where git had put an earlier one back, that one.
-      const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...(back?.has(item) ? [back.get(item) as Adopted] : [])]);
+      const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...(back?.has(item) ? [back.get(item) as Adopted] : [])]).filter((item) => !yours || !item.own);
       // Nothing came into the file: what git did to it since the version before was taken still counts.
       const since = old.findLast((item) => item.from === from);
       // Taken once more while the file is away: the first time took it from the disk.
-      const was = original === null && since?.baseHash === baseHash ? since.was : original == null || !written ? '' : textHash(original);
+      const was = original === null && since?.baseHash === baseHash ? since.was : original == null || !written || yours ? '' : textHash(original);
       const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was, mark: written ? mark : (since?.mark ?? mark), seen: '' };
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was, mark: written ? mark : (since?.mark ?? mark), seen: '', own: own ? this.keep(own, changes) : '' };
     });
     const adopted = [...taken, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
@@ -816,6 +820,22 @@ export function tookOut(moves: readonly { what: string; text: string | null }[],
   }
   return out;
 }
+
+/**
+ * Of a version that is taken, the lines that this checkout had written too: from then on they count as the teammate's, and go when theirs go.
+ * `had`: those of the version it was built on until now. The file is `mine` here, made from `base`. Each as often as this checkout has it without
+ * the teammate's: both write a `});` of their own, and one of them going is no line lost.
+ */
+export function alsoOwn(had: string | null, base: string | null, mine: string, theirs: string): string {
+  const [before, here, there] = [lineCounts(base), lineCounts(mine), lineCounts(theirs)];
+  const own = both(lineCounts(had), here);
+  const lines = new Set([...both(own, there).keys(), ...both(more(before, here), more(before, there)).keys()]);
+  return [...lines].flatMap((line) => Array<string>(own.get(line) ?? here.get(line) ?? 0).fill(line)).join('\n');
+}
+
+/** How many of those lines (`had`) go from the file here with `result` in its place, and are in no commit: `head` is the file in the last one. */
+export const ownLost = (had: string | null, mine: string, result: string | null, head: string | null): number =>
+  size(both(more(lineCounts(result), both(lineCounts(had), lineCounts(mine))), more(lineCounts(head), lineCounts(mine))));
 
 /** The lines that `side` added to `fork` and `result` lacks. */
 const lostLines = (fork: string | null, side: string, result: string): Map<string, number> => both(more(lineCounts(fork), lineCounts(side)), more(lineCounts(result), lineCounts(side)));

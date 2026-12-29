@@ -99,7 +99,7 @@ import {
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { collision, inMerge, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, landedWhole, isUndone, onNewerMain, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, alsoOwn, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, landedWhole, isUndone, onNewerMain, ownLost, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds } from './stack.ts';
 import { applyTaskCall, createdTaskId, isPlanFile, mentionedFiles, planTitle, tasksFromTodos, withoutSecret } from './plan.ts';
 import {
   branchName,
@@ -521,6 +521,8 @@ export interface AdoptResult {
     added: boolean;
     /** The file taken that imports it; empty for a file that was named. */
     because: string;
+    /** How many lines that this checkout had written, and that are in no commit, went because theirs no longer has them, and the git blob with the file as it was here. */
+    yours?: { lines: number; blob: string };
   }[];
   /** Files of theirs that the files taken import and that could not be taken, with why. `waits`: for this one, and it is taken when named. */
   skipped: { path: string; why: string; waits?: string }[];
@@ -4464,7 +4466,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const common = await commonBase(repo.root, fork, peerFork);
       if (!common) return noCommonBase();
 
-      let writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[]; beside?: boolean })[] = [];
+      let writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[]; beside?: boolean; had: string | null; own?: string })[] = [];
       let conflicts: AdoptResult['conflicts'] = [];
       // In this repository once they have pushed it and a fetch brought it. Without it, one that was handed in can be missing too.
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
@@ -4499,6 +4501,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const before = stack.adopted(branch).find((item) => item.path === path);
         const previous = before ? stack.snapshot(before.baseHash) : null;
         if (before && previous === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who);
+        const had = before && !isLockFile(path) ? stack.snapshot(before.own) : null;
         // Or the newest commit both branches have, as for `coop merge-check`: what is in it is nobody's change.
         const shared = before ? undefined : sharedCommit(peer);
         const atShared = shared ? await adoptionFile(shared, path) : atFork;
@@ -4541,7 +4544,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (!before && atFork === null && !reply.under) continue;
           // Deleted here too, on top of what another teammate changed in it: that is what counts.
           if (before && before.from !== peer.clientId && mine.text === null) continue;
-          const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, under, added: false, because, text: null };
+          const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, under, added: false, because, text: null, had };
           if (mine.text === null) writes.push({ ...gone, state: 'same' });
           else if (toLf(mine.text) === toLf(base)) writes.push({ ...gone, remove: true, state: 'deleted' });
           else writes.push({ ...gone, state: 'orphan' });
@@ -4575,7 +4578,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!before && onFork === atFork && atShared === atFork) continue;
 
         // Now replay only this checkout's edits. Keep the original text for the peer.
-        const entry = { path, original: mine.text, snapshot: reply.text, onFork, under, added: atFork === null, because };
+        const entry = { path, original: mine.text, snapshot: reply.text, onFork, under, added: atFork === null, because, had, own: alsoOwn(had, base, mine.text ?? '', onFork) };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: 'same' });
         else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply.text ? 'taken' : 'merged' });
         // Deleted or moved here: it stays so, and against their version as the base that deletion merges.
@@ -4627,6 +4630,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(', ')} does not merge cleanly with ${peer.user}'s`, { ...who, conflicts, skipped });
       }
 
+      // Lines of this checkout that count as theirs since both had them go without a conflict, as in git. No commit has these: the file stays where git finds it.
+      const last = await headCommit(repo.root);
+      for (const write of writes) {
+        const { path, original, text, remove, had } = write;
+        if (!had || original === null || (text === null && !remove)) continue;
+        const lines = ownLost(had, original, text, last && (await fileAt(repo.root, last, path)));
+        if (!lines) continue;
+        const blob = await gitResult(repo.root, ['hash-object', '-w', '--stdin'], { input: original });
+        if (blob.code !== 0) return fail(`cannot keep a copy of your ${path}, which has lines of yours that ${peer.user}'s version takes out: nothing was taken`, who);
+        write.yours = { lines, blob: blob.stdout.trim() };
+      }
+
       const fits = new Map(writes.map(({ path, original, text, remove }) => [path, { here: original, there: remove ? null : (text ?? original) }]));
       const newer = common === fork && peerFork !== fork ? await newerMain(fork, peerFork, fits, theirs).catch(() => []) : [];
       const mark = await headMark(repo.root);
@@ -4668,7 +4683,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return {
         ok: true,
         ...who,
-        files: writes.map(({ path, state, added, because }) => ({ path, state, added, because })),
+        files: writes.map(({ path, state, added, because, yours }) => ({ path, state, added, because, yours })),
         skipped,
         lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
         lost: await lostIn(peer, writes.map((write) => write.path)).catch((error) => {
