@@ -1072,7 +1072,8 @@ export class LocalGraph {
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
-    if (info) this.graph.set(path, info);
+    // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
+    if (info) this.graph.set(path, JSON.parse(JSON.stringify(info)) as FileInfo);
     else this.graph.delete(path);
   }
 

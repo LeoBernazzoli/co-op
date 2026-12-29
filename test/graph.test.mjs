@@ -5,6 +5,8 @@ import { before, test } from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { LocalGraph, loadAliases } from '../packages/daemon/src/codegraph.ts';
 import { parseHunks } from '../packages/daemon/src/git.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
@@ -1481,4 +1483,22 @@ test('TypeScript, JavaScript: a lone & in the text of a component, or `export ty
   assert.equal(extract('Page.tsx', page('<p>Terms & conditions'), 'imports'), null, 'half-written');
   const index = extract('index.ts', "export type * from './types';\nexport type * as ui from './ui';\nexport * from './lib';\n", 'exports');
   assert.deepEqual(index.reexports.map((item) => `${item.exported} ${item.from}`), ['* ./types', 'ui ./ui', '* ./lib']);
+});
+
+test('the graph keeps the names of a file in memory, not its text', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-heap-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (let i = 0; i < 40; i++) writeFileSync(join(root, `m${i}.ts`), `/* ${'x'.repeat(400_000)} */\nexport function aNameThatIsNotShort${i}() {}\n`);
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc');
+  const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+  gc();
+  const before = process.memoryUsage().heapUsed;
+  await graph.sync();
+  while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
+  gc();
+  assert(graph.code.symbol('m7.ts#aNameThatIsNotShort7'));
+  const grown = (process.memoryUsage().heapUsed - before) / 1e6;
+  assert(grown < 5, `${grown.toFixed(1)} MB for 40 names`);
 });

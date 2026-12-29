@@ -1390,7 +1390,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+2c45f2d22e" : "dev";
+var BUILD = true ? "2.0.3+58cc6503ac" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2436,11 +2436,16 @@ var LocalGraph = class _LocalGraph {
       if (!result.has(source)) result.set(source, []);
       result.get(source).push(item);
     };
+    const objects = /* @__PURE__ */ new Set();
     for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
       if (item.imported === "default" || item.imported === "*" || !item.local && !passed) continue;
-      if (path.endsWith(".py") && this.graph.resolve(path, `${item.from}/${item.imported}`)) continue;
       const source = this.graph.resolveImport(path, item);
-      if (!source || source === path) continue;
+      const module = `${item.from}/${item.imported}`;
+      if (path.endsWith(".py") && this.graph.resolve(path, module)) {
+        if (source && this.graph.origin(source, item.imported).symbol) objects.add(module);
+        continue;
+      }
+      if (!source || source === path || objects.has(item.from)) continue;
       add(source, item);
       const origin = this.graph.origin(source, item.imported);
       if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
@@ -3060,7 +3065,7 @@ var LocalGraph = class _LocalGraph {
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
-    if (info) this.graph.set(path, info);
+    if (info) this.graph.set(path, JSON.parse(JSON.stringify(info)));
     else this.graph.delete(path);
   }
   async baseVersion(base, path) {
