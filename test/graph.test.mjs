@@ -1469,3 +1469,16 @@ test('Python: a name used through its module is told when a teammate removed it'
     'from other import views\nviews.index',
   ]) assert.deepEqual(await use(code), [], code);
 });
+
+test('TypeScript, JavaScript: a lone & in the text of a component, or `export type *`, does not hide the file', async (t) => {
+  const page = (jsx) => `import { Row } from './Row';\nimport type { A, B } from './Row';\ntype Both = A & B;\nexport function Page() {\n  return n > 0 && ${jsx};\n}\nexport const last = () => <Row />;\n`;
+  const files = { 'Row.tsx': 'export const Row = () => <p>Terms & conditions</p>;\n' };
+  const his = { 'Row.tsx': 'export const Line = () => <p>Terms & conditions</p>;\n' };
+  for (const jsx of ['<p>Terms & conditions, R&D &amp; more</p>', '<a href="/list?by=name&up=1" title="Q&A">all</a>', "<a href='?a=1&b=2' />"]) {
+    assert.deepEqual(extract('Page.jsx', page(jsx)).symbols.map((symbol) => symbol.name), ['Both', 'Page', 'last'], jsx);
+    assert.deepEqual(await told(t, files, his, 'Page.tsx', page(jsx)), ['Row'], jsx);
+  }
+  assert.equal(extract('Page.tsx', page('<p>Terms & conditions'), 'imports'), null, 'half-written');
+  const index = extract('index.ts', "export type * from './types';\nexport type * as ui from './ui';\nexport * from './lib';\n", 'exports');
+  assert.deepEqual(index.reexports.map((item) => `${item.exported} ${item.from}`), ['* ./types', 'ui ./ui', '* ./lib']);
+});

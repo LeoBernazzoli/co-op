@@ -67,6 +67,15 @@ function wasm(file: string, pkg: string): string {
 const GO_NEW_VALUE =
   /(?<!\.|func |\) )\bnew\((?!\s*(?:(?:\*|\[\w*\]|map\[[\w.*]+\]|(?:<-)?chan(?:<-)? )*[\p{L}_]\w*(?:\.\w+)?(?:\[[\p{L}_*[][^{()"]*\])?|\w+ [\w.[\]]+|(?:struct|interface) ?\{[^}]*\})\s*\))/gu;
 
+/** The same code, as long, without what a grammar takes for an error although the language does not. */
+function readable(source: string, grammar: Grammar): string {
+  // `len` takes any value, and is no name of the package either.
+  if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
+  if (grammar !== 'typescript' && grammar !== 'tsx') return source;
+  // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
+  return source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *');
+}
+
 let loading: Promise<Extractor> | null = null;
 const parsers = new Map<Grammar, Parser>();
 
@@ -92,12 +101,11 @@ export function loadExtractor(): Promise<Extractor> {
     return (path, source, check) => {
       const grammar = grammarOf(path);
       let tree = grammar ? parsers.get(grammar)?.parse(source) : null;
-      if (grammar === 'go' && tree?.rootNode.hasError) {
-        // `len` takes any value, is as long, and is no name of the package either.
-        const readable = source.replace(GO_NEW_VALUE, 'len(');
-        if (readable !== source) {
+      if (grammar && tree?.rootNode.hasError) {
+        const again = readable(source, grammar);
+        if (again !== source) {
           tree.delete();
-          tree = parsers.get(grammar)?.parse(readable);
+          tree = parsers.get(grammar)?.parse(again);
         }
       }
       if (!tree) return null;
