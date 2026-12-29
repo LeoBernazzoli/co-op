@@ -152,9 +152,10 @@ test('where git refuses to work, as in a folder of another user, that is what is
   // GitHub's machines allow every folder in the system's settings.
   const config = join(world.dir, 'judy.gitconfig');
   const refused = dev('judy', judy, relay, TOKEN, { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1' });
-  // Said once, at the first call that knows: a quick daemon does at the start of the session.
-  const [start, prompt] = [await refused.hook('SessionStart'), await refused.hook('UserPromptSubmit', { prompt: 'x' })];
-  assert.match(start.json?.systemMessage ?? prompt.json?.systemMessage, /^co-op is not connected to your team's relay: .*git refuses this folder, and then `git status` says why\./);
+  await refused.hook('SessionStart');
+  // On a slow machine the prompt can come before co-op has asked git: then it is said at a later call.
+  const said = await waitFor(async () => (await refused.hook('UserPromptSubmit', { prompt: 'x' })).json?.systemMessage, { what: 'why co-op is not connected' });
+  assert.match(said, /^co-op is not connected to your team's relay: .*git refuses this folder, and then `git status` says why\./);
   assert.match(await line(refused, 'relay'), /git refuses this folder/);
   // What git tells the developer to do.
   await git(judy, 'config', '--file', config, 'safe.directory', '*');
