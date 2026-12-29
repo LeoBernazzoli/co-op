@@ -3997,7 +3997,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         for (let i = chain.length - 2; i >= 0; i--) {
           const old = chain[i] as Adopted;
           const version = stack.snapshot(old.baseHash);
-          if (version !== null && (await wentBack(asFile(version), taken, chain[i + 1] as Adopted, old.baseHash))) [taken, at] = [version, old];
+          // A file that is back from a deletion with nothing of that version in it is main's, unless it was seen exactly as that version.
+          if (version === null || (taken === GONE && item.seen !== old.baseHash && !holds(start, version, text))) continue;
+          if (await wentBack(asFile(version), taken, chain[i + 1] as Adopted, old.baseHash)) [taken, at] = [version, old];
         }
         if (!guess) stack.saw(item, at === item ? '' : at.baseHash);
         const undone = asFile(taken) !== start && (isUndone(start, taken, text) || (await wentBack(start, taken, at)));
@@ -4584,7 +4586,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const untracked = await untrackedFiles(repo.root);
     // A file of theirs that git does not track here: git would call it deleted. It is compared with what was taken.
     const loose = untracked.filter((path) => theirs.has(path));
-    const tracked = await treeDiff(repo.root, ownBase, loose, stat);
+    // One that is back from a deletion is on main: git would call it deleted too. It is named among the new files.
+    const recorded = new Set(stack.recorded(own.branch).map((item) => item.path));
+    const tracked = await treeDiff(repo.root, ownBase, untracked.filter((path) => recorded.has(path)), stat);
     if (tracked === null) return { ...blank, error: 'git could not compare the working tree with what this branch is built on' };
     const parts = [tracked];
     for (const path of loose) {

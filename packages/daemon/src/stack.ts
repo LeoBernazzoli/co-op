@@ -713,7 +713,9 @@ export async function landedAlone(fork: string | null, versions: readonly string
 export function isUndone(fork: string | null, taken: string, text: string | null, reset = false): boolean {
   if (text === asFile(taken)) return false;
   if (text === fork) return true;
-  if (text === null || fork === null || taken === GONE) return false;
+  if (text === null || fork === null) return false;
+  // With more than half of its lines back it is that file, changed since: of a new one under its name there are fewer (#283).
+  if (taken === GONE) return shared(lineCounts(fork), lineCounts(text)) * 2 > size(lineCounts(fork));
   const { replaced, back, kept } = remains(fork, taken, text);
   return (replaced > 0 || reset) && back === replaced && kept === 0;
 }

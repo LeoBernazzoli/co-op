@@ -1330,7 +1330,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+5b94aaf987" : "dev";
+var BUILD = true ? "2.0.3+7dc7900671" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4477,7 +4477,8 @@ async function landedAlone(fork, versions, given, steps) {
 function isUndone(fork, taken2, text2, reset = false) {
   if (text2 === asFile(taken2)) return false;
   if (text2 === fork) return true;
-  if (text2 === null || fork === null || taken2 === GONE) return false;
+  if (text2 === null || fork === null) return false;
+  if (taken2 === GONE) return shared(lineCounts(fork), lineCounts(text2)) * 2 > size(lineCounts(fork));
   const { replaced, back, kept } = remains(fork, taken2, text2);
   return (replaced > 0 || reset) && back === replaced && kept === 0;
 }
@@ -7528,7 +7529,8 @@ ${toLf(theirs.text)}
         for (let i = chain.length - 2; i >= 0; i--) {
           const old = chain[i];
           const version3 = stack.snapshot(old.baseHash);
-          if (version3 !== null && await wentBack(asFile(version3), taken2, chain[i + 1], old.baseHash)) [taken2, at] = [version3, old];
+          if (version3 === null || taken2 === GONE && item.seen !== old.baseHash && !holds(start, version3, text2)) continue;
+          if (await wentBack(asFile(version3), taken2, chain[i + 1], old.baseHash)) [taken2, at] = [version3, old];
         }
         if (!guess) stack.saw(item, at === item ? "" : at.baseHash);
         const undone2 = asFile(taken2) !== start && (isUndone(start, taken2, text2) || await wentBack(start, taken2, at));
@@ -8016,7 +8018,8 @@ ${toLf(theirs.text)}
     const theirs = new Map(taken2.map((item) => [item.path, item]));
     const untracked = await untrackedFiles(repo.root);
     const loose = untracked.filter((path) => theirs.has(path));
-    const tracked = await treeDiff(repo.root, ownBase, loose, stat);
+    const recorded = new Set(stack.recorded(own.branch).map((item) => item.path));
+    const tracked = await treeDiff(repo.root, ownBase, untracked.filter((path) => recorded.has(path)), stat);
     if (tracked === null) return { ...blank, error: "git could not compare the working tree with what this branch is built on" };
     const parts = [tracked];
     for (const path of loose) {

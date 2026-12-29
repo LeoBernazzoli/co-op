@@ -1,7 +1,7 @@
 // The record of what a branch took from a teammate stays true (#187): when git undoes it, when the branch gets
 // another name, during a rebase, and when the teammate is on another branch for a moment.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { git, waitFor } from './helpers.mjs';
@@ -197,4 +197,61 @@ test('a file that is on main as the teammate has it is not taken, nor waited for
   assert.match((await bob.coop('adopt', LIST, '--from', 'alice')).stderr, /alice has no unmerged change that can be taken/);
   await w.adopt(bob, '--all', '--from', 'alice');
   assert.deepEqual(await w.stack(bob), { alice: [NOTE] });
+});
+
+test('git took a deletion back and he goes on in the file: only his line is his, and it conflicts with the deletion (#283)', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  const mine = (from) => from.replace('  third,\n', '  thirdOfBob,\n');
+  const HIS = ['-  third,', '+  thirdOfBob,'];
+  const deletes = async () => {
+    rmSync(join(alice.clone, LIST));
+    await alice.who();
+    await w.adopt(bob, LIST, '--from', 'alice');
+    assert.equal(existsSync(join(bob.clone, LIST)), false);
+  };
+  await deletes();
+  await g('add', '-A');
+  await g('reset', '-q', '--hard');
+  await w.write(bob, LIST, mine(FILES[LIST]));
+  assert.deepEqual(await w.own(bob), HIS);
+  // As git says of the two.
+  assert.match((await bob.coop('merge-check')).stdout, /src\/list\.ts with alice's unmerged version: conflict, alice deleted the file and you changed it/);
+
+  // A new file under the same name is all his, and so is what he brings back of an older commit of his own.
+  const other = 'export function other() {\n  one()\n  two()\n}\n';
+  await w.write(bob, LIST, other);
+  assert.deepEqual(await w.own(bob), other.trimEnd().split('\n').map((line) => `+${line}`));
+  await w.write(bob, LIST, mine(FILES[LIST]));
+  await w.commit(bob);
+  await g('rm', '-q', LIST);
+  await w.commit(bob);
+  assert.deepEqual(await w.own(bob), []);
+  await g('checkout', '-q', 'HEAD~1', '--', LIST);
+  assert.deepEqual(await w.own(bob), HIS);
+  // The same by hand, before git knows the file: named as a new one, and not shown as deleted.
+  await g('rm', '-q', '-f', LIST);
+  await w.write(bob, LIST, mine(FILES[LIST]));
+  const { stdout } = await bob.coop('diff');
+  assert.doesNotMatch(stdout, /deleted file/);
+  assert.match(stdout, /New files of yours[^\n]*\n {2}src\/list\.ts/);
+
+  // With a version of hers in his last commit it is measured from that one, and from main where he goes back to main's.
+  await g('checkout', '-q', '-f', '-b', 'feat/second', 'main');
+  const hers = FILES[LIST].replace('  second,\n', '  second,\n  extra,\n');
+  await w.write(alice, LIST, hers);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  await deletes();
+  await g('checkout', 'main', '--', LIST);
+  await w.write(bob, LIST, mine(FILES[LIST]));
+  assert.deepEqual(await w.own(bob), HIS);
+  await g('reset', '-q', '--hard');
+  await bob.who();
+  await w.write(bob, LIST, mine(hers));
+  assert.deepEqual(await w.own(bob), HIS);
+  // Also when he then takes the only line of hers out.
+  await w.write(bob, LIST, mine(FILES[LIST]));
+  assert.deepEqual(await w.own(bob), ['-  extra,', ...HIS]);
 });

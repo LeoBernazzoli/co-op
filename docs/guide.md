@@ -1513,6 +1513,7 @@ What git undoes is undone for co-op too. A reset, a stash or a checkout can put 
 - **You take some of the lines he added out after you committed them.** They are yours to take out, and stay out. If you take out all that he did in a file, or change a line of his back, `coop restack` brings it in again with `main` and names the file: take it out once more after that.
 - **You amend or squash a commit that has a version of his.** A version that a commit of your branch has stays the one it is built on.
 - **A new file of his is gone from your disk.** It counts as deleted by you, unless it is in the stash, or everything else you took from him was undone too.
+- **A file he deleted is back on your disk.** It counts as the one it was, on `main` or in a version of his that you had, also after you change lines in it. With half of its old lines or fewer in it, it is a new file of yours.
 - **You give up a merge or a rebase of `main` after its commit** (`git reset --hard ORIG_HEAD`). What you took and gave is as it was before. For that, co-op keeps on this disk the versions that landed: for 60 days, and for the last eight times that `main` came in.
 
 co-op reads what git did from the file and from `HEAD`'s reflog (git's list of the commits your checkout was on). What they can tell:
