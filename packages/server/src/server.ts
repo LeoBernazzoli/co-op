@@ -233,6 +233,11 @@ class Store {
     return this.db.prepare('SELECT * FROM presence WHERE room = ? ORDER BY user, client_id').all(room).map(presenceFromRow);
   }
 
+  /** Who is on a board as connected. */
+  online(): { room: string; peer: Presence }[] {
+    return this.db.prepare('SELECT * FROM presence WHERE online = 1').all().map((row) => ({ room: row.room as string, peer: presenceFromRow(row) }));
+  }
+
   upsertPresence(room: string, p: Presence): void {
     this.db
       .prepare(
@@ -751,6 +756,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       alive.delete(ws);
       ws.ping();
     }
+    // Their leaving could not be written, as on a full disk: it is now, or they would stay on the board as connected.
+    for (const { room, peer } of store.online()) if (!rooms.get(room)?.has(peer.clientId)) tellPresence(room, { ...peer, online: false, updatedAt: Date.now() }, peer);
     people.seen([...rooms.values()].flatMap((peers) => [...peers.values()].flatMap((peer) => peer.access || [])));
   }), LIVENESS_MS);
 

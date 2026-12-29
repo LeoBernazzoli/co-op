@@ -537,6 +537,25 @@ test('a failure in the database ends neither the relay nor its timers', async (t
   assert.equal((await join1x(t, relay, { token: await invite('zoe', SHOP) })).first.t, 'welcome');
 });
 
+test('whoever left while the database could not be written is on the board as gone once it can', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { db, running } = folder(t);
+  const lines = [];
+  const server = await startServer({ port: 0, host: '127.0.0.1', token: 'team', dbPath: db, offlineTtlMs: 3_600_000, log: (line) => lines.push(line) });
+  running.push({ stop: () => server.close() });
+  const relay = { url: `ws://127.0.0.1:${server.port}` };
+  const [maya, zoe] = [await join1x(t, relay, { token: 'team', user: 'maya' }), await join1x(t, relay, { token: 'team', user: 'zoe' })];
+  const broken = new DatabaseSync(db);
+  broken.exec('ALTER TABLE presence RENAME TO elsewhere');
+  maya.send(presence());
+  await waitFor(() => lines.some((line) => line.startsWith('leaving the board failed')), { what: 'maya to leave' });
+  broken.exec('ALTER TABLE elsewhere RENAME TO presence');
+  broken.close();
+  t.mock.timers.tick(30_000);
+  await zoe.next('presence', ({ peer }) => peer.user === 'maya' && !peer.online);
+  assert.deepEqual((await join1x(t, relay, { token: 'team' })).first.peers.map(({ user, online }) => [user, online]), [['maya', false], ['zoe', true]]);
+});
+
 test('a web page does not get in, whatever relay it finds', async (t) => {
   const { relay: start } = folder(t);
   const relay = await start();

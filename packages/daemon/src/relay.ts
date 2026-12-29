@@ -45,6 +45,7 @@ const REFUSALS: Record<string, string> = {
   // In this order: after `coop stop` the next tool call starts a daemon, which would read the old id (#434).
   client: "this checkout was first used with another person's invite (to use it with yours: delete .git/coop/client-id, then run coop stop, then start a new session)",
   user: 'it did not accept the user name',
+  message: 'something fails on its side, for example a full disk. Whoever runs it finds in its log what it is',
   checkouts: 'you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)',
 };
 
