@@ -202,6 +202,20 @@ test('git took both versions back at once, and he had taken out before them a li
   assert.deepEqual(await w.own(bob), ['-  fifth,']);
 });
 
+test('git took back a line that he had taken out and she then did too: it is hers again (#517)', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, LONG);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  const less = LONG.replace('  extra,\n', '');
+  await w.write(bob, LIST, less);
+  await w.write(alice, LIST, less);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await git(bob.clone, 'reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), []);
+});
+
 test('git took a newer version back, and an earlier commit of his, reverted since, had taken out the same line', async (t) => {
   const w = await setup(t);
   const { alice, bob } = w;

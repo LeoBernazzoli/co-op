@@ -4055,7 +4055,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const has = (text: string | null): boolean => holds(before, taken, text, into);
           // A version that a commit of this branch has was built on, and what is gone of it since was taken out here; also when that commit was amended or squashed since.
           if ((await fileSteps(repo.root, fork, 'HEAD', item.path, undefined, older)).some(({ after }) => has(after))) return false;
-          const out = tookOut(await headMoves(repo.root, item.path, at.mark, at.at), has);
+          // A commit with the file as on main is none of them: a line of the version before that this one took out was never in there.
+          const out = tookOut(await headMoves(repo.root, item.path, at.mark, at.at), (text) => (text !== start || text === asFile(taken)) && has(text));
           if (out?.by === 'hand') return false;
           const sure = exact || seen || out?.by === 'git' || (out?.by === 'reset' && out.text === text);
           if (!sure && !out && !undoneTo(before, taken, false, into)) return false;
