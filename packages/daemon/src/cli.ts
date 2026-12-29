@@ -26,7 +26,6 @@ import {
   type MergeCheckReport,
   type OwnDiff,
   type OwnPlan,
-  type RestackResult,
   type SendResult,
   type ShowResult,
   type StackReport,
@@ -36,6 +35,7 @@ import { fetchMain, forkNote } from './git.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { INVITE_NOT_WHOLE, isFinal } from './relay.ts';
+import type { RestackResult } from './restack.ts';
 import { findRepo, logPath, realPath, repoRelative, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate } from './translate.ts';
 

@@ -261,6 +261,9 @@ export async function headMoves(root: string, path: string, mark: string | null,
 /** The branch HEAD is on, without a look at the files; '' when it is on none. Not with `--short`: beside a tag of the same name that says `heads/<branch>`. */
 export const branchNow = async (root: string): Promise<string> => (await tryGit(root, ['symbolic-ref', '--quiet', 'HEAD']))?.trim().replace(/^refs\/heads\//, '') ?? '';
 
+/** A branch name that is a commit instead: see `treeStatus`. */
+export const isDetached = (branch: string): boolean => branch.startsWith('detached@');
+
 /** Not a link to a folder, such as `node_modules` in a worktree, nor another checkout inside this one: git lists each as one new name. */
 const isFile = (root: string) => (path: string): boolean => !statSync(join(root, path), { throwIfNoEntry: false })?.isDirectory();
 
