@@ -1393,7 +1393,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+e9d0731151" : "dev";
+var BUILD = true ? "2.0.3+1221f77b56" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7374,7 +7374,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return base;
   };
-  const landedFirst = async (path, theirs, peer, start) => !takenAt(path).length && sharedSnapshot(path, peer) !== void 0 && sameText((await start()).text, theirs);
+  const landedFirst = async (path, theirs, peer, start) => {
+    const version3 = sharedSnapshot(path, peer);
+    if (takenAt(path).length || version3 === void 0 || !sameText((await start()).text, theirs)) return false;
+    if (theirs.status !== "deleted") return true;
+    const { fork } = stack.givenElsewhere("", path, snapshotHash(version3 ?? GONE));
+    return fork !== "" && await fileAt(repo.root, fork, path) !== null;
+  };
   const landedHere = async (path) => {
     const start = startOf(path);
     const here = async ({ peer, light }) => {

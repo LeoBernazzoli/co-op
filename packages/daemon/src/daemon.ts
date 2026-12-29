@@ -3037,8 +3037,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** Whether their file, built on a version of this branch, is as the main this branch is on has it: theirs landed first, with that version in it, and nothing of it is unmerged (#533). */
-  const landedFirst = async (path: string, theirs: CodeReply, peer: Presence, start: ReturnType<typeof startOf>): Promise<boolean> =>
-    !takenAt(path).length && sharedSnapshot(path, peer) !== undefined && sameText((await start()).text, theirs);
+  const landedFirst = async (path: string, theirs: CodeReply, peer: Presence, start: ReturnType<typeof startOf>): Promise<boolean> => {
+    const version = sharedSnapshot(path, peer);
+    if (takenAt(path).length || version === undefined || !sameText((await start()).text, theirs)) return false;
+    if (theirs.status !== 'deleted') return true;
+    // Main is without the file: it lost it only if it had it when their version was given. A new file of this branch was never there (#581).
+    const { fork } = stack.givenElsewhere('', path, snapshotHash(version ?? GONE));
+    return fork !== '' && (await fileAt(repo.root, fork, path)) !== null;
+  };
 
   /**
    * Teammates whose version of `path` has nothing this branch lacks, because it landed on the main this branch

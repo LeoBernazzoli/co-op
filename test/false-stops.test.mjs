@@ -426,6 +426,42 @@ for (const how of ['a new branch', 'a merge of main']) {
   });
 }
 
+for (const how of ['a new branch', 'a merge of main']) {
+  test(`he deleted what he took: once main lost it too, with ${how} she goes on in the file; of a new one, never on main, she is told (#581)`, async (t) => {
+    const { world, alice, bob } = await start(t);
+    const NEW = 'src/new.ts';
+    put(alice, A, LINE, HERS);
+    writeFileSync(join(alice.clone, NEW), FILES[A]);
+    await git(alice.clone, 'add', '-A');
+    await commit(alice);
+    await settled(bob, alice);
+    assert.equal((await bob.coop('adopt', '--all', '--from', 'alice')).code, 0);
+    await git(bob.clone, 'add', '-A');
+    await commit(bob);
+    await git(bob.clone, 'rm', '-q', A, NEW);
+    await commit(bob);
+    await settled(alice, bob);
+    const deleted = /bob \(branch [^)]*\) deleted this file in their unmerged work/;
+    assert.match(await told(alice, NEW, LINE, HERS), deleted);
+    put(alice, NEW, LINE, HERS);
+    assert.match((await alice.coop('merge-check', NEW)).stdout, /conflict, bob deleted the file and you changed it/);
+    await commit(alice);
+    // His branch is squashed onto main before hers: main loses the one that it had.
+    await git(join(world.dir, 'seed'), 'rm', '-q', A);
+    await onMain(world, {});
+    for (const dev of [alice, bob]) await git(dev.clone, 'fetch', '-q');
+    await settled(alice, bob);
+    assert.match(await told(alice, A, HERS, 'a = 5'), deleted, 'not on her branch yet: git conflicts');
+    if (how === 'a new branch') await git(alice.clone, 'checkout', '-q', '--no-track', '-b', 'feat/next', 'origin/main');
+    else await git(alice.clone, 'merge', '-q', '-s', 'ours', 'origin/main');
+    // She has it all the same, and goes on.
+    mkdirSync(dirname(join(alice.clone, A)), { recursive: true });
+    writeFileSync(join(alice.clone, A), FILES[A].replace(LINE, HERS));
+    await alice.who();
+    assert.equal(await told(alice, A, HERS, 'a = 5'), '');
+  });
+}
+
 test('beside a conflict that is open, an edit is stopped for the lines of theirs that it meets, and for no others (#408)', async (t) => {
   const rows = Array.from({ length: 12 }, (_, i) => `row${i}\n`).join('');
   const { alice, bob } = await start(t, { files: { 'rows.txt': rows } });
