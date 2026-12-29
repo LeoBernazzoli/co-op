@@ -873,6 +873,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
         sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
+        conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200),
       };
       writeFileSync(memoryPath, JSON.stringify(saved), { mode: 0o600 });
     } catch (error) {
@@ -882,7 +883,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const recall = (): void => {
     try {
       if (Date.now() - statSync(memoryPath).mtimeMs > REMEMBER_MS) return;
-      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { root?: unknown; shared?: unknown; plan?: Record<string, unknown> | null; tasks?: [string, [string, PlanTask][]][]; sessions?: Record<string, unknown>[] };
+      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { root?: unknown; shared?: unknown; plan?: Record<string, unknown> | null; tasks?: [string, [string, PlanTask][]][]; sessions?: Record<string, unknown>[]; conflicts?: [string, { count: number; branch: string; on: string; text: string }][] };
       // Copied along with the folder: the plan and the tasks are another checkout's. Without `shared`, 1.4.1 or earlier wrote it, by other rules.
       if (saved.root !== place || !saved.shared) return;
       // Without the 2, 2.0.2 or earlier wrote it, also from a plan file with a git filter: of the plan only the tasks are told again (#489).
@@ -894,6 +895,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks as [string, PlanTask][]));
       }
       for (const [id, tasks] of saved.tasks ?? []) lists.set(id, new Map(tasks));
+      // For their end to be told (#477). One that still stands is told again: `ours` is then more than what was told.
+      for (const [key, told] of saved.conflicts ?? []) toldTrial.set(key, { ...told, ours: -1 });
       const plan = saved.plan ? sanitizePlanUpdate(saved.plan) : null;
       if (plan && saved.plan && (plan.title || plan.text || plan.tasks.length)) {
         const symbols = new Map<string, string[]>();
@@ -1321,7 +1324,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const { path } of changed) queueTrial(path);
       queueMoved();
       // What teammates' boards say about this branch could not be read before the branch was known.
-      if (switched) for (const peer of peers.values()) noteBuilder(peer);
+      if (switched) for (const peer of peers.values()) {
+        noteBuilder(peer);
+        noteTakenBack(peer);
+      }
       // Nor whether what it took has moved since (#350). What was found on another branch is about the version that one took. While they are offline nothing can be looked for again.
       if (switched) for (const { from, path } of stack.adopted(branch)) {
         if (peers.get(from)?.online) forgetTaken(from, path);
@@ -1445,6 +1451,28 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return [...named].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(b.online) - Number(a.online))[0] as Presence;
   };
 
+  /** What was said about a file they no longer have changes in no longer holds. On another branch, or in the middle of a rebase, that says nothing. */
+  const noteTakenBack = (peer: Presence, previous = peer): void => {
+    // What changed here is not known yet: asked at the end of the first scan.
+    if (!own.branch) return;
+    const edits = ({ lights }: { lights: Light[] }) => new Map(lights.filter((l) => l.kind === 'edit').map((l) => [l.path, l.touchedAt]));
+    const [mine, theirs] = [edits(own), edits(peer)];
+    for (const [key, told] of toldTrial) {
+      const [id, ...rest] = key.split('|');
+      const path = rest.join('|');
+      // Renamed, or made with the changes in it (`git switch -c`): the work that was told is on the new branch. What was committed stays on the old one too.
+      if (id === peer.clientId && previous.branch === told.branch && !isDetached(peer.branch) && previous.lights.some((l) => l.kind === 'edit' && l.path === path && !l.commit && l.touchedAt === theirs.get(path))) told.branch = peer.branch;
+      if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
+        toldTrial.delete(key);
+        triedAt.delete(key);
+        // Taken back, landed, or committed and the worktree removed: their board looks the same, and only the first is all good news.
+        if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
+          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user}'s checkout on ${peer.branch} no longer has the changes to ${path} that yours conflicted with. That conflict is gone, unless they went to main or are still committed on that branch: then your branch meets it at the merge.`, false, { tried: { of: `${told.on}|${key}`, state: '' } });
+        }
+      }
+    }
+  };
+
   const acceptPeer = (raw: Presence): void => {
     if (!raw || raw.clientId === clientId) return;
     // Never trust what comes off the wire, even from our own server.
@@ -1480,21 +1508,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     const undone = previous?.branch === peer.branch ? previous.lights.filter((l) => l.kind === 'edit' && !theirs.has(l.path)) : [];
     notices = notices.filter((n) => !undone.some((l) => n.id.startsWith(`overlap|${l.path}|${peer.clientId}|`)));
-    // What was said about a file they no longer have changes in no longer holds. On another branch, or in the middle of a rebase, that says nothing.
-    for (const [key, told] of toldTrial) {
-      const [id, ...rest] = key.split('|');
-      const path = rest.join('|');
-      // Renamed, or made with the changes in it (`git switch -c`): the work that was told is on the new branch. What was committed stays on the old one too.
-      if (id === peer.clientId && previous?.branch === told.branch && !isDetached(peer.branch) && previous.lights.some((l) => l.kind === 'edit' && l.path === path && !l.commit && l.touchedAt === theirs.get(path))) told.branch = peer.branch;
-      if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
-        toldTrial.delete(key);
-        triedAt.delete(key);
-        // Taken back, landed, or committed and the worktree removed: their board looks the same, and only the first is all good news.
-        if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
-          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user}'s checkout on ${peer.branch} no longer has the changes to ${path} that yours conflicted with. That conflict is gone, unless they went to main or are still committed on that branch: then your branch meets it at the merge.`, false, { tried: { of: `${told.on}|${key}`, state: '' } });
-        }
-      }
-    }
+    noteTakenBack(peer, previous);
 
     // Someone now plans to change files this checkout already has unmerged work in: say so once.
     // By file: a plan of theirs that is carried out, or grows, is not news again for the rest of it. The plan of another session there is.
@@ -1929,6 +1943,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       s.seen.add(`notice|${n.id}`);
       if (n.tried) (s.heard ??= new Map()).set(n.tried.of, n.tried.state);
     }
+    // Here, and not where one ends: until that is told, the next daemon has it to tell.
+    if (some.some((n) => n.tried)) remember();
   };
 
   /** The notices a session has yet to hear. That a conflict ended is news only to one that can have heard of it. */

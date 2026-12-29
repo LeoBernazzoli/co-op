@@ -1,6 +1,6 @@
 // What agents are told is still true when they hear it, and is said once and short (#218).
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { WebSocketServer } from 'ws';
@@ -138,6 +138,30 @@ test('a conflict goes with the changes to the branch that is made for them: not 
   await on('feat/next');
   await bob.put({ 'src/cart.ts': CART.replace('return 2', 'return 3') });
   await alice.heard(/src\/cart\.ts now merges cleanly with bob's unmerged version/);
+});
+
+test('that a conflict ended while no daemon ran here, or was not told before it stopped, is told by the next one to the session that goes on (#477)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const conflict = /would not merge with bob's unmerged version/;
+  const takesBack = () => bob.put({ 'src/cart.ts': CART });
+  const hasAnother = () => bob.put({ 'src/cart.ts': CART.replace('return 2', 'return 3') });
+  const ends = [
+    [takesBack, /That conflict is gone/, () => alice.stop()],
+    [hasAnother, /now merges cleanly/, () => alice.stop()],
+    [takesBack, /That conflict is gone/, () => {}, () => sees(alice, 'src/cart.ts', false).then(() => alice.stop())],
+  ];
+  for (const [end, told, before, after] of ends) {
+    await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+    await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+    await sees(alice, 'src/cart.ts');
+    await alice.said(...prompt('goes-on'));
+    await alice.heard(conflict, { session: 'goes-on' });
+    await before();
+    await end();
+    await after?.();
+    assert.doesNotMatch(await alice.heard(told, { session: 'goes-on' }), conflict);
+    assert.deepEqual(JSON.parse(readFileSync(join(alice.clone, '.git/coop/memory.json'), 'utf8')).conflicts, [], 'nothing is left to tell');
+  }
 });
 
 test('after a stash or a switch of branch by hand, the edit that follows a prompt is judged by the tree as it is (#464)', async (t) => {
