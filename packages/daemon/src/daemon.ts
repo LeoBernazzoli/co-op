@@ -4713,9 +4713,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // A file taken from one and given on to another: the version given has the other in it, so it is looked for first.
     const passedOn = (item: { path: string }): boolean => taken.some((entry) => entry.path === item.path);
     const known = [...given.filter(passedOn), ...taken, ...given.filter((item) => !passedOn(item))];
+    // A name git could take for an option is not a ref.
+    if (onto.startsWith('-')) return refuse(`${onto} is not a ref`);
+    const target = onto || (await mainRef(repo.root)) || '';
     if (known.length === 0) {
+      // Others can have changed the same lines since what this branch was built on came in (#495). For a ref it does not know, git prints no tree.
+      const plain = await gitResult(repo.root, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', 'HEAD', target], { timeoutMs: 60_000 });
+      const [tree, ...names] = plain.code === 1 ? plain.stdout.split('\0').filter(Boolean) : [];
+      const needs = tree ? `is what it needs, and git finds conflicts${names.length ? ` in ${names.map(safeName).join(', ')}` : ''}, to solve in that merge` : 'is all it needs';
       // What was taken is known to that worktree alone (#460).
-      return refuse('as far as this checkout knows, this branch is not built on a teammate\'s unmerged work, and no teammate\'s branch is built on it: a plain git merge is all it needs. If coop adopt ran on it in another worktree, check it out there again and run coop restack there', { status: 'nothing' });
+      return refuse(`as far as this checkout knows, this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge ${needs}. If coop adopt ran on it in another worktree, check it out there again and run coop restack there`, { status: 'nothing' });
     }
     if (own.rebasing) return refuse(duringRebase(branch) + restackInstead('rebase'));
     if (merging(repo.root).length) return refuse(duringMerge(branch) + restackInstead('merge'));
@@ -4723,9 +4730,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // Said of work that is not there, it would take that work out of this branch.
     if (force && !whose && users.length > 1) return refuse(`say whose work landed in another shape: ${restackLanded(onto)} ${users.map(shellName).join(' | ')}`);
     if (whose && !users.some((user) => user.toLowerCase() === whose.toLowerCase())) return refuse(`this branch shares no unmerged work with ${whose}: ${users.join(', ')}`);
-    // A name git could take for an option is not a ref.
-    if (onto.startsWith('-')) return refuse(`${onto} is not a ref`);
-    const target = onto || (await mainRef(repo.root)) || '';
     const theirs = target ? await resolveCommit(repo.root, target) : null;
     const head = await headCommit(repo.root);
     if (!theirs || !head) return refuse(target ? `${target} is not a commit this checkout knows (${await fetchMain(repo.root)} first?)` : 'no main branch found: say what to merge in with --onto <ref>');

@@ -105,6 +105,21 @@ test('a branch that landed without ever being shared is not tried against one th
   await assertQuiet(bob, 'carol');
 });
 
+test('once all it was built on has landed, coop restack names the files in which a plain merge conflicts (#495)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  await w.write(bob, FLOW, BOB);
+  for (const dev of [alice, carol]) await w.adopt(dev, '--all', '--from', 'bob');
+  await w.write(alice, FLOW, ALICE);
+  await w.write(carol, FLOW, BOB.replace('sortEverything(options)', 'sortEverything(options, byName)'));
+  for (const dev of [bob, alice, carol]) await w.commit(dev);
+  await w.land(bob);
+  for (const dev of [alice, carol]) assert.equal((await w.restack(dev)).status, 'done');
+  await w.land(alice);
+  assert.match((await carol.coop('restack')).stderr, /a plain git merge is what it needs, and git finds conflicts in src\/flow\.ts, to solve in that merge\. If coop adopt/);
+  await assert.rejects(git(carol.clone, 'merge', '-q', 'origin/main'), 'as git says too');
+});
+
 const FIRST = "coop: first run `git fetch`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.\n";
 /** Whether an edit of FLOW is stopped, and what its agent is told of it. */
 const stopOf = async (dev, from, to) => (await dev.hook('PreToolUse', { tool: 'Edit', file: FLOW, toolInput: { old_string: from, new_string: to } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';

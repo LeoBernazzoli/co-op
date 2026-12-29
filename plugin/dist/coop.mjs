@@ -1324,7 +1324,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+7b8353435e" : "dev";
+var BUILD = true ? "2.0.3+5405a8a1ac" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8122,16 +8122,19 @@ ${toLf(theirs.text)}
     const given = stack.builders(branch).map((item) => ({ ...item, baseHash: item.hash, from: item.to, role: "given" }));
     const passedOn = (item) => taken2.some((entry) => entry.path === item.path);
     const known = [...given.filter(passedOn), ...taken2, ...given.filter((item) => !passedOn(item))];
+    if (onto.startsWith("-")) return refuse(`${onto} is not a ref`);
+    const target = onto || await mainRef(repo.root) || "";
     if (known.length === 0) {
-      return refuse("as far as this checkout knows, this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge is all it needs. If coop adopt ran on it in another worktree, check it out there again and run coop restack there", { status: "nothing" });
+      const plain2 = await gitResult(repo.root, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", target], { timeoutMs: 6e4 });
+      const [tree2, ...names] = plain2.code === 1 ? plain2.stdout.split("\0").filter(Boolean) : [];
+      const needs = tree2 ? `is what it needs, and git finds conflicts${names.length ? ` in ${names.map(safeName).join(", ")}` : ""}, to solve in that merge` : "is all it needs";
+      return refuse(`as far as this checkout knows, this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge ${needs}. If coop adopt ran on it in another worktree, check it out there again and run coop restack there`, { status: "nothing" });
     }
     if (own.rebasing) return refuse(duringRebase(branch) + restackInstead("rebase"));
     if (merging(repo.root).length) return refuse(duringMerge(branch) + restackInstead("merge"));
     const users = [...new Set(known.map((item) => item.user))];
     if (force && !whose2 && users.length > 1) return refuse(`say whose work landed in another shape: ${restackLanded(onto)} ${users.map(shellName).join(" | ")}`);
     if (whose2 && !users.some((user) => user.toLowerCase() === whose2.toLowerCase())) return refuse(`this branch shares no unmerged work with ${whose2}: ${users.join(", ")}`);
-    if (onto.startsWith("-")) return refuse(`${onto} is not a ref`);
-    const target = onto || await mainRef(repo.root) || "";
     const theirs = target ? await resolveCommit(repo.root, target) : null;
     const head2 = await headCommit(repo.root);
     if (!theirs || !head2) return refuse(target ? `${target} is not a commit this checkout knows (${await fetchMain(repo.root)} first?)` : "no main branch found: say what to merge in with --onto <ref>");

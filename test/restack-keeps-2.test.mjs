@@ -187,7 +187,7 @@ test('in another worktree coop restack does not know what was taken, says where 
   w.devs.tree = { ...tree, stop: () => waitFor(async () => /no daemon running/.test((await tree.coop('stop')).stdout), { what: 'the daemon to stop' }) };
   const told = await tree.coop('restack');
   assert.equal(told.code, 1, told.stdout);
-  assert.match(told.stderr, /a plain git merge is all it needs\. If coop adopt ran on it in another worktree, check it out there again and run coop restack there\.\n/);
+  assert.match(told.stderr, /a plain git merge is what it needs, and git finds conflicts in \S+, to solve in that merge\. If coop adopt ran on it in another worktree, check it out there again and run coop restack there\.\n/);
   assert.match((await tree.coop('stack')).stdout, /^coop: as far as this checkout knows, .* is not built on a teammate's unmerged work/);
   await assert.rejects(git(tree.clone, 'merge', 'origin/main'), 'git alone conflicts');
   await git(tree.clone, 'merge', '--abort');
