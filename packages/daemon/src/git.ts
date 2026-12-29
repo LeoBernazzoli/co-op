@@ -264,8 +264,17 @@ export const branchNow = async (root: string): Promise<string> => (await tryGit(
 /** A branch name that is a commit instead: see `treeStatus`. */
 export const isDetached = (branch: string): boolean => branch.startsWith('detached@');
 
+/** What is at a path; undefined also for a link that leads round in a circle or into a closed folder, which git lists like any other. */
+function statOf(path: string) {
+  try {
+    return statSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Not a link to a folder, such as `node_modules` in a worktree, nor another checkout inside this one: git lists each as one new name. */
-const isFile = (root: string) => (path: string): boolean => !statSync(join(root, path), { throwIfNoEntry: false })?.isDirectory();
+const isFile = (root: string) => (path: string): boolean => !statOf(join(root, path))?.isDirectory();
 
 export async function treeStatus(root: string): Promise<TreeStatus> {
   const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
@@ -288,7 +297,7 @@ export async function treeStatus(root: string): Promise<TreeStatus> {
   }
   // status says that a file differs from the index, not what is in it: its size and times do, as they do for git.
   const stamps = tracked.map((path) => {
-    const stat = statSync(join(root, path), { throwIfNoEntry: false });
+    const stat = statOf(join(root, path));
     return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : '';
   });
   return { branch, rebasing, head, untracked: untracked.filter(isFile(root)), state: [out, ...stamps].join('\n') };
