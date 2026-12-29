@@ -84,7 +84,7 @@ test('coop adopt writes nothing in a submodule', async () => {
   await git(lib, 'init', '-q');
   writeFileSync(join(lib, '.gitignore'), 'out/\n');
   await git(lib, 'add', '.');
-  await git(lib, 'commit', '-qm', 'lib');
+  await git(lib, '-c', 'user.name=l', '-c', 'user.email=l@example.invalid', 'commit', '-qm', 'lib');
   await git(alice.clone, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib, 'vendor');
   await git(alice.clone, 'commit', '-qm', 'vendor');
   for (const path of ['vendor/new.ts', 'vendor/out/x.ts', 'src/new.ts']) theirs.set(path, 'x\n');
