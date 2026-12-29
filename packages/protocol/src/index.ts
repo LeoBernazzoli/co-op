@@ -234,7 +234,7 @@ export interface CodeReply {
   delta?: { from: string; hash: string };
   /** The versions of the file that teammates took from the sender and that its branch of now does not have: whoever built on one shares main with this text, not that version (#360). */
   apart?: string[];
-  /** Those that teammates took from another branch of the sender and that are on the main this one starts from: who built on them waits for no branch of the sender, only for `coop restack` (#529). */
+  /** Those that teammates took from another branch of the sender and that are on the main this one starts from, as they were or reworked: who built on them waits for no branch of the sender, only for `coop restack` (#529). */
   landed?: string[];
 }
 

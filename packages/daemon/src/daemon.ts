@@ -2827,18 +2827,25 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return apart;
   };
 
-  /** Of the versions of `path` that teammates took from another branch here, those on the main this one starts from (#529). */
+  /** Of the versions of `path` that teammates took from another branch here, those on the main this one starts from, or whose branch is (#529). */
   const lookForLanded = async (path: string, main: string | null): Promise<string[]> => {
     if (!main || isLockFile(path)) return [];
     const branch = branchOnDisk(repo.gitDir);
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => (on.clientId === clientId && on.branch !== branch ? on.files.filter((file) => file.path === path) : []));
     const landed = await Promise.all(
       given.map(async ({ hash }) => {
-        const { fork } = stack.givenElsewhere('', path, hash);
+        const { fork, by } = stack.givenElsewhere('', path, hash);
         if (!fork || fork === main) return false;
         // As a rule it is still there, in the text of main that was read already: only else is the history asked.
         const [start, now] = await Promise.all([fork, main].map((commit) => fileAt(repo.root, commit, path)));
-        return carries(start as string | null, asFile(stack.snapshot(hash) ?? ''), now as string | null) || isIn(fork, main, path, hash);
+        if (carries(start as string | null, asFile(stack.snapshot(hash) ?? ''), now as string | null)) return true;
+        // Reworked before its branch was squashed, as after a review, it is nowhere on main, and that branch is there whole: asked once for all files,
+        // and again once HEAD's log is longer, for that branch may have gone on after it was merged.
+        const log = statSync(join(repo.gitDir, 'logs', 'HEAD'), { throwIfNoEntry: false })?.size;
+        const whole = once(brought, `${fork}..${main}|${by}|${log}`, () => broughtWhole(repo, fork, main, by));
+        // What no commit of this branch has, main has not: `lookForGiven` asks that anyway.
+        const inHistory = (await isIn(fork, head ?? 'HEAD', path, hash)) && (await isIn(fork, main, path, hash));
+        return inHistory || (await whole).some(({ files }) => files.includes(path));
       }),
     );
     return given.filter((_, i) => landed[i]).map(({ hash }) => hash);

@@ -69,7 +69,8 @@ for (const [how, next] of Object.entries({
     for (const told of [byAlice, byBob, stack, hers, held]) assert.doesNotMatch(told, FIRST);
     assert.match(byAlice, /you deleted src\/format\.ts, which bob is changing: that is a conflict at merge time/);
     assert.match(byBob, /alice is on another branch now than the one your src\/format\.ts is built on.*then coop restack/);
-    assert.doesNotMatch(byBob, /To take the deletion too|Build on their restructure/);
+    // Nor that her deletion conflicts, not even before the rest: once main is in his branch, git carries his change to where the file is.
+    assert.doesNotMatch(byBob, /To take the deletion too|src\/format\.ts, which you are changing/);
     assert.match(stack, /their branch feat\/alice, .*\n.*src\/format\.ts.*\nalice is on another branch now, feat\/next, which is not merged before yours.* If that work was merged: commit, git fetch, coop restack\./);
     assert.match(held, RESTACK);
     assert.match(held, /your src\/commands\.ts does not merge with alice's unmerged version \(1 conflict\)\..*which is not merged before yours/);
