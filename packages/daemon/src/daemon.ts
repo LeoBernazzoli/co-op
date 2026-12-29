@@ -267,6 +267,8 @@ export interface HookInput {
   tool_name?: string;
   tool_input?: { file_path?: unknown; notebook_path?: unknown; plan?: unknown; todos?: unknown } & Record<string, unknown>;
   tool_response?: unknown;
+  /** Copilot's name for it. */
+  tool_result?: unknown;
   prompt?: unknown;
   /** Set by the hook when the call is another agent's: what it amounts to (translate.ts). */
   calls?: ToolCall[];
@@ -283,6 +285,12 @@ export interface HookInput {
   /** On SessionStart: startup, resume, clear or compact. */
   source?: unknown;
 }
+
+/** Whether the input of a hook after a call says that the call failed: Devin and Kiro in `tool_response`, Copilot in `tool_result`. What Cline, Amp, OpenCode and Antigravity say of it ends in their adapters. */
+const hasFailed = (input: HookInput): boolean => {
+  const [response, result] = [input.tool_response, input.tool_result] as [{ success?: unknown } | null | undefined, { result_type?: unknown } | null | undefined];
+  return response?.success === false || (result?.result_type ?? 'success') !== 'success';
+};
 
 /** What the hook answers (only the fields used here). */
 export interface HookOutput {
@@ -2262,7 +2270,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     });
     for (const edit of edits) {
       written.add(edit.path);
-      if (input.hook_event_name === 'PostToolUse') edited.add(edit.path);
+      if (input.hook_event_name !== 'PostToolUse' || hasFailed(input)) continue;
+      // Of a file that the call deleted, what comes there next is not the agent's.
+      if (existsSync(join(repo.root, edit.path))) edited.add(edit.path);
+      else edited.delete(edit.path);
     }
 
     switch (input.hook_event_name) {
@@ -2506,8 +2517,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const answerCode = async (from: string, user: string, request: CodeRequest, again = false): Promise<void> => {
     const blank: CodeReply = { id: request.id, ok: false, error: '', path: request.path, symbol: request.symbol, status: 'modified', base: '', text: '', lines: null, truncated: false };
     const send = (answer: Partial<CodeReply>): void => {
-      relay?.send({ t: 'code-reply', to: from, ...blank, ...answer });
-      if (answer.ok) log(`code: sent ${request.path}${request.symbol ? `#${request.symbol}` : ''} (${request.want}) to ${user}`);
+      if (relay?.send({ t: 'code-reply', to: from, ...blank, ...answer }) && answer.ok) log(`code: sent ${request.path}${request.symbol ? `#${request.symbol}` : ''} (${request.want}) to ${user}`);
     };
     const me = ownName() ?? 'that developer';
     // Its files are gone, or another branch's: they would pass for changes of this one.
@@ -2608,6 +2618,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return send({ error: `no declaration named ${request.symbol} in ${me}'s ${request.path}${names ? ` (it declares: ${names})` : ''}` });
       }
       const text = disk.text.split('\n').slice(found.startLine - 1, found.endLine).join('\n');
+      // The relay would not pass it on.
+      const bytes = Buffer.byteLength(text);
+      if (bytes > LIMITS.maxCodeBytes) return send({ error: `${request.symbol} in ${me}'s ${request.path} is too large (${Math.round(bytes / 1024)} KB)` });
       return send({ ok: true, status, base, text, lines: [found.startLine, found.endLine] });
     }
     // A new file built on a teammate's version: the change here is against the version taken, which git may not track.

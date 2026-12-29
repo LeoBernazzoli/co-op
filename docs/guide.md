@@ -41,7 +41,7 @@ Every checkout publishes these four things, and its agent's current prompt. Toge
 
 Unless you ask for it, your files stay on your machine: no line of them is sent. What is shared, and only with your team's relay ([the list in detail](#what-the-relay-sees)):
 
-- your name, branch names, file paths, and the names of declarations that changed;
+- your name, branch names, ids (hashes) of commits, file paths, and the names of declarations that changed;
 - plans, task lists and your current prompt (as "what I am working on"), which you can [turn off](#settings);
 - decisions and notes.
 
@@ -546,7 +546,7 @@ It gives files only on request, to a checkout on the same [board](#how-it-works)
 It gives only files it has changed against `main`, as they are on disk at that moment. It never gives:
 
 - the rest of the repository;
-- a file over 200 KB, unless it is a lock file (up to 8 MB) or one its agent has edited (up to 1 MB; an edit that was stopped, refused or failed does not count): of these, only the lines changed since a commit of `main` that both checkouts have;
+- a file over 200 KB, unless it is a lock file (up to 8 MB) or one its agent has edited or taken from a teammate (up to 1 MB; a deletion does not count, nor an edit that was stopped, refused or failed): of these, only the lines changed since a commit of `main` that both checkouts have, or a declaration asked for by its name, whole, when it is at most 200 KB;
 - a binary file or one that is not UTF-8;
 - a symbolic link or anything behind a linked folder;
 - a file with merge conflicts not resolved yet;
@@ -1353,7 +1353,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 - User and branch names, and file paths.
 - The addresses of the repositories people were invited to, without any user or password in them. Of the others, only a hash.
 - Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. For any other file, for a file whose name says it holds secrets, and for one [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form), only its path.
-- The ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file.
+- The ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file; with a request for a teammate's version, to try the merge or to take it, also that of the commit of `main` the branch starts from.
 - Whose work a branch is built on, or is taking at that moment, with the name of the branch it was taken from.
 - Plans, task lists and the current prompt, unless switched off. With a plan that names files, unless a subagent wrote it, goes a short hash of its session's id, by which co-op knows a session's own plan in another worktree. co-op never sends the id itself.
 - Decisions and notes.

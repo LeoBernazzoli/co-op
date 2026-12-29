@@ -1,7 +1,7 @@
 // Files too large to send whole, mostly lock files: what changed in them travels, and they are handled as small ones are (#144).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
@@ -316,6 +316,38 @@ test('a large file that a build writes stays here after an edit of it that was s
   write(alice, STOPPED, bundle('alice'));
   await edit(alice, 'PostToolUse', STOPPED, 'alice');
   assert.match(await given(STOPPED), /\+\/\/ built from alice/);
+});
+
+test('a large file that the agent deleted, or whose edit Copilot says failed, is not one it edited: what a build writes there is not given', async (t) => {
+  const bundle = (by) => `// built by ${by}\n${'// a line\n'.repeat(30_000)}`;
+  const [DELETED, FAILED] = ['dist/deleted.js', 'dist/failed.js'];
+  const { alice, bob } = await setUp(t, { [DELETED]: bundle('main'), [FAILED]: bundle('main') }, ['alice', 'bob']);
+  const edit = { old_string: 'by main', new_string: 'by alice' };
+  // Edited first, and then deleted: a deletion ends it.
+  write(alice, DELETED, bundle('alice'));
+  await alice.hook('PostToolUse', { tool: 'Edit', file: DELETED, toolInput: edit });
+  await sees(bob, alice, DELETED);
+  const given = async (file) => (await bob.coop('show', file, '--from', 'alice', '--diff')).stdout;
+  assert.match(await given(DELETED), /\+\/\/ built by alice/);
+  rmSync(join(alice.clone, DELETED));
+  await alice.hook('PostToolUse', { tool: 'apply_patch', toolInput: { command: `*** Begin Patch\n*** Delete File: ${DELETED}\n*** End Patch` } });
+  await alice.hook('PostToolUse', { tool: 'Edit', file: FAILED, toolInput: edit, extra: { tool_result: { result_type: 'failure' } } });
+  for (const file of [DELETED, FAILED]) write(alice, file, bundle('a build'));
+  await alice.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'npm run build' } });
+  await sees(bob, alice, FAILED);
+  for (const file of [DELETED, FAILED]) assert.equal(await given(file), '', file);
+});
+
+test('a declaration of a large file is given whole up to 200 KB; a larger one is refused, and not logged as sent', async (t) => {
+  const FILE = 'src/data.ts';
+  const data = (first) => `export const SMALL = ['${first}', 'as on main'];\nexport const DATA = [\n  '${first}',\n${"  'a row',\n".repeat(25_000)}];\n`;
+  const { alice, bob } = await setUp(t, { [FILE]: data('main') }, ['alice', 'bob']);
+  write(alice, FILE, data('alice'));
+  await alice.hook('PostToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: 'main', new_string: 'alice' } });
+  await sees(bob, alice, FILE);
+  assert.match((await bob.coop('show', `${FILE}#SMALL`, '--from', 'alice')).stdout, /'alice', 'as on main'/);
+  assert.match((await bob.coop('show', `${FILE}#DATA`, '--from', 'alice')).stderr, /DATA in alice's src\/data\.ts is too large \(\d+ KB\)/);
+  assert.deepEqual(readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8').match(/code: sent .*/g), [`code: sent ${FILE}#SMALL (symbol) to bob`]);
 });
 
 test('bun.lockb changed on both sides conflicts, and it is said with the way out; a source file over 1 MB is said not to be compared', async (t) => {

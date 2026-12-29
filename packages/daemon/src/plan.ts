@@ -4,8 +4,8 @@ import { LIMITS, type PlanTask } from '@coop/protocol';
 
 const status = (value: unknown): PlanTask['status'] => (value === 'completed' || value === 'in_progress' ? value : 'pending');
 
-/** An invite in what an agent or its user writes goes on without its secret: to the team, and into the files co-op keeps. */
-export const withoutSecret = (text: string): string => text.replace(/#[\w-]{43}(?![\w-])/g, '#…');
+/** An invite in what an agent or its user writes goes on without its secret: to the team, and into the files co-op keeps. Also with `_` or `-` right after it, as in Markdown's `_italics_`. */
+export const withoutSecret = (text: string): string => text.replace(/#[\w-]{43}(?=[_-]*(?![\w-]))/g, '#…');
 
 /** A whole task list in one call, as the TodoWrite tool sends it. */
 export function tasksFromTodos(todos: unknown): PlanTask[] | null {

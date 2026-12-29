@@ -1394,7 +1394,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+fbc5c534ce" : "dev";
+var BUILD = true ? "2.0.3+269efcdaa8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4813,7 +4813,7 @@ function siblingsOf(path, candidates) {
 // packages/daemon/src/plan.ts
 import { resolve as resolve2, sep as sep2 } from "node:path";
 var status = (value) => value === "completed" || value === "in_progress" ? value : "pending";
-var withoutSecret = (text2) => text2.replace(/#[\w-]{43}(?![\w-])/g, "#\u2026");
+var withoutSecret = (text2) => text2.replace(/#[\w-]{43}(?=[_-]*(?![\w-]))/g, "#\u2026");
 function tasksFromTodos(todos) {
   if (!Array.isArray(todos)) return null;
   const tasks = [];
@@ -5524,6 +5524,10 @@ var MAX_STEPS_BYTES = 24 * 1024 * 1024;
 var LIMIT_SAID_MS = 60 * 6e4;
 var NO_WRITE_TOOLS = /* @__PURE__ */ new Set(["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch"]);
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+var hasFailed = (input) => {
+  const [response, result] = [input.tool_response, input.tool_result];
+  return response?.success === false || (result?.result_type ?? "success") !== "success";
+};
 function acquireLock(repo) {
   const path = lockPath(repo);
   const noRoom = (error) => ["ENOSPC", "EDQUOT"].includes(error.code ?? "");
@@ -6778,7 +6782,9 @@ ${state2}`;
     });
     for (const edit of edits) {
       written.add(edit.path);
-      if (input.hook_event_name === "PostToolUse") edited.add(edit.path);
+      if (input.hook_event_name !== "PostToolUse" || hasFailed(input)) continue;
+      if (existsSync5(join10(repo.root, edit.path))) edited.add(edit.path);
+      else edited.delete(edit.path);
     }
     switch (input.hook_event_name) {
       case "SessionStart":
@@ -6971,8 +6977,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const answerCode = async (from, user, request2, again = false) => {
     const blank = { id: request2.id, ok: false, error: "", path: request2.path, symbol: request2.symbol, status: "modified", base: "", text: "", lines: null, truncated: false };
     const send = (answer) => {
-      relay?.send({ t: "code-reply", to: from, ...blank, ...answer });
-      if (answer.ok) log(`code: sent ${request2.path}${request2.symbol ? `#${request2.symbol}` : ""} (${request2.want}) to ${user}`);
+      if (relay?.send({ t: "code-reply", to: from, ...blank, ...answer }) && answer.ok) log(`code: sent ${request2.path}${request2.symbol ? `#${request2.symbol}` : ""} (${request2.want}) to ${user}`);
     };
     const me = ownName() ?? "that developer";
     if (!isOurs()) return send({ error: `${me}'s checkout is no longer where it was` });
@@ -7053,6 +7058,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         return send({ error: `no declaration named ${request2.symbol} in ${me}'s ${request2.path}${names ? ` (it declares: ${names})` : ""}` });
       }
       const text2 = disk.text.split("\n").slice(found.startLine - 1, found.endLine).join("\n");
+      const bytes = Buffer.byteLength(text2);
+      if (bytes > LIMITS.maxCodeBytes) return send({ error: `${request2.symbol} in ${me}'s ${request2.path} is too large (${Math.round(bytes / 1024)} KB)` });
       return send({ ok: true, status: status3, base, text: text2, lines: [found.startLine, found.endLine] });
     }
     const taken2 = status3 === "added" ? stack.adopted(own.branch).find((item) => item.path === request2.path) : void 0;

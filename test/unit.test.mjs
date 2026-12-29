@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
-import { applyTaskCall, mentionedFiles } from '../packages/daemon/src/plan.ts';
+import { applyTaskCall, mentionedFiles, withoutSecret } from '../packages/daemon/src/plan.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -405,6 +405,15 @@ test('a task list is rebuilt from calls that change one task at a time', () => {
     { text: 'One', status: 'in_progress' },
     { text: 'Two, renamed', status: 'pending' },
   ]);
+});
+
+test('an invite loses its secret also with a sign of Markdown right after it, and other text stays whole', () => {
+  const secret = `${'aB3_-'.repeat(8)}xyz`;
+  const line = `wss://relay.example.com:7667#${secret}`;
+  for (const [before, after] of [['', ''], ['`', '`'], ['**', '**'], ['_', '_'], ['__', '__'], ['', '-'], ['(', '_)'], ['_see ', '_.']]) {
+    assert.equal(withoutSecret(`${before}${line}${after}`), `${before}wss://relay.example.com:7667#…${after}`);
+  }
+  for (const text of ['ws://localhost:7667', '_ws://relay.example.com:7667#_', 'ws://docs.example.com/a#how-it-works_', `ws://docs.example.com/a#${secret}_and-more`, `#${secret.slice(1)}_x`, `${secret}_`]) assert.equal(withoutSecret(text), text);
 });
 
 test('the task tools, as a live session sent them (Claude Code 2.1.341)', () => {

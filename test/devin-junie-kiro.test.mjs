@@ -17,7 +17,12 @@ const shared = read('hooks.json');
 const kiroHooks = read('kiro.json');
 const lines = (name) => Array.from({ length: 12 }, (_, i) => `export const ${name}${i} = ${i};\n`).join('');
 const NAMES = ['devin', 'junie', 'kiro'];
-const FILES = Object.fromEntries(NAMES.flatMap((agent) => ['Read', 'Edit', 'New', 'Patch', 'Append', 'Gone', 'Stop'].map((what) => [`src/${agent}${what}.ts`, lines(agent + what)])));
+/** Over 200 KB: given to a teammate only once an agent edited it. */
+const built = (by) => `// built by ${by}\n${'// a line\n'.repeat(30_000)}`;
+const FILES = {
+  ...Object.fromEntries(NAMES.flatMap((agent) => ['Read', 'Edit', 'New', 'Patch', 'Append', 'Gone', 'Stop'].map((what) => [`src/${agent}${what}.ts`, lines(agent + what)]))),
+  ...Object.fromEntries(['devin', 'kiro'].map((agent) => [`src/${agent}Built.ts`, built('main')])),
+};
 
 let world;
 let relay;
@@ -192,6 +197,24 @@ test('Kiro: told at the prompt and after a read, stopped once before each way to
   assert.equal(held.decision, 'block');
   assert.match(held.reason, /kiroStop\.ts/);
   assert.equal(await kiro('Stop'), null, 'Kiro does not say that it was held: nothing new, nothing said');
+});
+
+test('Devin and Kiro: a large file is given to a teammate after an edit that went through, not after one that failed', async () => {
+  const edits = {
+    devin: (success) => devin('PostToolUse', { tool_name: 'edit', tool_input: { file_path: at('devin', 'Built'), old_string: 'by main', new_string: 'by an agent' }, tool_response: { success, output: '', error: success ? null : 'no such text' } }),
+    kiro: (success) => kiro('PostToolUse', { tool_name: 'str_replace', tool_input: { path: at('kiro', 'Built'), oldStr: 'by main', newStr: 'by an agent' }, tool_response: { success, result: [''] } }),
+  };
+  for (const [who, edit] of Object.entries(edits)) {
+    const file = `src/${who}Built.ts`;
+    const given = async () => (await claude.coop('show', file, '--from', who, '--diff')).stdout;
+    writeFileSync(at(who, 'Built'), built('a build'));
+    await edit(false);
+    await people[who].who();
+    await waitFor(async () => (await claude.who()).peers.some((peer) => peer.user === who && peer.lights.some((light) => light.path === file)), { what: `${file} on the board` });
+    assert.equal(await given(), '', who);
+    await edit(true);
+    assert.match(await given(), /\+\/\/ built by a build/, who);
+  }
 });
 
 test('the input of one agent is not taken for that of another', () => {
