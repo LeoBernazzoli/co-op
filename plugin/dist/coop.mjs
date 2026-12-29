@@ -1,6 +1,6 @@
 // packages/daemon/src/cli.ts
 import { spawn as spawn2 } from "node:child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync6 } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync6, writeFileSync as writeFileSync6 } from "node:fs";
 import { isAbsolute as isAbsolute2, join as join11, resolve as resolve4 } from "node:path";
 
 // packages/protocol/src/index.ts
@@ -182,7 +182,7 @@ function sanitizeCodeReply(raw) {
 // packages/daemon/src/client.ts
 import { spawn } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync as readFileSync4 } from "node:fs";
+import { closeSync, openSync, readFileSync as readFileSync4, rmSync as rmSync2 } from "node:fs";
 import { connect as connect2 } from "node:net";
 import { homedir as homedir2 } from "node:os";
 
@@ -261,6 +261,7 @@ var statePath = (repo) => join(stateDir(repo), "daemon.json");
 var lockPath = (repo) => join(stateDir(repo), "daemon.lock");
 var logPath = (repo) => join(stateDir(repo), "daemon.log");
 var clientIdPath = (repo) => join(stateDir(repo), "client-id");
+var stoppedPath = (repo) => join(stateDir(repo), "stopped");
 var clientPlacePath = (repo) => join(stateDir(repo), "client-place");
 function makeStateDir(repo) {
   mkdirSync(stateDir(repo), { recursive: true, mode: 448 });
@@ -1133,7 +1134,7 @@ var REFUSALS = {
   repository: "your invite does not open this repository",
   version: "it speaks another protocol version (update the plugin, or the relay)",
   room: "it did not accept the room id",
-  // In this order: after `coop stop` the next tool call starts a daemon, which would read the old id (#434).
+  // In this order: a daemon started between the two would read the old id (#434).
   client: "this checkout was first used with another person's invite (to use it with yours: delete .git/coop/client-id, then run coop stop, then start a new session)",
   user: "it did not accept the user name",
   message: "something fails on its side, for example a full disk. Whoever runs it finds in its log what it is",
@@ -1389,7 +1390,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+366bc7a163" : "dev";
+var BUILD = true ? "2.0.3+98575680b2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1568,6 +1569,7 @@ function serves(build) {
 }
 function spawnDaemon(repo, script, origin) {
   makeStateDir(repo);
+  rmSync2(stoppedPath(repo), { force: true });
   const out = openSync(logPath(repo), "a", 384);
   const child = spawn(process.execPath, [script, "daemon", "--root", repo.root, "--origin", origin], {
     // Windows does not remove or rename a folder that a process works in.
@@ -1665,7 +1667,7 @@ function betweenDeclarations(info, before, after) {
 // packages/daemon/src/daemon.ts
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash6, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync5, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync5, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { appendFileSync, existsSync as existsSync5, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename as basename2, dirname as dirname3, extname, join as join10 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -1791,7 +1793,7 @@ import { join as join5, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
 import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
-import { mkdirSync as mkdirSync2, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync2, writeFileSync } from "node:fs";
+import { mkdirSync as mkdirSync2, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync3, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join4 } from "node:path";
 var MARKER = 15;
@@ -1890,7 +1892,7 @@ process.on("exit", () => {
     for (const [dir, git2] of underWay) {
       try {
         git2.abort();
-        rmSync2(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        rmSync3(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       } catch {
       }
     }
@@ -1903,7 +1905,7 @@ var workFolder = () => {
   return dir;
 };
 var dropFolder = (dir) => {
-  rmSync2(dir, { recursive: true, force: true });
+  rmSync3(dir, { recursive: true, force: true });
   underWay.delete(dir);
 };
 var aligned = ["--diff-algorithm=histogram"];
@@ -3204,7 +3206,7 @@ var LocalGraph = class _LocalGraph {
 };
 
 // packages/daemon/src/delta.ts
-import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync4, writeFileSync as writeFileSync2 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join6 } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -3219,7 +3221,7 @@ async function diffTexts(before, after) {
     if (diff2.code !== 0 && diff2.code !== 1) throw new Error(`git diff failed (${diff2.code})`);
     return diff2.stdout;
   } finally {
-    rmSync3(dir, { recursive: true, force: true });
+    rmSync4(dir, { recursive: true, force: true });
   }
 }
 async function changesBetween(before, after) {
@@ -3260,7 +3262,7 @@ import { mkdirSync as mkdirSync5, readFileSync as readFileSync7, readdirSync as 
 import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
-import { accessSync, chmodSync as chmodSync2, constants, copyFileSync, linkSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync4, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, copyFileSync, linkSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync5, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname2, join as join7, relative as relative2 } from "node:path";
 function linked(from, to) {
   try {
@@ -3301,7 +3303,7 @@ function writeBatch(root, files, log) {
         if (original) renameSync(backup, file);
         else unlinkSync(file);
       }
-      rmSync4(dir, { recursive: true, force: true });
+      rmSync5(dir, { recursive: true, force: true });
     });
     if (text2 === null) {
       renameSync(file, backup);
@@ -5487,7 +5489,7 @@ function acquireLock(repo) {
       writeFileSync5(path, String(process.pid), { flag });
       return true;
     } catch (error) {
-      if (noRoom(error)) rmSync5(path, { force: true });
+      if (noRoom(error)) rmSync6(path, { force: true });
       throw error;
     }
   };
@@ -5554,9 +5556,9 @@ async function runDaemon(repo, origin) {
     if (Date.now() - asked2 < 450 || Date.now() > deadline || !isAlive(readState(repo)?.pid)) break;
   }
   if (!acquireLock(repo)) return;
-  const unlock = () => rmSync5(lockPath(repo), { force: true });
+  const unlock = () => rmSync6(lockPath(repo), { force: true });
   process.on("exit", unlock);
-  for (const name of ["base.index", "restack.index"]) rmSync5(join10(stateDir(repo), `${name}.lock`), { force: true });
+  for (const name of ["base.index", "restack.index"]) rmSync6(join10(stateDir(repo), `${name}.lock`), { force: true });
   const log = (line) => {
     try {
       appendFileSync(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
@@ -9389,7 +9391,7 @@ This checkout:
   coop view [--open|--no-open]      A live page for people: the graph, who is where, plans, decisions.
                                     Prints its address, and opens it when run from a terminal
   coop status                       Is it connected, and to what
-  coop stop                         Stop the background daemon
+  coop stop                         Switch co-op off here, until the next session starts or the next coop command
   coop version
 
 A file is named from the root of the repository, as co-op prints it. In a subfolder ./file and ../file are from there,
@@ -9501,7 +9503,8 @@ async function hook(eventFromArgv) {
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
     const config = starting ? await resolveConfig(repo) : null;
     const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
-    const daemon = await ensureDaemon(repo, { start, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
+    const starts = start && input.hook_event_name !== "SessionEnd" && (starting || !existsSync6(stoppedPath(repo)));
+    const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
     if (!daemon) return;
     const { prompt } = input;
     const told = typeof prompt === "string" && keepsPrompt() ? { ...input, prompt: isSystemPrompt(prompt) || /^\s*coop:/.test(prompt) ? void 0 : "" } : input;
@@ -10177,12 +10180,10 @@ async function stop(args) {
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error("not inside a git repository");
   const daemon = await ensureDaemon(repo, { start: false, timeoutMs: 0, origin: "command" });
-  if (!daemon) {
-    console.log("coop: no daemon running for this checkout");
-    return;
-  }
-  await request(daemon, "POST", "/stop", void 0, 2e3);
-  console.log("coop: daemon stopped");
+  makeStateDir(repo);
+  writeFileSync6(stoppedPath(repo), "");
+  if (daemon) await request(daemon, "POST", "/stop", void 0, 2e3);
+  console.log(`coop: ${daemon ? "daemon stopped" : "no daemon running for this checkout"}. co-op is off here, for the sessions already open too, until the next one starts or a coop command is run.`);
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
