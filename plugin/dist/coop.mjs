@@ -401,6 +401,15 @@ async function cameFrom(root, branch) {
 }
 var headLog = async (root, most) => (await tryGit(root, ["log", "-g", "-n", String(most), "--date=unix", "--format=%H%x09%gd%x09%gs", "HEAD", "--"]) ?? "").split("\n").filter(Boolean);
 var headMark = async (root) => (await headLog(root, 1))[0] ?? "";
+async function leftAt(root, branch) {
+  const log = await headLog(root, 500);
+  const left = log.findIndex((line) => line.includes(`	checkout: moving from ${branch} to `));
+  return left < 0 ? void 0 : log[left + 1]?.split("	")[0];
+}
+async function bringsAll(root, commit, tip) {
+  const [made, tree] = await Promise.all([tryGit(root, ["merge-tree", "--write-tree", `${commit}^`, tip]), tryGit(root, ["rev-parse", `${commit}^{tree}`])]);
+  return made !== null && made === tree;
+}
 async function headMoves(root, path, mark, at) {
   const log = await headLog(root, 500);
   const time = (line) => Number(/@\{(\d+)\}/.exec(line)?.[1]);
@@ -588,7 +597,7 @@ ${listed}`;
     if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
   const mergeBase = async (tip) => (await tryGit(root, ["merge-base", tip, ...heads]))?.trim() ?? "";
-  const leftAt = async (tip, had) => {
+  const leftAt2 = async (tip, had) => {
     const missing = await tryGit(root, ["rev-list", "--first-parent", "--parents", tip, ...had]);
     return missing === "" ? tip : missing?.trim().split("\n").pop()?.split(" ")[1];
   };
@@ -602,7 +611,7 @@ ${listed}`;
   }
   const main2 = trunk.base ? tips.get(trunk.ref) : null;
   const cameBy = async (tip) => {
-    if (trunk.base === head || await leftAt(tip, ["--exclude-first-parent-only", `^${main2}`]) === tip || await leftAt(tip, [`^${main2}`]) !== tip) return false;
+    if (trunk.base === head || await leftAt2(tip, ["--exclude-first-parent-only", `^${main2}`]) === tip || await leftAt2(tip, [`^${main2}`]) !== tip) return false;
     const [tree, ...merged] = await Promise.all([tryGit(root, ["rev-parse", `${tip}^{tree}`]), ...heads.map((commit) => tryGit(root, ["merge-tree", "--write-tree", tip, commit]))]);
     return tree !== null && merged.every((result) => result === tree);
   };
@@ -610,10 +619,10 @@ ${listed}`;
     const tip = tips.get(ref);
     if (!tip || tip === main2 || main2 && ref.startsWith("refs/heads/") && trunk.ref?.startsWith("refs/remotes/")) continue;
     const had = mainRefs.includes(ref) ? ["--exclude-first-parent-only", `^${head}`] : heads.map((commit) => `^${commit}`);
-    const here = await leftAt(tip, had);
+    const here = await leftAt2(tip, had);
     if (!here) continue;
     if (main2) {
-      const there = await leftAt(main2, had);
+      const there = await leftAt2(main2, had);
       const its = here === there ? mainRefs.includes(ref) && await cameBy(tip) : there && (await gitResult(root, ["merge-base", "--is-ancestor", here, there])).code === 1;
       if (!its) continue;
     }
@@ -1330,7 +1339,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+5b94aaf987" : "dev";
+var BUILD = true ? "2.0.3+086071afec" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4250,11 +4259,12 @@ var Stack = class {
   served(branch) {
     return this.branches.get(branch)?.served ?? [];
   }
-  /** The commit of main under a version that another branch here gave, or this one before main came in. Empty when this one gave it, or when that is unknown. */
+  /** The commit of main under a version that other branches here gave, or this one before main came in, and those branches. Empty when this one gave it, or when that is unknown. */
   givenElsewhere(branch, path, hash) {
     const is = (item) => item.path === path && item.hash === hash;
-    if (this.served(branch).some(is)) return "";
-    return [...this.branches.values()].flatMap((entry) => [entry, ...entry.past].flatMap((part) => part.served)).find(is)?.fork ?? "";
+    if (this.served(branch).some(is)) return { fork: "", by: [] };
+    const given = [...this.branches].flatMap(([by, entry]) => [entry, ...entry.past].flatMap((part) => part.served.filter(is).map(({ fork }) => ({ by, fork }))));
+    return { fork: given[0]?.fork ?? "", by: [...new Set(given.map(({ by }) => by))] };
   }
   /** A teammate took this version of a file to build on. Returns its hash. */
   serve(branch, to, user, path, text2, under = [], fork = "") {
@@ -6592,14 +6602,25 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const hasGiven = /* @__PURE__ */ new Map();
   const inCommits = /* @__PURE__ */ new Map();
   const givenKey = (path, hash = "") => `${own.branch}|${head}|${path}|${hash}`;
+  const squashedHere = async (path, from, fork, start, version3) => {
+    for (const branch of from) {
+      const tip = await leftAt(repo.root, branch);
+      const there = tip ? await fileSteps(repo.root, fork, tip, path) : [];
+      if (!tip || !there.some(({ after }) => carries(start, version3, after))) continue;
+      const made2 = there.at(-1)?.after ?? null;
+      const brought = (await fileSteps(repo.root, tip, "HEAD", path, void 0, ownFork)).find(({ after }) => carries(start, made2, after));
+      if (brought && await bringsAll(repo.root, brought.commit, tip)) return true;
+    }
+    return false;
+  };
   const lookForGiven = async (path) => {
     const apart = [];
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => on.clientId === clientId ? on.files : []);
     for (const { hash } of given.filter((file) => file.path === path)) {
-      const [key3, fork] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
+      const [key3, { fork, by }] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
       if (!fork || isLockFile(path)) continue;
       const [start, version3] = [await fileAt(repo.root, fork, path), asFile(stack.snapshot(hash) ?? "")];
-      if (!inCommits.has(key3)) inCommits.set(key3, (await fileSteps(repo.root, fork, "HEAD", path)).some(({ after }) => carries(start, version3, after)));
+      if (!inCommits.has(key3)) inCommits.set(key3, (await fileSteps(repo.root, fork, "HEAD", path)).some(({ after }) => carries(start, version3, after)) || await squashedHere(path, by, fork, start, version3));
       const here = readOwn(path);
       const has = inCommits.get(key3) || carries(start, version3, "text" in here ? here.text : null);
       hasGiven.set(key3, has);
