@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { carries } from '../packages/daemon/src/stack.ts';
-import { developer, git, run, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, run, waitFor } from './helpers.mjs';
 import { ALICE, BOB, CAROL, FILES, FLOW, HELP, LIST, NOTE, TOKEN, chain, said, setup } from './three.mjs';
 
 test('a deletion in the middle of a chain is not undone by the branch on top', async (t) => {
@@ -116,8 +116,33 @@ test('once all it was built on has landed, coop restack names the files in which
   await w.land(bob);
   for (const dev of [alice, carol]) assert.equal((await w.restack(dev)).status, 'done');
   await w.land(alice);
-  assert.match((await carol.coop('restack')).stderr, /a plain git merge is what it needs, and git finds conflicts in src\/flow\.ts, to solve in that merge\. If coop adopt/);
+  assert.match((await carol.coop('restack')).stderr, /a plain git merge is what it needs, and git finds conflicts in `src\/flow\.ts`, to solve in that merge\. If coop adopt/);
   await assert.rejects(git(carol.clone, 'merge', '-q', 'origin/main'), 'as git says too');
+});
+
+test('coop restack promises a plain merge only when git made it from the branch itself, and names a few of many files in conflict (#523)', async (t) => {
+  const files = (line) => Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`f${i}.ts`, `one\n${line}\nthree\n`]));
+  const { dir, clones, cleanup } = await makeWorld(files('two'), ['alice']);
+  t.after(cleanup);
+  const seed = join(dir, 'seed');
+  for (const [clone, line] of [[seed, 'main'], [clones.alice, 'alice']]) {
+    for (const [path, text] of Object.entries(files(line))) writeFileSync(join(clone, path), text);
+    await git(clone, '-c', 'user.name=x', '-c', 'user.email=x@example.invalid', 'commit', '-qam', line);
+  }
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(clones.alice, 'fetch', '-q');
+  await git(clones.alice, 'branch', 'orphan', (await git(clones.alice, 'commit-tree', '-m', 'x', 'HEAD^{tree}')).trim());
+  const alice = developer('alice', clones.alice, { url: '' }, '');
+  t.after(() => alice.stop());
+  const says = async (...args) => (await alice.coop('restack', ...args)).stderr;
+  const conflicts = /a plain git merge is what it needs, and git finds conflicts in `f0\.ts`, .*`f7\.ts` and 2 more, to solve in that merge\./;
+  assert.match(await says(), conflicts);
+  assert.match(await says('--onto', 'HEAD^'), /a plain git merge is all it needs\./);
+  assert.match(await says('--onto', 'nowhere'), /^coop: nowhere is not a commit this checkout knows/);
+  assert.match(await says('--onto', 'orphan'), /^coop: this branch and orphan have no commit in common/);
+  // Where it stops, HEAD is main.
+  await assert.rejects(git(clones.alice, 'rebase', '-q', 'origin/main'));
+  assert.match(await says(), conflicts);
 });
 
 const FIRST = "coop: first run `git fetch`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.\n";

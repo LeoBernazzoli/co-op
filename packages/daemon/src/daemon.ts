@@ -124,6 +124,7 @@ import {
   isLockFile,
   manifestsOf,
   mergeOrder,
+  nameList,
   noteClashes,
   noteImports,
   noteMoreFiles,
@@ -4750,11 +4751,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // A name git could take for an option is not a ref.
     if (onto.startsWith('-')) return refuse(`${onto} is not a ref`);
     const target = onto || (await mainRef(repo.root)) || '';
+    const theirs = target ? await resolveCommit(repo.root, target) : null;
+    const head = await headCommit(repo.root);
+    if (!theirs || !head) return refuse(target ? `${target} is not a commit this checkout knows (${await fetchMain(repo.root)} first?)` : 'no main branch found: say what to merge in with --onto <ref>');
+    const name = target.replace(/^refs\/(remotes|heads)\//, '');
+    const fork = await commonBase(repo.root, head, theirs);
+    if (!fork) return refuse(`this branch and ${name} have no commit in common`, { onto: name });
     if (known.length === 0) {
-      // Others can have changed the same lines since what this branch was built on came in (#495). For a ref it does not know, git prints no tree.
-      const plain = await gitResult(repo.root, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', 'HEAD', target], { timeoutMs: 60_000 });
-      const [tree, ...names] = plain.code === 1 ? plain.stdout.split('\0').filter(Boolean) : [];
-      const needs = tree ? `is what it needs, and git finds conflicts${names.length ? ` in ${names.map(safeName).join(', ')}` : ''}, to solve in that merge` : 'is all it needs';
+      // Others can have changed the same lines since what this branch was built on came in (#495). Not HEAD: in a rebase that stopped, that is main's (#523).
+      const plain = await gitResult(repo.root, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', `refs/heads/${branch}`, theirs], { timeoutMs: 60_000 });
+      const [tree, ...names] = plain.stdout.split('\0').filter(Boolean);
+      const finds = tree && plain.code === 1 ? `git finds conflicts${names.length ? ` in ${nameList(names.map(safeName))}` : ''}, to solve in that merge` : 'git could not say whether it conflicts';
+      const needs = plain.code === 0 ? 'is all it needs' : `is what it needs, and ${finds}`;
       // What was taken is known to that worktree alone (#460).
       return refuse(`as far as this checkout knows, this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge ${needs}. If coop adopt ran on it in another worktree, check it out there again and run coop restack there`, { status: 'nothing' });
     }
@@ -4764,13 +4772,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // Said of work that is not there, it would take that work out of this branch.
     if (force && !whose && users.length > 1) return refuse(`say whose work landed in another shape: ${restackLanded(onto)} ${users.map(shellName).join(' | ')}`);
     if (whose && !users.some((user) => user.toLowerCase() === whose.toLowerCase())) return refuse(`this branch shares no unmerged work with ${whose}: ${users.join(', ')}`);
-    const theirs = target ? await resolveCommit(repo.root, target) : null;
-    const head = await headCommit(repo.root);
-    if (!theirs || !head) return refuse(target ? `${target} is not a commit this checkout knows (${await fetchMain(repo.root)} first?)` : 'no main branch found: say what to merge in with --onto <ref>');
-    const name = target.replace(/^refs\/(remotes|heads)\//, '');
     const result = (more: Partial<RestackResult>): RestackResult => ({ ...blank, onto: name, ...more });
-    const fork = await commonBase(repo.root, head, theirs);
-    if (!fork) return refuse(`this branch and ${name} have no commit in common`, { onto: name });
     if (fork === theirs) return refuse(`this branch already contains ${name} as this checkout knows it: ${await fetchMain(repo.root)} first if main has moved`, { onto: name, status: 'waiting' });
     const untracked = new Set(await untrackedFiles(repo.root));
     const loose = stack.adopted(branch).filter((item) => untracked.has(item.path)).map((item) => item.path);
