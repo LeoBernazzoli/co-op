@@ -1218,7 +1218,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ownBase = base;
       ownFork = fork;
       ownMain = trunk?.ref ?? null;
-      await readCommits(fork, at);
+      // Beside the differences: the lights wait for both (#503). Until then nobody handles a failure, which would end the daemon.
+      const reading = readCommits(fork, at);
+      reading.catch(() => {});
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${trunk?.tip}\n${state}`;
       const known = diffed?.key === key ? diffed : null;
@@ -1269,6 +1271,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       const watched = [...files, ...(ownPlan?.nodes ?? [])];
       const rules = rulesOf(watched);
+      // Of a file with a git filter only the path is told. Of one new on the board that is asked while its names are looked up: neither counts unless `rules` stays as it is (#503).
+      const added = new Set(files.filter((path) => !ownTouched.has(path) && code?.isSupported(path)));
+      const asking = withFilter(repo.root, [...added]);
+      asking.catch(() => {});
       const symbols = new Map<string, string[]>();
       if (code) {
         // A commit, a pull or a branch switch changes files that are not in the diff: look at everything again.
@@ -1289,6 +1295,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // A few at a time: each may start a git, and all at once would keep a hook's waiting.
         for (let i = 0; i < files.length; i += MAX_GIT_AT_ONCE) await Promise.all(files.slice(i, i + MAX_GIT_AT_ONCE).map(name));
       }
+      await reading;
       const now = Date.now();
       const lights: Light[] = files.map((path) => {
         // The file's own mtime says when it was last worked on, whoever did it:
@@ -1331,15 +1338,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
-      // Of a file with a git filter only the path is told. Asked only of names neither on the board nor held back already: a scan is to cost little.
+      // Of the others it is asked only for names neither on the board nor held back already: a scan is to cost little.
       const named = ({ path, symbols }: Light): string => `${path}\0${symbols}`;
       const told = new Set([...own.lights.map(named), ...heldBack]);
       const fresh = lights.filter((light) => light.symbols && !told.has(named(light)));
-      const filtered = await withFilter(repo.root, fresh.map(({ path }) => path));
-      heldBack = new Set(lights.filter((light) => filtered?.includes(light.path) || heldBack.has(named(light))).map(named));
-      for (const light of lights) if (heldBack.has(named(light))) delete light.symbols;
+      const [early, late] = await Promise.all([asking, withFilter(repo.root, fresh.map(({ path }) => path).filter((path) => !added.has(path)))]);
       // The names may be of another branch than the one git answered for, or of a new file that is being taken away.
       const changing = rules === null || rulesOf(watched) !== rules;
+      const filtered = changing ? null : early && late && [...early, ...late];
+      heldBack = new Set(lights.filter((light) => filtered?.includes(light.path) || heldBack.has(named(light))).map(named));
+      for (const light of lights) if (heldBack.has(named(light))) delete light.symbols;
       const unsettled = fresh.filter(({ path }) => changing || (!existsSync(join(repo.root, path)) && untracked.includes(path)));
       // Not known either when git failed: asked again at the next look.
       for (const light of filtered ? unsettled : fresh) delete light.symbols;

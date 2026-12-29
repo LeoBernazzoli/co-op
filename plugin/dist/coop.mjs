@@ -1339,7 +1339,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+086071afec" : "dev";
+var BUILD = true ? "2.0.3+1ab6685065" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5374,7 +5374,9 @@ async function runDaemon(repo, origin) {
       ownBase = base;
       ownFork = fork;
       ownMain = trunk?.ref ?? null;
-      await readCommits(fork, at);
+      const reading = readCommits(fork, at);
+      reading.catch(() => {
+      });
       const key3 = `${base}
 ${trunk?.tip}
 ${state2}`;
@@ -5418,6 +5420,10 @@ ${state2}`;
       }
       const watched = [...files, ...ownPlan?.nodes ?? []];
       const rules = rulesOf(watched);
+      const added = new Set(files.filter((path) => !ownTouched.has(path) && code?.isSupported(path)));
+      const asking = withFilter(repo.root, [...added]);
+      asking.catch(() => {
+      });
       const symbols = /* @__PURE__ */ new Map();
       if (code) {
         if (head !== graphHead || Date.now() - graphSyncedAt > GRAPH_SYNC_MS) {
@@ -5435,6 +5441,7 @@ ${state2}`;
         };
         for (let i = 0; i < files.length; i += MAX_GIT_AT_ONCE) await Promise.all(files.slice(i, i + MAX_GIT_AT_ONCE).map(name));
       }
+      await reading;
       const now = Date.now();
       const lights = files.map((path) => {
         let modified;
@@ -5468,10 +5475,11 @@ ${state2}`;
       const named3 = ({ path, symbols: symbols2 }) => `${path}\0${symbols2}`;
       const told = /* @__PURE__ */ new Set([...own.lights.map(named3), ...heldBack]);
       const fresh = lights.filter((light) => light.symbols && !told.has(named3(light)));
-      const filtered2 = await withFilter(repo.root, fresh.map(({ path }) => path));
+      const [early, late] = await Promise.all([asking, withFilter(repo.root, fresh.map(({ path }) => path).filter((path) => !added.has(path)))]);
+      const changing = rules === null || rulesOf(watched) !== rules;
+      const filtered2 = changing ? null : early && late && [...early, ...late];
       heldBack = new Set(lights.filter((light) => filtered2?.includes(light.path) || heldBack.has(named3(light))).map(named3));
       for (const light of lights) if (heldBack.has(named3(light))) delete light.symbols;
-      const changing = rules === null || rulesOf(watched) !== rules;
       const unsettled = fresh.filter(({ path }) => changing || !existsSync4(join9(repo.root, path)) && untracked.includes(path));
       for (const light of filtered2 ? unsettled : fresh) delete light.symbols;
       if (unsettled.length) {
