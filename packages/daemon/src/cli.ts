@@ -895,7 +895,7 @@ async function restack(args: string[]): Promise<void> {
   const landed = restackLanded(flags.get('--onto'));
   const shared = r.files.map((file) => {
     const whose = file.role === 'taken' ? `taken from ${file.user}` : `given to ${file.user}`;
-    return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? 'deleted ' : ''}on ${r.onto}${r.moved.includes(file.path) ? ' after it was taken' : ''}${r.missing.some((one) => one.path === file.path) ? ', but not all of it' : ''}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
+    return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? 'deleted ' : ''}on ${r.onto}${r.moved.includes(file.path) ? ' after it was taken' : ''}${r.missing.some((one) => one.path === file.path) ? ', but not all of it' : ''}` : file.back ? `deleted, and still on ${r.onto}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
   });
   // Counted as not there by the share of its lines on main: then what conflicts is their work with itself.
   const unsure = (role: string) => r.files.filter((file) => file.role === role && !file.landed && r.conflicts.some((conflict) => conflict.path === file.path));
@@ -914,8 +914,15 @@ async function restack(args: string[]): Promise<void> {
           `move what you changed in it, and what uses it here, to where that code is now, then delete it and run coop adopt --drop <file>. If not, it comes with that merge.`,
       ]
     : [];
+  const back = r.files.filter((file) => file.back);
+  const deletes = back.length
+    ? [
+        `Landing your branch deletes ${back.map((file) => safeName(file.path)).join(', ')} on ${r.onto}. You took that deletion or move from ${[...new Set(back.map((file) => personName(file.user)))].join(' and ')}, whose branch, as far as this checkout knows, does not have it any more or was merged without it. ` +
+          `To keep what is on ${r.onto}: git checkout ${r.onto} -- ${back.map((file) => shellPath(file.path)).join(' ')} && git commit -m "keep what ${r.onto} has"`,
+      ]
+    : [];
   if (r.ok) {
-    const waiting = r.files.filter((file) => file.role === 'taken' && !file.landed && !file.absent).length;
+    const waiting = r.files.filter((file) => file.role === 'taken' && !file.landed && !file.absent && !file.back).length;
     console.log(
       [
         `coop: merged ${r.onto} into your branch (${(r.commit ?? '').slice(0, 10)}), on top of the versions that were shared:`,
@@ -949,6 +956,7 @@ async function restack(args: string[]): Promise<void> {
         }),
         ...lacking,
         ...nowhere,
+        ...deletes,
         ...r.undone
           .filter((file) => file.yours)
           .map(({ path, user, kept }) => kept
@@ -993,6 +1001,7 @@ async function restack(args: string[]): Promise<void> {
     }
     lines.push(`If ${above ? 'their' : 'that'} work is on ${r.onto} in another shape, say so: ${landed}${several}.`);
     if (flags.has('--landed')) lines.push(...nowhere);
+    lines.push(...deletes);
   }
   if (r.status === 'conflicts') {
     for (const conflict of r.conflicts) if (conflict.count) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);

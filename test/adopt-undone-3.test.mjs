@@ -299,3 +299,33 @@ test('two who both undid their change to build on the other are told to make it 
   await w.adopt(bob, '--all', '--from', 'alice');
   assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).stderr.trim(), `coop: bob's branch is built on your unmerged work, so yours goes first: it cannot be built on a teammate's at the same time. ${again}`);
 });
+
+test('a deletion that was taken, and that she took back: restack says that this branch still deletes the file, not that it waits (#589)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  await w.write(alice, HELP, 'export const help = 2\n');
+  rmSync(join(alice.clone, NOTE));
+  for (const dev of [bob, carol]) await waitFor(async () => (await dev.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === NOTE)), { what: "alice's deletion" });
+  for (const dev of [bob, carol]) {
+    await w.adopt(dev, '--all', '--from', 'alice');
+    assert.equal(existsSync(join(dev.clone, NOTE)), false);
+    await w.commit(dev);
+  }
+  // The other file comes to main before the deletion, which is on her branch: that one is still to come.
+  await git(alice.clone, 'commit', '-qm', 'help', '--', HELP);
+  await w.land(alice);
+  const early = (await bob.coop('restack')).stdout;
+  assert.match(early, /1 file still waits for the other branch\./);
+  assert.doesNotMatch(early, /Landing your branch deletes/);
+  await git(alice.clone, 'checkout', '-q', '--', NOTE);
+  await waitFor(async () => !(await carol.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === NOTE)), { what: 'alice to have the file again' });
+  const { stdout } = await carol.coop('restack');
+  assert.doesNotMatch(stdout, /still wait/);
+  const keep = /Landing your branch deletes src\/note\.ts on origin\/main\. .* from alice, .*: git (checkout \S+ -- src\/note\.ts) && git commit -m "keep what origin\/main has"/.exec(stdout);
+  assert.ok(keep, stdout);
+  assert.deepEqual(await w.stack(carol), {});
+  // The way out, as it is printed.
+  await git(carol.clone, ...keep[1].split(' '));
+  await git(carol.clone, 'commit', '-qm', 'keep');
+  assert.equal(await git(carol.clone, 'diff', 'origin/main', 'HEAD'), '');
+});

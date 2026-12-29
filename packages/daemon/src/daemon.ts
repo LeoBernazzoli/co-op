@@ -4863,6 +4863,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     get graphLoad() {
       return graphLoad;
     },
+    peers,
     log,
     rescan,
     publishAnew: () => {

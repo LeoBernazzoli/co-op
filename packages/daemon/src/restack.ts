@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ImportInfo } from '@coop/graph/model';
 import { movesFreely, packageFolder } from '@coop/graph/resolve';
+import { LIMITS, type Presence } from '@coop/protocol';
 import type { LocalGraph } from './codegraph.ts';
 import {
   branchNow,
@@ -75,8 +76,8 @@ export interface RestackResult {
   /** The ref that was merged in, and the merge commit when one was made. */
   onto: string;
   commit?: string;
-  /** `absent`: a new file taken from a teammate, and still here, that the target does not have. */
-  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean; absent?: true }[];
+  /** `absent`: a new file taken from a teammate, and still here, that the target does not have. `back`: one that is gone here as it was in what was taken, and there again: this branch deletes it on the target (#589). */
+  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean; absent?: true; back?: true }[];
   /** `deleted`: a conflict about the whole file, which this branch (`here`) or the target (`there`) deleted. `count` 0: git finds none, and has lines twice. */
   conflicts: { path: string; count: number; deleted?: 'here' | 'there' }[];
   /**
@@ -115,6 +116,7 @@ export interface Checkout {
   readonly ownBase: string | null;
   readonly code: LocalGraph | null;
   readonly graphLoad: Promise<void> | null;
+  readonly peers: ReadonlyMap<string, Presence>;
   log(line: string): void;
   rescan(): Promise<void>;
   /** The next scan tells the teammates, also when it finds the same as the last one. */
@@ -275,6 +277,8 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
   // Of what waits: how many of the versions below it are on the target.
   const lower = new Map<string, number>();
   const waits = new Map<string, { user: string; version: string }>();
+  /** Deletions taken from a teammate, of files that the target has. */
+  const deletions: { item: (typeof known)[number]; file: RestackResult['files'][number] }[] = [];
   /** How much of a version is on the target. Of one that git put back here, also how much of the newer one it replaced again: that one landing brings it. */
   const shareOf = (item: (typeof known)[number], atFork: string | null, versions: string[], atTarget: string | null): number => {
     const last = item.role === 'taken' && stack.recorded(branch).find((entry) => entry.path === item.path && entry.hash !== item.hash && entry.before.some((old) => old.hash === item.hash && old.baseHash === item.baseHash));
@@ -439,8 +443,17 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
       lower.set(`${item.path}|${item.from}`, count);
       waits.set(item.path, { user: item.user, version: text });
       if (count > 0) await put(versions[count - 1] as string);
+      const file = files.at(-1);
+      if (file && text === GONE && atTarget !== null && atHead === null) deletions.push({ item, file });
     }
   }
+  // Not to come any more: their branch has the file again, or the rest of it landed. While their board shows the file as changed, or not all they changed, it may be.
+  const back = deletions.filter(({ item }) => {
+    const owner = checkout.peers.get(item.from);
+    if (owner && (isDetached(owner.branch) || owner.lights.length >= LIMITS.maxLights || owner.lights.some((light) => light.kind === 'edit' && light.path === item.path))) return false;
+    return landed.some((one) => one.from === item.from) || (item.branch !== '' && owner?.branch === item.branch);
+  });
+  for (const { file } of back) file.back = true;
   /** Of every file that did not merge, by what `git merge-tree` printed after the tree and before a blank line: `<mode> <hash> <side>` for each side that has it. */
   const sidesIn = (stdout: string): Map<string, string[]> => {
     const lines = stdout.split('\n').slice(1);
@@ -482,7 +495,7 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     const whole = commit && (await gitResult(repo.root, ['rev-parse', `${commit}^{tree}`])).stdout.trim();
     return whole ? { tree: whole, joined } : null;
   };
-  if (landed.length === 0 && !partly) {
+  if (landed.length === 0 && !partly && back.length < known.length) {
     const others = [...new Set(known.map((item) => item.user))].join(', ');
     if (taken.length) return result({ status: 'waiting', files, error: `none of the work this branch shares with ${others} is on ${name} yet` });
     // Others build on this branch and it on nobody: it goes in by a plain merge, which can conflict as any other.
@@ -544,7 +557,7 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
   }
   if (twice.length) return result({ status: 'conflicts', files, conflicts: twice.map(({ path }) => ({ path, count: 0 })), missing: twice, fork: base, error: `git would put lines that this branch and ${name} both have there twice, without a conflict: ${twice.map(({ path }) => path).join(', ')}` });
 
-  const theirNames = [...new Set(files.filter((file) => file.landed || bases.has(file.path)).map((file) => file.user))].join(', ');
+  const theirNames = [...new Set(files.filter((file) => file.landed || file.back || bases.has(file.path)).map((file) => file.user))].join(', ');
   const message =
     `Merge ${name} into ${branch}\n\n` +
     `coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were built one on the other before either was merged. ` +
@@ -580,7 +593,8 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     if (moved) waiting.push({ path: item.path, from: item.from, hash: item.hash, text: moved.pop() as string, under: moved, before: recorded ? await earlierOn(recorded, now) : [] });
   }
   if (waiting.length) stack.refork(branch, theirs, waiting);
-  stack.settle(branch, theirs, landed);
+  // From here on that deletion is this branch's own.
+  stack.settle(branch, theirs, [...landed, ...back.map(({ item }) => item)]);
   log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
   checkout.publishAnew();
   // This command often starts the daemon: the graph may still be loading, and the rescan fills it.
