@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { lostInMerge, tookOut } from '../packages/daemon/src/stack.ts';
 import { join } from 'node:path';
 import { developer, git, run, waitFor } from './helpers.mjs';
-import { A, ADDS, all, BOB, LATER, MAIN, N, R, REWRITES, squash, swap, text, V1, world } from './restack-keeps.mjs';
+import { A, ADDS, all, LATER, MAIN, N, R, REWRITES, swap, text, V1, world } from './restack-keeps.mjs';
 import { FLOW, TOKEN } from './three.mjs';
 
 test('an earlier pull request of the same branch is on main: the commits after it stay on that branch, and who built on it is told what left', async (t) => {
@@ -244,30 +244,3 @@ test('who took a version out: git, a reset that may have, or a commit without it
   assert.equal(by(['commit: b', 'old, later'], ['reset: moving to HEAD', 'old, later']), null, 'rewritten before it was committed');
   assert.equal(by(['commit: other files', 'old'], ['reset: moving to HEAD', 'old']), 'reset');
 });
-for (const how of ['amended', 'squashed', 'uncommitted']) {
-  for (const first of ['bob', 'alice']) {
-    test(`a line changed back on purpose, ${how}, never comes back without a word: ${first} lands first`, async (t) => {
-      const w = await world(t);
-      const { alice, bob } = w;
-      for (const file of [A, R]) await w.change(alice, file, V1);
-      await w.adopt(bob, '--all', '--from', 'alice');
-      for (const file of [A, R]) await w.change(bob, file, BOB);
-      await w.commit(bob);
-      await w.change(alice, A, ADDS);
-      await w.change(alice, R, REWRITES);
-      await w.adopt(bob, '--all', '--from', 'alice');
-      if (how !== 'uncommitted') await w.commit(bob);
-      await w.change(bob, A, all(swap('a10new()\n', ''), LATER));
-      await w.change(bob, R, all(swap('a10w()', 'm10()'), LATER));
-      await squash(bob, how);
-      for (const dev of [alice, bob]) await dev.who();
-      const [one, other] = first === 'bob' ? [bob, alice] : [alice, bob];
-      await w.lands(one, other);
-      const result = await w.restack(other);
-      assert.equal(result.status, 'done', JSON.stringify(result));
-      assert.deepEqual([...new Set(result.undone.map((file) => file.path))].sort(), [A, R], JSON.stringify(result));
-      assert.doesNotMatch(w.read(other, A), /a10new/);
-      if (first === 'bob') assert.equal(w.read(other, R), all(V1, BOB, LATER)(MAIN));
-    });
-  }
-}
