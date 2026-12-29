@@ -1334,6 +1334,32 @@ test('TypeScript: a name bound again by a pattern, a catch or a generator is not
   assert.deepEqual(await use('function f(item: Item) { const { a = item } = g(); return item.kind; }'), ['Item.kind']);
 });
 
+test('TypeScript: a field a teammate renamed is told where the file takes the value out of its props, a pattern or React state', async (t) => {
+  const files = { 'types.ts': 'export interface Item { id: string; kind: string; owner: Tag }\nexport interface Tag { kind: string }\n' };
+  const his = { 'types.ts': files['types.ts'].replace('kind', 'type') };
+  const use = (code) => told(t, files, his, 'page.tsx', `import type { Item, Tag } from './types';\n${code}\n`);
+  for (const code of [
+    'function Row({ item }: { item: Item }) { return <i>{item.kind}</i>; }',
+    'interface Props { item: Item | null; wide: boolean }\nexport const Row = ({ item, wide }: Props) => <i>{item?.kind}</i>;',
+    'type Props = React.HTMLAttributes<HTMLElement> & { items: Item[] };\nexport const List = ({ items }: Props) => items.map((item) => <i>{item.kind}</i>);',
+    'interface Props { items: Array<Item> }\nfunction List(props: Readonly<Props>) { for (const { kind } of props.items) log(kind); }',
+    'interface Tree { item: Item; next: Tree }\nconst f = (tree: Tree) => tree.next.next.item.kind;',
+    'const label = ({ id, kind: k = "x" }: Item) => k;',
+    'function label(item: Item) { const { kind } = item; return kind; }',
+    'function List() { const [items, setItems] = useState<Item[]>([]); return items.map(({ kind }) => kind); }',
+  ]) assert.deepEqual(await use(code), ['Item.kind'], code);
+  assert.deepEqual(await use('async function load(): Promise<Item> { return { id, kind: "a", owner }; }'), ['Item.kind', 'Item without type']);
+  for (const code of [
+    'interface Props { item: Item; kind: string }\nconst Row = ({ item, kind }: Props) => kind + item.id;\nconst Cell = (p: Props) => p.kind + p.item.id;',
+    'const Row = ({ item: { owner } }: { item: Item }) => owner.kind;\nconst Cell = ({ owner: { kind } }: Item) => kind;\nconst f = (p: { item: Item }) => p.item.owner.kind;',
+    'const List = ({ item, tags }: { item: Item; tags: { kind: string }[] }) => tags.map((item) => item.kind);',
+    'const f = ({ item }: { item: Item | Tag }) => item.kind;\nconst g = ({ item }: { item: Item & Tag }) => item.kind;',
+    'interface Page<T> { items: T[]; kind: string }\nconst f = (page: Page<Item>, by: Map<string, Item>) => page.kind + by.kind;',
+    'function f(item: Item) { const [tag, kind] = useState<Tag>(); const { id, ...rest } = item; return tag.kind + rest.kind; }',
+    'function f([item]: [Tag, Item], items: Item[]) { const [first] = items; return item.kind + items.kind; }',
+  ]) assert.deepEqual(await use(code), [], code);
+});
+
 test('TypeScript, Go: an argument too many is told where it is asked for, and only where the compiler would (#369)', async (t) => {
   const ts = (was, now, code) => told(t, { 'fmt.ts': `export ${was}\n` }, { 'fmt.ts': `export ${now}\n` }, 'show.ts', `import { fmt } from './fmt';\n${code}\n`, true);
   const [one, two] = ['function fmt(v: number) {}', 'function fmt(v: number, unit?: string) {}'];
