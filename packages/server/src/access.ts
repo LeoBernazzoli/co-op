@@ -100,7 +100,7 @@ export class People {
          WHERE removed = 1`,
       )
       .run(nameKey(name), name, secretHash(secret), JSON.stringify(repos), Date.now());
-    if (!Number(changes)) throw new Error(`${name} already has an access. For one more repository: coop-server allow, with --repo. For a new secret, or fewer repositories, remove it first, then invite again with every --repo`);
+    if (!Number(changes)) throw new Error(`${name} already has an access. For one more repository: \`allow\` in place of \`invite\`. For a new secret, or fewer repositories: \`remove\` first, then \`invite\` again with every --repo`);
     return { name, repos, secret };
   }
 

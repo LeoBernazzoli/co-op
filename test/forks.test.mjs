@@ -118,7 +118,7 @@ test('a listed fork without the project as a remote is told what to add', async 
   // On the project's board with an invite made for something else: that access has to be opened to it.
   const wrong = developer('late', late.clone, relay, invites.elsewhere);
   await wrong.hook('SessionStart', { session: 'elsewhere' });
-  await waitFor(async () => /does not open this repository \(retrying; if this repository is your team's, ask whoever runs the relay to add \S+origin to your access with coop-server allow/.test(await line(wrong, 'relay')), { what: 'the refusal on the board' });
+  await waitFor(async () => /does not open this repository \(retrying; if this repository is your team's, ask whoever runs the relay to run `node ~\/\.coop\/coop-server\.cjs allow <the name you were invited under> --repo \S+origin` there/.test(await line(wrong, 'relay')), { what: 'the refusal on the board' });
   await late.stop();
 });
 

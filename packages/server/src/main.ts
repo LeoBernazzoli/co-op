@@ -87,19 +87,20 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
           `This must be what \`coop status\` shows there after "board:".\n\n` +
           `The next line is a SECRET: whoever has it is ${made.name}. Hand it over privately, never in a prompt or a repository;\n` +
           `it is not shown again. In Claude Code: /plugin configure coop@coop, the whole line as the invite, the address left empty.\n` +
-          `In any other agent: the whole line as team_token in ~/.coop/config.json.\n`,
+          `In any other agent: the whole line as team_token in ~/.coop/config.json.\n` +
+          (isLoopback(new URL(address).hostname) ? `\nThis invite works on this machine only: to anyone else, ${address} is their own computer. For a teammate, \`remove\` this access and \`invite\` again with --address ws://<this machine's address on your network>:<port>.\n` : ''),
       );
       console.log(`${address}#${made.secret}`);
     } else if (command === 'allow') {
       const now = people.allow(name, repos);
-      if (!now) throw new Error(`nobody called ${name} has an access in ${dbPath}: see coop-server people`);
+      if (!now) throw new Error(`nobody called ${name} has an access in ${dbPath}: \`people\`, in place of \`${command}\` and the name, lists who has`);
       console.log(`${now.name} can now use the relay, with the same secret, on:\n${now.repos.map((repo) => `  ${repo}`).join('\n')}`);
     } else if (command === 'people') {
       const list = people.list();
       if (list.length === 0) console.error(`nobody has an access in ${dbPath}`);
       for (const one of list) console.log(`${one.name}\n  opens      ${one.repos.join('\n             ')}\n  created    ${time(one.created)}\n  last seen  ${time(one.lastSeen)}`);
     } else {
-      if (!people.remove(name)) throw new Error(`nobody called ${name} has an access in ${dbPath}: see coop-server people`);
+      if (!people.remove(name)) throw new Error(`nobody called ${name} has an access in ${dbPath}: \`people\`, in place of \`${command}\` and the name, lists who has`);
       console.log(`${name} was removed: a running relay disconnects them within seconds. What they left on the board stays as for anyone who leaves.`);
     }
   } finally {
@@ -186,7 +187,7 @@ async function main(): Promise<void> {
     throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new Error(inUse) : error;
   });
   const scheme = server.tls ? 'wss' : 'ws';
-  console.log(`coop-server listening on ${scheme}://${host}:${server.port}`);
+  console.log(`coop-server listening on ${scheme}://${host}:${server.port}${isLoopback(host) ? ' (this machine only: for teammates on your network, start it with --host 0.0.0.0)' : ''}`);
   if (!server.tls && !isLoopback(host)) {
     log(
       'warning: plain WebSocket on a network interface. The team token or personal secrets, and any shared code cross the network unencrypted: ' +

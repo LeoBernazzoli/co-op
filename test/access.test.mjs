@@ -93,6 +93,12 @@ test('invite prints one line, people shows no secret, and the database keeps onl
   assert.match((await command('invite', 'bob', '--address', ADDRESS)).stderr, /--repo/);
   assert.match((await command('invite', 'bob', '--repo', SHOP)).stderr, /--address/);
   assert.match((await command('remove', 'bob')).stderr, /nobody called bob/);
+  // An address that is another machine for everyone who gets the line.
+  const only = /This invite works on this machine only/;
+  assert.match((await command('invite', 'bob', '--repo', SHOP, '--address', 'ws://localhost:7667')).stderr, only);
+  assert.equal((await command('remove', 'bob')).code, 0);
+  assert.doesNotMatch((await command('invite', 'bob', '--repo', SHOP, '--address', 'ws://192.168.1.20:7667')).stderr, only);
+  assert.equal((await command('remove', 'bob')).code, 0);
   assert.equal((await command('remove', 'mAYA')).code, 0);
   assert.equal((await command('people')).stdout, '');
   assert.match((await command('invte', 'bob')).stderr, /unknown command/);
@@ -328,6 +334,7 @@ test('a relay with a team token works as before, says that names are not checked
 test('open on loopback until someone is invited; on a network it does not start with neither', async (t) => {
   const { db, invite, relay: start, running } = folder(t);
   const relay = await start();
+  assert.match(relay.output(), /listening on ws:\/\/127\.0\.0\.1:\d+ \(this machine only: for teammates on your network, start it with --host 0\.0\.0\.0\)\n/);
   const a = await join1x(t, relay, { token: '', user: 'dana' });
   assert.equal(a.first.t, 'welcome');
   const network = () => run(process.execPath, [SERVER, '--host', '0.0.0.0', '--port', '0', '--db', join(db, '..', 'other.db')], { env });
@@ -341,7 +348,7 @@ test('open on loopback until someone is invited; on a network it does not start 
   running.push({ stop: () => new Promise((resolve) => (child.once('exit', resolve), child.kill())) });
   let output = '';
   child.stdout.on('data', (chunk) => (output += chunk));
-  await waitFor(() => /listening on/.test(output), { what: 'a relay with someone invited to start on a network' });
+  await waitFor(() => /listening on ws:\/\/0\.0\.0\.0:\d+\n/.test(output), { what: 'a relay with someone invited to start on a network' });
 });
 
 test('the database of an older relay is upgraded with what it holds', async (t) => {
@@ -385,7 +392,7 @@ test('a real checkout gets in with an address and a secret given apart, and coop
   await says(alice, /^connected/);
   assert.match((await alice.coop('status')).stdout, /^user: +Alice$/m, 'the name teammates see, not the one set here');
   assert.match((await alice.coop('who')).stdout, /^coop: Alice on feat\/alice, /);
-  await says(bob, /your invite does not open this repository \(retrying; if this repository is your team's, ask whoever runs the relay to add \S+origin to your access with coop-server allow: this checkout then gets in by itself\)/);
+  await says(bob, /your invite does not open this repository \(retrying; if this repository is your team's, ask whoever runs the relay to run `node ~\/\.coop\/coop-server\.cjs allow <the name you were invited under> --repo \S+origin` there: this checkout then gets in by itself\)/);
   assert.match((await bob.hook('Stop', { session: 'later' })).json.systemMessage, /does not open this repository\. If this repository is not your team's, nothing is missing: .*`claude plugin disable coop@coop --scope local`/);
   await command('remove', 'alice');
   await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);

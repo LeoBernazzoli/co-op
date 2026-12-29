@@ -62,12 +62,17 @@ test('the person, not the agent, is told once per session that the relay is not 
   await d.hook('SessionStart');
   await waitFor(async () => /cannot reach it/.test(await line(d, 'relay')), { what: 'the failed connection' });
   assert.deepEqual((await d.hook('UserPromptSubmit', { prompt: 'hello' })).json, {
-    systemMessage: "co-op is not connected to your team's relay: cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open. See: coop status",
+    systemMessage: "co-op is not connected to your team's relay: cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open. For what to do, ask your agent for coop status",
   });
   assert.equal((await d.hook('UserPromptSubmit', { prompt: 'again' })).stdout, '');
   assert.equal((await d.hook('Stop')).stdout, '');
   // A session whose only prompt came while the link was opening is told at the end of its turn.
   assert.match((await d.hook('Stop', { session: 'other' })).json.systemMessage, /not connected/);
+  // Or during it, by the first tool call after the reason is known; not once more for its subagents.
+  const call = { tool: 'Read', file: 'a.txt', toolResponse: {}, session: 'long' };
+  assert.match((await d.hook('PostToolUse', { ...call, extra: { agent_id: 'sub' } })).json.systemMessage, /not connected/);
+  assert.equal((await d.hook('PostToolUse', { ...call, extra: { agent_id: 'sub-2' } })).stdout, '');
+  assert.equal((await d.hook('PostToolUse', call)).stdout, '');
 
   const local = dev('finn', world.clones.finn, { url: '' }, '');
   await local.hook('SessionStart');
@@ -78,7 +83,7 @@ test('the person, not the agent, is told once per session that the relay is not 
 test('an address without ws://, and a Node.js without WebSocket, are named as the reason', async () => {
   const d = dev('finn', world.clones.finn, { url: '192.168.1.5:7667' }, TOKEN);
   await d.hook('SessionStart');
-  await waitFor(async () => (await line(d, 'relay')) === 'NOT connected to 192.168.1.5:7667: its address is not valid: it must start with ws:// or wss:// (fix it, then start a new Claude Code session)', { what: 'the bad address' });
+  await waitFor(async () => (await line(d, 'relay')) === 'NOT connected to 192.168.1.5:7667: its address is not valid: the line you set must start with ws:// or wss://, with nothing before it (set it with /plugin configure coop@coop, then start a new Claude Code session)', { what: 'the bad address' });
   await d.stop();
   const env = { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, NODE_OPTIONS: '--no-experimental-websocket' };
   let said = '';
@@ -134,7 +139,7 @@ test('a repository with no origin and no commit joins once it has one', async ()
   const d = dev('ivan', empty, relay, TOKEN);
   await d.hook('SessionStart');
   assert.match(await line(d, 'board'), /^none yet/);
-  assert.match(await line(d, 'relay'), /no origin and no commit yet \(retrying\)$/);
+  assert.match(await line(d, 'relay'), /: git names no origin and no commit here: the repository has none yet, or git refuses this folder, and then `git status` says why \(retrying\)$/);
   const { pid } = stateOf(empty);
   await git(empty, '-c', 'user.name=i', '-c', 'user.email=i@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', 'first');
   await connected(d);

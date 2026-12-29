@@ -1113,7 +1113,7 @@ var REFUSALS = {
   checkouts: "you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)"
 };
 var UNREACHABLE = "cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open";
-var BAD_ADDRESS = "its address is not valid: it must start with ws:// or wss://";
+var BAD_ADDRESS = "its address is not valid: the line you set must start with ws:// or wss://, with nothing before it";
 var NO_WEBSOCKET = "this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer";
 var SECRET_IN_ADDRESS = 'an invite was pasted as its address, which is not kept secret: put the whole line in "Your invite" (team_token) and leave the address empty';
 var SECRET_IN_REPOSITORY = "the address in this repository's .coop.json holds a secret, which everyone with the repository can read: take it out, and ask whoever runs the relay to remove that person and invite them again";
@@ -1362,7 +1362,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+140920e74c" : "dev";
+var BUILD = true ? "2.0.3+128d57d5fd" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6485,7 +6485,7 @@ ${state2}`;
   const relayProblem = () => {
     if (!config?.server || relay?.connected) return null;
     if (config.serverProblem) return config.serverProblem;
-    return relay ? relay.problem : joined2 && !key2 ? "this repository has no origin and no commit yet" : null;
+    return relay ? relay.problem : joined2 && !key2 ? "git names no origin and no commit here: the repository has none yet, or git refuses this folder, and then `git status` says why" : null;
   };
   let joinedAt = 0;
   const firstBoard = async (forMs, mostMs = Number.POSITIVE_INFINITY) => {
@@ -6498,7 +6498,7 @@ ${state2}`;
     const said = [];
     const tell = (key3, line) => void (s.seen.has(key3) || (s.seen.add(key3), said.push(line)));
     const alien = problem?.includes("does not open") ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : "";
-    if (problem) tell("not-connected", `co-op is not connected to your team's relay: ${problem}${alien}. See: coop status`);
+    if (problem) tell("not-connected", `co-op is not connected to your team's relay: ${problem}${alien}. For what to do, ask your agent for coop status`);
     if (config?.server && oldGit) tell("old-git", `co-op: ${oldGit}.`);
     if (config?.server && config.notApplied) tell("not-applied", `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join("\n") } : output;
@@ -6740,7 +6740,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
         const waiting2 = (await beside ?? []).flat();
         for (const [key3] of waiting2) s.seen.add(key3);
-        return context("PostToolUse", [input.visiting ? void 0 : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), planNote]);
+        const news = context("PostToolUse", [input.visiting ? void 0 : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), planNote]);
+        return input.visiting || lostLink ? news : tellPerson(session(sessionId), news);
       }
       default:
         return null;
@@ -9438,16 +9439,16 @@ async function connection(r, fork) {
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
   if (!r.relayProblem) return `NOT connected to ${r.server} yet (the first try can take 15 seconds: ask again then)`;
-  if (r.relayProblem === INVITE_NOT_WHOLE) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
+  if ([INVITE_NOT_WHOLE, BAD_ADDRESS].includes(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
   if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === void 0 ? await forkOf(r) : fork) ?? "")) {
     return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? "below" : "of coop status"})`;
   }
-  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : /does not open/.test(r.relayProblem) ? `; if this repository is your team's, ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself` : "";
+  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : /does not open/.test(r.relayProblem) ? `; if this repository is your team's, ask whoever runs the relay to run \`node ~/.coop/coop-server.cjs allow <the name you were invited under> --repo ${shellPath(r.key ?? "")}\` there: this checkout then gets in by itself` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 function boardName(key2) {
-  if (!key2) return "none yet: this repository has no origin and no commit";
+  if (!key2) return "none yet: git names no origin and no commit here";
   return key2.startsWith("root:") ? `first commit ${key2.slice(5, 17)} (this repository has no origin)` : key2;
 }
 var symbolLabel = (name) => name === TOP_LEVEL ? "imports/top level" : safeName(name);

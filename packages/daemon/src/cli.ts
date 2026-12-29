@@ -34,7 +34,7 @@ import {
 import { fetchMain, forkNote } from './git.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
-import { INVITE_NOT_WHOLE, isFinal } from './relay.ts';
+import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import type { RestackResult } from './restack.ts';
 import { findRepo, logPath, realPath, repoRelative, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate } from './translate.ts';
@@ -330,7 +330,7 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
   if (!r.relayProblem) return `NOT connected to ${r.server} yet (the first try can take 15 seconds: ask again then)`;
-  if (r.relayProblem === INVITE_NOT_WHOLE) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
+  if ([INVITE_NOT_WHOLE, BAD_ADDRESS].includes(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
   // A checkout that could be on the project's board needs no other invite; one that is on it already has to be let in there.
   if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === undefined ? await forkOf(r) : fork) ?? '')) {
@@ -345,14 +345,14 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
         : /know your invite/.test(r.relayProblem)
           ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite`
           : /does not open/.test(r.relayProblem)
-            ? `; if this repository is your team's, ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself`
+            ? `; if this repository is your team's, ask whoever runs the relay to run \`node ~/.coop/coop-server.cjs allow <the name you were invited under> --repo ${shellPath(r.key ?? '')}\` there: this checkout then gets in by itself`
             : '';
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 
 /** Which board this is: two checkouts see each other when this line is the same in both. */
 function boardName(key: string | null): string {
-  if (!key) return 'none yet: this repository has no origin and no commit';
+  if (!key) return 'none yet: git names no origin and no commit here';
   return key.startsWith('root:') ? `first commit ${key.slice(5, 17)} (this repository has no origin)` : key;
 }
 

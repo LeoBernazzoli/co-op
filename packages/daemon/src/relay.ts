@@ -50,7 +50,7 @@ const REFUSALS: Record<string, string> = {
 
 const UNREACHABLE = 'cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open';
 /** Trying again does not help with these: the settings or the Node.js have to change. */
-const BAD_ADDRESS = 'its address is not valid: it must start with ws:// or wss://';
+export const BAD_ADDRESS = 'its address is not valid: the line you set must start with ws:// or wss://, with nothing before it';
 const NO_WEBSOCKET = 'this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer';
 export const SECRET_IN_ADDRESS =
   'an invite was pasted as its address, which is not kept secret: put the whole line in "Your invite" (team_token) and leave the address empty';

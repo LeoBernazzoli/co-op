@@ -2042,7 +2042,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const relayProblem = (): string | null => {
     if (!config?.server || relay?.connected) return null;
     if (config.serverProblem) return config.serverProblem;
-    return relay ? relay.problem : joined && !key ? 'this repository has no origin and no commit yet' : null;
+    return relay ? relay.problem : joined && !key ? 'git names no origin and no commit here: the repository has none yet, or git refuses this folder, and then `git status` says why' : null;
   };
 
   /** When the configuration had been read and the link to the relay began to open; 0 until then. */
@@ -2064,7 +2064,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const tell = (key: string, line: string) => void (s.seen.has(key) || (s.seen.add(key), said.push(line)));
     // The plugin is on in all of a person's repositories, their own ones too (#448).
     const alien = problem?.includes('does not open') ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : '';
-    if (problem) tell('not-connected', `co-op is not connected to your team's relay: ${problem}${alien}. See: coop status`);
+    if (problem) tell('not-connected', `co-op is not connected to your team's relay: ${problem}${alien}. For what to do, ask your agent for coop status`);
     if (config?.server && oldGit) tell('old-git', `co-op: ${oldGit}.`);
     if (config?.server && config.notApplied) tell('not-applied', `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join('\n') } : output;
@@ -2369,7 +2369,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
         const waiting = ((await beside) ?? []).flat();
         for (const [key] of waiting) s.seen.add(key);
-        return context('PostToolUse', [input.visiting ? undefined : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting.map(([, note]) => note), planNote]);
+        const news = context('PostToolUse', [input.visiting ? undefined : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting.map(([, note]) => note), planNote]);
+        // A first try over a network that swallows it fails after the prompt, and the turn can be long. A link that was up and went may be back at once.
+        return input.visiting || lostLink ? news : tellPerson(session(sessionId), news);
       }
       default:
         return null;
