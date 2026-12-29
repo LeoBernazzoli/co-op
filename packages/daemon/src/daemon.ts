@@ -177,8 +177,8 @@ const MAX_LOG_BYTES = 1024 * 1024;
 const MAX_PLAN_FILE_BYTES = 256 * 1024;
 const SEND_TIMEOUT_MS = 4_000;
 const NOTE_HISTORY = 50;
-/** The most teammates whose plans for files changed here are told at one tool call; the others are counted. */
-const MAX_PLANNERS_TOLD = 4;
+/** The most news told one by one at one tool call of plans for files changed here, and of edits that go on there; the rest is counted, the plans by teammate. */
+const MAX_SAME_NEWS = 4;
 /** The most files a session is told about one by one within FILES_TOLD_MS, besides those it just edited; the others are counted, by teammate. */
 const MAX_FILES_TOLD = 4;
 const FILES_TOLD_MS = 5 * 60_000;
@@ -1730,6 +1730,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'overlap': {
         const user = fromName(peers.get(message.clientId) ?? { user: person(message.user) || 'another developer' });
         const path = cleanText(message.path, LIMITS.maxPathLength);
+        // Teammates never see more of this checkout than its own lights: a file that is not among them was reverted, or has landed, since. Before the first scan that is not known.
+        if (own.branch && !own.lights.some((light) => light.path === path)) break;
         // Several edits of one file are one piece of news, until it was dropped with the change it was about.
         const about = `overlap|${path}|${message.clientId}|`;
         // Their version can be had, whether this checkout shares its own or not: the trial merge says it, if it is so.
@@ -1995,8 +1997,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (n.moved !== all[0]) return [];
       return [{ ...n, id: `taken|${n.moved?.peerId}`, text: noteMoved(fromName(peers.get(n.moved?.peerId ?? '') ?? { user: 'a teammate' }), all), files: all.length }];
     });
-    const planners = [...new Set(fresh.filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]))];
-    const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
+    const newest = (kind: string) => fresh.filter((n) => n.id.startsWith(`${kind}|`)).slice(-MAX_SAME_NEWS);
+    const plans = newest('intent');
+    const one = new Set([...plans, ...newest('overlap')]);
+    const older = new Set(fresh.filter((n) => /^(intent|overlap)\|/.test(n.id) && !one.has(n)));
+    // Each line of a plan names the command that shows all of it.
+    const untold = new Set([...older].filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]));
+    for (const n of plans) untold.delete(n.id.split('|')[1]);
+    const goingOn = [...older].filter((n) => n.id.startsWith('overlap|')).length;
     // A formatter run over hundreds of files is news of each of them.
     const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id)).sort((a, b) => Number(a.main ?? false) - Number(b.main ?? false));
     const ownEdit = (n: Notice) => edited.some((path) => `${n.id}|`.includes(`|${path}|`));
@@ -2007,7 +2015,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
     // Two plans from one checkout can make the same sentence.
     const lines = [...new Set(fresh
-      .filter((n) => !counted.has(n) && (!n.id.startsWith('intent|') || !untold.has(n.id.split('|')[1])))
+      .filter((n) => !counted.has(n) && !older.has(n))
       .map(({ text, again }) => {
         if (!again) return text;
         if (s.toldLast?.get(again.topic) === again.state) return again.text;
@@ -2035,6 +2043,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }));
     }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? ' plans' : 's plan'} to change files where you have unmerged changes: coop who`);
+    if (goingOn) lines.push(`coop: teammates' agents go on with ${goingOn} more edit${goingOn === 1 ? '' : 's'} of files you are changing: coop who`);
 
     // Teammates' notes are given once: to the session, which outlives its subagents and answers to the user, and to one that works here.
     if (inbox.length > 0 && !s.isSubagent && !visiting) {
