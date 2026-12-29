@@ -319,7 +319,7 @@ function renderHeader() {
   $('branch').textContent = state.branch;
   document.title = `co-op · ${state.repo}`;
   const items = [];
-  if (!state.server) items.push(['warn', '▲', 'No relay configured: only this checkout is shown']);
+  if (!state.server) items.push(['warn', '▲', 'No relay configured: only this checkout is shown. To set one, ask your agent for “coop status”']);
   else if (state.connected) items.push(['good', '●', 'Connected to the relay']);
   else items.push(['bad', '✕', state.relayProblem ? `Not connected to the relay, and nothing current is known about the others: ${state.relayProblem}` : 'Relay unreachable: nothing current is known about the others']);
   const g = state.graph;
@@ -390,7 +390,8 @@ function renderPeople() {
     } else el.append(h('div', { class: 'line muted' }, 'Nothing differs from main.'));
     return el;
   });
-  patch($('people'), [h('h2', {}, 'People'), ...cards]);
+  const alone = state.connected && cards.length === 1;
+  patch($('people'), [h('h2', {}, 'People'), ...cards, ...(alone ? [h('div', { class: 'muted' }, 'Nobody else is here now. Teammates appear when their agents work in this repository with co-op.')] : [])]);
 }
 
 // ---- the picture ----------------------------------------------------------------------------
@@ -470,7 +471,7 @@ function renderDiagram() {
 
   if (nodes.length === 0) {
     stage.style.width = stage.style.height = '';
-    stage.append(h('div', { class: 'empty' }, h('div', {}, h('b', {}, 'Nothing is happening yet'), 'No checkout differs from main, nobody has a plan and no decision is recorded. Changes, plans and decisions appear here as they happen.')));
+    stage.append(h('div', { class: 'empty' }, h('div', {}, h('b', {}, 'Nothing is happening yet'), 'The files that you and your teammates change or plan to change appear here, with who is on each and which use one another.')));
     renderLegend();
     return;
   }
