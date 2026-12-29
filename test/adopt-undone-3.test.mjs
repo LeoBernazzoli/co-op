@@ -248,6 +248,9 @@ test('git took a deletion back and he goes on in the file: only his line is his,
   const { stdout } = await bob.coop('diff');
   assert.doesNotMatch(stdout, /deleted file/);
   assert.match(stdout, /New files of yours[^\n]*\n {2}src\/list\.ts/);
+  // So is another one, once the deletion is committed (#517).
+  await w.write(bob, LIST, other);
+  assert.match((await bob.coop('diff')).stdout, /New files of yours[^\n]*\n {2}src\/list\.ts/);
 
   // With a version of hers in his last commit it is measured from that one, and from main where he goes back to main's.
   await g('checkout', '-q', '-f', '-b', 'feat/second', 'main');

@@ -4655,7 +4655,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const first = taken[0];
     const blank: OwnDiff = { ok: false, branch: own.branch, builtOn: first ? { user: [...new Set(taken.map((item) => item.user))].join(' and '), files: taken.length } : null, diff: '', added: [] };
     if (!ownBase) return { ...blank, error: 'no main branch found to compare with' };
-    const theirs = new Map(taken.map((item) => [item.path, item]));
+    // Where they deleted the file, a new one of that name is this branch's own.
+    const theirs = new Map(taken.filter((item) => item.baseHash !== GONE_HASH).map((item) => [item.path, item]));
     const untracked = await untrackedFiles(repo.root);
     // A file of theirs that git does not track here: git would call it deleted. It is compared with what was taken.
     const loose = untracked.filter((path) => theirs.has(path));
