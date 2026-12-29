@@ -557,6 +557,20 @@ test('a second relay does not start on the database of one that runs, and one th
   assert.equal((await join1x(t, await start(), { token: maya })).first.t, 'welcome');
 });
 
+test('a relay whose clock is set back goes on reading everyone', async (t) => {
+  const { db, running } = folder(t);
+  const server = await startServer({ port: 0, host: '127.0.0.1', token: 'team', dbPath: db, offlineTtlMs: 3_600_000 });
+  running.push({ stop: () => server.close() });
+  const maya = await join1x(t, { url: `ws://127.0.0.1:${server.port}` }, { token: 'team' });
+  maya.send(presence());
+  await maya.settled();
+  const { now } = Date;
+  t.mock.method(Date, 'now', () => now() - 60 * 60_000);
+  for (let version = 2; version < 14; version++) maya.send(presence({ version }));
+  // Once for what had come before the relay slowed her down, once for what comes after.
+  for (let i = 0; i < 2; i++) await maya.settled();
+});
+
 test('whoever left while the database could not be written is on the board as gone once it can', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { db, running } = folder(t);

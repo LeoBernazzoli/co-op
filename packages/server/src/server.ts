@@ -492,7 +492,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
      * nothing is lost or overtaken, and the others get their turn.
      */
     const slowDown = () => {
-      const now = Date.now();
+      // Not the clock of the day: set back an hour, it would keep them waiting for an hour.
+      const now = performance.now();
       if (now - second >= 1_000) [second, said] = [now, 0];
       if (++said < MAX_BOARD_PER_SECOND || ws.isPaused) return;
       ws.pause();
