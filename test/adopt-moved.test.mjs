@@ -1,7 +1,9 @@
 // What was taken from a teammate goes with the commit that has it, or with the file itself, to the branch it is moved to, and to no other one (#530).
 import assert from 'node:assert/strict';
+import { renameSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { git } from './helpers.mjs';
+import { git, waitFor } from './helpers.mjs';
 import { FILES, FRESH, HELP, LIST, NEW, NOTE, setup, TWO } from './three.mjs';
 
 const MINE = TWO.replace('  second,\n', '  secondOfBob,\n').replace('  fifthOfAll,\n', '  fifthOfAll(bob),\n');
@@ -113,6 +115,43 @@ test('a new file taken from a teammate is not passed on from another branch eith
   // With lines of his own under hers it is his to give, and says whose the others are.
   await w.write(bob, NEW, `${FRESH}export const his = 1\n`);
   assert.match((await carol.coop('show', NEW, '--from', 'bob', '--diff')).stdout, /^ }\n\+export const his = 1$/m);
+});
+
+test('a file taken from a teammate and not changed is nobody\'s edit on her branch or a detached HEAD either: a third one is not stopped for it, until it is changed there', async (t) => {
+  const [LONG, MOVED] = ['src/long.ts', 'src/notes.ts'];
+  const long = `export function long() {\n${Array.from({ length: 20 }, (_, i) => `  step${i}()\n`).join('')}}\n`;
+  const w = await setup(t, undefined, { ...FILES, [LONG]: long, [NOTE]: long.replace('long', 'note') });
+  const { alice, bob, carol } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  const bobs = async () => (await carol.who()).peers.find((p) => p.user === 'bob');
+  const edits = async (path, line) => {
+    const { permissionDecision, permissionDecisionReason, additionalContext } = (await carol.hook('PreToolUse', { tool: 'Edit', file: path, toolInput: { old_string: `  step${line}()\n`, new_string: `  step${line}(carol)\n` } })).json?.hookSpecificOutput ?? {};
+    return { stopped: permissionDecision === 'deny', text: permissionDecisionReason ?? additionalContext ?? '' };
+  };
+  renameSync(join(alice.clone, NOTE), join(alice.clone, MOVED));
+  await w.write(alice, LONG, long.replace('step2()', 'step2(alice)'));
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.commit(bob);
+  await w.commit(alice);
+  await git(alice.clone, 'push', '-q', 'origin', 'HEAD:feat/alice');
+  await g('fetch', '-q');
+  for (const [branch, ...to] of [['detached@', '--detach'], ['feat/alice', '-b', 'feat/alice', 'origin/feat/alice']]) {
+    await g('checkout', '-q', ...to);
+    await bob.who();
+    await waitFor(async () => (await bobs()).branch.startsWith(branch), { what: 'bob to be there' });
+    assert.deepEqual((await bobs()).lights, [], branch);
+    for (const path of [LONG, NOTE]) {
+      const { stopped, text } = await edits(path, 15);
+      assert.equal(stopped, false, `${branch}: ${text}`);
+      assert.doesNotMatch(text, /bob/);
+    }
+  }
+  // His by now: told as any other change, and there to be read.
+  await w.write(bob, LONG, long.replace('step2()', 'step2(alice)').replace('step9()', 'step9(bob)'));
+  const { stopped, text } = await edits(LONG, 9);
+  assert.equal(stopped, true);
+  assert.match(text, /- bob \(branch feat\/alice[^]*step9\(bob\)/);
+  assert.match((await carol.coop('show', LONG, '--from', 'bob')).stdout, /step9\(bob\)/);
 });
 
 test('what was dropped stays dropped, though the commit is on two branches', async (t) => {

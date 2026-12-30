@@ -1395,7 +1395,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+a2f3ca9610" : "dev";
+var BUILD = true ? "2.0.5+d8c066d9e0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4522,9 +4522,9 @@ var Stack = class {
     this.save();
     return gone;
   }
-  /** Whether this is the text of a version taken on some branch here. git can have it on disk where nothing is known of it, as on a detached HEAD. */
-  isTaken(branch, path, hash) {
-    return [...this.branches.values()].some(({ adopted }) => adopted.some((item) => item.path === path && !this.dropped.includes(droppedKey(branch, item)) && [item, ...item.before].some((one) => one.baseHash === hash)));
+  /** The versions of the file taken on any branch here. git can have one on disk where nothing is known of it, as on a detached HEAD. */
+  takenAnywhere(branch, path) {
+    return [...this.branches.values()].flatMap(({ adopted }) => adopted.filter((item) => item.path === path && !this.dropped.includes(droppedKey(branch, item))).flatMap((item) => [item, ...item.before]));
   }
   // ---- what this branch gave -------------------------------------------------------------------
   served(branch) {
@@ -5815,7 +5815,9 @@ async function runDaemon(repo, origin) {
   const ownName = () => knownAs || config?.user;
   let clockOffset = 0;
   let own = { branch: "", rebasing: null, lights: [] };
+  let asTaken = /* @__PURE__ */ new Set();
   const stack = new Stack(repo, log);
+  const isAsTaken = (branch, path, text2) => stack.takenAnywhere(branch, path).some(({ baseHash }) => baseHash === (text2 === null ? GONE_HASH : textHash(text2)));
   let ownBase = null;
   let ownFork = null;
   let ownMain = null;
@@ -5936,7 +5938,7 @@ async function runDaemon(repo, origin) {
   const publish = () => {
     if (!relay?.connected) return;
     const builtOn = ownBuiltOn();
-    let update = { branch: own.rebasing ?? own.branch, what: currentWhat(), lights: own.lights, ...config?.shareCode ? { code: true } : {}, ...builtOn ? { builtOn } : {}, ...adopting ? { taking: adopting } : {}, ...ownCommits.commits.length ? { commits: ownCommits.commits } : {} };
+    let update = { branch: own.rebasing ?? own.branch, what: currentWhat(), lights: own.lights.filter(({ kind, path }) => kind !== "edit" || !asTaken.has(path)), ...config?.shareCode ? { code: true } : {}, ...builtOn ? { builtOn } : {}, ...adopting ? { taking: adopting } : {}, ...ownCommits.commits.length ? { commits: ownCommits.commits } : {} };
     let body = JSON.stringify(update);
     const tooLarge = () => Buffer.byteLength(body) > LIMITS.maxMessageBytes - 1024;
     if (tooLarge()) body = JSON.stringify(update = { ...update, lights: update.lights.map(({ symbols: _, ...light }) => light) });
@@ -6159,6 +6161,13 @@ ${state2}`;
           }
         }
       }
+      const others = files.filter((path) => !taken2.some((item) => item.path === path) && stack.takenAnywhere(branch, path).length);
+      const same = others.filter((path) => {
+        const disk = gone.has(path) ? { text: null } : readOwn(path);
+        return "text" in disk && isAsTaken(branch, path, disk.text);
+      });
+      const mayBeMoved = same.some((path) => gone.has(path)) && (same.length < others.length || same.every((path) => gone.has(path)));
+      const unchanged = new Set(same.filter((path) => !mayBeMoved || !(gone.has(path) || stack.takenAnywhere(branch, path).some(({ added: added2 }) => added2))));
       const watched = [...files, ...ownPlan?.nodes ?? []];
       const rules = rulesOf(watched);
       const added = new Set(files.filter((path) => !ownTouched.has(path) && code?.isSupported(path)));
@@ -6212,7 +6221,7 @@ ${state2}`;
         if (!rebasing) notices = notices.filter((n) => !n.id.startsWith(`overlap|${path}|`));
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
-      lights.push(...intentLights(new Set(files)));
+      lights.push(...intentLights(new Set(files.filter((path) => !unchanged.has(path)))));
       const named3 = ({ path, symbols: symbols2 }) => `${path}\0${symbols2}`;
       const told = /* @__PURE__ */ new Set([...own.lights.map(named3), ...heldBack]);
       const fresh = lights.filter((light) => light.symbols && !told.has(named3(light)));
@@ -6231,6 +6240,7 @@ ${state2}`;
       }
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
+      asTaken = unchanged;
       scannedAt = started;
       for (const { path } of changed) queueTrial(path);
       queueMoved();
@@ -7177,7 +7187,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
     const [rules, onDisk] = [rulesOf([request2.path]), readOwn(request2.path)];
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
-    if (onDisk.text !== null && stack.isTaken(own.branch, request2.path, textHash(onDisk.text))) return send(unchanged);
+    if (onDisk.text !== null && isAsTaken(own.branch, request2.path, onDisk.text)) return send(unchanged);
     const size2 = Buffer.byteLength(onDisk.text ?? "");
     if (size2 > largest(request2.path, edited)) {
       if (!again) return sleep2(EDIT_SAID_MS).then(() => answerCode(from, user, request2, true));

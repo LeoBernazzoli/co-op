@@ -815,8 +815,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let clockOffset = 0;
   /** `rebasing`: see TreeStatus. Teammates are told that name, for what it changed is not all there until the rebase ends. */
   let own: { branch: string; rebasing: string | null; lights: Light[] } = { branch: '', rebasing: null, lights: [] };
+  /** Of the changed files, those that are as they were taken on another branch here: nobody's change, and never sent (`answerCode`). */
+  let asTaken: ReadonlySet<string> = new Set();
   /** What this branch took from a teammate to build on, and what it gave. */
   const stack = new Stack(repo, log);
+  /** `text`: null for a file that is deleted. */
+  const isAsTaken = (branch: string, path: string, text: string | null): boolean => stack.takenAnywhere(branch, path).some(({ baseHash }) => baseHash === (text === null ? GONE_HASH : textHash(text)));
   /** The commit this checkout's own changes are measured against: where it left main, with what the branch builds on. */
   let ownBase: string | null = null;
   /** The commit of main this branch is on, as of the last scan. */
@@ -987,7 +991,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const publish = () => {
     if (!relay?.connected) return;
     const builtOn = ownBuiltOn();
-    let update = { branch: own.rebasing ?? own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}), ...(ownCommits.commits.length ? { commits: ownCommits.commits } : {}) };
+    let update = { branch: own.rebasing ?? own.branch, what: currentWhat(), lights: own.lights.filter(({ kind, path }) => kind !== 'edit' || !asTaken.has(path)), ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}), ...(ownCommits.commits.length ? { commits: ownCommits.commits } : {}) };
     let body = JSON.stringify(update);
     // Too large for the relay: first without the declarations (the whole files are then assumed), then with fewer files.
     const tooLarge = () => Buffer.byteLength(body) > LIMITS.maxMessageBytes - 1024;
@@ -1295,6 +1299,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           }
         }
       }
+      const others = files.filter((path) => !taken.some((item) => item.path === path) && stack.takenAnywhere(branch, path).length);
+      const same = others.filter((path) => {
+        const disk = gone.has(path) ? { text: null } : readOwn(path);
+        return 'text' in disk && isAsTaken(branch, path, disk.text);
+      });
+      // What they deleted may be a file they moved, to one that was changed here since: only with both on the board does git carry others' edits over.
+      const mayBeMoved = same.some((path) => gone.has(path)) && (same.length < others.length || same.every((path) => gone.has(path)));
+      const unchanged = new Set(same.filter((path) => !mayBeMoved || !(gone.has(path) || stack.takenAnywhere(branch, path).some(({ added }) => added))));
       const watched = [...files, ...(ownPlan?.nodes ?? [])];
       const rules = rulesOf(watched);
       // Of a file with a git filter only the path is told. Of one new on the board that is asked while its names are looked up: neither counts unless `rules` stays as it is (#503).
@@ -1363,7 +1375,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!rebasing) notices = notices.filter((n) => !n.id.startsWith(`overlap|${path}|`));
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
-      lights.push(...intentLights(new Set(files)));
+      lights.push(...intentLights(new Set(files.filter((path) => !unchanged.has(path)))));
       // Of the others it is asked only for names neither on the board nor held back already: a scan is to cost little.
       const named = ({ path, symbols }: Light): string => `${path}\0${symbols}`;
       const told = new Set([...own.lights.map(named), ...heldBack]);
@@ -1385,6 +1397,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
+      asTaken = unchanged;
       scannedAt = started;
       // Only now: a trial does nothing for a file that is not on the board yet, and git can take longer than it waits (#498).
       for (const { path } of changed) queueTrial(path);
@@ -2603,7 +2616,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const [rules, onDisk] = [rulesOf([request.path]), readOwn(request.path)];
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
-    if (onDisk.text !== null && stack.isTaken(own.branch, request.path, textHash(onDisk.text))) return send(unchanged);
+    if (onDisk.text !== null && isAsTaken(own.branch, request.path, onDisk.text)) return send(unchanged);
     const size = Buffer.byteLength(onDisk.text ?? '');
     if (size > largest(request.path, edited)) {
       if (!again) return sleep(EDIT_SAID_MS).then(() => answerCode(from, user, request, true));

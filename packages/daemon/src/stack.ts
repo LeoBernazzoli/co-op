@@ -494,9 +494,9 @@ export class Stack {
     return gone;
   }
 
-  /** Whether this is the text of a version taken on some branch here. git can have it on disk where nothing is known of it, as on a detached HEAD. */
-  isTaken(branch: string, path: string, hash: string): boolean {
-    return [...this.branches.values()].some(({ adopted }) => adopted.some((item) => item.path === path && !this.dropped.includes(droppedKey(branch, item)) && [item, ...item.before].some((one) => one.baseHash === hash)));
+  /** The versions of the file taken on any branch here. git can have one on disk where nothing is known of it, as on a detached HEAD. */
+  takenAnywhere(branch: string, path: string): Adopted[] {
+    return [...this.branches.values()].flatMap(({ adopted }) => adopted.filter((item) => item.path === path && !this.dropped.includes(droppedKey(branch, item))).flatMap((item) => [item, ...item.before]));
   }
 
   // ---- what this branch gave -------------------------------------------------------------------

@@ -1396,7 +1396,7 @@ Code sharing is off by default and narrow when on. A checkout that switches it o
 - **The refusal** is made by the checkout that owns the code, not by the relay. So a client that speaks the protocol directly gets no further than the command does.
 - **A file built on a teammate's version.** `coop adopt` also gets that version, whose lines the file and its diff already show. It is given only while the teammate's checkout shares code too.
 - **A file a teammate took from you.** The answer, to whoever asks, names by its hash the version that was taken, when the branch you are on now does not have it, or when it was taken from another branch of yours and is on `main` by now.
-- **A file taken from a teammate and not changed** is never passed on, whatever branch of your checkout git brings it to.
+- **A file taken from a teammate and not changed** is never passed on, whatever branch of your checkout git brings it to. Nor do others see it as a change of yours there.
 
 #### Code that comes in with coop adopt
 
