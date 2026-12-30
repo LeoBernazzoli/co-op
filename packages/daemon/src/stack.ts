@@ -71,6 +71,10 @@ export interface Adopted {
   seen: string;
   /** The snapshot of the lines that this checkout had written too (`alsoOwn`). Empty when there are none, or unknown. */
   own: string;
+  /** The snapshot of the version as it would be without those lines, on `fork`. Empty when there are none, or they do not come apart. */
+  without: string;
+  /** The snapshot of the file as it last was here before a scan saw it as main has it. Empty when that was not seen, and once that text or the version is here again. */
+  left: string;
 }
 
 /** A version of a file of this branch that a teammate took to build on. */
@@ -184,6 +188,8 @@ export class Stack {
               mark: typeof r.mark === 'string' ? r.mark : null,
               seen: isSnapshotHash(r.seen) ? r.seen : '',
               own: isSnapshotHash(r.own) ? r.own : '',
+              without: isSnapshotHash(r.without) ? r.without : '',
+              left: isSnapshotHash(r.left) ? r.left : '',
             };
           });
         const readServed = (value: unknown): Served[] => (Array.isArray(value) ? value : []).flatMap((item) => {
@@ -225,7 +231,7 @@ export class Stack {
       const used = new Set<string>();
       for (const entry of this.branches.values()) {
         const adopted = [entry, ...entry.past].flatMap((part) => part.adopted).flatMap((item) => [item, ...item.before]);
-        for (const item of adopted) used.add(item.baseHash).add(item.own);
+        for (const item of adopted) used.add(item.baseHash).add(item.own).add(item.without).add(item.left);
         for (const item of [...adopted, ...[entry, ...entry.past].flatMap((part) => part.served)]) for (const hash of [item.hash, ...item.under]) used.add(hash);
       }
       for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync(join(this.snapshots, name));
@@ -251,10 +257,9 @@ export class Stack {
   /**
    * The checkout is on `branch` now. One made from the branch it was on, or that one under a new name, holds the
    * same work: what was taken and given goes with it. Asked once per change of branch, so a file dropped stays dropped.
-   * Returns the branch it was on, or '' when that is this one.
    */
-  async arrive(branch: string): Promise<string> {
-    if (branch === this.on) return '';
+  async arrive(branch: string): Promise<void> {
+    if (branch === this.on) return;
     const before = this.on;
     this.on = branch;
     const here = this.branches.get(branch);
@@ -274,16 +279,13 @@ export class Stack {
       }
     }
     if (this.branches.size) this.save();
-    return before;
   }
 
   /**
-   * A commit made on another branch here was moved to this one (`git cherry-pick`, or a branch made on it before the other was reset), or a file came
-   * without one (it stayed on disk at `git checkout`, `git stash pop`, `git checkout <branch> -- <file>`): the versions taken that it has go with it.
-   * `touched`: the files that the commits of this branch, `fork..head`, changed. `loose`: a file as it is on disk, null when git has it so in `head`.
-   * `left`: the branch the checkout was on until now, see `arrive`.
+   * A commit made on another branch here was moved to this one (`git cherry-pick`, or a branch made on it before the other was reset):
+   * the versions taken that it has go with it. `touched`: the files that the commits of this branch, `fork..head`, changed.
    */
-  async follow(branch: string, fork: string, head: string, touched: () => Promise<ReadonlyMap<string, unknown>>, loose: (path: string) => string | null, left: string): Promise<void> {
+  async follow(branch: string, fork: string, head: string, touched: () => Promise<ReadonlyMap<string, unknown>>): Promise<void> {
     // Of one that landed, or was dropped, the commit can still be here.
     const past = this.branches.get(branch)?.past.flatMap((one) => one.adopted.map((item) => droppedKey(branch, item))) ?? [];
     const had = new Set([...past, ...this.dropped]);
@@ -291,12 +293,12 @@ export class Stack {
     const others = [...this.branches].flatMap(([from, { adopted }]) => adopted.filter((item) => !has(item) && !had.has(droppedKey(branch, item))).map((item) => ({ from, item })));
     if (!others.length) return;
     const files = await touched();
-    const moved = await Promise.all(others.map(async ({ from, item }) => (await this.isCarried(item, fork, head, loose(item.path), from === left)) || (files.has(item.path) && (await this.isMoved(from, item, fork, head, from === left)))));
+    const moved = await Promise.all(others.map(async ({ from, item }) => files.has(item.path) && (await this.isMoved(from, item, fork, head))));
     const came: Adopted[] = [];
     for (const { from, item } of others.filter((_, i) => moved[i]).sort((a, b) => b.item.at - a.item.at)) {
       if (has(item) || came.some((one) => one.path === item.path)) continue;
       came.push(structuredClone(item));
-      this.log(`stack: ${item.path} came from ${from} to ${branch} as it was taken from ${item.user}`);
+      this.log(`stack: a commit moved from ${from} to ${branch} brought ${item.path} as it was taken from ${item.user}`);
     }
     if (!came.length) return;
     const entry = this.branch(branch);
@@ -304,20 +306,8 @@ export class Stack {
     this.save();
   }
 
-  /**
-   * Whether this version is on disk (`text`), and neither in `head` nor on main. All of it: of a part, a merge from it would take the rest out of main.
-   * `along`: the checkout has just come from the branch that took it. git leaves such a file as it was there, so what is missing was changed there.
-   */
-  private async isCarried({ path, baseHash, fork: start }: Adopted, fork: string, head: string, text: string | null, along: boolean): Promise<boolean> {
-    const taken = this.snapshot(baseHash);
-    if (text === null || taken === null || !start) return false;
-    const [before = null, ...here] = await Promise.all([start, fork, head].map((commit) => fileAt(this.repo.root, commit, path)));
-    const has = (one: string | null): boolean => landedScore(before, taken, one) >= (along ? LANDED : 1);
-    return has(text) && !here.some(has);
-  }
-
-  /** Whether all that a commit of the branch `from`, with this version in it, had made of the file is in `head`, by a commit made in this checkout. `along`: see `isCarried`. */
-  private async isMoved(from: string, item: Adopted, fork: string, head: string, along: boolean): Promise<boolean> {
+  /** Whether all that a commit of the branch `from`, with this version in it, had made of the file is in `head`, by a commit made in this checkout. */
+  private async isMoved(from: string, item: Adopted, fork: string, head: string): Promise<boolean> {
     const [root, path, first, last] = [this.repo.root, item.path, item.before[0], item.before.at(-1)];
     const taken = this.snapshot(item.baseHash);
     const main = item.fork ? await fileAt(root, item.fork, path) : null;
@@ -334,17 +324,14 @@ export class Stack {
     const brought = steps.find(({ after }) => has(after))?.commit;
     // On a teammate's own branch it came by a commit of theirs, whatever was put on top of it here.
     if (!moves.some(({ commit, what }) => commit === brought && /^(commit|cherry-pick|rebase)/.test(what))) return false;
-    let [on, committed] = [from, false];
+    let on = from;
     for (const { what, text } of moves.slice(1)) {
       on = /^checkout: moving from \S+ to (\S+)$/.exec(what)?.[1] ?? on;
-      if (on !== from || !has(text)) continue;
-      committed = true;
-      if (landedScore(start.text, text ?? GONE, now) < 1) continue;
+      if (on !== from || !has(text) || landedScore(start.text, text ?? GONE, now) < 1) continue;
       // Where only a part of the version was committed, a merge from it would take the rest out of main.
       if (text === null || (await mergeFile(text, main ?? '', taken, ['--ours'])).merged === text) return true;
     }
-    // It came here before it was in any commit.
-    return !committed && landedScore(main, taken, now) >= (along ? LANDED : 1);
+    return false;
   }
 
   // ---- the texts ------------------------------------------------------------------------------
@@ -434,13 +421,21 @@ export class Stack {
     this.save();
   }
 
+  /** What a scan saw: the file as main has it, where it was `text` before; or, with null, that or the version here again. */
+  leave(item: Adopted, text: string | null): void {
+    item.left = text === null ? '' : this.keep(text);
+    this.save();
+  }
+
   /**
    * Install the merged files and their snapshots together. Publish the new stack only after all writes succeed.
    * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
    * `beside`: of a file deleted here, what was taken from others stays: a deletion can be built on several.
-   * `yours`: uncommitted lines of this checkout went with the version before. Whoever has them back put them there, not git: they are a change of its own.
+   * `yours`: uncommitted lines of this checkout went with the version before. Whoever has them back put them there, not git: they are a change of its own,
+   * on top of that version `without` them when the whole file was put back (`git show` of the copy), and not a removal of what this one brings.
+   * Where they do not come apart that version stays as it is: they go once more with the next one, and it is said once more.
    */
-  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean; original?: string | null; own?: string; yours?: object }[], theirBranch = '', mark: string | null = null): void {
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean; original?: string | null; own?: string; without?: string; yours?: object }[], theirBranch = '', mark: string | null = null): void {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [], past: [] };
     const changes: FileWrite[] = [];
     for (const { path, text, remove } of files) {
@@ -451,32 +446,33 @@ export class Stack {
     const back = this.back.get(branch);
     const stays = (item: Adopted): boolean => !taking.has(item.path) || (taking.get(item.path)?.beside === true && item.from !== from);
     const at = Date.now();
-    const taken = files.map(({ path, text, remove, snapshot, onFork, under = [], added, original, own, yours }) => {
+    const taken = files.map(({ path, text, remove, snapshot, onFork, under = [], added, original, own, without, yours }) => {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
       const written = remove || (text !== null && (original == null || textHash(original) !== textHash(text)));
+      const split = (item: Adopted): Adopted[] => (!yours || !item.own ? [item] : snapshot === GONE ? [] : [item.without ? { ...item, baseHash: item.without, own: '', without: '' } : item]);
       // The one that stood here last: where git had put an earlier one back, that one.
-      const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...(back?.has(item) ? [back.get(item) as Adopted] : [])]).filter((item) => !yours || !item.own);
+      const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...(back?.has(item) ? [back.get(item) as Adopted] : [])]).flatMap(split);
       // Nothing came into the file: what git did to it since the version before was taken still counts.
       const since = old.findLast((item) => item.from === from);
-      // Taken once more while the file is away: the first time took it from the disk.
-      const was = original === null && since?.baseHash === baseHash ? since.was : original == null || !written || yours ? '' : textHash(original);
       const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was, mark: written ? mark : (since?.mark ?? mark), seen: '', own: own ? this.keep(own, changes) : '' };
+      // Taken once more while the file is away: the first time took it from the disk.
+      const was = original === null && since?.baseHash === baseHash ? since.was : original == null || !written || (yours && (snapshot === GONE || old.at(-1)?.baseHash === baseHash)) ? '' : textHash(original);
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was, mark: written ? mark : (since?.mark ?? mark), seen: '', own: own ? this.keep(own, changes) : '', without: without === undefined ? '' : this.keep(without, changes), left: '' };
     });
     const adopted = [...taken, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
   }
 
   /** What still waits for main, as it is on a newer `fork`: what came to main meanwhile is nobody's change here. */
-  refork(branch: string, fork: string, files: { path: string; from: string; hash: string; text: string; under: string[]; before: (string | null)[] }[]): void {
+  refork(branch: string, fork: string, files: { path: string; from: string; hash: string; text: string; under: string[]; before: (string | null)[]; without?: string | null }[]): void {
     this.remember(branch, fork);
     const back = this.back.get(branch);
-    for (const { path, from, hash, text, under, before } of files) {
+    for (const { path, from, hash, text, under, before, without } of files) {
       const is = (item?: Adopted): boolean => item?.path === path && item.from === from && item.hash === hash;
       const item = this.branches.get(branch)?.adopted.find((entry) => is(entry) || is(back?.get(entry)));
       const seen = item?.before.findIndex((old) => old.baseHash === item.seen) ?? -1;
-      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { ...(before[seen] == null ? {} : { seen: this.keep(before[seen]) }), before: item.before.map((old, i) => (before[i] == null ? old : { ...old, fork, baseHash: this.keep(before[i]) })), fork, baseHash: this.keep(text), under: under.map((version) => this.keep(version)) });
+      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { ...(before[seen] == null ? {} : { seen: this.keep(before[seen]) }), before: item.before.map((old, i) => (before[i] == null ? old : { ...old, fork, without: '', baseHash: this.keep(before[i]) })), fork, without: without == null ? '' : this.keep(without), baseHash: this.keep(text), under: under.map((version) => this.keep(version)) });
     }
     this.save();
   }

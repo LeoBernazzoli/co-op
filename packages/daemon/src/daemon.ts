@@ -99,7 +99,7 @@ import {
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { byTurns, collision, inMerge, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, alsoOwn, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, landedWhole, isUndone, onNewerMain, ownLost, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, alsoOwn, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, landedWhole, isUndone, onNewerMain, movedAway, ownLost, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds } from './stack.ts';
 import { applyTaskCall, createdTaskId, isPlanFile, mentionedFiles, planTitle, tasksFromTodos, withoutSecret } from './plan.ts';
 import {
   branchName,
@@ -850,7 +850,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The same for `Stack.follow`. */
   let followedAt = '';
   /** Whether a file taken was as on main when last looked at, by path and version, and what that holds for. */
-  const undoneAt = new Map<string, { key: string; is: boolean; at: string; head: string | null; guess: boolean; proof: boolean }>();
+  const undoneAt = new Map<string, { key: string; is: boolean; at: string; head: string | null; guess: boolean; proof: boolean; text: string | null }>();
   /** The teammate's checkout this one is taking files from at this moment. */
   let adopting: string | null = null;
   /** The relay link went down since that began: what the board said meanwhile may be missing. */
@@ -1225,24 +1225,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const [{ branch, rebasing, head: at, untracked, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head), refs)]);
       const fork = trunk?.base ?? null;
       head = at;
-      const left = isDetached(branch) ? '' : await stack.arrive(branch);
-      const here = `${branch}|${at}|`;
-      if (fork && at && !rebasing && !isDetached(branch) && followedAt !== here + state) {
-        // Of the commits there is nothing new to ask until HEAD moves.
-        const touched = async () => (fork === at || followedAt.startsWith(here) ? new Map() : readCommits(fork, at, look).then(() => ownCommits.last));
-        const loose = (path: string): string | null => {
-          // git status lists the file when it differs from HEAD.
-          const disk = state.includes(` ${path}\0`) ? readOwn(path) : null;
-          return disk && 'text' in disk ? toLf(disk.text) : null;
-        };
-        await stack.follow(branch, fork, at, touched, loose, left);
-        followedAt = here + state;
+      if (!isDetached(branch)) await stack.arrive(branch);
+      if (fork && at && fork !== at && !rebasing && !isDetached(branch) && followedAt !== `${branch}|${at}`) {
+        await stack.follow(branch, fork, at, () => readCommits(fork, at, look).then(() => ownCommits.last));
+        followedAt = `${branch}|${at}`;
       }
       // A merge can still be aborted, and a rebase given up: what they bring counts as landed once they end.
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
       const recorded = stack.recorded(branch).map((item) => item.path);
       await findHidden([...recorded, ...(diffed?.files ?? [])]);
-      if (fork) stack.setUndone(branch, ...(await undoneFiles(branch, fork)));
+      if (fork) stack.setUndone(branch, ...(await undoneFiles(branch, fork, rebasing !== null)));
       // What the branch builds on is not this checkout's change: it is measured from there.
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
@@ -4238,7 +4230,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!(await stillOn(item.fork, 'HEAD')) && (await resolveCommit(repo.root, item.fork))) {
         const under = await onMain(versions, before, now);
         if (under) {
-          back.push({ path: item.path, from: item.from, hash: item.hash, text: under.pop() as string, under, before: await earlierOn(item, now) });
+          back.push({ path: item.path, from: item.from, hash: item.hash, text: under.pop() as string, under, before: await earlierOn(item, now), without: await withoutOn(item, now) });
           continue;
         }
       }
@@ -4252,7 +4244,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       let count = versions.length - 1;
       while (count > 0 && !landed(count)) count--;
       const moved = await onMain(versions.slice(count), count ? asFile(versions[count - 1] as string) : before, now);
-      if (moved) back.push({ path: item.path, from: item.from, hash: item.hash, text: moved.pop() as string, under: moved, before: await earlierOn(item, now) });
+      if (moved) back.push({ path: item.path, from: item.from, hash: item.hash, text: moved.pop() as string, under: moved, before: await earlierOn(item, now), without: await withoutOn(item, now) });
     }
     if (back.length) stack.refork(branch, fork, back);
     if (done.length === 0) return;
@@ -4272,15 +4264,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }),
     );
 
+  /** The same of the version without the lines that both wrote. */
+  const withoutOn = async (item: Adopted, now: string | null): Promise<string | null> => (await earlierOn({ ...item, before: [{ ...item, baseHash: item.without }] }, now))[0] ?? null;
+
   /** The files taken that the working tree has as they are on main, and those it has at an earlier version: see `Stack.setUndone`. */
-  const undoneFiles = async (branch: string, fork: string): Promise<[Set<string>, Map<Adopted, Adopted>, Set<string>, Set<string>]> => {
+  const undoneFiles = async (branch: string, fork: string, rebasing: boolean): Promise<[Set<string>, Map<Adopted, Adopted>, Set<string>, Set<string>]> => {
     const undone = new Set<string>();
     const [guessed, proven] = [new Set<string>(), new Set<string>()];
     const back = new Map<Adopted, Adopted>();
     const [gone, stands]: [Adopted[], Set<string>] = [[], new Set()];
     for (const item of stack.recorded(branch)) {
       const stat = statSync(join(repo.root, item.path), { throwIfNoEntry: false });
-      const [of, key] = [[item.path, item.baseHash, item.was, ...item.before.map((old) => old.baseHash)].join('|'), `${fork}|${stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : digest(hidden.get(item.path) ?? '')}`];
+      const [of, key] = [[item.path, item.baseHash, item.was, ...item.before.map((old) => old.baseHash)].join('|'), `${fork}|${rebasing}|${item.left}|${stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : digest(hidden.get(item.path) ?? '')}`];
       let known = undoneAt.get(of);
       if (known?.key !== key || (known.head !== null && known.head !== head)) {
         const disk = readOwn(item.path);
@@ -4312,7 +4307,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const into = (seen && then) || undefined;
           if (!exact && !undoneTo(before, taken, true, into)) return false;
           asked = head;
-          const has = (text: string | null): boolean => holds(before, taken, text, into);
+          // Nor is it in the file as it was right before it came: lines that both wrote since the version before are there too.
+          const has = (text: string | null): boolean => (text === null || textHash(text) !== since.was) && holds(before, taken, text, into);
           // A version that a commit of this branch has was built on, and what is gone of it since was taken out here; also when that commit was amended or squashed since.
           if ((await fileSteps(repo.root, fork, 'HEAD', item.path, undefined, older)).some(({ after }) => has(after))) return false;
           // A commit with the file as on main is none of them: a line of the version before that this one took out was never in there.
@@ -4334,15 +4330,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (await wentBack(asFile(version), taken, chain[i + 1] as Adopted, old.baseHash)) [taken, at] = [version, old];
         }
         if (!guess) stack.saw(item, at === item ? '' : at.baseHash);
-        const undone = asFile(taken) !== start && (undoneTo(start, taken) || (await wentBack(start, taken, at)));
-        undoneAt.set(of, (known = { key, is: undone, at: at.baseHash, head: asked, guess, proof: proof === true }));
+        // Seen as main has it, it is as one never taken, whatever is written there next: a line of theirs that is changed then is a change to main's. Not on the way of a rebase.
+        if (text !== null && text === start && item.baseHash !== GONE_HASH && !item.left && !rebasing) stack.leave(item, known?.text ?? stack.snapshot(item.baseHash));
+        const away = item.left !== '' && ![item.left, item.baseHash, at.baseHash].some((hash) => carries(start, stack.snapshot(hash), text));
+        if (item.left && !away) stack.leave(item, null);
+        if (away) guess = false;
+        const undone = away || (asFile(taken) !== start && (undoneTo(start, taken) || (await wentBack(start, taken, at))));
+        undoneAt.set(of, (known = { key, is: undone, at: at.baseHash, head: asked, guess, proof: proof === true, text: undone || is === textHash(stack.snapshot(item.baseHash) ?? '') ? null : text }));
       }
       if (known.guess) guessed.add(item.path);
       if (known.proof) proven.add(item.path);
       const earlier = known.at !== item.baseHash && item.before.findLast((old) => old.baseHash === known.at);
       if (earlier) back.set(item, earlier);
       if (!known.is) stands.add(item.from);
-      else if (stat || hidden.get(item.path) != null) undone.add(item.path);
+      else if (stat || hidden.get(item.path) != null || item.left) undone.add(item.path);
       else gone.push(item);
     }
     // A new file of theirs that is not here may have been deleted on purpose, which teammates are to know. It was undone when it is in the stash, or when all else that came with it was.
@@ -4589,7 +4590,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const common = await commonBase(repo.root, fork, peerFork);
       if (!common) return noCommonBase();
 
-      let writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[]; beside?: boolean; had: string | null; own?: string })[] = [];
+      let writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[]; beside?: boolean; had: string | null; own?: string; without?: string })[] = [];
       let conflicts: AdoptResult['conflicts'] = [];
       // In this repository once they have pushed it and a fetch brought it. Without it, one that was handed in can be missing too.
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
@@ -4701,7 +4702,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!before && onFork === atFork && atShared === atFork) continue;
 
         // Now replay only this checkout's edits. Keep the original text for the peer.
-        const entry = { path, original: mine.text, snapshot: reply.text, onFork, under, added: atFork === null, because, had, own: alsoOwn(had, base, mine.text ?? '', onFork) };
+        const also = alsoOwn(had, base, mine.text ?? '', onFork);
+        // Their version with the change made here taken out of it again.
+        const from = before?.own ? stack.snapshot(before.without) : (base ?? '');
+        const apart = also && mine.text !== null && from !== null && !isLockFile(path) ? await mergeFile(onFork, mine.text, from) : null;
+        const entry = { path, original: mine.text, snapshot: reply.text, onFork, under, added: atFork === null, because, had, own: also, without: (apart?.conflicts === 0 && apart.merged) || undefined };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: 'same' });
         else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply.text ? 'taken' : 'merged' });
         // Deleted or moved here: it stays so, and against their version as the base that deletion merges.
@@ -4759,7 +4764,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const { path, original, text, remove, had } = write;
         if (!had || original === null || (text === null && !remove)) continue;
         const lines = ownLost(had, original, text, last && (await fileAt(repo.root, last, path)));
-        if (!lines) continue;
+        // A file they moved has them under its other name.
+        if (!lines || (remove && writes.some((to) => to.added && !ownLost(had, original, to.text ?? to.original, null) && movedAway(original, null, [{ before: null, now: to.text ?? to.original ?? '' }])))) continue;
         const blob = await gitResult(repo.root, ['hash-object', '-w', '--stdin'], { input: original });
         if (blob.code !== 0) return fail(`cannot keep a copy of your ${path}, which has lines of yours that ${peer.user}'s version takes out: nothing was taken`, who);
         write.yours = { lines, blob: blob.stdout.trim() };

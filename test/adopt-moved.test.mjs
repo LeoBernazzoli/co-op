@@ -1,4 +1,4 @@
-// What was taken from a teammate goes with the commit that has it, or with the file itself, to the branch it is moved to, and to no other one (#530).
+// What was taken from a teammate goes with the commit that has it, to the branch that commit is moved to, and to no other one (#530).
 import assert from 'node:assert/strict';
 import { renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -48,12 +48,6 @@ for (const [how, move] of Object.entries({
     await g('stash', 'pop', '-q');
     await g('commit', '-qam', 'bob, again');
   },
-  'a checkout with it uncommitted, to a branch at another commit': async ({ g, bob, ...w }) => {
-    await g('reset', '-q', 'HEAD~1');
-    await g('checkout', '-q', '-b', 'feat/right', await elsewhere(g));
-    assert.deepEqual(await w.stack(bob), { alice: [LIST] });
-    await w.commit(bob);
-  },
 })) {
   test(`what was taken goes with a commit that is moved by ${how}`, async (t) => {
     const w = await wrong(t);
@@ -74,17 +68,21 @@ for (const [how, move] of Object.entries({
   });
 }
 
-test('what was in no commit yet goes along to a branch where it is committed at once', async (t) => {
+test('what comes along to another branch without a commit is his own change there, until it is taken there too', async (t) => {
   const w = await setup(t, ['alice', 'bob']);
   const { alice, bob } = w;
   const g = (...args) => git(bob.clone, ...args);
   await w.write(alice, LIST, TWO);
   await w.adopt(bob, LIST, '--from', 'alice');
-  await w.write(bob, LIST, MINE);
-  await bob.stop();
+  const his = TWO.replace('  third,\n', '  thirdOfBob,\n');
+  await w.write(bob, LIST, his);
   await g('checkout', '-q', '-b', 'feat/right', await elsewhere(g));
-  await g('commit', '-qam', 'bob');
+  assert.deepEqual(await w.stack(bob), {});
+  const edit = { tool: 'Edit', file: LIST, toolInput: { old_string: '  firstOfAll,\n', new_string: '  firstOfBob,\n' } };
+  assert.equal((await bob.hook('PreToolUse', edit)).json?.hookSpecificOutput?.permissionDecision, 'deny');
+  await w.adopt(bob, LIST, '--from', 'alice');
   assert.deepEqual(await w.stack(bob), { alice: [LIST] });
+  assert.equal(w.read(bob, LIST), his);
 });
 
 test('a new file taken from a teammate is not passed on from another branch either, however it came there', async (t) => {
@@ -95,7 +93,7 @@ test('a new file taken from a teammate is not passed on from another branch eith
   await w.write(alice, NEW, FRESH);
   await w.adopt(bob, NEW, '--from', 'alice');
   const refused = async (what) => {
-    assert.deepEqual(await w.stack(bob), { alice: [NEW] }, what);
+    assert.deepEqual(await w.stack(bob), {}, what);
     assert.match((await carol.coop('show', NEW, '--from', 'bob')).stderr, /bob has no unmerged change to/, what);
   };
   await g('checkout', '-q', '-b', 'feat/along', other);
@@ -106,15 +104,14 @@ test('a new file taken from a teammate is not passed on from another branch eith
   await w.commit(bob);
   await refused('committed at once');
   await g('checkout', '-q', '-b', 'feat/one-file', other);
-  assert.deepEqual(await w.stack(bob), {});
   await g('checkout', 'feat/at-once', '--', NEW);
   await refused('git checkout <branch> -- <file>');
   await g('checkout', '-q', '--detach');
   assert.match((await carol.coop('show', NEW, '--from', 'bob')).stderr, /bob has no unmerged change to/, 'a detached HEAD');
   await g('checkout', '-q', 'feat/one-file');
-  // With lines of his own under hers it is his to give, and says whose the others are.
+  // With a line of his own in it, it is his to give.
   await w.write(bob, NEW, `${FRESH}export const his = 1\n`);
-  assert.match((await carol.coop('show', NEW, '--from', 'bob', '--diff')).stdout, /^ }\n\+export const his = 1$/m);
+  assert.match((await carol.coop('show', NEW, '--from', 'bob')).stdout, /^export const his = 1$/m);
 });
 
 test('a file taken from a teammate and not changed is nobody\'s edit on her branch or a detached HEAD either: a third one is not stopped for it, until it is changed there', async (t) => {
@@ -204,4 +201,35 @@ test('a branch without the version is not built on it: a teammate\'s, one with a
   await g('checkout', '-q', 'feat/hers-too');
   await g('cherry-pick', 'main');
   assert.deepEqual(await w.stack(bob), {}, 'hers, with a commit of his on it');
+});
+
+test('what was stashed on the branch it was taken on is built on nobody, also once a line of hers is changed; what comes back is hers, though all of it was rewritten', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  await w.write(alice, LIST, TWO);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.write(bob, LIST, TWO.replace('  firstOfAll,\n', '  firstOfBob,\n').replace('  fifthOfAll,\n', '  fifthOfBob,\n'));
+  assert.deepEqual(await w.stack(bob), { alice: [LIST] });
+  await g('stash', '-q');
+  assert.deepEqual(await w.stack(bob), {}, 'taken away');
+  const HOT = FILES[LIST].replace('  first,\n', '  firstNow,\n');
+  const edit = { tool: 'Edit', file: LIST, toolInput: { old_string: '  first,\n', new_string: '  firstNow,\n' } };
+  assert.equal((await bob.hook('PreToolUse', edit)).json?.hookSpecificOutput?.permissionDecision, 'deny');
+  await w.write(bob, LIST, HOT);
+  assert.deepEqual(await w.stack(bob), {}, 'with a line of hers changed');
+  await bob.stop();
+  assert.deepEqual(await w.stack(bob), {}, 'with a new daemon');
+  assert.match((await bob.coop('merge-check', LIST)).stdout, /1 conflict/);
+  await g('checkout', '-q', '--', LIST);
+  await g('stash', 'pop', '-q');
+  assert.deepEqual(await w.stack(bob), { alice: [LIST] }, 'back');
+  await g('checkout', '-q', '--', LIST);
+  assert.deepEqual(await w.stack(bob), {}, 'away once more');
+  await w.write(bob, LIST, HOT);
+  await w.commit(bob);
+  await w.commit(alice);
+  await w.land(alice);
+  assert.notEqual((await w.restack(bob)).status, 'done');
+  assert.equal(await g('show', `HEAD:${LIST}`), HOT);
 });
