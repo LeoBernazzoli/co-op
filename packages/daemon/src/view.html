@@ -5,41 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>co-op</title>
 <style>
+  /* The look of the site: steel between black and white, square corners, one edge. Orange is where two people are on the same code, which is
+     what a stop goes by, and nothing else. The ink of this page is "you"; everyone else has a quiet colour. */
   :root {
     color-scheme: light;
-    --page: #f5f5f2;
-    --surface: #ffffff;
-    --border: #e2e2dc;
-    --border-strong: #c4c4bc;
-    --text: #191919;
-    --text-2: #666666;
-    --text-3: #8f8f8a;
-    --wash: #efefea;
-    --edge: #b9b9b1;
-    --good: #0aac23;
-    --warning: #fbb315;
-    --critical: #dc3c3d;
-    --p0: #257de0; --p1: #f47230; --p2: #00b894; --p3: #f2a600;
-    --p4: #ee7fac; --p5: #008a17; --p6: #6a4ce2; --p7: #ec4647;
-    --p-other: #8f8f8a;
+    --page: #7d94a0;
+    --surface: #fff; --text: #0b0e10; --text-2: #5b666b; --wash: #e6ebed;
+    --flip: #0b0e10; --flip-text: #fff; --flip-text-2: #93a3ab; --flip-wash: #1b2226;
+    --rule: 1px solid #7d94a0;
+    --edge: 2px solid var(--text);
+    --stop: #ff5a1f; --on-stop: #0b0e10;
+    /* The first four are squares, the others round: within each kind they stay apart for the colour blind too. */
+    --p1: #8463a6; --p2: #1c7c55; --p3: #005582; --p4: #9b8521;
+    --p5: #3c54a6; --p6: #7c385e; --p7: #565f0b; --p-other: #6b7880;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
     --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
-      --page: #121212;
-      --surface: #191919;
-      --border: #2c2c2c;
-      --border-strong: #474747;
-      --text: #efefef;
-      --text-2: #9c9c9c;
-      --text-3: #717171;
-      --wash: #232323;
-      --edge: #4d4d4d;
-      --p0: #338ced; --p1: #e76624; --p2: #00a888; --p3: #d28e05;
-      --p4: #e24d8b; --p5: #0aac23; --p6: #9887ef; --p7: #eb6263;
-      --p-other: #717171;
+      --page: #3c4b54;
+      --surface: #0b0e10; --text: #fff; --text-2: #93a3ab; --wash: #1b2226;
+      --flip: #fff; --flip-text: #0b0e10; --flip-text-2: #5b666b; --flip-wash: #e6ebed;
+      --p1: #8665a6; --p2: #38946b; --p3: #469ed9; --p4: #b2992d;
+      --p5: #5975ca; --p6: #a84f81; --p7: #7a8623; --p-other: #8b989f;
     }
   }
   * { box-sizing: border-box; }
@@ -47,47 +36,51 @@
   body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.45 var(--sans); display: flex; flex-direction: column; }
   button { font: inherit; color: inherit; }
   code, .mono { font-family: var(--mono); font-size: 12px; }
-  h2 { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); margin: 0 0 8px; }
+  h2 { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; margin: 0 0 10px; }
   .muted { color: var(--text-2); }
-  .faint { color: var(--text-3); }
+  :focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
   /* What people wrote reads in the direction of its own script, and does not turn what stands beside it. */
   .what, .quote, .tasks .txt, .plan-text { unicode-bidi: plaintext; }
   .card-h .dir, .card-h .base { unicode-bidi: isolate; }
 
-  header.top { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-  .brand { font-weight: 700; letter-spacing: -0.01em; font-size: 15px; }
+  /* On the ground, and in what lies open on it, only the ink is dark enough to read. */
+  header.top, .legend, .empty, .card:not(.lit) { --text-2: var(--text); }
+  header.top { display: flex; align-items: center; gap: 20px; padding: 12px 16px; flex-wrap: wrap; }
+  .brand { font-weight: 700; letter-spacing: -0.035em; font-size: 20px; line-height: 1; }
   .repo b { font-weight: 600; }
-  .status { display: flex; gap: 14px; flex-wrap: wrap; color: var(--text-2); }
+  .status { display: flex; gap: 14px; flex-wrap: wrap; }
   .status .mark { font-size: 10px; margin-right: 5px; }
-  .status .good .mark { color: var(--good); }
-  .status .warn .mark { color: var(--warning); }
-  .status .bad .mark { color: var(--critical); }
+  .status .warn { font-weight: 600; }
+  .status .bad, #banner { background: var(--flip); color: var(--flip-text); }
+  .status .bad { padding: 2px 8px; }
   .search { margin-left: auto; position: relative; }
-  .search input { width: 260px; padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; }
-  .search input:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--p0); outline-offset: 1px; }
-  .results { position: absolute; right: 0; top: 36px; width: 380px; max-height: 320px; overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.14); padding: 4px; z-index: 20; }
-  .results button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 5px; cursor: pointer; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+  .search input { width: 260px; padding: 7px 10px; border: var(--edge); border-radius: 0; background: var(--surface); color: var(--text); font: inherit; }
+  .search input::placeholder { color: var(--text-2); opacity: 1; }
+  .results { position: absolute; right: 0; top: calc(100% - 2px); width: 380px; max-height: 320px; overflow: auto; background: var(--surface); border: var(--edge); z-index: 20; }
+  .results button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; cursor: pointer; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+  .results button + button { border-top: var(--rule); }
   .results button:hover { background: var(--wash); }
-  .results .none { padding: 8px; color: var(--text-2); }
+  .results button:focus-visible, .row:focus-visible { outline-offset: -3px; }
+  .results .none { padding: 10px; }
 
-  #banner { display: none; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  #banner { display: none; padding: 10px 16px; }
   #banner.on { display: block; }
-  #banner .mark { color: var(--critical); margin-right: 6px; }
+  #banner .mark { margin-right: 6px; }
 
   main { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / 264px minmax(0, 1fr) 312px; }
-  aside { overflow: auto; padding: 14px; background: var(--surface); }
-  #people { border-right: 1px solid var(--border); }
-  #side { border-left: 1px solid var(--border); }
-  aside section + section { margin-top: 22px; }
+  aside { overflow: auto; padding: 16px 14px; background: var(--surface); }
+  aside section + section { margin-top: 28px; }
 
   /* People */
-  .person { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
-  .person.filter { border-color: var(--text); }
-  .person-h { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 0; cursor: pointer; text-align: left; }
-  .person-h .name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .person { padding: 12px 10px; border-top: var(--rule); }
+  .person.filter { background: var(--wash); outline: 2px solid var(--text); outline-offset: -4px; }
+  .person:has(.p0) { --surface: var(--flip); --text: var(--flip-text); --text-2: var(--flip-text-2); --wash: var(--flip-wash); border: 0; background: var(--surface); color: var(--text); }
+  .person:has(.p0) + .person { border-top: 0; }
+  .person + .muted { margin-top: 12px; }
+  .person-h { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: none; padding: 0; cursor: pointer; text-align: left; }
+  .person-h .name { font-weight: 600; font-size: 15px; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .person-h .state { margin-left: auto; color: var(--text-2); white-space: nowrap; font-size: 12px; }
   .person .line { margin-top: 5px; overflow-wrap: anywhere; }
-  .person .what { color: var(--text); }
   details { margin-top: 6px; }
   summary { cursor: pointer; color: var(--text-2); }
   summary:hover { color: var(--text); }
@@ -95,27 +88,36 @@
   .tasks li { display: flex; gap: 6px; padding: 1px 0; }
   .tasks .box { font-family: var(--mono); color: var(--text-2); flex: none; }
   .tasks .completed .txt { color: var(--text-2); text-decoration: line-through; }
-  .plan-text { margin: 6px 0 0; padding: 8px; background: var(--wash); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; font-family: var(--mono); font-size: 11.5px; }
+  .plan-text { margin: 6px 0 0; padding: 8px; background: var(--wash); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; font-family: var(--mono); font-size: 11.5px; }
   table.lights { width: 100%; border-collapse: collapse; margin-top: 6px; }
-  table.lights td { padding: 3px 0; vertical-align: top; border-top: 1px solid var(--border); }
+  table.lights td { padding: 3px 0; vertical-align: top; border-top: var(--rule); }
   table.lights td:last-child { text-align: right; white-space: nowrap; color: var(--text-2); padding-left: 8px; }
   table.lights .path { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
   table.lights .syms { color: var(--text-2); font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
 
-  /* The marks: one colour per person, the shape says what kind of light it is. */
-  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--pc); flex: none; box-shadow: 0 0 0 2px var(--surface); }
+  /* The marks: one colour per person, how it is filled says what kind of light it is. */
+  .dot { display: inline-block; width: 10px; height: 10px; background: var(--pc); flex: none; }
+  .p5, .p6, .p7, .px { border-radius: 50%; }
   .dot.intent { background: transparent; border: 2px solid var(--pc); }
-  .dot.active { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4.5px color-mix(in srgb, var(--pc) 38%, transparent); }
-  .dot.off { opacity: 0.45; }
+  .dot.active { width: 8px; height: 8px; margin: 1px; outline: 2px solid var(--pc); outline-offset: 2px; }
+  .dot.off { transform: scale(0.6); }
   @media (prefers-reduced-motion: no-preference) {
     .dot.active { animation: halo 2.4s ease-in-out infinite; }
-    @keyframes halo {
-      50% { box-shadow: 0 0 0 2px var(--surface), 0 0 0 6.5px color-mix(in srgb, var(--pc) 14%, transparent); }
-    }
+    @keyframes halo { 50% { outline-color: color-mix(in srgb, var(--pc) 30%, transparent); } }
   }
-  .p0 { --pc: var(--p0); } .p1 { --pc: var(--p1); } .p2 { --pc: var(--p2); } .p3 { --pc: var(--p3); }
+  .p0, .legend .dot { --pc: currentColor; } .p1 { --pc: var(--p1); } .p2 { --pc: var(--p2); } .p3 { --pc: var(--p3); }
   .p4 { --pc: var(--p4); } .p5 { --pc: var(--p5); } .p6 { --pc: var(--p6); } .p7 { --pc: var(--p7); }
   .px { --pc: var(--p-other); }
+
+  /* Who is on it, in the picture and in the list. You are a label of the other ground. */
+  .lt, button.item .who { display: flex; align-items: center; gap: 9px; width: fit-content; max-width: calc(100% - 19px); margin: 2px 0 0 19px; padding: 1px 8px; font-size: 12px; }
+  .lt:last-child { margin-bottom: 6px; }
+  .when { color: var(--text-2); }
+  .lt:has(.p0), .who:has(.p0) { background: var(--text); color: var(--surface); }
+  :has(> .p0) > .when { color: inherit; }
+  /* Two people on the same code: its name on orange, and the wire of the site down to who they are. */
+  .clash { background: linear-gradient(90deg, #0000 8px, var(--on-stop) 8px 10px, var(--stop) 10px 14px, var(--on-stop) 14px 16px, #0000 16px); }
+  .clash .first, .clash .t { --text-2: var(--on-stop); background: var(--stop); color: var(--on-stop); font-weight: 600; }
 
   /* Diagram */
   #center { position: relative; min-width: 0; display: flex; flex-direction: column; }
@@ -123,66 +125,57 @@
   @media (prefers-reduced-motion: no-preference) { #scroll { scroll-behavior: smooth; } }
   #stage { position: relative; min-width: 100%; min-height: 100%; }
   #edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
-  #edges path { fill: none; stroke: var(--edge); stroke-width: 1.25; }
-  #edges path.risk { stroke: var(--text-2); stroke-width: 1.75; }
-  #edges path.hi { stroke: var(--text); stroke-width: 2; }
-  #edges path.dim { opacity: 0.22; }
-  #edges .head { fill: var(--edge); }
-  #edges .head.risk { fill: var(--text-2); }
-  #edges .head.hi { fill: var(--text); }
-  .card { position: absolute; width: 224px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-  .card.lit { border-color: var(--border-strong); }
-  .card-h { padding: 6px 10px; font-family: var(--mono); font-size: 11.5px; border-bottom: 1px solid var(--border); background: var(--wash); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+  #edges path { fill: none; stroke: var(--text); stroke-width: 1.25; }
+  #edges path.risk, #edges path.hi { stroke-width: 3; }
+  #edges path.dim { opacity: 0.3; }
+  #edges .head { fill: var(--text); }
+  .card { position: absolute; width: 224px; background: var(--surface); border: var(--edge); overflow: hidden; }
+  .card:not(.lit) { background: var(--page); }
+  .card-h { padding: 5px 10px 6px; font-family: var(--mono); font-size: 11.5px; border-bottom: var(--edge); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
   .card-h bdi { direction: ltr; }
-  .card-h .base { font-weight: 600; color: var(--text); }
+  .card-h .base { font-weight: 700; }
   .card-h .dir { color: var(--text-2); }
-  .row { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--border); background: none; padding: 4px 10px 5px; cursor: pointer; scroll-margin: 44px 20px; }
+  .row { display: block; width: 100%; text-align: left; border: 0; border-top: var(--rule); background-color: transparent; padding: 0; cursor: pointer; scroll-margin: 44px 20px; }
   .card-h + .row { border-top: 0; }
-  .row:hover, .row.hov { background: var(--wash); }
-  .row:focus-visible { outline-offset: -2px; }
-  .row.sel { box-shadow: inset 3px 0 0 var(--text); background: var(--wash); }
-  .row.dim { opacity: 0.4; }
-  .row .first { display: flex; align-items: baseline; gap: 7px; min-height: 18px; }
-  .row .k { font-family: var(--mono); font-size: 11px; color: var(--text-3); width: 10px; flex: none; text-align: center; }
+  .row:hover, .row.hov, .row.sel { background-color: var(--wash); }
+  .row.sel { box-shadow: inset 6px 0 0 var(--text); }
+  .row.dim { --text: var(--text-2); color: var(--text); }
+  .row .first { display: flex; align-items: baseline; gap: 7px; min-height: 27px; padding: 4px 10px; }
+  .row .k { font-family: var(--mono); font-size: 11px; color: var(--text-2); width: 10px; flex: none; text-align: center; }
   .row .nm { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row.context .nm { color: var(--text-2); }
   .row .tag { margin-left: auto; flex: none; font-size: 11px; color: var(--text-2); white-space: nowrap; }
-  .row .lt { display: flex; align-items: center; gap: 7px; margin: 3px 0 1px 17px; font-size: 12px; color: var(--text); }
-  .row .lt .when { color: var(--text-2); }
-  .row .missing { margin: 2px 0 0 17px; font-size: 11.5px; color: var(--text-2); font-style: italic; }
+  .row .missing { display: block; margin: 2px 10px 6px 27px; font-size: 11.5px; color: var(--text-2); font-style: italic; }
 
-  .legend { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; padding: 8px 16px; border-top: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-size: 12px; }
-  .legend span { display: inline-flex; align-items: center; gap: 6px; }
-  .legend .dot { --pc: var(--text-2); }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; padding: 10px 20px; font-size: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
   .legend .more { margin-left: auto; }
-  .legend button { border: 1px solid var(--border-strong); background: var(--surface); border-radius: 5px; padding: 2px 8px; cursor: pointer; }
-  .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 40px; text-align: center; color: var(--text-2); }
+  .legend button { border: var(--edge); background: var(--surface); padding: 2px 8px; cursor: pointer; }
+  .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 40px; text-align: center; }
   .empty div { max-width: 420px; }
-  .empty b { display: block; color: var(--text); font-size: 15px; margin-bottom: 6px; }
+  .empty b { display: block; font-size: 17px; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 6px; }
 
   /* Side panel */
-  .item { display: block; width: 100%; text-align: left; border: 1px solid var(--border); background: none; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; }
-  .item:hover { border-color: var(--border-strong); background: var(--wash); }
-  div.item { cursor: default; }
-  div.item:hover { background: none; border-color: var(--border); }
-  .item .t { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
-  .item .who, .item.who { display: flex; align-items: center; gap: 7px; margin-top: 4px; }
-  div.item.who { margin-top: 0; padding-left: 12px; }
-  .item .who .when { color: var(--text-2); }
+  .item { display: block; width: 100%; padding: 6px 0 10px; }
+  .item + div.item, .item.who + .item.who { border-top: var(--rule); }
+  button.item { text-align: left; border: var(--edge); background-color: transparent; padding: 0 0 8px; margin-bottom: 10px; cursor: pointer; }
+  button.item:hover { background-color: var(--wash); }
+  .item .t { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; padding: 5px 10px; }
+  button.item .meta { margin: 3px 10px 4px 27px; }
+  .item.who { display: flex; align-items: center; gap: 9px; padding: 5px 10px; }
   .quote { margin: 4px 0 0; overflow-wrap: anywhere; }
   .meta { color: var(--text-2); font-size: 12px; margin-top: 3px; overflow-wrap: anywhere; }
   .sel-id { font-family: var(--mono); font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
   .list { list-style: none; margin: 4px 0 0; padding: 0; }
   .list li { padding: 1px 0; }
-  .link { border: 0; background: none; padding: 0; cursor: pointer; font-family: var(--mono); font-size: 12px; text-align: left; color: var(--text); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; overflow-wrap: anywhere; }
-  .link:hover { text-decoration-color: var(--text); }
-  .sub { font-size: 12px; font-weight: 600; color: var(--text-2); margin: 12px 0 2px; }
-  .close { float: right; border: 0; background: none; cursor: pointer; color: var(--text-2); padding: 0 2px; font-size: 14px; }
+  .link { border: 0; background: none; padding: 0; cursor: pointer; font-family: var(--mono); font-size: 12px; text-align: left; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+  .link:hover { text-decoration-thickness: 2px; }
+  .sub { font-size: 12px; font-weight: 600; margin: 14px 0 4px; }
+  .close { float: right; border: 0; background: none; cursor: pointer; padding: 0 4px; font-size: 14px; }
 
   @media (max-width: 980px) {
     body { height: auto; }
     main { display: block; }
-    #people, #side { border: 0; border-top: 1px solid var(--border); }
     #scroll { height: 70vh; flex: none; }
   }
 </style>
@@ -482,6 +475,7 @@ function renderDiagram() {
 
   const files = new Map();
   nodes.forEach((node, i) => { if (!files.has(node.path)) files.set(node.path, []); files.get(node.path).push(i); });
+  const clash = new Set(state.overlaps.filter((o) => !o.uses).flatMap((o) => o.ids));
   const cards = [];
   for (const [path, members] of files) {
     members.sort((a, b) => Number(Boolean(nodes[a].symbol)) - Number(Boolean(nodes[b].symbol)) || (nodes[a].lines?.[0] ?? 1e9) - (nodes[b].lines?.[0] ?? 1e9) || nodes[a].id.localeCompare(nodes[b].id));
@@ -492,7 +486,7 @@ function renderDiagram() {
       const node = nodes[i];
       const said = [label(node), node.kind !== 'unknown' && node.kind !== 'top' ? node.kind : '', path];
       const row = h('button', {
-        class: `row${node.context ? ' context' : ''}`,
+        class: `row${node.context ? ' context' : ''}${clash.has(node.id) ? ' clash' : ''}`,
         'data-key': `row|${node.id}`,
         title: node.lines ? `${node.id} · lines ${node.lines[0]}–${node.lines[1]}` : node.id,
         onclick: () => select(node.id),
@@ -626,7 +620,7 @@ function overlapItem({ uses, ids, lights }) {
   const names = ids.map((id) => label({ symbol: id.includes('#') ? short(id) : '' }));
   const paths = ids.map((id) => id.split('#')[0]);
   const target = uses ? ids[1] : ids[0];
-  return h('button', { class: 'item', 'data-key': `overlap|${uses}|${ids[0]}|${target}`, onclick: () => select(target) },
+  return h('button', { class: `item${uses ? '' : ' clash'}`, 'data-key': `overlap|${uses}|${ids[0]}|${target}`, onclick: () => select(target) },
     h('div', { class: 't' }, uses ? names.join(' uses ') : `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}`),
     h('div', { class: 'meta mono' }, uses ? paths.join(' → ') : paths[0]),
     lights.map((light) => people[light.person] && whoLine('who', people[light.person], light, now)));

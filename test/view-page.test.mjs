@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-const SCRIPT = /<script>([\s\S]*)<\/script>/.exec(readFileSync(new URL('../packages/daemon/src/view.html', import.meta.url), 'utf8'))[1];
+const PAGE = readFileSync(new URL('../packages/daemon/src/view.html', import.meta.url), 'utf8');
+const SCRIPT = /<script>([\s\S]*)<\/script>/.exec(PAGE)[1];
 
 class El {
   kids = [];
@@ -97,4 +98,23 @@ test('what a screen reader reads out by itself is written once, not at every loo
   const alerts = $('banner').writes;
   await poll(null);
   assert.equal($('banner').writes, alerts);
+});
+
+test('orange is for two people on the same code, not for one who uses what the other changes', async () => {
+  for (const line of PAGE.split('\n')) if (line.includes('var(--stop)')) assert.match(line, /^ *\.clash /);
+  const { $, poll } = open();
+  $('scroll').clientWidth = 1000;
+  const node = (id, ...who) => ({ id, path: id.split('#')[0], symbol: id.split('#')[1], kind: 'function', lines: [1, 2], missing: false, decisions: 0, context: false, lights: who.map((person) => ({ person, kind: 'edit', touchedAt: 1, active: true })) });
+  const nodes = [node('bar.ts#Bar', 0, 1), node('api.ts#load', 1)];
+  await poll(board({
+    people: [person('alice', { own: true }), person('bob')],
+    nodes,
+    overlaps: [{ uses: false, ids: ['bar.ts#Bar'], lights: nodes[0].lights }, { uses: true, ids: ['bar.ts#Bar', 'api.ts#load'], lights: nodes[0].lights }],
+  }));
+  const all = (el) => [el, ...el.children.flatMap(all)];
+  const orange = (id) => all($(id)).filter((el) => / clash$/.test(el.className)).map((el) => el.textContent);
+  assert.equal(orange('stage').length, 1);
+  assert.match(orange('stage')[0], /Bar.*you · changing now.*bob · changing now/);
+  assert.equal(orange('side').length, 1);
+  assert.match(orange('side')[0], /^Barbar\.ts/);
 });
