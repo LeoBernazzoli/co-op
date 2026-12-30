@@ -2305,7 +2305,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
   });
 
-  const editKeyOf = (tool: string, call: Record<string, unknown>): string => digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
+  /** How many times `coop adopt` found nothing to take: an edit made again after that is no second try of the one that was stopped before it (#639). */
+  let foundNothing = 0;
+  const editKeyOf = (tool: string, call: Record<string, unknown>): string => digest(JSON.stringify([foundNothing, tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
 
   /** One file about to be edited: why to stop, or what to say about it. */
   const checkEdit = async (
@@ -4523,6 +4525,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!makeAgain(error) || !(more.skipped ?? []).every(({ why }) => makeAgain(why))) return { ...blank, ...more, ok: false, error };
       // Both may make it again at the same moment too: the way out of that conflict is then said in full once more (#624).
       for (const s of sessions.values()) for (const one of [s, ...(s.subagents?.values() ?? [])]) one.toldLast?.clear();
+      // Not after another refusal: their version is still there and cannot be built on, and for that a stop promises that the same edit goes through.
+      if (/ has no unmerged change /.test(error)) foundNothing += 1;
       return { ...blank, ...more, ok: false, error: `${error}. If you undid a change of yours to build on theirs, and it is still missing, make it again.` };
     };
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)");

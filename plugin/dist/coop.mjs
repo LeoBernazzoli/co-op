@@ -1407,7 +1407,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+94bd2297fd" : "dev";
+var BUILD = true ? "2.0.6+a6648126c3" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6946,7 +6946,8 @@ ${state2}`;
   const deny = (reason) => ({
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }
   });
-  const editKeyOf = (tool, call) => digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
+  let foundNothing = 0;
+  const editKeyOf = (tool, call) => digest(JSON.stringify([foundNothing, tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
   const checkEdit = async (s, { tool, call, path }, now) => {
     const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && (!isHere(light) || looked2.on !== headStamp()));
     const builtOn = new Set(within(path).map((on) => on.clientId));
@@ -8653,6 +8654,7 @@ ${toLf(theirs.text)}
     const fail = (error, more2 = {}) => {
       if (!makeAgain(error) || !(more2.skipped ?? []).every(({ why }) => makeAgain(why))) return { ...blank, ...more2, ok: false, error };
       for (const s of sessions.values()) for (const one of [s, ...s.subagents?.values() ?? []]) one.toldLast?.clear();
+      if (/ has no unmerged change /.test(error)) foundNothing += 1;
       return { ...blank, ...more2, ok: false, error: `${error}. If you undid a change of yours to build on theirs, and it is still missing, make it again.` };
     };
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)`);

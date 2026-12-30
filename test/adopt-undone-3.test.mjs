@@ -340,6 +340,46 @@ test('two who both undid their change and made it again at the same moment are t
   assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).stderr.trim(), `coop: not connected to the relay. ${again}`);
 });
 
+test('an edit made again after a coop adopt that found nothing to take is a first try: stopped where it conflicts, and at most three times (#639)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  const make = ({ name }) => FILES[LIST].replace('third', `thirdOf${name}`);
+  const undo = async (dev) => {
+    writeFileSync(join(dev.clone, LIST), FILES[LIST]);
+    await dev.hook('PostToolUse', { tool: 'Write', file: LIST, toolInput: { content: FILES[LIST] } });
+    await waitFor(async () => (await alice.who()).peers.find((peer) => peer.user === dev.name).lights.length === 0, { what: `${dev.name}'s change off the board` });
+  };
+  /** Whose version the stop of alice's edit says to build on; undefined when it goes through. */
+  const stop = async () => /coop adopt --all --from (\w+)/.exec((await alice.hook('PreToolUse', { tool: 'Write', file: LIST, toolInput: { content: make(alice) } })).json?.hookSpecificOutput?.permissionDecisionReason)?.[1];
+  const nothing = async (from) => assert.match((await alice.coop('adopt', '--all', '--from', from)).stderr, new RegExp(`^coop: ${from} has no unmerged change that can be taken\\. If you undid a change`));
+
+  for (const round of [1, 2, 3]) {
+    await w.write(bob, LIST, make(bob));
+    assert.equal(await stop(), 'bob', `round ${round}`);
+    // The same edit sent again, without asking for his version: she has a reason.
+    assert.equal(await stop(), undefined, `round ${round}, second try`);
+    await undo(bob);
+    await nothing('bob');
+  }
+  await w.write(bob, LIST, make(bob));
+  assert.equal(await stop(), undefined, 'never a fourth time');
+
+  // The first one gave way, and it conflicts with another's by now, whose version can be taken.
+  await undo(bob);
+  await nothing('bob');
+  await w.write(carol, LIST, make(carol));
+  assert.equal(await stop(), 'carol');
+
+  // She cannot be reached: nothing to build on, so the second try goes through, also when she is back.
+  await carol.stop();
+  await waitFor(async () => (await alice.who()).peers.every((peer) => peer.user !== 'carol' || !peer.online), { what: 'carol to be offline' });
+  assert.match((await alice.coop('adopt', '--all', '--from', 'carol')).stderr, /carol's checkout is offline/);
+  assert.equal(await stop(), undefined);
+  await carol.hook('SessionStart');
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.user === 'carol' && peer.online && peer.lights.length), { what: 'carol to be back' });
+  assert.equal(await stop(), undefined);
+});
+
 test('a deletion that was taken, and that she took back: restack says that this branch still deletes the file, not that it waits (#589)', async (t) => {
   const w = await setup(t);
   const { alice, bob, carol } = w;

@@ -601,7 +601,7 @@ Two changes to a file merge only when they are identical or at least one unchang
 
 When both changes need the same line (two new parameters in a one-line signature), no placement merges. co-op says so before the merge instead of after, and names the way out: [build one change on top of the other](#building-on-a-teammates-unmerged-work).
 
-A stop is still never a lock: the same edit sent again goes through and she is told. After three stops on one file and one teammate, edits there are no longer stopped. She is told of them. Your agent hears of it again only if the file then conflicts in more places: `coop merge-check` shows what conflicts.
+A stop is still never a lock: the same edit sent again goes through and she is told. Only when your agent asked for her version with `coop adopt` first, and she had no change left to take, is the edit tried afresh. After three stops on one file and one teammate, edits there are no longer stopped. She is told of them. Your agent hears of it again only if the file then conflicts in more places: `coop merge-check` shows what conflicts.
 
 #### Trials after the edit
 
