@@ -2666,6 +2666,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     };
 
     if (request.want === 'adopt') {
+      // Undone a moment ago, and still on the board. Given all the same, it would keep this checkout from building on theirs for a minute.
+      if (!again && sent !== null && sent === before) return rescan().then(() => answerCode(from, user, request, true));
       // They are going to build on this version: never a ring.
       // A deletion is given only to a checkout that says it can take one: an older one would write an empty file.
       if (disk.text === null && !request.gone) return send({ error: `${me} deleted ${request.path}: there is nothing to build on` });
@@ -4440,8 +4442,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], lost: [], newer: [], conflicts: [], related: [], below: [] };
     // Two who write the same lines at the same moment are both told to undo theirs and run this: with both undone, or one built on by then, a change
     // is nowhere on its own branch (#525). Not beside another reason for a file: that says what to do.
-    const makeAgain = (text: string): boolean => / has no unmerged change |yours goes first/.test(text);
-    const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error: makeAgain(error) && (more.skipped ?? []).every(({ why }) => makeAgain(why)) ? `${error}. If you undid a change of yours to build on theirs, and it is still missing, make it again.` : error });
+    const makeAgain = (text: string): boolean => / has no unmerged change |yours goes first|may just have taken work|checkout is offline|^not connected to the relay/.test(text);
+    const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => {
+      if (!makeAgain(error) || !(more.skipped ?? []).every(({ why }) => makeAgain(why))) return { ...blank, ...more, ok: false, error };
+      // Both may make it again at the same moment too: the way out of that conflict is then said in full once more (#624).
+      for (const s of sessions.values()) for (const one of [s, ...(s.subagents?.values() ?? [])]) one.toldLast?.clear();
+      return { ...blank, ...more, ok: false, error: `${error}. If you undid a change of yours to build on theirs, and it is still missing, make it again.` };
+    };
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)");
     if (!relay?.connected) return fail('not connected to the relay');
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, '')).filter(Boolean))];

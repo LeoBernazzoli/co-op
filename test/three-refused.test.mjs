@@ -113,7 +113,7 @@ test('a teammate whose coop adopt was refused has not built on this branch: that
     const back = await alice.coop('adopt', ...args);
     assert.equal(back.code, 1);
     assert.match(back.stderr, says);
-    assert.match(back.stderr, /are never built on each other: try again in a minute/);
+    assert.match(back.stderr, /are never built on each other: try again in a minute\. If you undid a change of yours to build on theirs, and it is still missing, make it again\./);
     assert.doesNotMatch(back.stderr, /is built on your unmerged work/);
   }
 });

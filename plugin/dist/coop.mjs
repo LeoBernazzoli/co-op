@@ -1395,7 +1395,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+39827a3358" : "dev";
+var BUILD = true ? "2.0.5+59ba7bc524" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7218,6 +7218,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return { ...apart.length ? { apart } : {}, ...landed.length ? { landed } : {} };
     };
     if (request2.want === "adopt") {
+      if (!again && sent !== null && sent === before) return rescan().then(() => answerCode(from, user, request2, true));
       if (disk.text === null && !request2.gone) return send({ error: `${me} deleted ${request2.path}: there is nothing to build on` });
       const all = stack.adopted(own.branch);
       const taken3 = all.find((item2) => item2.from === from) ?? (request2.stack ? void 0 : all[0]);
@@ -8581,8 +8582,12 @@ ${toLf(theirs.text)}
   };
   const adopt2 = async (wanted, from, deps, all = false) => {
     const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], lost: [], newer: [], conflicts: [], related: [], below: [] };
-    const makeAgain = (text2) => / has no unmerged change |yours goes first/.test(text2);
-    const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error: makeAgain(error) && (more2.skipped ?? []).every(({ why }) => makeAgain(why)) ? `${error}. If you undid a change of yours to build on theirs, and it is still missing, make it again.` : error });
+    const makeAgain = (text2) => / has no unmerged change |yours goes first|may just have taken work|checkout is offline|^not connected to the relay/.test(text2);
+    const fail = (error, more2 = {}) => {
+      if (!makeAgain(error) || !(more2.skipped ?? []).every(({ why }) => makeAgain(why))) return { ...blank, ...more2, ok: false, error };
+      for (const s of sessions.values()) for (const one of [s, ...s.subagents?.values() ?? []]) one.toldLast?.clear();
+      return { ...blank, ...more2, ok: false, error: `${error}. If you undid a change of yours to build on theirs, and it is still missing, make it again.` };
+    };
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)`);
     if (!relay?.connected) return fail("not connected to the relay");
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, "")).filter(Boolean))];

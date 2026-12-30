@@ -300,6 +300,46 @@ test('two who both undid their change to build on the other are told to make it 
   assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).stderr.trim(), `coop: bob's branch is built on your unmerged work, so yours goes first: it cannot be built on a teammate's at the same time. ${again}`);
 });
 
+test('two who both undid their change and made it again at the same moment are told the way out once more, and no refusal leaves a change undone (#624)', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const both = [[alice, 'bob'], [bob, 'alice']];
+  const make = ({ name }) => FILES[LIST].replace('third', `thirdOf${name}`);
+  const save = async (dev, content) => {
+    writeFileSync(join(dev.clone, LIST), content);
+    return (await dev.hook('PostToolUse', { tool: 'Write', file: LIST, toolInput: { content } })).json?.hookSpecificOutput?.additionalContext ?? '';
+  };
+  const again = 'If you undid a change of yours to build on theirs, and it is still missing, make it again.';
+  const refused = async (dev, other, why) => assert.equal((await dev.coop('adopt', '--all', '--from', other)).stderr.trim().split('\n')[0], `coop: ${other}${why}. ${again}`);
+  for (const round of [1, 2]) {
+    const first = await Promise.all(both.map(([dev]) => save(dev, make(dev))));
+    for (const [i, [dev, other]] of both.entries()) {
+      let heard = first[i];
+      await waitFor(async () => (heard += await said(dev)).includes(`would not merge with ${other}'s unmerged version`), { what: `${dev.name} to hear of it, round ${round}` });
+      assert.ok(heard.includes(`undo your change to those lines, run \`coop adopt --all --from ${other}\`, then make it again inside theirs`), `round ${round}, ${dev.name}: ${heard}`);
+    }
+    for (const [dev] of both) await save(dev, FILES[LIST]);
+    for (const [dev] of both) await waitFor(async () => (await dev.who()).peers.every((peer) => !peer.lights.length), { what: 'both changes off the board' });
+    for (const [dev, other] of both) await refused(dev, other, ' has no unmerged change that can be taken');
+  }
+
+  // Undone, and not yet off the board: nothing was given, so he can build on her as soon as she has made hers again.
+  await w.write(bob, LIST, make(bob));
+  writeFileSync(join(bob.clone, LIST), FILES[LIST]);
+  await refused(alice, 'bob', ' has no unmerged change that can be taken');
+  await w.write(alice, LIST, make(alice));
+  await w.adopt(bob, '--all', '--from', 'alice');
+  assert.equal(w.read(bob, LIST), make(alice));
+
+  // The other one is away again, or this one is.
+  await bob.stop();
+  await waitFor(async () => (await alice.who()).peers.every((peer) => !peer.online), { what: 'bob to be offline' });
+  await refused(alice, 'bob', "'s checkout is offline");
+  await w.relay.stop();
+  await waitFor(async () => !(await alice.who()).connected, { what: 'alice to be offline' });
+  assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).stderr.trim(), `coop: not connected to the relay. ${again}`);
+});
+
 test('a deletion that was taken, and that she took back: restack says that this branch still deletes the file, not that it waits (#589)', async (t) => {
   const w = await setup(t);
   const { alice, bob, carol } = w;
