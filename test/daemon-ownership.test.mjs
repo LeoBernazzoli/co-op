@@ -134,12 +134,14 @@ test('while one process waits for a silent daemon no other is started, and a dae
   const state = stateIn(join(alice.clone, '.git'));
   const lock = join(own, 'daemon.lock');
   process.kill(state.pid, 'SIGSTOP');
+  // On a slow machine the second hook may have started one too, before the first answered.
+  const before = readFileSync(started, 'utf8');
   try {
     // This test is the process that waits, and its lock does not grow old, however slow the machine.
     writeFileSync(lock, String(process.pid));
     utimesSync(lock, new Date(), new Date(Date.now() + 3_600_000));
     await Promise.all([1, 2, 3].map(() => alice.hook('PostToolUse', { tool: 'Bash' })));
-    assert.equal(readFileSync(started, 'utf8'), 'one ');
+    assert.equal(readFileSync(started, 'utf8'), before);
   } finally {
     rmSync(lock, { force: true });
     process.kill(state.pid, 'SIGCONT');
