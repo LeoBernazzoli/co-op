@@ -263,6 +263,38 @@ for (const [what, his] of [['moved it', { 'src/Moved.ts': '', 'src/other.ts': LI
   }
 }
 
+for (const by of ['a note', 'a stop alone']) {
+  test(`a conflict that an agent knows from ${by} and that he takes back while it is tried again: the agent hears that it is over, once (#627)`, async (t) => {
+    const { alice, teammate } = await setup(t, { [FILE]: START }, { COOP_CODE_TIMEOUT_MS: '20000', COOP_TRIAL_WAIT_MS: '2000' });
+    let held;
+    const asked = [];
+    const bob = await teammate('bob', { [FILE]: START.replace('  row10,', '  his,') }, { answer: () => (asked.push(1), held?.promise ?? {}) });
+    const shows = async (version, lights) => {
+      bob.send({ t: 'presence', branch: 'feat/bob', what: '', code: true, version, lights });
+      await waitFor(async () => (await alice.who()).peers[0].lights.every((light) => light.touchedAt === version), { what: 'what he changed by now' });
+    };
+    const edit = { tool: 'Edit', file: FILE, toolInput: { old_string: '  row10,', new_string: '  mine,' } };
+    const write = () => writeFileSync(join(alice.clone, FILE), START.replace('  row10,', '  mine,'));
+    if (by === 'a note') {
+      write();
+      assert.match(await told(alice, edit), /as you have it now would not merge/);
+    } else assert.match((await alice.hook('PreToolUse', edit)).stdout, /"deny".*would not merge/);
+    // He writes again, and his answer to that takes as long as this test wants.
+    held = Promise.withResolvers();
+    asked.length = 0;
+    await shows(2, [{ nodeId: FILE, path: FILE, kind: 'edit', areas: [], touchedAt: 2 }]);
+    if (by !== 'a note') write();
+    assert.doesNotMatch(await told(alice, edit), /would not merge/);
+    await waitFor(() => asked.length, { what: 'his new version to be asked for' });
+    await shows(3, []);
+    held.resolve({});
+    let said = '';
+    await waitFor(async () => /no longer has the changes to src\/list\.ts that yours conflicted with/.test((said += await told(alice, { tool: 'Bash' }))), { what: 'word that it is over' });
+    assert.equal(await told(alice, { tool: 'Bash' }), 'null');
+    assert.doesNotMatch(said, /would not merge/);
+  });
+}
+
 /** A git that takes 14 seconds for a command with `what` in it, by default to merge two branches, once for each time that `busy` is written. */
 const slowGit = (t, what = 'merge-tree') => {
   const dir = mkdtempSync(join(tmpdir(), 'coop-slow-'));

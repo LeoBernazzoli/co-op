@@ -3443,6 +3443,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // So is the way out of two rewrites of the same lines, for the side whose lines are already written. Not of a version that conflicts with main: that is refused.
       const onTop = report.whole !== 'deleted-there' && count > 0 && !mains && canAdoptFrom(peer, path);
       const after = report.whole !== undefined && (await follows(peer));
+      // Taken back while this was tried: `noteTakenBack` has ended what was told by then, and what only a stop said is ended below.
+      const undone = !peers.get(peer.clientId)?.lights.some((l) => l.kind === 'edit' && l.path === path);
+      if (undone && !stopped) return void triedAt.delete(key);
       const how = { between, main, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) };
       const note = count === 0 && last && endsUntold(key) ? undefined : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? 'first' : 'no' });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: 'again' }) : note;
@@ -3459,6 +3462,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Nobody else heard the stop: a session is told of what stopped its subagent, as of any note that only that one had (#397).
         if (stopped) markHeard(stopped, notices.slice(-1));
       }
+      if (undone) noteTakenBack(peers.get(peer.clientId) ?? peer);
       for (const n of notices) if (n.id.startsWith(`trial|${key}|`)) n.first = first;
       // One merge of main ends it for every file and teammate: said once, until then.
       if (trial.behind === 'mine') addNotice(behindId(), noteBehind(path, fromName(peer), mergeMain()));

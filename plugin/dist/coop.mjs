@@ -1395,7 +1395,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+59ba7bc524" : "dev";
+var BUILD = true ? "2.0.5+a044f9b9b7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7799,6 +7799,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const restructure = report.whole === "deleted-there" && canAdoptFrom(peer, path);
       const onTop = report.whole !== "deleted-there" && count2 > 0 && !mains && canAdoptFrom(peer, path);
       const after = report.whole !== void 0 && await follows(peer);
+      const undone = !peers.get(peer.clientId)?.lights.some((l) => l.kind === "edit" && l.path === path);
+      if (undone && !stopped) return void triedAt.delete(key3);
       const how = { between, main: main2, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) };
       const note = count2 === 0 && last && endsUntold(key3) ? void 0 : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
@@ -7813,6 +7815,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         addNotice(`${prefix}${++trialSeq}`, note, count2 > 0 && !(after && report.whole !== "deleted-here"), { ...short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: "", text: short } } : {}, tried: { of: `${on}|${key3}`, state: count2 > 0 ? digest(JSON.stringify([names ?? text2, theirs.status, theirs.text, between])) : "" }, main: main2 });
         if (stopped) markHeard(stopped, notices.slice(-1));
       }
+      if (undone) noteTakenBack(peers.get(peer.clientId) ?? peer);
       for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) n.first = first;
       if (trial.behind === "mine") addNotice(behindId(), noteBehind(path, fromName(peer), mergeMain()));
     };
