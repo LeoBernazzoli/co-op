@@ -112,7 +112,7 @@ test('a teammate whose coop adopt took nothing is no reason to wait, whatever it
 
   // Each time one had the other's file, and could not use it. The other, asked next, is refused for the same reason and not for having given it.
   const clash = /nothing was taken: your version of src\/help\.ts does not merge cleanly/;
-  for (const [files, why] of [[[HELP], clash], [[FLOW, 'src/blob.ts'], /src\/blob\.ts: alice's checkout says "alice's src\/blob\.ts is a binary file"/], [[FLOW], /could not write src\/flow\.ts \(read-only file\)/]]) {
+  for (const [files, why] of [[[HELP], clash], [[FLOW, 'src/blob.ts'], /src\/blob\.ts: alice's checkout says "alice's src\/blob\.ts is a binary file"/], [[FLOW], /could not write src[/\\]flow\.ts \(read-only file\)/]]) {
     for (const [dev, other, asked, says] of [[bob, alice, files, why], [alice, bob, [HELP], clash]]) {
       const refused = await dev.coop('adopt', ...asked, '--from', other.name);
       assert.equal(refused.code, 1);
