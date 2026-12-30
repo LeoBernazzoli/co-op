@@ -290,10 +290,10 @@ test('a teammate who asks for many files is answered by one git more for all tha
   const relay = await startRelay(world.dir, 'git-token');
   const [bin, log, hold] = ['bin', 'log', 'hold'].map((name) => join(world.dir, name));
   const alice = developer('alice', world.clones.alice, relay, 'git-token', { COOP_SHARE_CODE: 'true', PATH: `${bin}${delimiter}${process.env.PATH}` });
-  const socket = new WebSocket(relay.url);
+  let socket;
   t.after(async () => {
     rmSync(hold, { force: true });
-    socket.close();
+    socket?.close();
     await alice.stop();
     await relay.stop();
     world.cleanup();
@@ -309,10 +309,12 @@ test('a teammate who asks for many files is answered by one git more for all tha
   writeFileSync(hold, '');
 
   const got = [];
+  const to = (await alice.who()).clientId;
+  // Only now: the relay closes a connection that has not said hello in 5 seconds.
+  socket = new WebSocket(relay.url);
   socket.addEventListener('message', ({ data }) => got.push(JSON.parse(data)));
   await waitFor(() => socket.readyState === 1, { what: 'the relay' });
   const send = (message) => socket.send(JSON.stringify(message));
-  const to = (await alice.who()).clientId;
   send({ t: 'hello', v: 1, room: roomFor(await repoKey(alice.clone)), token: 'git-token', clientId: 'by-hand-0001', user: 'bob' });
   // Of the last one git is asked nothing: once it is answered, all the others have been asked for.
   for (const [i, path] of [...names, 'src/none.ts'].entries()) send({ t: 'code-request', to, id: `request-${String(i).padStart(6, '0')}`, path, symbol: '', want: 'text' });
