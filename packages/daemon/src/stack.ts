@@ -462,6 +462,8 @@ export class Stack {
     });
     const adopted = [...taken, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
+    // Not undone any more, also when the next look at the files fails: a board that does not name them says that nothing was taken (#639).
+    this.undone.set(branch, new Set([...(this.undone.get(branch) ?? [])].filter((path) => !taking.has(path))));
   }
 
   /** What still waits for main, as it is on a newer `fork`: what came to main meanwhile is nobody's change here. */

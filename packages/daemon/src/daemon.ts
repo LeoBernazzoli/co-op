@@ -862,6 +862,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let lostLink = false;
   /** When a teammate last took a file of this checkout to build on, by their checkout. */
   const gaveAt = new Map<string, number>();
+  /** Of those, whose board has yet to say how it ended (`taking`): the branch they took it for, and what `gaveAt` said before. */
+  const takers = new Map<string, { branch: string; before: number }>();
   const adoptedChecks = new Map<string, NodeJS.Timeout>();
   let version = 0;
   let lastPublished = '';
@@ -1588,6 +1590,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const peer: Presence = { ...update, branch: branchName(update.branch), ...(update.builtOn ? { builtOn: named(update.builtOn) } : {}), clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
     const previous = peers.get(peer.clientId);
     peers.set(peer.clientId, peer);
+    // Their own first word since they were given files to build on (one that the relay repeats has the version of the last): not built on this branch, they
+    // took none (#639). On another branch by now, or with a daemon that started again and counts from 1, they may have.
+    const taker = takers.get(peer.clientId);
+    if (taker && previous && peer.taking !== clientId && peer.version !== previous.version) {
+      takers.delete(peer.clientId);
+      if (peer.version > previous.version && peer.branch === taker.branch && !buildsOn(peer).some((on) => on.clientId === clientId)) gaveAt.set(peer.clientId, taker.before);
+    }
     if (previous && previous.user !== user) nameApart(previous.user);
     nameApart(user);
 
@@ -2743,7 +2752,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Of a file with a git filter that 2.0.2 or earlier took, only the deletion goes on, not the text below it (#489).
       const under = item && !filtered ? stack.versions(item.under, item.baseHash) : [];
       if (!under) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
-      gaveAt.set(from, Date.now());
+      const asker = peers.get(from);
+      const taking = asker?.taking === clientId;
+      if (taking && !takers.has(from)) takers.set(from, { branch: asker.branch, before: gaveAt.get(from) ?? 0 });
+      // One whose board says no more that it takes from here has given up: this answer comes too late. An older one never says it.
+      if (taking || !asker || !request.stack) gaveAt.set(from, Date.now());
       const answer = { ...(await whole(sent ?? '', under)), ...(await left()) };
       if (answer.ok) stack.serve(own.branch, from, user, request.path, sent ?? GONE, item ? [...item.under, item.baseHash] : [], base);
       return send({ ...answer, stack: true });
@@ -5322,6 +5335,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             // Without the relay we know nothing current about anyone: stay silent rather than act on stale lights.
             peers.clear();
             plans.clear();
+            takers.clear();
             lostLink = true;
             // What was asked over this link gets no answer any more: nobody waits for one, or takes the teammate for silent.
             for (const { lost } of awaitingCode.values()) lost?.();

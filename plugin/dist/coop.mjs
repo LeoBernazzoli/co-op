@@ -1407,7 +1407,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+c6c57e8449" : "dev";
+var BUILD = true ? "2.0.6+e5ddc0c284" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4504,6 +4504,7 @@ var Stack = class {
     });
     const adopted = [...taken2, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
+    this.undone.set(branch, new Set([...this.undone.get(branch) ?? []].filter((path) => !taking.has(path))));
   }
   /** What still waits for main, as it is on a newer `fork`: what came to main meanwhile is nobody's change here. */
   refork(branch, fork, files) {
@@ -5844,6 +5845,7 @@ async function runDaemon(repo, origin) {
   let adopting = null;
   let lostLink = false;
   const gaveAt = /* @__PURE__ */ new Map();
+  const takers = /* @__PURE__ */ new Map();
   const adoptedChecks = /* @__PURE__ */ new Map();
   let version2 = 0;
   let lastPublished = "";
@@ -6391,6 +6393,11 @@ ${state2}`;
     const peer = { ...update, branch: branchName(update.branch), ...update.builtOn ? { builtOn: named2(update.builtOn) } : {}, clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
     const previous = peers.get(peer.clientId);
     peers.set(peer.clientId, peer);
+    const taker = takers.get(peer.clientId);
+    if (taker && previous && peer.taking !== clientId && peer.version !== previous.version) {
+      takers.delete(peer.clientId);
+      if (peer.version > previous.version && peer.branch === taker.branch && !buildsOn(peer).some((on) => on.clientId === clientId)) gaveAt.set(peer.clientId, taker.before);
+    }
     if (previous && previous.user !== user) nameApart(previous.user);
     nameApart(user);
     const theirs = new Map(peer.lights.filter((l) => l.kind === "edit").map((l) => [l.path, l.touchedAt]));
@@ -7287,7 +7294,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
       const under = item && !filtered2 ? stack.versions(item.under, item.baseHash) : [];
       if (!under) return send({ error: `${me} cannot say whose lines are whose in ${request2.path}: take it once the work it is built on is on main` });
-      gaveAt.set(from, Date.now());
+      const asker = peers.get(from);
+      const taking = asker?.taking === clientId;
+      if (taking && !takers.has(from)) takers.set(from, { branch: asker.branch, before: gaveAt.get(from) ?? 0 });
+      if (taking || !asker || !request2.stack) gaveAt.set(from, Date.now());
       const answer = { ...await whole(sent ?? "", under), ...await left() };
       if (answer.ok) stack.serve(own.branch, from, user, request2.path, sent ?? GONE, item ? [...item.under, item.baseHash] : [], base);
       return send({ ...answer, stack: true });
@@ -9319,6 +9329,7 @@ ${toLf(theirs.text)}
             if (!isOurs()) return leave();
             peers.clear();
             plans.clear();
+            takers.clear();
             lostLink = true;
             for (const { lost } of awaitingCode.values()) lost?.();
             for (const done of awaitingSent.values()) done({ ok: false, online: 0, error: "the relay did not answer" });

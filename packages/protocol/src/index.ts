@@ -94,6 +94,7 @@ export interface PresenceUpdate {
   /**
    * The checkout this one is asking for files to build on at this moment. Said before the first is asked for:
    * the relay keeps the order, so of several checkouts closing a ring at once the last to say it sees all the others.
+   * What it says next without this tells how that ended: it took nothing from a checkout that `builtOn` does not name (#639).
    */
   taking?: string;
   /**

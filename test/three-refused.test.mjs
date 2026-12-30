@@ -1,12 +1,13 @@
 // Building on a teammate's work with three developers (#13): what is refused, rings and older versions included.
 import assert from 'node:assert/strict';
+import { chmodSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { LANDED, landedShare } from '../packages/daemon/src/stack.ts';
 import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 import { developer, git, waitFor } from './helpers.mjs';
-import { ALICE, BOB, CAROL, FILES, FLOW, HELP, NOTE, TOKEN, chain, setup } from './three.mjs';
+import { ALICE, BOB, CAROL, FILES, FLOW, HELP, LIST, NOTE, TOKEN, TWO, chain, setup } from './three.mjs';
 
 test("a third developer's lines go on through a teammate only while their own checkout shares code", async (t) => {
   const w = await chain(t);
@@ -21,8 +22,8 @@ test("a third developer's lines go on through a teammate only while their own ch
   assert.equal(w.read(carol), FILES[FLOW]);
 });
 
-/** A checkout that speaks the protocol by hand. */
-async function byHand(w, presence, onRequest) {
+/** A checkout that speaks the protocol by hand. Without `presence` it says nothing of itself. */
+async function byHand(w, presence, onRequest, user = 'dana') {
   const db = new DatabaseSync(join(w.world.dir, 'relay.db'), { readOnly: true });
   const rows = db.prepare('SELECT room, client_id, user FROM presence').all();
   db.close();
@@ -31,7 +32,7 @@ async function byHand(w, presence, onRequest) {
   const send = (message) => socket.send(JSON.stringify(message));
   const answers = [];
   await new Promise((resolve) => {
-    socket.addEventListener('open', () => send({ t: 'hello', v: 1, room: rows[0].room, token: TOKEN, clientId: 'direct-client-0001', user: 'dana' }));
+    socket.addEventListener('open', () => send({ t: 'hello', v: 1, room: rows[0].room, token: TOKEN, clientId: `direct-client-${user}`, user }));
     socket.addEventListener('message', (event) => {
       const message = JSON.parse(String(event.data));
       if (message.t === 'welcome') resolve();
@@ -39,7 +40,7 @@ async function byHand(w, presence, onRequest) {
       if (message.t === 'code-request') onRequest(message, send, id);
     });
   });
-  send({ t: 'presence', branch: 'feat/dana', what: '', code: true, version: 1, ...presence });
+  if (presence) send({ t: 'presence', branch: `feat/${user}`, what: '', code: true, version: 1, ...presence });
   return { send, id, answers, close: () => socket.close() };
 }
 
@@ -97,25 +98,101 @@ test('adopt --all from a teammate who built on this branch at the same moment sa
   assert.doesNotMatch(refused.stderr, /no unmerged change/);
 });
 
-test('a teammate whose coop adopt was refused has not built on this branch: that is not said, and one may have (#357)', async (t) => {
-  const { alice, bob, carol, write, adopt } = await setup(t);
+test('a teammate whose coop adopt took nothing is no reason to wait, whatever it failed for (#639)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol, write, adopt } = w;
   await write(bob, HELP, 'export const help = 2\n');
   await write(bob, NOTE, 'export const note = 2\n');
   await write(alice, HELP, 'export const help = 3\n');
+  await write(alice, FLOW, ALICE);
+  await write(alice, 'src/blob.ts', 'export const blob = "\0"\n');
   await adopt(carol, NOTE, '--from', 'bob');
-  await write(carol, FLOW, BOB);
-  const refused = await bob.coop('adopt', HELP, '--from', 'alice');
-  assert.match(refused.stderr, /nothing was taken: your version of src\/help\.ts does not merge cleanly with alice's/);
-  // Until alice's board has it that he takes nothing any more, he counts as building on her.
-  await waitFor(async () => (await alice.who()).peers.every((peer) => !peer.taking), { what: 'the end of his adopt' });
+  await write(carol, LIST, TWO);
+  chmodSync(join(bob.clone, FLOW), 0o444);
 
-  for (const [args, says] of [[[NOTE, '--from', 'bob'], /bob may just have taken work from you\. Two branches/], [[FLOW, '--from', 'carol'], /bob may just have taken work from you, and carol's branch is built on theirs\. Two branches/]]) {
-    const back = await alice.coop('adopt', ...args);
-    assert.equal(back.code, 1);
-    assert.match(back.stderr, says);
-    assert.match(back.stderr, /are never built on each other: try again in a minute\. If you undid a change of yours to build on theirs, and it is still missing, make it again\./);
-    assert.doesNotMatch(back.stderr, /is built on your unmerged work/);
+  // Each time one had the other's file, and could not use it. The other, asked next, is refused for the same reason and not for having given it.
+  const clash = /nothing was taken: your version of src\/help\.ts does not merge cleanly/;
+  for (const [files, why] of [[[HELP], clash], [[FLOW, 'src/blob.ts'], /src\/blob\.ts: alice's checkout says "alice's src\/blob\.ts is a binary file"/], [[FLOW], /could not write src\/flow\.ts \(read-only file\)/]]) {
+    for (const [dev, other, asked, says] of [[bob, alice, files, why], [alice, bob, [HELP], clash]]) {
+      const refused = await dev.coop('adopt', ...asked, '--from', other.name);
+      assert.equal(refused.code, 1);
+      assert.match(refused.stderr, says);
+      await waitFor(async () => (await other.who()).peers.every((peer) => !peer.taking), { what: `the end of ${dev.name}'s adopt` });
+    }
   }
+  // Through a third one it is no reason either.
+  await adopt(alice, LIST, '--from', 'carol');
+  await adopt(alice, NOTE, '--from', 'bob');
+});
+
+test('a teammate who was given a file may have taken it, unless their own checkout says that it did not (#357, #639)', async (t) => {
+  const w = await setup(t, ['alice', 'carol']);
+  const { alice, carol } = w;
+  await w.write(alice, HELP, 'export const help = 3\n');
+  await w.write(carol, FLOW, BOB);
+  const base = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  const lights = [{ nodeId: NOTE, path: NOTE, kind: 'edit', areas: [], touchedAt: Date.now() }];
+  const answer = (request, send) => send({ t: 'code-reply', to: request.from, id: request.id, ok: true, error: '', path: NOTE, symbol: '', status: 'modified', base, text: 'export const note = 9\n', lines: null, truncated: false, stack: true });
+  /** A teammate by hand, who has been given alice's file. `say` gives what they publish next, and waits until alice has it. */
+  const given = async (user, until) => {
+    const one = { user, hand: await byHand(w, { lights, version: 10 }, answer, user) };
+    t.after(() => one.hand.close());
+    one.sees = (what, is) => waitFor(async () => (await alice.who()).peers.some((peer) => peer.user === user && is(peer)), { what: `${user} ${what}` });
+    one.say = async (version, more) => {
+      one.hand.send({ t: 'presence', branch: `feat/${user}`, what: '', code: true, lights, version, ...more });
+      await one.sees(`at ${version}`, (peer) => peer.version === version);
+    };
+    one.ask = async (version, id, until) => {
+      await one.say(version, { taking: one.hand.id('alice') });
+      one.hand.send({ t: 'code-request', to: one.hand.id('alice'), id, path: HELP, symbol: '', want: 'adopt', gone: true, stack: true });
+      if (until) await one.say(until);
+      assert.equal((await waitFor(() => one.hand.answers.find((reply) => reply.id === id), { what: "alice's answer" })).ok, true);
+    };
+    await one.ask(11, 'request-0001', until);
+    return one;
+  };
+  const waits = async (file, from, says) => {
+    const refused = await alice.coop('adopt', file, '--from', from);
+    assert.equal(refused.code, 1, `${from}: ${says}`);
+    assert.match(refused.stderr, says);
+    assert.match(refused.stderr, /are never built on each other: try again in a minute\. If you undid a change of yours to build on theirs, and it is still missing, make it again\./);
+    assert.doesNotMatch(refused.stderr, /is built on your unmerged work/);
+  };
+
+  // Her link drops. The relay lets her in again with what it knows of her, and without `taking`: she has said nothing herself.
+  const dana = await given('dana');
+  await w.adopt(carol, NOTE, '--from', 'dana');
+  dana.hand.close();
+  await dana.sees('away', (peer) => !peer.online);
+  dana.hand = await byHand(w, null, answer);
+  await dana.sees('back', (peer) => peer.online && !peer.taking);
+  await waits(NOTE, 'dana', /dana may just have taken work from you\. Two branches/);
+  await waits(FLOW, 'carol', /dana may just have taken work from you, and carol's branch is built on theirs\. Two branches/);
+  // Now she has: it was not taken.
+  await dana.say(12);
+  await w.adopt(alice, NOTE, '--from', 'dana');
+
+  // Erin's co-op started again, and counts from the start: it may have written the file before it ended.
+  const erin = await given('erin');
+  for (const version of [1, 12]) await erin.say(version);
+  await waits(NOTE, 'erin', /^coop: erin may just have taken work from you\. Two branches/);
+  // On another branch: what was taken is on the one before.
+  const frank = await given('frank');
+  await frank.say(12, { branch: 'feat/other' });
+  await waits(NOTE, 'frank', /^coop: frank may just have taken work from you\. Two branches/);
+  // Taken, and off the board since. Another try that took nothing does not change that.
+  const gina = await given('gina');
+  await gina.say(12, { builtOn: { clientId: gina.hand.id('alice'), user: 'alice', files: [{ path: HELP, hash: 'a'.repeat(32) }] } });
+  await gina.say(13);
+  await waits(NOTE, 'gina', /^coop: gina may just have taken work from you\. Two branches/);
+  await gina.ask(14, 'request-0002');
+  await gina.say(15);
+  await waits(NOTE, 'gina', /^coop: gina may just have taken work from you\. Two branches/);
+  // He gave up before the answer came: it is of no use to him.
+  await given('henry', 12);
+  const other = await alice.coop('adopt', NOTE, '--from', 'henry');
+  assert.match(other.stderr, /dana/);
+  assert.doesNotMatch(other.stderr, /may just have taken/);
 });
 
 test("a teammate's base that moves, or a relay link that drops, while files are being taken: nothing is written", async (t) => {

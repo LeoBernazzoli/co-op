@@ -299,6 +299,20 @@ test('failure to save the snapshot aligned to main restores both previous versio
   assert.equal(restarted.snapshot(before[0].baseHash), first.onFork);
 });
 
+test('a file that git took out again counts as built on from the moment it is taken once more, before the next look at the files (#639)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-stack-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const stack = new Stack({ root, gitDir: join(root, '.git') }, () => {});
+  const take = (path) => stack.adopt('main', 'client-bob', 'bob', '', [{ path, text: flow, snapshot: flow, onFork: flow, added: true }]);
+  const told = () => stack.told('main').map((item) => item.path);
+  take('flow.ts');
+  take('other.ts');
+  stack.setUndone('main', new Set(['flow.ts', 'other.ts']), new Map(), new Set(), new Set());
+  assert.deepEqual(told(), []);
+  take('flow.ts');
+  assert.deepEqual(told(), ['flow.ts']);
+});
+
 test('a snapshot cut short on disk is no version at all, and is written again when it is taken again', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-stack-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
