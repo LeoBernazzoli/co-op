@@ -244,7 +244,7 @@ function findRepo(start) {
 }
 function repoRelative(repo, file, real = realpathSync) {
   const from = (real2) => relative(realPath(repo.root, real2), realPath(file, real2));
-  const outside = (rel2) => !rel2 || rel2.startsWith("..") || isAbsolute(rel2);
+  const outside = (rel2) => !rel2 || rel2 === ".." || rel2.startsWith(`..${sep}`) || isAbsolute(rel2);
   let rel = from(real);
   if (outside(rel)) {
     const onDisk = from(realpathSync.native);
