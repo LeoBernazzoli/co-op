@@ -936,7 +936,8 @@ export function fileAt(root: string, commit: string, path: string): Promise<stri
   const key = `${root}|${commit}|${path}`;
   const known = textsAt.get(key);
   if (known) return known;
-  const text = tryGit(root, ['show', `${commit}:${path}`]);
+  // Not `git show`: of a name with `[` or `*` that is not there it answers with nothing, and no error.
+  const text = tryGit(root, ['cat-file', 'blob', `${commit}:${path}`]);
   if (!/^[0-9a-f]{40,}$/.test(commit)) return text;
   keepText(key, text);
   // Not there, or not known here yet: a fetch may change that.

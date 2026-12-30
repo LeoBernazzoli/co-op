@@ -893,7 +893,7 @@ function fileAt(root, commit, path) {
   const key2 = `${root}|${commit}|${path}`;
   const known = textsAt.get(key2);
   if (known) return known;
-  const text2 = tryGit(root, ["show", `${commit}:${path}`]);
+  const text2 = tryGit(root, ["cat-file", "blob", `${commit}:${path}`]);
   if (!/^[0-9a-f]{40,}$/.test(commit)) return text2;
   keepText(key2, text2);
   void text2.then((found) => (found === null || found.length > MAX_TEXT_KEPT) && textsAt.delete(key2));
@@ -1394,7 +1394,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+d940e3d0d2" : "dev";
+var BUILD = true ? "2.0.5+f2be95e087" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();

@@ -26,7 +26,9 @@ test('show --diff of an adopted new file is the change made on top of it; an ord
   const adopt = await alice.coop('adopt', 'new.ts', '--from', 'bob');
   assert.equal(adopt.code, 0, adopt.stderr || adopt.stdout);
   await write(alice, bob, 'new.ts', "export const color = 'red';\nexport const size = 12;\n");
-  await write(alice, bob, 'own.ts', 'export const mine = 1;\n');
+  // The second as a route is named in Next.js and SvelteKit: git takes `[` for a pattern.
+  const own = ['own.ts', '[id].ts'];
+  for (const file of own) await write(alice, bob, file, 'export const mine = 1;\n');
 
   const diff = await bob.coop('show', 'new.ts', '--from', 'alice', '--diff');
   assert.match(diff.stdout, /what alice changed in new\.ts/);
@@ -34,7 +36,9 @@ test('show --diff of an adopted new file is the change made on top of it; an ord
   assert.match(diff.stdout, /^\+export const size = 12;$/m);
   assert.doesNotMatch(diff.stdout, /^[+-].*color/m);
 
-  const whole = await bob.coop('show', 'own.ts', '--from', 'alice', '--diff');
-  assert.match(whole.stdout, /a file that is not on main yet/);
-  assert.match(whole.stdout, /^export const mine = 1;$/m);
+  for (const file of own) {
+    const whole = await bob.coop('show', file, '--from', 'alice', '--diff');
+    assert.match(whole.stdout, /a file that is not on main yet/, file);
+    assert.match(whole.stdout, /^export const mine = 1;$/m, file);
+  }
 });
