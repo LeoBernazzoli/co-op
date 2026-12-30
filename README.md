@@ -93,7 +93,7 @@ We wrote three pairs of clashing features for a small React app. Two Claude Code
 
 With co-op the job was between 17% cheaper and 6% dearer, and between 57 seconds faster and 25 slower, counting the agent that repairs a failed merge.
 
-With five agents at once, in three runs, 4, 4 and all 5 branches merged without a conflict.
+With five agents at once, in three runs, each with a newer build, 4, 4 and all 5 branches merged without a conflict.
 
 This was in December 2026, before version 1.5: 2.0 has not been measured. [Numbers and raw reports](bench/README.md#results-so-far).
 
@@ -102,11 +102,10 @@ This was in December 2026, before version 1.5: 2.0 has not been measured. [Numbe
 **Watch it first.** You need Node.js 22.13+ and git 2.40+, no agent and no account:
 
 ```bash
-git clone https://github.com/LeoBernazzoli/co-op.git && cd co-op
-npm install && node scripts/demo.mjs
+git clone --depth 1 https://github.com/LeoBernazzoli/co-op.git && cd co-op && npm install && node scripts/demo.mjs
 ```
 
-Two people change the same line, first with git alone, then with co-op: the stop, `coop adopt`, `coop restack` and the merge. The two edits are scripted, the rest is real. It takes about 15 seconds, in a temporary folder that it deletes.
+Two people change the same line, first with git alone, then with co-op: the stop, `coop adopt`, `coop restack` and the merge. The two edits are scripted, the rest is real. After the download it takes about 15 seconds, in a temporary folder that it deletes.
 
 **Then play both people**, with Claude Code, in the same folder:
 

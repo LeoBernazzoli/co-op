@@ -80,7 +80,7 @@ That is enough to start with. For the rarer cases, see [What an agent is told, i
 
 The [README](../README.md#set-it-up) has prompts that do all of this. Here are the same steps by hand, with every option.
 
-Every machine needs Node.js 22.13 or newer and git 2.40 or newer, on macOS, Linux or Windows ([what differs there](#on-windows)).
+Every machine needs Node.js 22.13 or newer and git 2.40 or newer, on macOS, Linux or Windows ([what differs there](#on-windows)). The newest Claude Code that co-op was tried with is 2.1.341; an older one may lack a command the setup uses.
 
 One person starts the **relay**, the small server that connects your team, and invites the others. Then each developer installs the plugin. The next two sections are enough to start.
 
@@ -89,8 +89,7 @@ One person starts the **relay**, the small server that connects your team, and i
 On a machine everyone can reach:
 
 ```bash
-git clone https://github.com/LeoBernazzoli/co-op ~/co-op-relay
-cd ~/co-op-relay && npm install && npm run build
+git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/co-op-relay && cd ~/co-op-relay && npm install && npm run build
 ```
 
 Make it a service of yours, then let each person in, with the repositories they work on:
