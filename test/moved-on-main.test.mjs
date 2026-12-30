@@ -12,8 +12,8 @@ const START = ['one', 'two', 'three', 'four', 'five', 'six'].map((name) => `expo
 const [WAS, NOW] = ['src/a.ts', 'app/a.ts'];
 const SAID = "coop: main moved src/a.ts to app/a.ts, where ann has unmerged changes to it. To git that is one file, and co-op does not try the two versions. Commit, then git merge origin/main, before you go on with it.";
 
-/** Ann is on the main that moved the files, and Bob, who has fetched it, on the one before. `partial`: his clone has only the files that he checked out. */
-async function setup(t, { partial = false, env = {} } = {}) {
+/** Ann is on the main that moved the files, and Bob, who has fetched it, on the one before. `behind`: so is she, and has not fetched. `partial`: his clone has only the files that he checked out. */
+async function setup(t, { behind = false, partial = false, env = {} } = {}) {
   const world = await makeWorld({ [WAS]: START, 'src/b.ts': START.replaceAll("'\n", " of b'\n"), 'README.md': 'hello\n' }, ['ann', 'bob']);
   const relay = await startRelay(world.dir, 'moved-token');
   const seed = join(world.dir, 'seed');
@@ -22,7 +22,7 @@ async function setup(t, { partial = false, env = {} } = {}) {
   writeFileSync(join(seed, 'app/b.ts'), `${readFileSync(join(seed, 'app/b.ts'), 'utf8')}export {}\n`);
   await git(seed, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid', 'commit', '-qam', 'the app folder');
   await git(seed, 'push', '-q', 'origin', 'HEAD:main');
-  await git(world.clones.ann, 'pull', '-q', '--ff-only', 'origin', 'main');
+  if (!behind) await git(world.clones.ann, 'pull', '-q', '--ff-only', 'origin', 'main');
   if (partial) {
     const origin = join(world.dir, 'origin.git');
     await git(origin, 'config', 'uploadpack.allowFilter', 'true');
@@ -86,6 +86,32 @@ test('told too when the teammate comes to it later, and nothing before', async (
   await edit(ann, 'app/b.ts', 'three', bob);
   assert.doesNotMatch(await news(bob), /main moved/);
   await edit(ann, NOW, 'five', bob);
+  await hears(bob, SAID);
+});
+
+test('in conflict with a teammate who then merges that main: told that the file moved, and not that the conflict is gone', async (t) => {
+  const { ann, bob, edit, news } = await setup(t, { behind: true });
+  await edit(ann, WAS, 'three', bob);
+  let heard = await edit(bob, WAS, 'three', ann);
+  assert.match(heard, /would not merge/);
+  await git(ann.clone, 'commit', '-qam', 'ann');
+  await git(ann.clone, 'pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main');
+  await ann.who();
+  await waitFor(async () => (heard += `\n${await news(bob)}`).split('\n').includes(SAID), { what: SAID });
+  assert.doesNotMatch(heard + (await news(bob)), /no longer has the changes/);
+});
+
+test('not told of a teammate who moved it herself and has its old name on her board: the two versions are tried. Told once she has fetched, and that ends', async (t) => {
+  const { ann, bob, edit, hears, news } = await setup(t, { behind: true });
+  mkdirSync(join(ann.clone, 'app'));
+  await git(ann.clone, 'mv', WAS, NOW);
+  await edit(ann, NOW, 'three', bob);
+  let heard = await edit(bob, WAS, 'five', ann);
+  assert.match(heard, /A trial merge says this edit, as written, merges with their version/);
+  for (let i = 0; i < 10; i++) heard += await news(bob);
+  assert.doesNotMatch(heard, /main moved/);
+  await git(ann.clone, 'fetch', '-q');
+  await ann.who();
   await hears(bob, SAID);
 });
 

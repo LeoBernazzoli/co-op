@@ -1176,22 +1176,28 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** What main moved from one of its commits to another, as last asked. */
   let mainMoved: { on: string; now?: Map<string, string> } = { on: '', now: new Map() };
+  /** Whether main moved `path` to where they change it. Not when they share code and their board has the old name too: they moved it themselves, and the two versions are tried. */
+  const changesMoved = ({ code, lights }: Presence, path: string): boolean => {
+    const there = mainMoved.now?.get(path);
+    const has = (name: string) => lights.some((light) => light.kind === 'edit' && light.path === name);
+    return there !== undefined && has(there) && !(code && has(path));
+  };
   /** Of `away`, files changed here that main has no more: tells that main moved one to where a teammate changes it (#622). Asked once for each main, one git at a time, and no hook waits for it. */
   const noteAway = async (fork: string, tip: string, away: string[]): Promise<void> => {
-    const theirs = new Map([...peers.values()].flatMap((peer) => peer.lights.filter(({ kind }) => kind === 'edit').map(({ path }) => [path, peer] as const)));
-    // One merge of main ends it for every file and teammate: said once, until then.
+    // One merge of main ends it for every file and teammate: said once, until then. Git is asked of each main all the same, for what `takeMail` leaves out.
     const id = `${behindId()}|moved`;
-    if (!theirs.size || noticeIds.has(id) || !mainMoved.now) return;
+    if (![...peers.values()].some(({ lights }) => lights.some(({ kind }) => kind === 'edit')) || !mainMoved.now) return;
     const on = `${fork}..${tip}`;
     if (mainMoved.on !== on) {
       mainMoved = { on };
       mainMoved.now = await movedBetween(repo.root, fork, tip);
     }
-    const { now } = mainMoved;
-    const both = away.filter((path) => theirs.has(now?.get(path) ?? ''));
-    const there = now?.get(both[0] ?? '');
-    const peer = theirs.get(there ?? '');
-    if (there && peer && id === `${behindId()}|moved`) addNotice(id, noteMainMoved(both[0] as string, there, fromName(peer), both.length - 1, mergeMain()));
+    const both = away.flatMap((path) => {
+      const peer = [...peers.values()].find((one) => changesMoved(one, path));
+      return peer ? [{ path, peer }] : [];
+    });
+    const [first] = both;
+    if (first && id === `${behindId()}|moved`) addNotice(id, noteMainMoved(first.path, mainMoved.now?.get(first.path) as string, fromName(first.peer), both.length - 1, mergeMain()));
   };
 
   /** What `pushedBranches` found, for the `refs` of a scan and the main branch then, `ref` at `tip` (#314). */
@@ -2063,10 +2069,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return true;
   };
 
+  /** Of a notice that a conflict ended: its `clientId|path`. */
+  const endedKey = (n: Notice): string | null => {
+    const key = n.hold || !n.id.startsWith('trial|') ? null : n.id.slice('trial|'.length, n.id.lastIndexOf('|'));
+    return key && !toldTrial.has(key) ? key : null;
+  };
+
   /** The notices a session has yet to hear. That a conflict ended is news only to one that can have heard of it. */
   const unheardBy = (s: LocalSession): Notice[] => {
-    const endedBefore = (n: Notice) => n.at < s.began && !n.hold && n.id.startsWith('trial|') && !toldTrial.has(n.id.slice('trial|'.length, n.id.lastIndexOf('|')));
-    return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
+    return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !(n.at < s.began && endedKey(n)));
   };
 
   /** Looks at the working tree again when there is word of a conflict or of a file taken to tell: a switch of branch, a reset or the command that just ran can have ended it. `always`: also when there is none, for what comes next. */
@@ -2094,7 +2105,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       triedAt.delete(key);
       return false;
     });
-    const unheard = unheardBy(s);
+    // That one ended is not so of a file that main moved to where they go on with it: `noteAway` tells of that. While git is asked, it waits.
+    notices = notices.filter((n) => {
+      const [id = '', ...path] = endedKey(n)?.split('|') ?? [];
+      const peer = peers.get(id);
+      return !peer || !changesMoved(peer, path.join('|'));
+    });
+    const unheard = unheardBy(s).filter((n) => mainMoved.now || !endedKey(n));
     markHeard(s, unheard);
     // Several files of one teammate's that moved on after they were taken are one piece of news.
     const fresh = unheard.flatMap((n): (Notice & { files?: number })[] => {

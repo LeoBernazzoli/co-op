@@ -1403,7 +1403,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+3751d2de6f" : "dev";
+var BUILD = true ? "2.0.5+526fa5b217" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6061,20 +6061,25 @@ async function runDaemon(repo, origin) {
     return fork;
   };
   let mainMoved = { on: "", now: /* @__PURE__ */ new Map() };
+  const changesMoved = ({ code: code2, lights }, path) => {
+    const there = mainMoved.now?.get(path);
+    const has = (name) => lights.some((light) => light.kind === "edit" && light.path === name);
+    return there !== void 0 && has(there) && !(code2 && has(path));
+  };
   const noteAway = async (fork, tip, away) => {
-    const theirs = new Map([...peers.values()].flatMap((peer2) => peer2.lights.filter(({ kind }) => kind === "edit").map(({ path }) => [path, peer2])));
     const id = `${behindId()}|moved`;
-    if (!theirs.size || noticeIds.has(id) || !mainMoved.now) return;
+    if (![...peers.values()].some(({ lights }) => lights.some(({ kind }) => kind === "edit")) || !mainMoved.now) return;
     const on = `${fork}..${tip}`;
     if (mainMoved.on !== on) {
       mainMoved = { on };
       mainMoved.now = await movedBetween(repo.root, fork, tip);
     }
-    const { now } = mainMoved;
-    const both2 = away.filter((path) => theirs.has(now?.get(path) ?? ""));
-    const there = now?.get(both2[0] ?? "");
-    const peer = theirs.get(there ?? "");
-    if (there && peer && id === `${behindId()}|moved`) addNotice(id, noteMainMoved(both2[0], there, fromName(peer), both2.length - 1, mergeMain()));
+    const both2 = away.flatMap((path) => {
+      const peer = [...peers.values()].find((one) => changesMoved(one, path));
+      return peer ? [{ path, peer }] : [];
+    });
+    const [first] = both2;
+    if (first && id === `${behindId()}|moved`) addNotice(id, noteMainMoved(first.path, mainMoved.now?.get(first.path), fromName(first.peer), both2.length - 1, mergeMain()));
   };
   let pushed = { refs: "", ref: "", tip: "", branches: [] };
   const lookAtPushed = async (refs, { ref, tip }) => {
@@ -6770,9 +6775,12 @@ ${state2}`;
     notices = notices.filter((n) => !about(n));
     return true;
   };
+  const endedKey = (n) => {
+    const key3 = n.hold || !n.id.startsWith("trial|") ? null : n.id.slice("trial|".length, n.id.lastIndexOf("|"));
+    return key3 && !toldTrial.has(key3) ? key3 : null;
+  };
   const unheardBy = (s) => {
-    const endedBefore = (n) => n.at < s.began && !n.hold && n.id.startsWith("trial|") && !toldTrial.has(n.id.slice("trial|".length, n.id.lastIndexOf("|")));
-    return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
+    return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !(n.at < s.began && endedKey(n)));
   };
   const scanBeforeNews = async (s, always = false) => {
     if (!always && !unheardBy(s).some((n) => /^(trial|overlap|taken|behind)\|/.test(n.id))) return;
@@ -6789,7 +6797,12 @@ ${state2}`;
       triedAt.delete(key3);
       return false;
     });
-    const unheard = unheardBy(s);
+    notices = notices.filter((n) => {
+      const [id = "", ...path] = endedKey(n)?.split("|") ?? [];
+      const peer = peers.get(id);
+      return !peer || !changesMoved(peer, path.join("|"));
+    });
+    const unheard = unheardBy(s).filter((n) => mainMoved.now || !endedKey(n));
     markHeard(s, unheard);
     const fresh = unheard.flatMap((n) => {
       const all = unheard.flatMap(({ moved }) => moved && moved.peerId === n.moved?.peerId ? moved : []);
