@@ -410,7 +410,7 @@ test('the commit that an amend replaced is read once for all edits of a file tha
   await alice.hook('SessionStart');
   await waitFor(async () => (await alice.who()).peers.some((peer) => peer.lights.length), { what: 'what he changed' });
   for (const to of [7, 8]) assert.doesNotMatch((await alice.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: 'return 6', new_string: `return ${to}` } })).stdout, /"deny"/);
-  const read = readFileSync(trace, 'utf8').split('\n').filter((line) => / start /.test(line) && line.includes(`show ${old.slice(0, 12)}`));
+  const read = readFileSync(trace, 'utf8').split('\n').filter((line) => / start /.test(line) && line.includes(`cat-file blob ${old.slice(0, 12)}`));
   assert.equal(read.length, 1, read.join('\n'));
 });
 
@@ -488,7 +488,7 @@ test('files are read ahead in groups that the cache holds, each as git gives it 
   delete process.env.GIT_TRACE2;
   const started = readFileSync(trace, 'utf8').split('\n').filter((line) => / start /.test(line));
   // What is too long to be kept is read again.
-  assert.deepEqual(['cat-file', 'show'].map((command) => started.filter((line) => line.includes(` ${command} `)).length), [3, 2], started.join('\n'));
+  assert.deepEqual(['cat-file --batch', 'cat-file blob'].map((command) => started.filter((line) => line.includes(` ${command}`)).length), [3, 2], started.join('\n'));
   // git gives no sizes to go by where something is not text: then one after the other.
   assert.deepEqual(await read(['binary.ts', 'f1.ts']), [['binary.ts', '\0\ufffd\n', '\0\ufffd\n'], ['f1.ts', '1\n', '1\n']]);
   // Its end reads as what git says before the next file, just where the sizes would lead.

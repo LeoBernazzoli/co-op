@@ -193,7 +193,7 @@ for (const [what, only, hers, his] of [
   // His version is there: how git merges the file is asked next.
   ['a merge with what he deleted', ' -z merge ', (alice) => writeFileSync(join(alice.clone, FILE), TEXT.replace('const a = 1;', 'const a = 3;')), (bob) => rmSync(join(bob.clone, FILE))],
   // The name she imports is gone there: whether the file is here as on main is asked next.
-  ['a file that imports what he took out', ` show `, (alice) => writeFileSync(join(alice.clone, 'src/new.ts'), "import { b } from './a';\nexport const n = b;\n"), (bob) => writeFileSync(join(bob.clone, FILE), TEXT.replace('export const b = 1;\n', ''))],
+  ['a file that imports what he took out', ` cat-file blob `, (alice) => writeFileSync(join(alice.clone, 'src/new.ts'), "import { b } from './a';\nexport const n = b;\n"), (bob) => writeFileSync(join(bob.clone, FILE), TEXT.replace('export const b = 1;\n', ''))],
 ]) {
   test(`the end of a turn says what it has when git never answers about ${what}`, { skip: process.platform === 'win32' }, async (t) => {
     const { alice, bob, gitWith } = await start(t, undefined, 0, 0.01);
@@ -287,7 +287,7 @@ test('the look after a commit asks for the commits beside the differences, and f
   const lines = readFileSync(asked, 'utf8').split('\n');
   const when = (what) => lines.findIndex((line) => new RegExp(what).test(line));
   assert.ok(when('^start .* diff .*--numstat') < when('^end .* log .* -g '), lines.join('\n'));
-  assert.ok(when('^start .* --stdin filter') < when(`^end .* show .*:${FILE}`), lines.join('\n'));
+  assert.ok(when('^start .* --stdin filter') < when(`^end .* cat-file blob .*:${FILE}`), lines.join('\n'));
 });
 
 test('a filter that comes or goes while the names of a new change are looked up is asked for again (#503)', { skip: process.platform === 'win32' }, async (t) => {
