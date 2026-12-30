@@ -628,9 +628,10 @@ function commandLines(args: string[]): string[][] {
 /**
  * Every tracked path that differs from `base` in the working tree, committed or not; null when git cannot tell.
  * `gone`: those of them that git has as deleted, even where a file it ignores is still on disk.
+ * `added`: those that `base` does not have.
  * `among`: git looks at these files only, if a command line can hold them.
  */
-export async function changedFiles(root: string, base: string, among: string[] = []): Promise<{ files: string[]; gone: string[] } | null> {
+export async function changedFiles(root: string, base: string, among: string[] = []): Promise<{ files: string[]; gone: string[]; added: string[] } | null> {
   const names = among.join(' ');
   // Not a name that git would not know again: one that is not UTF-8, or that git on macOS composes when it is an argument.
   const paths = names.length > MAX_PATHS_LENGTH || names.includes('\uFFFD') || names !== names.normalize('NFC') ? [] : among;
@@ -650,7 +651,8 @@ export async function changedFiles(root: string, base: string, among: string[] =
   const binary = files.filter((path) => counted.get(path) === '-' && before(path) && !path.includes('\n'));
   const now = binary.length ? (await gitResult(root, ['hash-object', '--stdin-paths'], { input: binary.map((path) => `${path}\n`).join('') })).stdout.split('\n') : [];
   const same = new Set(binary.filter((path, at) => now[at] === before(path)));
-  return { files: files.filter((path) => !same.has(path)), gone: [...raw].filter(([, line]) => line.endsWith(' D')).map(([path]) => path) };
+  const as = (status: string) => [...raw].filter(([, line]) => line.endsWith(` ${status}`)).map(([path]) => path);
+  return { files: files.filter((path) => !same.has(path)), gone: as('D'), added: as('A') };
 }
 
 /** `ask` about one file, together with all who ask until the last such git has ended: who takes a moved folder asks for each of its files (#353). Each is answered by a git that started after the question. */
@@ -1160,6 +1162,17 @@ export async function commonBase(root: string, a: string, b: string): Promise<st
   // One that is not known here yet: a fetch may change that.
   void base.then((found) => found ?? textsAt.delete(key));
   return base;
+}
+
+/** What says that this is a partial clone, with what git left out of it and downloads once something reads it; empty in any other. */
+export const leftOut = async (root: string): Promise<string> => (await gitResult(root, ['config', '--get-regexp', '^remote\\..*\\.(promisor|partialclonefilter)$'])).stdout;
+
+/** The files that moved between two commits, as git pairs them in a merge: the new name of each by the old one. In a partial clone only what was not changed too, and nothing in one without its folders: git would download the rest to compare it. */
+export async function movedBetween(root: string, from: string, to: string): Promise<Map<string, string>> {
+  const partial = await leftOut(root);
+  // Of each: how alike the two are, the old name, the new one.
+  const said = partial.includes('tree:') ? [] : splitNul(await tryGit(root, ['diff-tree', '-r', '-z', partial ? '-M100%' : '-M', '-l7000', '--no-rename-empty', '--diff-filter=R', '--name-status', from, to]));
+  return new Map(said.flatMap((_, i) => (i % 3 ? [] : [[said[i + 1], said[i + 2]] as [string, string]])));
 }
 
 /** The commit a ref or expression names; null when it names none. */

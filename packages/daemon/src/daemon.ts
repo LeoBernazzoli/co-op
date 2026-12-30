@@ -82,6 +82,7 @@ import {
   MAX_GIT_AT_ONCE,
   mergeAttribute,
   merging,
+  movedBetween,
   readTogether,
   rebasedBranch,
   repoKey,
@@ -123,6 +124,7 @@ import {
   manifestsOf,
   mergeOrder,
   noteBehind,
+  noteMainMoved,
   noteClashes,
   noteImports,
   noteMoreFiles,
@@ -1128,7 +1130,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     hiddenKey = key;
   };
   /** The last scan's answer from `git diff`, and what it holds for. */
-  let diffed: { key: string; files: string[]; gone: Set<string>; hunks: Map<string, FileHunks> } | null = null;
+  let diffed: { key: string; files: string[]; gone: Set<string>; away: string[]; hunks: Map<string, FileHunks> } | null = null;
 
   /** Another one each time HEAD moves. Without a reflog, only when the branch is another one. */
   const headStamp = (): string => `${branchOnDisk(repo.gitDir)}|${statSync(join(repo.gitDir, 'logs', 'HEAD'), { throwIfNoEntry: false })?.size}`;
@@ -1168,6 +1170,26 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       });
     readingCommits = { on: look.on, fork };
     return fork;
+  };
+
+  /** What main moved from one of its commits to another, as last asked. */
+  let mainMoved: { on: string; now?: Map<string, string> } = { on: '', now: new Map() };
+  /** Of `away`, files changed here that main has no more: tells that main moved one to where a teammate changes it (#622). Asked once for each main, one git at a time, and no hook waits for it. */
+  const noteAway = async (fork: string, tip: string, away: string[]): Promise<void> => {
+    const theirs = new Map([...peers.values()].flatMap((peer) => peer.lights.filter(({ kind }) => kind === 'edit').map(({ path }) => [path, peer] as const)));
+    // One merge of main ends it for every file and teammate: said once, until then.
+    const id = `${behindId()}|moved`;
+    if (!theirs.size || noticeIds.has(id) || !mainMoved.now) return;
+    const on = `${fork}..${tip}`;
+    if (mainMoved.on !== on) {
+      mainMoved = { on };
+      mainMoved.now = await movedBetween(repo.root, fork, tip);
+    }
+    const { now } = mainMoved;
+    const both = away.filter((path) => theirs.has(now?.get(path) ?? ''));
+    const there = now?.get(both[0] ?? '');
+    const peer = theirs.get(there ?? '');
+    if (there && peer && id === `${behindId()}|moved`) addNotice(id, noteMainMoved(both[0] as string, there, fromName(peer), both.length - 1, mergeMain()));
   };
 
   /** What `pushedBranches` found, for the `refs` of a scan and the main branch then, `ref` at `tip` (#314). */
@@ -1248,11 +1270,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const known = diffed?.key === key ? diffed : null;
       // A file that is as main has it by now holds nothing unmerged, whatever this branch's history says: it was squashed, or main was rewritten.
       const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
-      const tracked = known || !base ? { files: [], gone: [] } : await changedFiles(repo.root, base);
+      const tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
       // Not "nothing changed": the board stays as it was.
       if (base && !known && !tracked) throw new Error('git diff failed');
       // Of the files changed here only: what else main changed is not read, which a partial clone would download.
       const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
+      // Those that main had when this branch left it, and has no more.
+      const away = known?.away ?? unlanded?.added.filter((path) => tracked?.files.includes(path) && !tracked.added.includes(path)) ?? [];
       const taken = stack.adopted(branch);
       const mine = unlanded && new Set([...unlanded.files, ...untracked, ...taken.map((item) => item.path)]);
       let files = known?.files ?? [...new Set([...(tracked?.files ?? []), ...untracked.sort()])].filter((path) => !mine || mine.has(path));
@@ -1274,7 +1298,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: new Map<string, FileHunks>(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
       // Not when git wrote the files meanwhile, or still does: the status is of one branch then, and the differences may be of another (#338).
-      diffed = tracked && complete && !cut && !existsSync(join(repo.gitDir, 'index.lock')) && indexStamp() === index ? { key, files, gone, hunks: read } : null;
+      diffed = tracked && complete && !cut && !existsSync(join(repo.gitDir, 'index.lock')) && indexStamp() === index ? { key, files, gone, away, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
         // A file of theirs that git does not track here yet: git would call it deleted, so it is compared by hand.
@@ -1405,6 +1429,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         queueAdoptedCheck(from, path);
       }
       publish();
+      if (fork && moved && away.length) void noteAway(fork, moved, away);
       if (trunk) void lookAtPushed(await refs, trunk);
     } catch (error) {
       log(`rescan failed: ${String(error)}`);
@@ -2008,7 +2033,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const isBuiltOn = (n: Notice): boolean =>
     n.id.startsWith('builder|')
       ? stack.builders(own.branch).some((item) => n.id.startsWith(`builder|${item.to}|`) && buildsHere(item))
-      : n.id.startsWith('behind|') ? n.id === behindId() : !n.id.startsWith('taken|') || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
+      : n.id.startsWith('behind|') ? n.id.startsWith(behindId()) : !n.id.startsWith('taken|') || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
 
   /** That this branch has to merge main is so until it does. */
   const behindId = (): string => `behind|${own.branch}|${ownFork}`;

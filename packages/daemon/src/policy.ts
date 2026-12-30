@@ -1277,6 +1277,10 @@ export function notePushed(path: string, main: string, { name, spec, author, at,
 export const noteBehind = (path: string, user: string, merge: string): string =>
   `coop: a part of your branch is on main already, and ${user} changed ${path} there since. Commit, then ${merge}, before their branch is merged: once it is on main too, git conflicts in that part.`;
 
+/** To whoever changes a file that main has under another name by now, where a teammate changes it (#622). `more`: how many other files of theirs that is so of. */
+export const noteMainMoved = (path: string, there: string, user: string, more: number, merge: string): string =>
+  `coop: main moved ${safeName(path)} to ${safeName(there)}, where ${user} has unmerged changes to it${more ? `; the same goes for ${more} more of the files you changed` : ''}. To git that is one file, and co-op does not try the two versions. Commit, then ${merge}, before you go on with it.`;
+
 /**
  * Said when a file starts to conflict with someone's version, when it conflicts
  * in more places than before, and when it stops: `before` is the count the

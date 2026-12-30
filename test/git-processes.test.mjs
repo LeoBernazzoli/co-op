@@ -535,7 +535,7 @@ test('one git status gives branch, HEAD and new files, in a repository without c
   await gitResult(alice, ['merge', 'other']);
   const conflicted = await treeStatus(alice);
   assert.equal(conflicted.branch, 'feat/alice');
-  assert.deepEqual(await changedFiles(alice, base), { files: ['a b.txt'], gone: [] });
+  assert.deepEqual(await changedFiles(alice, base), { files: ['a b.txt'], gone: [], added: [] });
   // Its path is read from the line too: a change there is a change of state.
   utimesSync(join(alice, 'a b.txt'), 1, 1);
   assert.notEqual((await treeStatus(alice)).state, conflicted.state);
@@ -554,12 +554,12 @@ test('a scan leaves the index alone, and files only written again as they were a
   };
   const before = index();
   for (const name of ['same.txt', 'bin']) again(name);
-  assert.deepEqual(await changedFiles(alice, base), { files: [], gone: [] });
+  assert.deepEqual(await changedFiles(alice, base), { files: [], gone: [], added: [] });
   assert.equal(await treeDiff(alice, base, [], false), '');
   writeFileSync(join(alice, 'a.txt'), 'other\n');
   writeFileSync(join(alice, 'bin2'), 'x\0z');
   rmSync(join(alice, 'gone'));
-  assert.deepEqual(await changedFiles(alice, base), { files: ['a.txt', 'bin2', 'gone'], gone: ['gone'] });
+  assert.deepEqual(await changedFiles(alice, base), { files: ['a.txt', 'bin2', 'gone'], gone: ['gone'], added: [] });
   const diff = await treeDiff(alice, base, [], false);
   assert.deepEqual(diff.match(/^diff --git .*/gm), ['a.txt', 'bin2', 'gone'].map((name) => `diff --git a/${name} b/${name}`));
   assert.deepEqual(index(), before, 'the index was not written');
@@ -573,7 +573,7 @@ test('a scan leaves the index alone, and files only written again as they were a
     writeFileSync(join(alice, name), text);
     await git(alice, 'add', '-N', name);
   }
-  assert.deepEqual(await changedFiles(alice, base), { files: ['a.txt', 'announced', 'bin2', 'empty', 'gone', 'mode', moved, 'same.txt'], gone: ['gone', 'same.txt'] });
+  assert.deepEqual(await changedFiles(alice, base), { files: ['a.txt', 'announced', 'bin2', 'empty', 'gone', 'mode', moved, 'same.txt'], gone: ['gone', 'same.txt'], added: ['announced', 'empty', moved] });
 });
 
 test('the git behind Apple’s launcher is used directly, and when it is gone the launcher is back', { skip: process.platform !== 'darwin' }, async (t) => {

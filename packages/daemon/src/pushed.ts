@@ -3,7 +3,7 @@
  * Nothing is fetched, and nothing goes over the relay. In doubt a branch is left out: what is told of one must be true.
  */
 import { LIMITS, sanitizeUser, text } from '@coop/protocol';
-import { commonBase, filesAt, gitResult, gitVersion, mergeAttribute } from './git.ts';
+import { commonBase, filesAt, gitResult, gitVersion, leftOut, mergeAttribute } from './git.ts';
 import { mergeBranches, mergeFile, trialMerge, type TrialConflict } from './merge.ts';
 import { branchName, personName } from './policy.ts';
 import { GONE, landedScore } from './stack.ts';
@@ -26,7 +26,7 @@ export async function pushedBranches(root: string, mainRef: string, main: string
   /** Not the main branch, nor one that a merge queue made for a try, nor one that is here under the same name. */
   const counts = (ref: string): boolean => ref.startsWith(remote) && ref !== mainRef && !/^(HEAD|main|master|trunk|develop|dev)$|^gh-readonly-queue\//.test(ref.slice(remote.length)) && !names.has(`refs/heads/${ref.slice(remote.length)}`);
   // Where there is none, git is not asked anything: after each commit here that would fall into the next scans. It would download what a partial clone left out.
-  if (!remote || ![...names].some(counts) || (await gitResult(root, ['config', '--get-regexp', '^remote\\..*\\.promisor$'])).stdout) return [];
+  if (!remote || ![...names].some(counts) || (await leftOut(root))) return [];
   const me = /<.+>/.exec((await gitResult(root, ['var', 'GIT_AUTHOR_IDENT'])).stdout.toLowerCase())?.[0];
   if (!me) return [];
   const { stdout } = await gitResult(root, ['for-each-ref', '--sort=-committerdate', `--count=${MAX_BRANCHES}`, `--no-merged=${main}`, '--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)', remote]);

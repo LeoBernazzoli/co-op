@@ -715,7 +715,8 @@ async function changedFiles(root, base, among = []) {
   const now = binary.length ? (await gitResult(root, ["hash-object", "--stdin-paths"], { input: binary.map((path) => `${path}
 `).join("") })).stdout.split("\n") : [];
   const same = new Set(binary.filter((path, at) => now[at] === before(path)));
-  return { files: files.filter((path) => !same.has(path)), gone: [...raw].filter(([, line]) => line.endsWith(" D")).map(([path]) => path) };
+  const as = (status3) => [...raw].filter(([, line]) => line.endsWith(` ${status3}`)).map(([path]) => path);
+  return { files: files.filter((path) => !same.has(path)), gone: as("D"), added: as("A") };
 }
 function askTogether(ask) {
   let next = null;
@@ -1050,6 +1051,12 @@ async function commonBase(root, a, b) {
   if (/\|[0-9a-f]{40,}\.{3}[0-9a-f]{40,}$/.test(key2)) keepText(key2, base);
   void base.then((found) => found ?? textsAt.delete(key2));
   return base;
+}
+var leftOut = async (root) => (await gitResult(root, ["config", "--get-regexp", "^remote\\..*\\.(promisor|partialclonefilter)$"])).stdout;
+async function movedBetween(root, from, to) {
+  const partial = await leftOut(root);
+  const said = partial.includes("tree:") ? [] : splitNul(await tryGit(root, ["diff-tree", "-r", "-z", partial ? "-M100%" : "-M", "-l7000", "--no-rename-empty", "--diff-filter=R", "--name-status", from, to]));
+  return new Map(said.flatMap((_, i) => i % 3 ? [] : [[said[i + 1], said[i + 2]]]));
 }
 async function resolveCommit(root, ref) {
   return (await tryGit(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))?.trim() || null;
@@ -1395,7 +1402,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+a7fba1b312" : "dev";
+var BUILD = true ? "2.0.5+c260fdbe6d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4138,6 +4145,7 @@ function notePushed(path, main2, { name, spec, author, at, conflicts }, others) 
   return `coop: git would not merge ${safeName(path)} as you have it now with ${remote}${name}, a pushed branch that is not on ${main2} yet (last commit: ${author}, ${ago(Date.now() - at)} ago): ${where.join(", ")}${conflicts.length > where.length ? `, and ${conflicts.length - where.length} more` : ""}${others.length ? `; also with ${others.map((other) => `${remote}${other.name} (${other.author})`).join(", ")}` : ""}. Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as ${main2} has them; if not, say in your final answer which branch they conflict with. ${others.length ? "The first one's" : "Its"} change: git diff ${shellName(`${main2}...${spec}`)} -- ${shellPath(`:/:${path}`)}`;
 }
 var noteBehind = (path, user, merge) => `coop: a part of your branch is on main already, and ${user} changed ${path} there since. Commit, then ${merge}, before their branch is merged: once it is on main too, git conflicts in that part.`;
+var noteMainMoved = (path, there, user, more2, merge) => `coop: main moved ${safeName(path)} to ${safeName(there)}, where ${user} has unmerged changes to it${more2 ? `; the same goes for ${more2} more of the files you changed` : ""}. To git that is one file, and co-op does not try the two versions. Commit, then ${merge}, before you go on with it.`;
 function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests = [], once, between, main: main2 = false } = {}) {
   const count2 = trialCount(report);
   const { path } = report;
@@ -5002,7 +5010,7 @@ async function pushedBranches(root, mainRef2, main2, refs) {
   const remote = /^refs\/remotes\/[^/]+\//.exec(mainRef2)?.[0] ?? "";
   const names = new Set(refs.split("\n").map((line) => line.split(" ")[0] ?? ""));
   const counts = (ref) => ref.startsWith(remote) && ref !== mainRef2 && !/^(HEAD|main|master|trunk|develop|dev)$|^gh-readonly-queue\//.test(ref.slice(remote.length)) && !names.has(`refs/heads/${ref.slice(remote.length)}`);
-  if (!remote || ![...names].some(counts) || (await gitResult(root, ["config", "--get-regexp", "^remote\\..*\\.promisor$"])).stdout) return [];
+  if (!remote || ![...names].some(counts) || await leftOut(root)) return [];
   const me = /<.+>/.exec((await gitResult(root, ["var", "GIT_AUTHOR_IDENT"])).stdout.toLowerCase())?.[0];
   if (!me) return [];
   const { stdout } = await gitResult(root, ["for-each-ref", "--sort=-committerdate", `--count=${MAX_BRANCHES}`, `--no-merged=${main2}`, "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)", remote]);
@@ -6050,6 +6058,22 @@ async function runDaemon(repo, origin) {
     readingCommits = { on: look2.on, fork };
     return fork;
   };
+  let mainMoved = { on: "", now: /* @__PURE__ */ new Map() };
+  const noteAway = async (fork, tip, away) => {
+    const theirs = new Map([...peers.values()].flatMap((peer2) => peer2.lights.filter(({ kind }) => kind === "edit").map(({ path }) => [path, peer2])));
+    const id = `${behindId()}|moved`;
+    if (!theirs.size || noticeIds.has(id) || !mainMoved.now) return;
+    const on = `${fork}..${tip}`;
+    if (mainMoved.on !== on) {
+      mainMoved = { on };
+      mainMoved.now = await movedBetween(repo.root, fork, tip);
+    }
+    const { now } = mainMoved;
+    const both2 = away.filter((path) => theirs.has(now?.get(path) ?? ""));
+    const there = now?.get(both2[0] ?? "");
+    const peer = theirs.get(there ?? "");
+    if (there && peer && id === `${behindId()}|moved`) addNotice(id, noteMainMoved(both2[0], there, fromName(peer), both2.length - 1, mergeMain()));
+  };
   let pushed = { refs: "", ref: "", tip: "", branches: [] };
   const lookAtPushed = async (refs, { ref, tip }) => {
     if (!refs || !ref || !tip || refs === pushed.refs && ref === pushed.ref) return;
@@ -6113,9 +6137,10 @@ ${trunk?.tip}
 ${state2}`;
       const known = diffed?.key === key3 ? diffed : null;
       const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
-      const tracked = known || !base ? { files: [], gone: [] } : await changedFiles(repo.root, base);
+      const tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
       if (base && !known && !tracked) throw new Error("git diff failed");
       const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
+      const away = known?.away ?? unlanded?.added.filter((path) => tracked?.files.includes(path) && !tracked.added.includes(path)) ?? [];
       const taken2 = stack.adopted(branch);
       const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files, ...untracked, ...taken2.map((item) => item.path)]);
       let files = known?.files ?? [.../* @__PURE__ */ new Set([...tracked?.files ?? [], ...untracked.sort()])].filter((path) => !mine || mine.has(path));
@@ -6133,7 +6158,7 @@ ${state2}`;
       wasCut = cut;
       const { hunks: read2, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && complete && !cut && !existsSync5(join10(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, hunks: read2 } : null;
+      diffed = tracked && complete && !cut && !existsSync5(join10(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, away, hunks: read2 } : null;
       const hunks = new Map(read2);
       if (taken2.length > 0) {
         const loose = new Set(untracked);
@@ -6241,6 +6266,7 @@ ${state2}`;
         queueAdoptedCheck(from, path);
       }
       publish();
+      if (fork && moved && away.length) void noteAway(fork, moved, away);
       if (trunk) void lookAtPushed(await refs, trunk);
     } catch (error) {
       log(`rescan failed: ${String(error)}`);
@@ -6723,7 +6749,7 @@ ${state2}`;
     const peer = peers.get(to);
     return !peer || peer.branch !== branch || buildsOn(peer).some((on) => on.clientId === clientId);
   };
-  const isBuiltOn = (n) => n.id.startsWith("builder|") ? stack.builders(own.branch).some((item) => n.id.startsWith(`builder|${item.to}|`) && buildsHere(item)) : n.id.startsWith("behind|") ? n.id === behindId() : !n.id.startsWith("taken|") || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
+  const isBuiltOn = (n) => n.id.startsWith("builder|") ? stack.builders(own.branch).some((item) => n.id.startsWith(`builder|${item.to}|`) && buildsHere(item)) : n.id.startsWith("behind|") ? n.id.startsWith(behindId()) : !n.id.startsWith("taken|") || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
   const behindId = () => `behind|${own.branch}|${ownFork}`;
   const isNews = (s, n) => !s.seen.has(`notice|${n.id}`) && !(n.tried?.state && s.heard?.get(n.tried.of) === n.tried.state) && n.by !== planner(s.id);
   const heardOf = /* @__PURE__ */ new Set();
