@@ -713,6 +713,12 @@ export async function outsideSparse(root: string, path: string): Promise<boolean
   return code === 0 && !stdout;
 }
 
+/** The name that git has here for a file, `path` in any case; null when it has none. */
+export async function trackedAs(root: string, path: string): Promise<string | null> {
+  const names = splitNul(await tryGit(root, ['ls-files', '-z', '--', `:(icase,literal)${path}`]));
+  return names.includes(path) ? path : (names[0] ?? null);
+}
+
 /** Files in the working tree that git does not track yet (ignored files excluded). */
 export async function untrackedFiles(root: string): Promise<string[]> {
   return splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z'])).filter(isFile(root));

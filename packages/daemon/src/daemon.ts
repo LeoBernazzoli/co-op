@@ -90,6 +90,7 @@ import {
   roomFor,
   secretFile,
   tooOldGit,
+  trackedAs,
   treeDiff,
   treeStatus,
   trunkOf,
@@ -2237,16 +2238,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /**
    * The path of a file a tool call names, as the board has it: git keeps the case a file was added in, whatever it
-   * is on disk by now or in the call.
+   * is on disk by now or in the call. A teammate may have it in another case, from a main that renamed it so (#623).
    */
-  const pathOf = (file: string): string | null => {
+  const pathOf = async (file: string): Promise<string | null> => {
     const path = repoRelative(repo, file);
     if (!path || process.platform === 'linux') return path;
-    const known = [own, ...peers.values()].flatMap(({ lights }) => lights.map((light) => light.path));
-    if (known.includes(path)) return isRecased(path) ? nameOnDisk(repo, file) : path;
     const fold = (name: string) => name.normalize('NFC').toLowerCase();
     const [folded, onDisk] = [fold(path), nameOnDisk(repo, file)];
-    return known.find((name) => fold(name) === folded && nameOnDisk(repo, join(repo.root, name)) === onDisk) ?? onDisk;
+    const known = [own, ...peers.values()].flatMap(({ lights }) => lights.map((light) => light.path)).filter((name) => fold(name) === folded && nameOnDisk(repo, join(repo.root, name)) === onDisk);
+    if (!onDisk || known.every((name) => name === onDisk)) return onDisk;
+    return (await trackedAs(repo.root, onDisk)) ?? (known.includes(onDisk) ? onDisk : known[0]!);
   };
 
   /** Whether a teammate's change is a commit this branch has too, or had before an amend or a rebase: the copy here is made from it. */
@@ -2381,12 +2382,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const s = typeof input.agent_id === 'string' ? subagent(session(sessionId), input.agent_id) : session(sessionId);
     const tool = input.tool_name ?? '';
     const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
-    const path = typeof file === 'string' ? pathOf(file) : null;
-    const edits = (input.calls ?? [input]).flatMap(({ tool_name: name = '', tool_input: call = {} }) => {
+    const path = typeof file === 'string' ? await pathOf(file) : null;
+    const edits = (await Promise.all((input.calls ?? [input]).map(async ({ tool_name: name = '', tool_input: call = {} }) => {
       const edited = call.file_path ?? call.notebook_path;
-      const at = EDIT_TOOLS.has(name) && typeof edited === 'string' ? pathOf(edited) : null;
+      const at = EDIT_TOOLS.has(name) && typeof edited === 'string' ? await pathOf(edited) : null;
       return at ? [{ tool: name, call, path: at }] : [];
-    });
+    }))).flat();
     for (const edit of edits) {
       written.add(edit.path);
       if (input.hook_event_name !== 'PostToolUse' || hasFailed(input)) continue;

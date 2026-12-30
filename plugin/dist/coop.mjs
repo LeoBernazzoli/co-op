@@ -765,6 +765,10 @@ async function outsideSparse(root, path) {
   const { code, stdout } = await gitResult(root, ["sparse-checkout", "check-rules", "-z"], { input: `${path}\0` });
   return code === 0 && !stdout;
 }
+async function trackedAs(root, path) {
+  const names = splitNul(await tryGit(root, ["ls-files", "-z", "--", `:(icase,literal)${path}`]));
+  return names.includes(path) ? path : names[0] ?? null;
+}
 async function untrackedFiles(root) {
   return splitNul(await tryGit(root, ["ls-files", "--others", "--exclude-standard", "-z"])).filter(isFile(root));
 }
@@ -1403,7 +1407,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+526fa5b217" : "dev";
+var BUILD = true ? "2.0.5+f3c66e4642" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6896,14 +6900,14 @@ ${state2}`;
     const text2 = lines.filter(Boolean).join("\n");
     return text2 ? { hookSpecificOutput: { hookEventName: event, additionalContext: text2 } } : null;
   };
-  const pathOf = (file) => {
+  const pathOf = async (file) => {
     const path = repoRelative(repo, file);
     if (!path || process.platform === "linux") return path;
-    const known = [own, ...peers.values()].flatMap(({ lights }) => lights.map((light) => light.path));
-    if (known.includes(path)) return isRecased(path) ? nameOnDisk(repo, file) : path;
     const fold = (name) => name.normalize("NFC").toLowerCase();
     const [folded, onDisk] = [fold(path), nameOnDisk(repo, file)];
-    return known.find((name) => fold(name) === folded && nameOnDisk(repo, join10(repo.root, name)) === onDisk) ?? onDisk;
+    const known = [own, ...peers.values()].flatMap(({ lights }) => lights.map((light) => light.path)).filter((name) => fold(name) === folded && nameOnDisk(repo, join10(repo.root, name)) === onDisk);
+    if (!onDisk || known.every((name) => name === onDisk)) return onDisk;
+    return await trackedAs(repo.root, onDisk) ?? (known.includes(onDisk) ? onDisk : known[0]);
   };
   const isHere = (light) => light.commit !== void 0 && (ownCommits.commits.includes(light.commit) || made.commits.has(light.commit) || mainCommits.commits.has(light.commit));
   const unmerged2 = () => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
@@ -6999,12 +7003,12 @@ ${state2}`;
     const s = typeof input.agent_id === "string" ? subagent(session(sessionId), input.agent_id) : session(sessionId);
     const tool = input.tool_name ?? "";
     const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
-    const path = typeof file === "string" ? pathOf(file) : null;
-    const edits = (input.calls ?? [input]).flatMap(({ tool_name: name = "", tool_input: call = {} }) => {
+    const path = typeof file === "string" ? await pathOf(file) : null;
+    const edits = (await Promise.all((input.calls ?? [input]).map(async ({ tool_name: name = "", tool_input: call = {} }) => {
       const edited2 = call.file_path ?? call.notebook_path;
-      const at = EDIT_TOOLS.has(name) && typeof edited2 === "string" ? pathOf(edited2) : null;
+      const at = EDIT_TOOLS.has(name) && typeof edited2 === "string" ? await pathOf(edited2) : null;
       return at ? [{ tool: name, call, path: at }] : [];
-    });
+    }))).flat();
     for (const edit of edits) {
       written.add(edit.path);
       if (input.hook_event_name !== "PostToolUse" || hasFailed(input)) continue;

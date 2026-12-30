@@ -1,10 +1,10 @@
 // #623: a rename that changes only upper and lower case. On a Mac and on Windows the old name still opens the file,
 // so co-op took it for one that is there; to git it is renamed, there as on Linux.
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { git, run } from './helpers.mjs';
+import { git, run, waitFor } from './helpers.mjs';
 import { put, setup } from './restructure.mjs';
 
 const text = (name) => ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((line) => `export const ${name}_${line} = '${line}';\n`).join('\n');
@@ -52,4 +52,37 @@ test('deleted here with git not told of it, and built on their rename: their fil
   await sees(alice, bob, ['src/help.ts', 'src/Help.ts']);
   assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
   assert.deepEqual((await land()).filter((path) => /help/i.test(path)), ['src/Help.ts']);
+});
+
+test('main renamed it so: who has the older main is told to merge it, not stopped where git merges (#623)', async (t) => {
+  const { alice, bob, sees, heard } = await setup(t, { 'src/button.tsx': text('button') }, PATIENT);
+  await git(alice.clone, 'mv', 'src/button.tsx', 'src/Button.tsx');
+  await git(alice.clone, 'commit', '-qm', 'tidy up');
+  await git(alice.clone, 'push', '-q', 'origin', 'HEAD:main');
+  await git(bob.clone, 'fetch', '-q');
+  put(alice.clone, 'src/Button.tsx', text('button').replace("'one'", "'1'"));
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  // Not the old name too, as before her commit was on main.
+  await waitFor(async () => (await bob.who()).peers[0]?.lights.map((light) => light.path).join() === 'src/Button.tsx', { what: 'her change alone' });
+
+  // Where the disk has one file for both names, his agent may take it by hers.
+  const names = ['src/button.tsx', ...(existsSync(join(bob.clone, '.GIT')) ? ['src/Button.tsx'] : [])];
+  const said = async (dev, file, from) => (await dev.hook('PreToolUse', { session: file + from, tool: 'Edit', file, toolInput: { old_string: `'${from}'`, new_string: "'new'" } })).json?.hookSpecificOutput ?? {};
+  for (const name of names) assert.doesNotMatch(JSON.stringify(await said(bob, name, 'six')), /deny|trial merge/, name);
+  put(bob.clone, 'src/button.tsx', text('button').replace("'six'", "'6'"));
+  await bob.hook('PostToolUse', { tool: 'Edit', file: 'src/button.tsx' });
+  await heard(bob, /main moved src\/button\.tsx to src\/Button\.tsx, where alice has unmerged changes to it/);
+  await sees(alice, bob, ['src/button.tsx']);
+  assert.doesNotMatch(JSON.stringify(await said(alice, 'src/Button.tsx', 'six')), /trial merge/);
+
+  // As git has it: hers and his merge. Then he does as told, and it is one file to both.
+  await git(bob.clone, 'commit', '-qam', 'his');
+  await git(alice.clone, 'commit', '-qam', 'hers');
+  await git(alice.clone, 'push', '-q', 'origin', 'HEAD:refs/heads/done/alice');
+  await git(bob.clone, 'fetch', '-q');
+  assert.equal((await run('git', ['merge-tree', '--write-tree', 'HEAD', 'origin/done/alice'], { cwd: bob.clone })).code, 0);
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, ['src/Button.tsx']);
+  assert.equal((await said(bob, 'src/Button.tsx', 'one')).permissionDecision, 'deny');
 });
