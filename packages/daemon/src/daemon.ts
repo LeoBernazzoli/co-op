@@ -3280,6 +3280,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /**
+   * `readOwn` for the trials that go on together, each of which asks for every file: up to seconds of looks at the disk. What is kept is the
+   * text, never that a path is safe to open, and only until this turn of the event loop ends: who waited for a write goes on in a later one.
+   */
+  let ownNow: Map<string, ReturnType<typeof readOwn>> | undefined;
+  const readOwnNow = (path: string): ReturnType<typeof readOwn> => {
+    if (!ownNow) process.nextTick(() => (ownNow = undefined));
+    ownNow ??= new Map();
+    const here = ownNow.get(path) ?? readOwn(path);
+    ownNow.set(path, here);
+    return here;
+  };
+
+  /**
    * What git makes of everything that this checkout, with `edit` in it, and `peer` changed (#297). Asked where one side deleted a file,
    * which git may take for one it moved. Undefined when that is not known by the `deadline`, or not every file can be had: with `trial`, the
    * start of the trial it is for, those of the name of the one in `edit` are enough, and one that is not given and that this checkout has too is left out.
@@ -3297,7 +3310,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!start || replies.some((reply, i) => !reply.ok && !NEVER_SENT.test(reply.error) && !(trial && existsSync(join(repo.root, lights[i]?.path ?? ''))))) return undefined;
       if (replies.reduce((sum, { text }) => sum + text.length, 0) > MAX_TOGETHER_BYTES) return undefined;
       const ours = new Map(mine.flatMap(({ path }) => {
-        const here = readOwn(path);
+        const here = readOwnNow(path);
         return 'error' in here ? [] : [[path, here.text] as const];
       }));
       if (edit) ours.set(edit.path, edit.text);
@@ -3506,7 +3519,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Taken back while this was tried: `noteTakenBack` has ended what was told by then, and what only a stop said is ended below.
       const undone = !peers.get(peer.clientId)?.lights.some((l) => l.kind === 'edit' && l.path === path);
       if (undone && !stopped) return void triedAt.delete(key);
-      const how = { between, main, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) };
+      const how = { between, main, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit').map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
       const note = count === 0 && last && endsUntold(key) ? undefined : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? 'first' : 'no' });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: 'again' }) : note;
       if (count === 0) toldTrial.delete(key);

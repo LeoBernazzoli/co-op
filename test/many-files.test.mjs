@@ -1,14 +1,19 @@
 // Many files at once, file names, and a daemon that starts, stops or loses its folder (#189).
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
-async function start(t, files, { share = true } = {}) {
+async function start(t, files, { share = true, preload } = {}) {
   const world = await makeWorld(files, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'tok');
   const env = share ? { COOP_SHARE_CODE: 'true' } : {};
+  if (preload) {
+    writeFileSync(join(world.dir, 'preload.mjs'), preload);
+    env.NODE_OPTIONS = `--import=${pathToFileURL(join(world.dir, 'preload.mjs'))}`;
+  }
   const [alice, bob] = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', env));
   t.after(async () => {
     for (const dev of [alice, bob]) await dev.stop();
@@ -67,6 +72,37 @@ test('two formatters run over many files: a few conflicts in full, all the other
   await waitFor(async () => (await seesOf(bob, 'alice')()).includes('src/by-hand.ts'), { what: 'her other new file' });
   writeFileSync(join(bob.clone, 'src/by-hand.ts'), 'export const his = 1;\n');
   await waitFor(async () => /about alice: 1 more file here would not merge with their unmerged versions \(src\/by-hand\.ts\)\. See: /.test(context(await bob.hook('PostToolUse', { tool: 'Bash' }))), { what: 'the name of one more' });
+});
+
+test('in a folder of many files that one moved and the other changed, where a file really is on the disk is not asked again for each other file', async (t) => {
+  const paths = Array.from({ length: 40 }, (_, i) => `old/page${i}.ts`);
+  const text = (value) => `export function f() {\n  const a = ${value};\n  return a;\n}\n`;
+  // Written next to the clones as the daemon ends.
+  const preload = `import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const real = fs.realpathSync;
+    let looks = 0;
+    fs.realpathSync = Object.assign((...args) => (looks++, real(...args)), { native: real.native });
+    syncBuiltinESMExports();
+    if (process.argv[2] === 'daemon') process.on('exit', () => fs.writeFileSync(new URL('looks-' + process.env.COOP_USER, import.meta.url), String(looks)));`;
+  const { world, alice, bob } = await start(t, Object.fromEntries(paths.map((path) => [path, text(1)])), { preload });
+  mkdirSync(join(alice.clone, 'new'));
+  for (const path of paths) {
+    rmSync(join(alice.clone, path));
+    writeFileSync(join(alice.clone, path.replace('old', 'new')), text(2));
+  }
+  await alice.who();
+  await waitFor(async () => (await seesOf(bob, 'alice')()).length === 80, { what: 'bob to see them' });
+  for (const path of paths) writeFileSync(join(bob.clone, path), text(3));
+  let told = 0;
+  await waitFor(async () => {
+    const said = context(await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'fmt' } }));
+    told += (said.match(/alice deleted old/g)?.length ?? 0) + Number(/about alice: (\d+) more files? here would not merge/.exec(said)?.[1] ?? 0);
+    return told >= 40;
+  }, { timeoutMs: 60_000, what: 'every conflict to be told' });
+  await bob.stop();
+  const looks = Number(readFileSync(join(world.dir, 'looks-bob'), 'utf8'));
+  assert.ok(looks < 3000, `${looks} times for 40 files`);
 });
 
 test('an edit is stopped under any name the disk takes for the file', { skip: process.platform === 'linux' }, async (t) => {

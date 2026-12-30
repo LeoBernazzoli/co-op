@@ -1407,7 +1407,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+a6648126c3" : "dev";
+var BUILD = true ? "2.0.6+c6c57e8449" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7689,6 +7689,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const both2 = await mergeFile(below, base, text2);
     return both2.conflicts ? { base, theirs: text2 } : { base: below, theirs: both2.merged };
   };
+  let ownNow;
+  const readOwnNow = (path) => {
+    if (!ownNow) process.nextTick(() => ownNow = void 0);
+    ownNow ??= /* @__PURE__ */ new Map();
+    const here = ownNow.get(path) ?? readOwn(path);
+    ownNow.set(path, here);
+    return here;
+  };
   const together = (peer, deadline, edit, trial) => {
     const [mine, all] = [own.lights, peer.lights].map((lights2) => lights2.filter((light) => light.kind === "edit" && !secretFile(light.path)));
     const named3 = (light) => Number(basename2(light.path) === basename2(edit?.path ?? ""));
@@ -7699,7 +7707,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!start || replies.some((reply3, i) => !reply3.ok && !NEVER_SENT.test(reply3.error) && !(trial && existsSync5(join10(repo.root, lights[i]?.path ?? ""))))) return void 0;
       if (replies.reduce((sum, { text: text2 }) => sum + text2.length, 0) > MAX_TOGETHER_BYTES) return void 0;
       const ours = new Map(mine.flatMap(({ path }) => {
-        const here = readOwn(path);
+        const here = readOwnNow(path);
         return "error" in here ? [] : [[path, here.text]];
       }));
       if (edit) ours.set(edit.path, edit.text);
@@ -7856,7 +7864,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const after = report.whole !== void 0 && await follows(peer);
       const undone = !peers.get(peer.clientId)?.lights.some((l) => l.kind === "edit" && l.path === path);
       if (undone && !stopped) return void triedAt.delete(key3);
-      const how = { between, main: main2, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) };
+      const how = { between, main: main2, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit").map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
       const note = count2 === 0 && last && endsUntold(key3) ? void 0 : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
       if (count2 === 0) toldTrial.delete(key3);
