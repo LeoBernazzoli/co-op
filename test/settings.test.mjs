@@ -34,6 +34,8 @@ const onMain = async (clone) => {
   await git(clone, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
 };
 const daemonPid = () => JSON.parse(readFileSync(join(world.clones.dana, '.git', 'coop', 'daemon.json'), 'utf8')).pid;
+/** The next daemon: on a slow machine a hook lets the call through before it has written its file. */
+const nextDaemon = (last) => waitFor(() => { try { const pid = daemonPid(); return pid !== last && pid; } catch { return null; } }, { what: 'a new daemon' });
 const relayLine = async (dev) => /^relay: +(.*)$/m.exec((await dev.coop('status')).stdout)?.[1] ?? '';
 
 test('a session that starts with other settings replaces the daemon; nothing else does', async () => {
@@ -55,7 +57,7 @@ test('a session that starts with other settings replaces the daemon; nothing els
 
   // The next session starts with the token: the daemon is replaced and connects.
   await fixed.hook('SessionStart');
-  assert.notEqual(daemonPid(), stale, 'a new daemon');
+  await nextDaemon(stale);
   await waitFor(async () => (await relayLine(fixed)) === `connected to ${relay.url}`, { what: 'the new daemon to connect' });
 
   // Same settings again: the daemon stays.
@@ -72,7 +74,7 @@ test('a session that starts with other settings replaces the daemon; nothing els
   assert.equal((await fixed.hook('UserPromptSubmit', { prompt: 'x' })).json?.systemMessage, undefined, 'once');
   await onMain(world.clones.dana);
   await fixed.hook('SessionStart');
-  assert.notEqual(daemonPid(), current);
+  await nextDaemon(current);
   assert.match((await fixed.coop('status')).stdout, /^code: +teammates may read your unmerged version/m);
 });
 
@@ -129,8 +131,7 @@ test('a daemon a command started from a shell gives way to the first hook, which
 
   const session = developer('dana', world.clones.dana, relay, TOKEN);
   await session.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'ls' } });
-  // On a slow machine the hook lets the call through before the new daemon has written its file.
-  const replaced = await waitFor(() => { try { const pid = daemonPid(); return pid !== started && pid; } catch { return null; } }, { what: "the session's daemon" });
+  const replaced = await nextDaemon(started);
   await waitFor(async () => (await relayLine(session)) === `connected to ${relay.url}`, { what: "the session's daemon to connect" });
   await shell.coop('status');
   assert.equal(daemonPid(), replaced, 'a command does not take it back');
