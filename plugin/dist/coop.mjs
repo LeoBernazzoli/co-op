@@ -1394,7 +1394,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+3591708bd8" : "dev";
+var BUILD = true ? "2.0.5+d940e3d0d2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6336,7 +6336,7 @@ ${state2}`;
       if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
         toldTrial.delete(key3);
         triedAt.delete(key3);
-        if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
+        if (!endsUntold(key3) && told.count > 0 && told.branch === peer.branch && mine.has(path)) {
           addNotice(`trial|${key3}|${++trialSeq}`, `coop: ${peer.user}'s checkout on ${peer.branch} no longer has the changes to ${path} that yours conflicted with. That conflict is gone, unless they went to main or are only put aside, on a branch or in a stash: then your branch meets it at the merge.`, false, { tried: { of: `${told.on}|${key3}`, state: "" } });
         }
       }
@@ -6723,12 +6723,20 @@ ${state2}`;
   const isBuiltOn = (n) => n.id.startsWith("builder|") ? stack.builders(own.branch).some((item) => n.id.startsWith(`builder|${item.to}|`) && buildsHere(item)) : n.id.startsWith("behind|") ? n.id === behindId() : !n.id.startsWith("taken|") || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
   const behindId = () => `behind|${own.branch}|${ownFork}`;
   const isNews = (s, n) => !s.seen.has(`notice|${n.id}`) && !(n.tried?.state && s.heard?.get(n.tried.of) === n.tried.state) && n.by !== planner(s.id);
+  const heardOf = /* @__PURE__ */ new Set();
   const markHeard = (s, some) => {
     for (const n of some) {
       s.seen.add(`notice|${n.id}`);
+      if (n.id.startsWith("trial|")) heardOf.add(n.id.slice("trial|".length, n.id.lastIndexOf("|")));
       if (n.tried) (s.heard ??= /* @__PURE__ */ new Map()).set(n.tried.of, n.tried.state);
     }
     if (some.some((n) => n.tried)) remember();
+  };
+  const endsUntold = (key3) => {
+    const about = (n) => n.id.startsWith(`trial|${key3}|`);
+    if (heardOf.has(key3) || !notices.some(about)) return false;
+    notices = notices.filter((n) => !about(n));
+    return true;
   };
   const unheardBy = (s) => {
     const endedBefore = (n) => n.at < s.began && !n.hold && n.id.startsWith("trial|") && !toldTrial.has(n.id.slice("trial|".length, n.id.lastIndexOf("|")));
@@ -7754,8 +7762,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (branchOnDisk(repo.gitDir) !== on) return queueTrial(path);
       if (toldTrial.has(key3) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === void 0) moving.delete(key3);
-      else moving.set(key3, trial.at ?? "");
+      else moving.set(key3, trial.at ?? moving.get(key3) ?? "");
       if (trial.at !== null) triedAt.set(key3, state2);
+      else if (moving.get(key3) || !conflictCount(trial)) return;
       const report = {
         path,
         user: peer.user,
@@ -7787,7 +7796,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const onTop = report.whole !== "deleted-there" && count2 > 0 && !mains && canAdoptFrom(peer, path);
       const after = report.whole !== void 0 && await follows(peer);
       const how = { between, main: main2, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) };
-      const note = noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
+      const note = count2 === 0 && last && endsUntold(key3) ? void 0 : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
       if (count2 === 0) toldTrial.delete(key3);
       else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2, places: places2, whole: report.whole, names });

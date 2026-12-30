@@ -8,6 +8,7 @@ import { Relay } from '../packages/daemon/src/relay.ts';
 import { LIMITS, PROTOCOL_VERSION } from '../packages/protocol/src/index.ts';
 import { removeTree, startRelay, waitFor } from './helpers.mjs';
 import { FILE, setup, START, told, TOKEN } from './many-people.mjs';
+import { put } from './restructure.mjs';
 
 test('after an edit, slow teammates are tried in the time of one, and one who does not answer hides nobody', async (t) => {
   const { alice, teammate } = await setup(t, { [FILE]: START });
@@ -164,8 +165,8 @@ const NOT_KNOWN = /bob deleted src\/Moved\.ts, which you are changing.*: that is
 /** Bob deleted `src/Moved.ts`, and git cannot be asked what became of it until he gives the other file he changed (`says`: {}). */
 const inDoubt = async (t, theirs, files = {}) => {
   const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES, ...files }, { COOP_REFUSAL_MS: '1', COOP_CODE_TIMEOUT_MS: '20000', COOP_TRIAL_WAIT_MS: '20000' });
-  const bob = { says: { ok: false, error: 'bob is resolving merge conflicts in it', text: '' } };
-  await teammate('bob', { 'src/Moved.ts': '', ...theirs }, { answer: ({ path }) => (path === 'src/Moved.ts' || path in files ? GONE : bob.says) });
+  const bob = { says: { ok: false, error: 'bob is resolving merge conflicts in it', text: '' }, asked: 0, texts: { 'src/Moved.ts': '', ...theirs } };
+  bob.link = await teammate('bob', bob.texts, { answer: ({ path }) => (path === 'src/Moved.ts' || path in files ? GONE : (bob.asked++, bob.says)) });
   const edit = { tool: 'Edit', file: 'src/Moved.ts', toolInput: { old_string: "'six'", new_string: "'6'" } };
   const change = (path = 'src/Moved.ts') => writeFileSync(join(alice.clone, path), LINES.replace("'six'", "'6'"));
   return { alice, bob, teammate, edit, change, write: () => (change(), told(alice, edit)) };
@@ -212,6 +213,55 @@ test('known by the time an agent hears of it, it is not told as not known where 
   await told(alice, { tool: 'Edit', file: 'src/f2.ts', session: 'other' });
   assert.match(await told(alice, { tool: 'Bash' }), /bob deleted src\/f2\.ts, which you are changing: that is a conflict at merge time\. Same way out: /);
 });
+
+test('while git cannot say what became of files that he took away, what was known holds: nothing is said to merge, and no conflict to end that nobody was told of', async (t) => {
+  const { alice, teammate } = await setup(t, { 'src/Both.ts': LINES, 'src/Kept.ts': START }, { COOP_REFUSAL_MS: '1', COOP_CODE_TIMEOUT_MS: '20000', COOP_TRIAL_WAIT_MS: '20000' });
+  const his = { 'src/Both.ts': '', 'src/Kept.ts': '', 'src/b/kept.ts': START };
+  let [refused, asked] = ['src/b/kept.ts', 0];
+  const answer = ({ path }) => (path === refused ? (asked++, { ok: false, error: 'bob is resolving merge conflicts in it', text: '' }) : his[path] ? {} : GONE);
+  const bob = await teammate('bob', his, { answer });
+  rmSync(join(alice.clone, 'src/Both.ts'));
+  put(alice.clone, 'src/a/both.ts', LINES);
+  put(alice.clone, 'src/Kept.ts', START.replace('  row10,', '  mine,'));
+  // Each scan tries again what is not known: at the fourth question, both files were.
+  const tried = (look) => waitFor(async () => (await look(), asked > 3), { what: `${refused} to be asked for again` });
+  await tried(() => alice.who());
+  refused = '';
+  let said = '';
+  const hears = (word) => waitFor(async () => word.test((said += await told(alice, { tool: 'Bash' }))), { what: String(word) });
+  await hears(/you moved src\/Both\.ts to src\/a\/both\.ts, and bob deleted it/);
+
+  [refused, asked] = ['src/b/both2.ts', 0];
+  his[refused] = LINES;
+  bob.send({ t: 'presence', branch: 'feat/bob', what: '', code: true, version: 2, lights: Object.keys(his).map((path) => ({ nodeId: path, path, kind: 'edit', areas: [], touchedAt: 1 })) });
+  await tried(async () => (said += await told(alice, { tool: 'Bash' })));
+  refused = '';
+  await hears(/you moved src\/Both\.ts to src\/a\/both\.ts, and bob moved it to src\/b\/both2\.ts/);
+  assert.doesNotMatch(said, /merges? cleanly|deleted src\/Kept/);
+});
+
+for (const [what, his] of [['moved it', { 'src/Moved.ts': '', 'src/other.ts': LINES }], ['took that back', { 'src/other.ts': START }]]) {
+  for (const built of [false, true]) {
+    test(`of a file that he deleted${built ? ', built on her branch' : ''}, and that is no conflict since he ${what}, an agent that was told of none hears nothing`, async (t) => {
+      const { alice, bob, change } = await inDoubt(t, { 'src/other.ts': '' });
+      const shows = async (texts, version) => {
+        Object.assign(bob.texts, texts);
+        const builtOn = { clientId: (await alice.who()).clientId, user: 'alice', files: [{ path: 'src/Moved.ts', hash: 'a'.repeat(32) }] };
+        bob.link.send({ t: 'presence', branch: 'feat/bob', what: '', code: true, version, ...(built ? { builtOn } : {}), lights: Object.keys(texts).map((path) => ({ nodeId: path, path, kind: 'edit', areas: [], touchedAt: version })) });
+        await waitFor(async () => (await alice.who()).peers[0].lights.every((light) => light.touchedAt === version), { what: 'what he changed by now' });
+      };
+      await shows({ 'src/Moved.ts': '', 'src/other.ts': START }, 2);
+      change();
+      // Each scan tries again what is not known: at the second question, the first try is over.
+      bob.asked = 0;
+      await waitFor(async () => (await alice.who(), bob.asked > 1), { what: 'a second try' });
+      bob.says = {};
+      await shows(his, 3);
+      const heard = (await told(alice, { tool: 'Bash' })) + (await told(alice, { tool: 'Bash' }));
+      assert.doesNotMatch(heard, /deleted src\/Moved|merges cleanly|no longer has/);
+    });
+  }
+}
 
 /** A git that takes 14 seconds for a command with `what` in it, by default to merge two branches, once for each time that `busy` is written. */
 const slowGit = (t, what = 'merge-tree') => {

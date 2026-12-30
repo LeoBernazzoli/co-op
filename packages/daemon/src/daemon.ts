@@ -1532,7 +1532,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         toldTrial.delete(key);
         triedAt.delete(key);
         // Taken back, landed, or committed and the worktree removed: their board looks the same, and only the first is all good news.
-        if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
+        if (!endsUntold(key) && told.count > 0 && told.branch === peer.branch && mine.has(path)) {
           addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user}'s checkout on ${peer.branch} no longer has the changes to ${path} that yours conflicted with. That conflict is gone, unless they went to main or are only put aside, on a branch or in a stash: then your branch meets it at the merge.`, false, { tried: { of: `${told.on}|${key}`, state: '' } });
         }
       }
@@ -2010,13 +2010,24 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   const isNews = (s: LocalSession, n: Notice): boolean => !s.seen.has(`notice|${n.id}`) && !(n.tried?.state && s.heard?.get(n.tried.of) === n.tried.state) && n.by !== planner(s.id);
 
+  /** The `clientId|path` of each conflict that a session was told of here, also one that has ended since: it may be resumed. */
+  const heardOf = new Set<string>();
   const markHeard = (s: LocalSession, some: Notice[]): void => {
     for (const n of some) {
       s.seen.add(`notice|${n.id}`);
+      if (n.id.startsWith('trial|')) heardOf.add(n.id.slice('trial|'.length, n.id.lastIndexOf('|')));
       if (n.tried) (s.heard ??= new Map()).set(n.tried.of, n.tried.state);
     }
     // Here, and not where one ends: until that is told, the next daemon has it to tell.
     if (some.some((n) => n.tried)) remember();
+  };
+
+  /** The conflict on `clientId|path` ended. Whether word of it still waited for its first session: then it goes, and that it ended is no news. */
+  const endsUntold = (key: string): boolean => {
+    const about = (n: Notice) => n.id.startsWith(`trial|${key}|`);
+    if (heardOf.has(key) || !notices.some(about)) return false;
+    notices = notices.filter((n) => !about(n));
+    return true;
   };
 
   /** The notices a session has yet to hear. That a conflict ended is news only to one that can have heard of it. */
@@ -3380,9 +3391,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // As this branch started from it: undone, or another branch was checked out since the last scan. That does not end the conflict (#322).
       if (toldTrial.has(key) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === undefined) moving.delete(key);
-      else moving.set(key, trial.at ?? '');
-      // Tried again at the next look when that was not known in time.
+      else moving.set(key, trial.at ?? moving.get(key) ?? '');
+      // Tried again at the next look when that was not known in time: until then what was known holds, and nothing is said to merge.
       if (trial.at !== null) triedAt.set(key, state);
+      else if (moving.get(key) || !conflictCount(trial)) return;
       const report: TrialReport = {
         path,
         user: peer.user,
@@ -3423,7 +3435,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const onTop = report.whole !== 'deleted-there' && count > 0 && !mains && canAdoptFrom(peer, path);
       const after = report.whole !== undefined && (await follows(peer));
       const how = { between, main, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) };
-      const note = noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? 'first' : 'no' });
+      const note = count === 0 && last && endsUntold(key) ? undefined : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? 'first' : 'no' });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: 'again' }) : note;
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? (ours < count ? ours : undefined) : told?.ours, text, places, whole: report.whole, names });

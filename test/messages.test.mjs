@@ -159,10 +159,20 @@ test('that a conflict ended while no daemon ran here, or was not told before it 
   const conflict = /would not merge with bob's unmerged version/;
   const takesBack = () => bob.put({ 'src/cart.ts': CART });
   const hasAnother = () => bob.put({ 'src/cart.ts': CART.replace('return 2', 'return 3') });
+  // Another trial that is clean, while the end of that conflict waits to be told: nothing but hearing of a trial shows that it is over.
+  const goesOn = async () => {
+    await alice.hook('SessionStart', { session: 'goes-on' });
+    for (const lines of ['return 4', 'return 5']) {
+      await alice.who();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await bob.put({ 'src/cart.ts': CART.replace('return 2', lines) });
+    }
+  };
   const ends = [
     [takesBack, /That conflict is gone/, () => alice.stop()],
     [hasAnother, /now merges cleanly/, () => alice.stop()],
     [takesBack, /That conflict is gone/, () => {}, () => sees(alice, 'src/cart.ts', false).then(() => alice.stop())],
+    [hasAnother, /now merges cleanly/, () => alice.stop(), goesOn],
   ];
   for (const [end, told, before, after] of ends) {
     // Before there is a conflict: on a slow machine the answer to a later prompt tells it.

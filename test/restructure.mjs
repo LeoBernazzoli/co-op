@@ -48,7 +48,7 @@ export async function setup(t, more = {}, env = {}) {
         return pattern.test(said);
       },
       { what: `${dev.name} to hear ${pattern}` },
-    );
+    ).catch((error) => assert.fail(`${error.message}; heard instead: ${said || 'nothing'}`));
     return said;
   };
   const adopt = async (dev, ...args) => {
