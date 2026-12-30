@@ -1407,7 +1407,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+e5ddc0c284" : "dev";
+var BUILD = true ? "2.0.6+0308172f17" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7707,26 +7707,39 @@ If it changes what you are about to hand over, deal with it now or say so in you
     ownNow.set(path, here);
     return here;
   };
+  const lastJoined = /* @__PURE__ */ new Map();
   const together = (peer, deadline, edit, trial) => {
     const [mine, all] = [own.lights, peer.lights].map((lights2) => lights2.filter((light) => light.kind === "edit" && !secretFile(light.path)));
     const named3 = (light) => Number(basename2(light.path) === basename2(edit?.path ?? ""));
-    const lights = all.length > MAX_TOGETHER ? all.sort((a, b) => named3(b) - named3(a)).slice(0, MAX_TOGETHER) : all;
+    const lights = all.length > MAX_TOGETHER ? [...all].sort((a, b) => named3(b) - named3(a)).slice(0, MAX_TOGETHER) : all;
     const look2 = async () => {
       if (!trial && (lights !== all || own.lights.length >= LIMITS.maxLights)) return void 0;
       const [start, replies] = await Promise.all([trial ? trial().then(({ ours: ours2 }) => ours2) : freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
       if (!start || replies.some((reply3, i) => !reply3.ok && !NEVER_SENT.test(reply3.error) && !(trial && existsSync5(join10(repo.root, lights[i]?.path ?? ""))))) return void 0;
-      if (replies.reduce((sum, { text: text2 }) => sum + text2.length, 0) > MAX_TOGETHER_BYTES) return void 0;
+      const large = (some) => some.reduce((sum, reply3) => sum + (reply3?.text.length ?? 0), 0) > MAX_TOGETHER_BYTES;
+      if (large(replies)) return void 0;
+      if (lights !== all) await lastJoined.get(peer.clientId);
+      const asked2 = new Map(lights.map((light, i) => [light, replies[i]]));
+      const known = all.map((light) => {
+        const kept = theirVersions.get(`${peer.clientId}|${light.path}`);
+        return asked2.get(light) ?? (kept?.touchedAt === light.touchedAt ? kept.reply : void 0);
+      });
+      const given = large(known) ? all.map((light) => asked2.get(light)) : known;
       const ours = new Map(mine.flatMap(({ path }) => {
         const here = readOwnNow(path);
         return "error" in here ? [] : [[path, here.text]];
       }));
       if (edit) ours.set(edit.path, edit.text);
-      const theirs = new Map(replies.flatMap((reply3, i) => reply3.ok ? [[lights[i]?.path ?? "", reply3.status === "deleted" ? null : reply3.text]] : []));
+      const theirs = new Map(given.flatMap((reply3, i) => reply3?.ok ? [[all[i]?.path ?? "", reply3.status === "deleted" ? null : reply3.text]] : []));
       const reply2 = replies.find(({ ok }) => ok);
       const base = reply2?.base;
       const shared2 = sharedCommit(peer, reply2) ?? [];
       const from = base && base !== start && await commonBase(repo.root, start, base) ? base : start;
-      return mergeBranches(repo.root, { parents: [start].concat(shared2), files: ours }, { parents: [from].concat(shared2), files: theirs });
+      const merge = mergeBranches(repo.root, { parents: [start].concat(shared2), files: ours }, { parents: [from].concat(shared2), files: theirs });
+      if (lights !== all) lastJoined.set(peer.clientId, merge.then(() => {
+      }, () => {
+      }));
+      return merge;
     };
     return Promise.race([look2(), deadline.then(() => void 0)]).catch((error) => {
       log(`could not merge this branch with ${peer.user}'s: ${String(error)}`);

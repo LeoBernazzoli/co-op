@@ -74,17 +74,19 @@ test('two formatters run over many files: a few conflicts in full, all the other
   await waitFor(async () => /about alice: 1 more file here would not merge with their unmerged versions \(src\/by-hand\.ts\)\. See: /.test(context(await bob.hook('PostToolUse', { tool: 'Bash' }))), { what: 'the name of one more' });
 });
 
-test('in a folder of many files that one moved and the other changed, where a file really is on the disk is not asked again for each other file', async (t) => {
-  const paths = Array.from({ length: 40 }, (_, i) => `old/page${i}.ts`);
+test('in a folder of many files that one moved and the other changed, no file has a look at all the others on the disk, nor a merge of both branches, for itself', async (t) => {
+  const paths = Array.from({ length: 55 }, (_, i) => `old/page${i}.ts`);
   const text = (value) => `export function f() {\n  const a = ${value};\n  return a;\n}\n`;
   // Written next to the clones as the daemon ends.
   const preload = `import fs from 'node:fs';
     import { syncBuiltinESMExports } from 'node:module';
-    const real = fs.realpathSync;
+    const { realpathSync, mkdtempSync } = fs;
     let looks = 0;
-    fs.realpathSync = Object.assign((...args) => (looks++, real(...args)), { native: real.native });
+    let merges = 0;
+    fs.realpathSync = Object.assign((...args) => (looks++, realpathSync(...args)), { native: realpathSync.native });
+    fs.mkdtempSync = (...args) => (merges++, mkdtempSync(...args));
     syncBuiltinESMExports();
-    if (process.argv[2] === 'daemon') process.on('exit', () => fs.writeFileSync(new URL('looks-' + process.env.COOP_USER, import.meta.url), String(looks)));`;
+    if (process.argv[2] === 'daemon') process.on('exit', () => fs.writeFileSync(new URL('count-' + process.env.COOP_USER, import.meta.url), JSON.stringify({ looks, merges })));`;
   const { world, alice, bob } = await start(t, Object.fromEntries(paths.map((path) => [path, text(1)])), { preload });
   mkdirSync(join(alice.clone, 'new'));
   for (const path of paths) {
@@ -92,17 +94,17 @@ test('in a folder of many files that one moved and the other changed, where a fi
     writeFileSync(join(alice.clone, path.replace('old', 'new')), text(2));
   }
   await alice.who();
-  await waitFor(async () => (await seesOf(bob, 'alice')()).length === 80, { what: 'bob to see them' });
+  await waitFor(async () => (await seesOf(bob, 'alice')()).length === 110, { what: 'bob to see them' });
   for (const path of paths) writeFileSync(join(bob.clone, path), text(3));
   let told = 0;
   await waitFor(async () => {
     const said = context(await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'fmt' } }));
     told += (said.match(/alice deleted old/g)?.length ?? 0) + Number(/about alice: (\d+) more files? here would not merge/.exec(said)?.[1] ?? 0);
-    return told >= 40;
+    return told >= 55;
   }, { timeoutMs: 60_000, what: 'every conflict to be told' });
   await bob.stop();
-  const looks = Number(readFileSync(join(world.dir, 'looks-bob'), 'utf8'));
-  assert.ok(looks < 3000, `${looks} times for 40 files`);
+  const { looks, merges } = JSON.parse(readFileSync(join(world.dir, 'count-bob'), 'utf8'));
+  assert.ok(looks < 4000 && merges < 20, `${looks} looks and ${merges} merges for 55 files`);
 });
 
 test('an edit is stopped under any name the disk takes for the file', { skip: process.platform === 'linux' }, async (t) => {

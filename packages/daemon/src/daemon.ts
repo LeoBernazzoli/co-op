@@ -3305,6 +3305,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return here;
   };
 
+  /** By teammate with more than MAX_TOGETHER files: the last merge of `together`. Trials whose files come meanwhile wait for its end, and are one merge then. */
+  const lastJoined = new Map<string, Promise<void>>();
+
   /**
    * What git makes of everything that this checkout, with `edit` in it, and `peer` changed (#297). Asked where one side deleted a file,
    * which git may take for one it moved. Undefined when that is not known by the `deadline`, or not every file can be had: with `trial`, the
@@ -3314,26 +3317,37 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const [mine, all] = [own.lights, peer.lights].map((lights) => lights.filter((light) => light.kind === 'edit' && !secretFile(light.path))) as [Light[], Light[]];
     const named = (light: Light): number => Number(basename(light.path) === basename(edit?.path ?? ''));
     // shortcut: of more than MAX_TOGETHER files, those of the same name first: past these, one moved and renamed is stopped and held for once, and no lost import is told.
-    const lights = all.length > MAX_TOGETHER ? all.sort((a, b) => named(b) - named(a)).slice(0, MAX_TOGETHER) : all;
+    const lights = all.length > MAX_TOGETHER ? [...all].sort((a, b) => named(b) - named(a)).slice(0, MAX_TOGETHER) : all;
     const look = async () => {
       // A list as long as it can be has lost some.
       if (!trial && (lights !== all || own.lights.length >= LIMITS.maxLights)) return undefined;
       const [start, replies] = await Promise.all([trial ? trial().then(({ ours }) => ours) : freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
       // A file that is never sent is no news to git. Any other without an answer may be the very one that was moved, unless it is here.
       if (!start || replies.some((reply, i) => !reply.ok && !NEVER_SENT.test(reply.error) && !(trial && existsSync(join(repo.root, lights[i]?.path ?? ''))))) return undefined;
-      if (replies.reduce((sum, { text }) => sum + text.length, 0) > MAX_TOGETHER_BYTES) return undefined;
+      const large = (some: (CodeReply | undefined)[]): boolean => some.reduce((sum, reply) => sum + (reply?.text.length ?? 0), 0) > MAX_TOGETHER_BYTES;
+      if (large(replies)) return undefined;
+      if (lights !== all) await lastJoined.get(peer.clientId);
+      const asked = new Map(lights.map((light, i) => [light, replies[i]]));
+      // With what else of theirs is here, as other trials asked for it, all those that go on together are one merge, not one each.
+      const known = all.map((light) => {
+        const kept = theirVersions.get(`${peer.clientId}|${light.path}`);
+        return asked.get(light) ?? (kept?.touchedAt === light.touchedAt ? kept.reply : undefined);
+      });
+      const given = large(known) ? all.map((light) => asked.get(light)) : known;
       const ours = new Map(mine.flatMap(({ path }) => {
         const here = readOwnNow(path);
         return 'error' in here ? [] : [[path, here.text] as const];
       }));
       if (edit) ours.set(edit.path, edit.text);
-      const theirs = new Map(replies.flatMap((reply, i) => (reply.ok ? [[lights[i]?.path ?? '', reply.status === 'deleted' ? null : reply.text] as const] : [])));
+      const theirs = new Map(given.flatMap((reply, i) => (reply?.ok ? [[all[i]?.path ?? '', reply.status === 'deleted' ? null : reply.text] as const] : [])));
       const reply = replies.find(({ ok }) => ok);
       const base = reply?.base;
       const shared = sharedCommit(peer, reply) ?? [];
       // Their main may have a commit that this checkout has not fetched: its own is then the best guess.
       const from = base && base !== start && (await commonBase(repo.root, start, base)) ? base : start;
-      return mergeBranches(repo.root, { parents: [start].concat(shared), files: ours }, { parents: [from].concat(shared), files: theirs });
+      const merge = mergeBranches(repo.root, { parents: [start].concat(shared), files: ours }, { parents: [from].concat(shared), files: theirs });
+      if (lights !== all) lastJoined.set(peer.clientId, merge.then(() => {}, () => {}));
+      return merge;
     };
     return Promise.race([look(), deadline.then(() => undefined)]).catch((error) => {
       log(`could not merge this branch with ${peer.user}'s: ${String(error)}`);
