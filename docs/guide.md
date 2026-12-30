@@ -118,7 +118,7 @@ Leave out `--config share_code=true` to keep [your code](#unmerged-code-on-reque
 
 1. Run `/plugin configure coop@coop` inside Claude Code, started in a terminal. In VS Code, type `/plugins` and choose **Configure options** instead. For the desktop app, do it in a terminal.
 2. Paste the whole line you were given as **Your invite**, and leave the other fields as they are.
-3. If nobody on your team has done it yet, [allow `coop`](#which-coop-commands-an-agent-may-run) in the repository's `.claude/settings.json`, and commit that file.
+3. If you are the first on your team, [allow `coop`](#which-coop-commands-an-agent-may-run) in the repository's `.claude/settings.json`, commit that file and push it to `main`. The others get it with `git pull`.
 4. Start a new session.
 
 The invite holds the relay's address and your secret, so it is the only setting you need. Pasted there, it does not end up in your shell history or in a prompt. Teammates see the name you were invited under, whatever `display_name` says.

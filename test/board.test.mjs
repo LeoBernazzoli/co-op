@@ -62,8 +62,9 @@ test('the person, not the agent, is told once per session that the relay is not 
   await d.hook('SessionStart');
   await waitFor(async () => /cannot reach it/.test(await line(d, 'relay')), { what: 'the failed connection' });
   assert.deepEqual((await d.hook('UserPromptSubmit', { prompt: 'hello' })).json, {
-    systemMessage: "co-op is not connected to your team's relay: cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open. For what to do, ask your agent for coop status",
+    systemMessage: "co-op is not connected to your team's relay: cannot reach it. Your agent works on without it, and co-op connects by itself once it answers. For what to do, ask your agent for coop status",
   });
+  assert.match((await d.coop('status')).stdout, /^help: +https:\S+#when-it-does-not-connect$/m);
   assert.equal((await d.hook('UserPromptSubmit', { prompt: 'again' })).stdout, '');
   assert.equal((await d.hook('Stop')).stdout, '');
   // A session whose only prompt came while the link was opening is told at the end of its turn.

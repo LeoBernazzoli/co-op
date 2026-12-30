@@ -267,7 +267,12 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
   if (force && !whose && users.length > 1) return refuse(`say whose work landed in another shape: ${restackLanded(onto)} ${users.map(shellName).join(' | ')}`);
   if (whose && !users.some((user) => user.toLowerCase() === whose.toLowerCase())) return refuse(`this branch shares no unmerged work with ${whose}: ${users.join(', ')}`);
   const result = (more: Partial<RestackResult>): RestackResult => ({ ...blank, onto: name, ...more });
-  if (fork === theirs) return refuse(`this branch already contains ${name} as this checkout knows it: ${await fetchMain(repo.root)} first if main has moved`, { onto: name, status: 'waiting' });
+  if (fork === theirs) {
+    // Said to have landed, it may have, in another shape.
+    const waitsFor = force ? '' : [...new Set(taken.map((item) => item.user))].join(', ');
+    const fetch = await fetchMain(repo.root);
+    return refuse(waitsFor ? `the work this branch shares with ${waitsFor} is not on ${name} yet, as far as this checkout knows: ${fetch} first if it is merged` : `this branch already contains ${name} as this checkout knows it: ${fetch} first if main has moved`, { onto: name, status: 'waiting' });
+  }
   const untracked = new Set(await untrackedFiles(repo.root));
   const loose = stack.adopted(branch).filter((item) => untracked.has(item.path)).map((item) => item.path);
   if (loose.length > 0) return refuse(commitFirst(loose), { onto: name });

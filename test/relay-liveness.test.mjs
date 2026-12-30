@@ -98,6 +98,16 @@ test('a link that stops answering is dropped and opened again once the network i
   }
 });
 
+test('a host name that is not found is said as such', async () => {
+  const link = new Relay('ws://no-such-host.invalid:7667', hello, { onMessage() {}, onDown() {}, log() {} }, QUICK);
+  link.start();
+  try {
+    await waitFor(() => /^cannot reach it: this machine does not find its host name/.test(link.problem ?? ''), { what: 'the unknown host to be named' });
+  } finally {
+    link.stop();
+  }
+});
+
 test('a link being opened over a network that swallows everything gives up, and is tried again', async () => {
   const proxy = await silentProxy(relay.port);
   proxy.silence();

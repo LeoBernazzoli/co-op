@@ -158,7 +158,7 @@ test('a command without an invite leaves the daemon of a session on an older ver
 test('status says when the relay cannot be reached', async () => {
   const away = developer('dana', world.clones.dana, { url: 'ws://127.0.0.1:9' }, TOKEN);
   await away.hook('SessionStart');
-  await waitFor(async () => (await relayLine(away)) === 'NOT connected to ws://127.0.0.1:9: cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open (retrying)', { what: 'the unreachable relay to be reported' });
+  await waitFor(async () => (await relayLine(away)) === 'NOT connected to ws://127.0.0.1:9: cannot reach it: check its address, that it is running and its machine awake, that you are on its network or VPN, and that its port is open (retrying)', { what: 'the unreachable relay to be reported' });
 });
 
 test('#437: while the first try goes on, status says that it can take a while', async () => {

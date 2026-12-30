@@ -198,6 +198,20 @@ test('an invite that is not whole, and a settings file that is not valid, are sa
   assert.match(await relayLine((await session({})).dev), /^no relay configured/);
 });
 
+test("coop status says so when the invite is a colleague's", async () => {
+  const userLine = async (dev) => {
+    await waitFor(async () => /^connected/.test(await relayLine(dev)), { what: 'the invite to connect' });
+    return /^user: .*$/m.exec((await dev.coop('status')).stdout)[0];
+  };
+  assert.equal(await userLine((await session({ env: { COOP_TOKEN: line } })).dev), 'user:    maya');
+  // In another clone: a checkout stays with the person whose invite it first used.
+  const { stdout } = await run(process.execPath, [SERVER, 'invite', 'jonas', '--repo', join(world.dir, 'origin.git'), '--address', relay.url, '--db', join(world.dir, 'relay.db')]);
+  const zoe = developer('zoe', world.clones.zoe, relay, stdout.trim(), { COOP_SERVER: '', COOP_USER: '' });
+  devs.push(zoe);
+  await zoe.hook('SessionStart');
+  assert.equal(await userLine(zoe), 'user:    jonas (what teammates see; git here says "zoe")');
+});
+
 test('coop status names first the setting that shares code in this agent', async () => {
   const code = async (env) => /^code: .*$/m.exec((await (await session({ env })).dev.coop('status')).stdout)[0];
   assert.match(await code({}), /\(to share: the plugin option share_code \(\/plugin configure coop@coop\), or COOP_SHARE_CODE=true\)$/);

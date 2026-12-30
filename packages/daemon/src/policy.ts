@@ -300,7 +300,7 @@ const PUTS_FILES = 'puts the files they changed in your working tree, but for th
 export const buildOnTop = (user: string): string =>
   `Both of you rewrite the same lines here, so no placement of this edit merges, and retrying it leaves a conflict that a person resolves by hand. Build on their version instead, now, before you write more of this file:\n` +
   `    ${adoptAll(user)}\n` +
-  `It ${PUTS_FILES}, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines (this one, as written, would undo theirs). ` +
+  `It ${PUTS_FILES}, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines, without undoing theirs. ` +
   `You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. ` +
   `Your user still reviews your change alone: \`coop diff\` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with \`coop restack\`.`;
 

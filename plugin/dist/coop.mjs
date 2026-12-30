@@ -1144,7 +1144,8 @@ var REFUSALS = {
   message: "something fails on its side, for example a full disk. Whoever runs it finds in its log what it is",
   checkouts: "you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)"
 };
-var UNREACHABLE = "cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open";
+var UNREACHABLE = "cannot reach it: check its address, that it is running and its machine awake, that you are on its network or VPN, and that its port is open";
+var NO_SUCH_HOST = "cannot reach it: this machine does not find its host name. Check its address, and that you are on its network or VPN";
 var BAD_ADDRESS = "its address is not valid: the line you set must start with ws:// or wss://, with nothing before it";
 var NO_WEBSOCKET = "this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer";
 var SECRET_IN_ADDRESS = 'an invite was pasted as its address, which is not kept secret: put the whole line in "Your invite" (team_token) and leave the address empty';
@@ -1165,11 +1166,11 @@ var TLS_PROBLEMS = {
   ERR_TLS_CERT_ALTNAME_INVALID: "its TLS certificate is for another host name",
   CERT_HAS_EXPIRED: "its TLS certificate has expired",
   CERT_NOT_YET_VALID: "its TLS certificate is not valid yet (is the clock right?)",
-  ERR_SSL_WRONG_VERSION_NUMBER: "it does not speak TLS: should the address start with ws:// instead of wss://?",
-  ERR_SSL_PACKET_LENGTH_TOO_LONG: "it does not speak TLS: should the address start with ws:// instead of wss://?"
+  ERR_SSL_WRONG_VERSION_NUMBER: "it does not speak TLS: its address may have to start with ws:// instead of wss://",
+  ERR_SSL_PACKET_LENGTH_TOO_LONG: "it does not speak TLS: its address may have to start with ws:// instead of wss://"
 };
-var SPEAKS_TLS = "it speaks TLS: should the address start with wss:// instead of ws://?";
-var TLS_TEXTS = /* @__PURE__ */ new Set([...Object.values(TLS_PROBLEMS), SPEAKS_TLS]);
+var SPEAKS_TLS = "it speaks TLS: its address may have to start with wss:// instead of ws://";
+var TLS_TEXTS = /* @__PURE__ */ new Set([...Object.values(TLS_PROBLEMS), SPEAKS_TLS, NO_SUCH_HOST]);
 function tlsProblem(url, timeoutMs = 5e3) {
   let target;
   try {
@@ -1198,7 +1199,7 @@ function tlsProblem(url, timeoutMs = 5e3) {
     };
     const timer = setTimeout(() => done(null), timeoutMs);
     socket.once("secureConnect", () => done(secure ? null : SPEAKS_TLS));
-    socket.once("error", (error) => done(secure ? TLS_PROBLEMS[error.code ?? ""] ?? null : null));
+    socket.once("error", (error) => done(error.code === "ENOTFOUND" ? NO_SUCH_HOST : secure ? TLS_PROBLEMS[error.code ?? ""] ?? null : null));
   });
 }
 var Relay = class {
@@ -1394,7 +1395,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+f2be95e087" : "dev";
+var BUILD = true ? "2.0.5+a2f3ca9610" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3569,7 +3570,7 @@ var adoptAll = (user) => `coop adopt --all --from ${shellName(user)}`;
 var PUTS_FILES = "puts the files they changed in your working tree, but for those it names as not taken";
 var buildOnTop = (user) => `Both of you rewrite the same lines here, so no placement of this edit merges, and retrying it leaves a conflict that a person resolves by hand. Build on their version instead, now, before you write more of this file:
     ${adoptAll(user)}
-It ${PUTS_FILES}, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines (this one, as written, would undo theirs). You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. Your user still reviews your change alone: \`coop diff\` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with \`coop restack\`.`;
+It ${PUTS_FILES}, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines, without undoing theirs. You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. Your user still reviews your change alone: \`coop diff\` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with \`coop restack\`.`;
 var buildOnTopHint = (user) => `If no placement can merge (they rewrote, re-indented or took out the lines yours goes into), build on their version: ${adoptAll(user)}, then make the edit inside their lines; \`coop diff\` still shows your change alone.`;
 var buildOnRestructure = (user) => `Build on their restructure instead, now, finished or not: coop adopt --all --from ${shellName(user)} takes the files they added or changed, but for those it names as not taken, merged with your changes, and their deletions (a file they deleted is removed here if you have not changed it; one you changed stays, for you to move that change to where the code lives now and then delete the file, and correct what still imports it here). Then make your change in their new files. Your user still reviews your change alone: \`coop diff\` shows it without their work. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`;
 var ONLY_IF_NOT = `
@@ -5190,7 +5191,11 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
   if (force && !whose && users.length > 1) return refuse(`say whose work landed in another shape: ${restackLanded(onto)} ${users.map(shellName).join(" | ")}`);
   if (whose && !users.some((user) => user.toLowerCase() === whose.toLowerCase())) return refuse(`this branch shares no unmerged work with ${whose}: ${users.join(", ")}`);
   const result = (more2) => ({ ...blank, onto: name, ...more2 });
-  if (fork === theirs) return refuse(`this branch already contains ${name} as this checkout knows it: ${await fetchMain(repo.root)} first if main has moved`, { onto: name, status: "waiting" });
+  if (fork === theirs) {
+    const waitsFor = force ? "" : [...new Set(taken2.map((item) => item.user))].join(", ");
+    const fetch = await fetchMain(repo.root);
+    return refuse(waitsFor ? `the work this branch shares with ${waitsFor} is not on ${name} yet, as far as this checkout knows: ${fetch} first if it is merged` : `this branch already contains ${name} as this checkout knows it: ${fetch} first if main has moved`, { onto: name, status: "waiting" });
+  }
   const untracked = new Set(await untrackedFiles(repo.root));
   const loose = stack.adopted(branch).filter((item) => untracked.has(item.path)).map((item) => item.path);
   if (loose.length > 0) return refuse(commitFirst(loose), { onto: name });
@@ -6841,7 +6846,8 @@ ${state2}`;
     const said = [];
     const tell = (key3, line) => void (s.seen.has(key3) || (s.seen.add(key3), said.push(line)));
     const alien = problem?.includes("does not open") ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : "";
-    if (problem) tell("not-connected", `co-op is not connected to your team's relay: ${problem}${alien}. For what to do, ask your agent for coop status`);
+    const away = /^(cannot reach it|it stopped answering|the connection was lost)/.test(problem ?? "") ? ". Your agent works on without it, and co-op connects by itself once it answers" : "";
+    if (problem) tell("not-connected", `co-op is not connected to your team's relay: ${problem.replace(/^(cannot reach it):.*/, "$1")}${alien}${away}. For what to do, ask your agent for coop status`);
     if (config?.server && oldGit) tell("old-git", `co-op: ${oldGit}.`);
     if (config?.server && config.notApplied) tell("not-applied", `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join("\n") } : output;
@@ -7280,7 +7286,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return answer;
     };
     if (!peer.code) return Promise.resolve(failed(`${peer.user} has not switched on code sharing for their checkout`));
-    if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
+    if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline: their version can be had only while it is connected`));
     if (secretFile(path)) return Promise.resolve(failed(`${path} looks like it holds secrets: coop never sends it`));
     if (limit === CODE_TIMEOUT_MS && (quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: "code-request", to: peer.clientId, id, path, symbol, want, ...want === "adopt" ? { gone: true, stack: true } : {}, ...have ? { have } : {} })) return Promise.resolve(failed("not connected to the relay"));
@@ -9947,7 +9953,7 @@ async function daemonHere() {
   if (!daemon && sandboxed) throw new Error(`Codex's sandbox keeps this command from co-op. Tell your user to allow it with prefix_rule(pattern=["coop"], decision="allow") in .codex/rules/coop.rules, then to start a new session`);
   if (!daemon && cursor) throw new Error(`Cursor's sandbox keeps this command from co-op. Tell your user to add "coop" to terminalAllowlist in .cursor/permissions.json (with cursor-agent, "Shell(coop)" to permissions.allow in .cursor/cli.json)`);
   if (!daemon && antigravity) throw new Error("could not reach co-op, which Antigravity's terminal sandbox prevents: run this command again outside the sandbox. To be asked no more, your user can allow command(coop) in Antigravity's permissions");
-  if (!daemon) throw new Error("could not start the coop daemon for this checkout");
+  if (!daemon) throw new Error("could not start the coop daemon for this checkout: try again in a few seconds");
   return daemon;
 }
 async function board() {
@@ -9960,7 +9966,7 @@ async function connection(r, fork) {
   const agent = agentHere();
   const set = agent === "Claude Code" ? "it with /plugin configure coop@coop" : "team_token in ~/.coop/config.json";
   const then = `then start a new ${agent} session`;
-  if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
+  if (!r.server) return `no relay configured (with your invite at hand, set ${set} unless that is done, ${then} here)`;
   if (!r.relayProblem) return `NOT connected to ${r.server} yet (the first try can take 15 seconds: ask again then)`;
   if ([INVITE_NOT_WHOLE, BAD_ADDRESS].includes(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
@@ -10557,11 +10563,14 @@ async function status2(args) {
   const r = await board();
   const fork = await forkOf(r);
   const option2 = agentHere() === "Claude Code" ? "the plugin option share_code (/plugin configure coop@coop)" : '"share_code": true in ~/.coop/config.json';
+  const git2 = r.connected && await gitUserName(process.cwd()) || r.user;
+  const [a, b] = [r.user, personName(git2)].map((name) => name.toLowerCase());
   console.log(
     [
-      `user:    ${r.user}`,
+      `user:    ${r.user}${a.includes(b) || b.includes(a) ? "" : ` (what teammates see; git here says ${quoted(text(git2, 100))})`}`,
       `branch:  ${r.branch}`,
       `relay:   ${await connection(r, fork)}`,
+      ...r.connected ? [] : ["help:    https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#when-it-does-not-connect"],
       // Undefined: from a daemon that does not know of it.
       ...r.connected && r.relayVersion !== void 0 && !serves(r.relayVersion ?? "") ? [`update:  the relay is older than this plugin (${r.relayVersion ?? "it does not say its version"}) and leaves out what it does not know: whoever runs it should update it`] : [],
       `board:   ${boardName(r.key)}`,

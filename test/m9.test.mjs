@@ -325,7 +325,8 @@ test("restack: once their branch is on main, main merges into the branch built o
   // Main has not moved, as far as this checkout knows: there is nothing to merge in.
   const early = await alice.coop('restack');
   assert.equal(early.code, 1);
-  assert.match(early.stderr, /this branch already contains origin\/main as this checkout knows it: git fetch first if main has moved/);
+  assert.match(early.stderr, /the work this branch shares with bob is not on origin\/main yet, as far as this checkout knows: git fetch first if it is merged/);
+  assert.match((await alice.coop('restack', '--landed')).stderr, /this branch already contains origin\/main/, 'not to who says that it is');
 
   // Main moved. Not before the work is committed: restack makes a commit on top of it.
   await commitAll(erin, 'readme');

@@ -198,7 +198,7 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   assert.match(first, /You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead\./);
   assert.match(first, /Your user still reviews your change alone: `coop diff` shows it without their work\./);
   assert.match(first, /their branch is merged first, and yours after it with `coop restack`\./);
-  assert.match(first, /this one, as written, would undo theirs/);
+  assert.match(first, /write this edit again inside their lines, without undoing theirs\./);
   // Going on without it is still possible, and said last, with what it costs.
   assert.match(first, /\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time\.$/);
   assert.doesNotMatch(first, /Rewrite the edit so that it leaves their lines alone|If this edit is still needed as it is/);

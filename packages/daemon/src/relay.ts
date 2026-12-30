@@ -49,7 +49,9 @@ const REFUSALS: Record<string, string> = {
   checkouts: 'you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)',
 };
 
-const UNREACHABLE = 'cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open';
+const UNREACHABLE = 'cannot reach it: check its address, that it is running and its machine awake, that you are on its network or VPN, and that its port is open';
+/** Said by the same second look as a TLS problem. A network that is away gives this error too. */
+const NO_SUCH_HOST = 'cannot reach it: this machine does not find its host name. Check its address, and that you are on its network or VPN';
 /** Trying again does not help with these: the settings or the Node.js have to change. */
 export const BAD_ADDRESS = 'its address is not valid: the line you set must start with ws:// or wss://, with nothing before it';
 const NO_WEBSOCKET = 'this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer';
@@ -82,16 +84,16 @@ const TLS_PROBLEMS: Record<string, string> = {
   ERR_TLS_CERT_ALTNAME_INVALID: 'its TLS certificate is for another host name',
   CERT_HAS_EXPIRED: 'its TLS certificate has expired',
   CERT_NOT_YET_VALID: 'its TLS certificate is not valid yet (is the clock right?)',
-  ERR_SSL_WRONG_VERSION_NUMBER: 'it does not speak TLS: should the address start with ws:// instead of wss://?',
-  ERR_SSL_PACKET_LENGTH_TOO_LONG: 'it does not speak TLS: should the address start with ws:// instead of wss://?',
+  ERR_SSL_WRONG_VERSION_NUMBER: 'it does not speak TLS: its address may have to start with ws:// instead of wss://',
+  ERR_SSL_PACKET_LENGTH_TOO_LONG: 'it does not speak TLS: its address may have to start with ws:// instead of wss://',
 };
-const SPEAKS_TLS = 'it speaks TLS: should the address start with wss:// instead of ws://?';
-const TLS_TEXTS = new Set([...Object.values(TLS_PROBLEMS), SPEAKS_TLS]);
+const SPEAKS_TLS = 'it speaks TLS: its address may have to start with wss:// instead of ws://';
+const TLS_TEXTS = new Set([...Object.values(TLS_PROBLEMS), SPEAKS_TLS, NO_SUCH_HOST]);
 
 /**
  * What a TLS handshake with a relay that could not be reached says about it, in fixed words:
  * for a `wss://` address, what went wrong with the handshake; for a `ws://` one, that the relay
- * speaks TLS. Null when there is nothing to say (no relay there, or it is something else).
+ * speaks TLS; for both, that the host name is not found. Null when there is nothing to say (no relay there, or it is something else).
  */
 export function tlsProblem(url: string, timeoutMs = 5000): Promise<string | null> {
   let target: URL;
@@ -121,7 +123,7 @@ export function tlsProblem(url: string, timeoutMs = 5000): Promise<string | null
     };
     const timer = setTimeout(() => done(null), timeoutMs);
     socket.once('secureConnect', () => done(secure ? null : SPEAKS_TLS));
-    socket.once('error', (error: NodeJS.ErrnoException) => done(secure ? (TLS_PROBLEMS[error.code ?? ''] ?? null) : null));
+    socket.once('error', (error: NodeJS.ErrnoException) => done(error.code === 'ENOTFOUND' ? NO_SUCH_HOST : secure ? (TLS_PROBLEMS[error.code ?? ''] ?? null) : null));
   });
 }
 

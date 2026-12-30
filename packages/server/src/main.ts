@@ -93,15 +93,15 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
       console.log(`${address}#${made.secret}`);
     } else if (command === 'allow') {
       const now = people.allow(name, repos);
-      if (!now) throw new Error(`nobody called ${name} has an access in ${dbPath}: \`people\`, in place of \`${command}\` and the name, lists who has`);
+      if (!now) throw new Error(`nobody called ${name} has an access in ${dbPath}. To see who has, run this again with \`people\` in place of \`${command} ${name}\``);
       console.log(`${now.name} can now use the relay, with the same secret, on:\n${now.repos.map((repo) => `  ${repo}`).join('\n')}`);
     } else if (command === 'people') {
       const list = people.list();
       if (list.length === 0) console.error(`nobody has an access in ${dbPath}`);
       for (const one of list) console.log(`${one.name}\n  opens      ${one.repos.join('\n             ')}\n  created    ${time(one.created)}\n  last seen  ${time(one.lastSeen)}`);
     } else {
-      if (!people.remove(name)) throw new Error(`nobody called ${name} has an access in ${dbPath}: \`people\`, in place of \`${command}\` and the name, lists who has`);
-      console.log(`${name} was removed: a running relay disconnects them within seconds. What they left on the board stays as for anyone who leaves.`);
+      if (!people.remove(name)) throw new Error(`nobody called ${name} has an access in ${dbPath}. To see who has, run this again with \`people\` in place of \`${command} ${name}\``);
+      console.log(`${name} was removed: a running relay disconnects them within seconds. What they were changing stays on the board for 12 hours (or your --offline-ttl-hours), as for anyone who leaves.`);
     }
   } finally {
     db.close();

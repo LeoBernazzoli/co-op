@@ -2172,7 +2172,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const tell = (key: string, line: string) => void (s.seen.has(key) || (s.seen.add(key), said.push(line)));
     // The plugin is on in all of a person's repositories, their own ones too (#448).
     const alien = problem?.includes('does not open') ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : '';
-    if (problem) tell('not-connected', `co-op is not connected to your team's relay: ${problem}${alien}. For what to do, ask your agent for coop status`);
+    // These can pass without anybody changing a setting. What to check is in `coop status`.
+    const away = /^(cannot reach it|it stopped answering|the connection was lost)/.test(problem ?? '') ? '. Your agent works on without it, and co-op connects by itself once it answers' : '';
+    if (problem) tell('not-connected', `co-op is not connected to your team's relay: ${problem.replace(/^(cannot reach it):.*/, '$1')}${alien}${away}. For what to do, ask your agent for coop status`);
     if (config?.server && oldGit) tell('old-git', `co-op: ${oldGit}.`);
     if (config?.server && config.notApplied) tell('not-applied', `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join('\n') } : output;
@@ -2746,7 +2748,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return answer;
     };
     if (!peer.code) return Promise.resolve(failed(`${peer.user} has not switched on code sharing for their checkout`));
-    if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
+    if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline: their version can be had only while it is connected`));
     // Never asked for, whatever version of co-op they run.
     if (secretFile(path)) return Promise.resolve(failed(`${path} looks like it holds secrets: coop never sends it`));
     // An adoption that has a file of theirs goes on: another question can have come too late only for waiting behind its files.

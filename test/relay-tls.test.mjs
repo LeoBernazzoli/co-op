@@ -107,7 +107,7 @@ test('status says why a wss:// relay cannot be reached, in fixed words', { skip:
   const plain = developer('bob', world.clones.bob, { url: `ws://127.0.0.1:${relay.port}` }, TOKEN, { NODE_EXTRA_CA_CERTS: pki.relay.cert });
   await plain.hook('SessionStart');
   await waitFor(async () => /speaks TLS/.test(await relayLine(plain)), { what: 'a ws:// address to a TLS relay to be reported' });
-  assert.equal(await relayLine(plain), `NOT connected to ws://127.0.0.1:${relay.port}: it speaks TLS: should the address start with wss:// instead of ws://? (retrying)`);
+  assert.equal(await relayLine(plain), `NOT connected to ws://127.0.0.1:${relay.port}: it speaks TLS: its address may have to start with wss:// instead of ws:// (retrying)`);
 
   const cleartext = await startRelay(join(world.dir, 'cleartext'), TOKEN);
   try {
@@ -116,7 +116,7 @@ test('status says why a wss:// relay cannot be reached, in fixed words', { skip:
     await waitFor(async () => /does not speak TLS/.test(await relayLine(secure)), { what: 'a wss:// address to a plain relay to be reported' });
     assert.equal(
       await relayLine(secure),
-      `NOT connected to wss://localhost:${cleartext.port}: it does not speak TLS: should the address start with ws:// instead of wss://? (retrying)`,
+      `NOT connected to wss://localhost:${cleartext.port}: it does not speak TLS: its address may have to start with ws:// instead of wss:// (retrying)`,
     );
   } finally {
     await cleartext.stop();

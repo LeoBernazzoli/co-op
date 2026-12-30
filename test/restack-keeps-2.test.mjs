@@ -165,7 +165,7 @@ test('work that another branch than main took in first: coop restack says to nam
   await git(bob.clone, 'switch', '-q', mine);
   const told = await bob.coop('restack');
   assert.equal(told.code, 1, told.stdout);
-  assert.match(told.stderr, /already contains origin\/main .*\nIf the work it is built on comes by another branch than origin\/main, name that one: coop restack --onto <branch>\.\n/);
+  assert.match(told.stderr, /shares with alice is not on origin\/main yet, .*\nIf the work it is built on comes by another branch than origin\/main, name that one: coop restack --onto <branch>\.\n/);
   assert.equal((await bob.coop('restack', '--onto', 'parent')).code, 0);
   await git(bob.clone, 'switch', '-q', 'parent');
   await git(bob.clone, 'merge', '-q', '--no-edit', mine);

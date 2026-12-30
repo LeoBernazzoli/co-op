@@ -148,7 +148,7 @@ The last line it prints is Maya's invite, a secret: send her the whole line priv
 
 ### 2. Join: everyone, in your repository
 
-In a terminal, start `claude` in your clone of the repository and paste this. Not in the desktop app: the terminal is where your invite is entered. It lets teammates' agents read the files you are changing, and yours run every `coop` command without asking ([read what that means](#what-leaves-your-machine) first).
+If a teammate has joined before you, run `git pull` first. Then, in a terminal, start `claude` in your clone of the repository and paste this. Not in the desktop app: the terminal is where your invite is entered. It lets teammates' agents read the files you are changing, and yours run every `coop` command without asking ([read what that means](#what-leaves-your-machine) first).
 
 ```text
 Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
@@ -163,7 +163,7 @@ The rest is yours:
 
 1. Type `/plugin configure coop@coop` and paste your invite as "Your invite", never into a prompt: that goes to the model.
 2. Quit Claude Code, start it again and ask for `coop status`. If it does not say `connected`, [look it up](docs/guide.md#when-it-does-not-connect).
-3. Commit `.claude/settings.json`, so that your teammates get the rule too.
+3. If you are the first to join, commit `.claude/settings.json` and push it to `main`, so that your teammates get the rule too.
 
 Then work as usual: co-op speaks up when your work meets a teammate's. The plugin is on in your other repositories too: where your invite does not open one, it says so at each session, and [tells you how to end that](docs/guide.md#when-it-does-not-connect).
 

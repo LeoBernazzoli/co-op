@@ -203,7 +203,7 @@ test("the user's own settings file stands in for the plugin options, for the rel
   };
   write(relay.url);
   const own = await waitFor(async () => ((text) => (/connected to/.test(text) && !/NOT/.test(text) ? text : null))(await status()), { what: 'the file to connect it' });
-  assert.match(own, /^user: +from-file$/m);
+  assert.match(own, /^user: +from-file \(what teammates see; git here says "codex"\)$/m);
   assert.match(own, /^code: +teammates may read/m);
   // Another relay is named: the file's token is not for it.
   write('ws://127.0.0.1:9');

@@ -32,7 +32,7 @@ import {
   type StackReport,
   TRIAL_WAIT_MS,
 } from './daemon.ts';
-import { fetchMain, forkNote } from './git.ts';
+import { fetchMain, forkNote, gitUserName } from './git.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
@@ -312,7 +312,7 @@ async function daemonHere() {
   if (!daemon && sandboxed) throw new Error(`Codex's sandbox keeps this command from co-op. Tell your user to allow it with prefix_rule(pattern=["coop"], decision="allow") in .codex/rules/coop.rules, then to start a new session`);
   if (!daemon && cursor) throw new Error('Cursor\'s sandbox keeps this command from co-op. Tell your user to add "coop" to terminalAllowlist in .cursor/permissions.json (with cursor-agent, "Shell(coop)" to permissions.allow in .cursor/cli.json)');
   if (!daemon && antigravity) throw new Error('could not reach co-op, which Antigravity\'s terminal sandbox prevents: run this command again outside the sandbox. To be asked no more, your user can allow command(coop) in Antigravity\'s permissions');
-  if (!daemon) throw new Error('could not start the coop daemon for this checkout');
+  if (!daemon) throw new Error('could not start the coop daemon for this checkout: try again in a few seconds');
   return daemon;
 }
 
@@ -333,7 +333,7 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
   const agent = agentHere();
   const set = agent === 'Claude Code' ? 'it with /plugin configure coop@coop' : 'team_token in ~/.coop/config.json';
   const then = `then start a new ${agent} session`;
-  if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
+  if (!r.server) return `no relay configured (with your invite at hand, set ${set} unless that is done, ${then} here)`;
   if (!r.relayProblem) return `NOT connected to ${r.server} yet (the first try can take 15 seconds: ask again then)`;
   if ([INVITE_NOT_WHOLE, BAD_ADDRESS].includes(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
@@ -1036,11 +1036,15 @@ async function status(args: string[]): Promise<void> {
   const r = await board();
   const fork = await forkOf(r);
   const option = agentHere() === 'Claude Code' ? 'the plugin option share_code (/plugin configure coop@coop)' : '"share_code": true in ~/.coop/config.json';
+  // A colleague's invite works too, under their name: only this line shows it.
+  const git = (r.connected && (await gitUserName(process.cwd()))) || r.user;
+  const [a, b] = [r.user, personName(git)].map((name) => name.toLowerCase()) as [string, string];
   console.log(
     [
-      `user:    ${r.user}`,
+      `user:    ${r.user}${a.includes(b) || b.includes(a) ? '' : ` (what teammates see; git here says ${quoted(text(git, 100))})`}`,
       `branch:  ${r.branch}`,
       `relay:   ${await connection(r, fork)}`,
+      ...(r.connected ? [] : ['help:    https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#when-it-does-not-connect']),
       // Undefined: from a daemon that does not know of it.
       ...(r.connected && r.relayVersion !== undefined && !serves(r.relayVersion ?? '')
         ? [`update:  the relay is older than this plugin (${r.relayVersion ?? 'it does not say its version'}) and leaves out what it does not know: whoever runs it should update it`]
