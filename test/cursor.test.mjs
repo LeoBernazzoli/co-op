@@ -166,8 +166,11 @@ test('coop in the agent shell says what to do in Cursor', async () => {
   await cursor.stop();
   const none = { HOME: home, USERPROFILE: home, COOP_SERVER: relay.url, COOP_TOKEN: '', CURSOR_AGENT: '1' };
   rmSync(join(home, '.coop'), { recursive: true, force: true });
-  const sandboxed = await run(process.execPath, [COOP, 'status'], { cwd: cursor.clone, env: { ...none, CURSOR_SANDBOX: 'seatbelt' } });
-  assert.notEqual(sandboxed.code, 0);
+  // On a slow machine a hook before may have started one more daemon, which takes the place of the one that was stopped.
+  const sandboxed = await waitFor(async () => {
+    const said = await run(process.execPath, [COOP, 'status'], { cwd: cursor.clone, env: { ...none, CURSOR_SANDBOX: 'seatbelt' } });
+    return said.code ? said : (await cursor.stop(), null);
+  }, { what: 'no daemon to be left' });
   assert.match(sandboxed.stderr, /Cursor's sandbox[\s\S]*terminalAllowlist in \.cursor\/permissions\.json/);
   const status = await waitFor(async () => ((text) => (/no invite or team token/.test(text) ? text : null))((await run(process.execPath, [COOP, 'status'], { cwd: cursor.clone, env: none })).stdout), { what: 'the missing token' });
   assert.match(status, /set team_token in ~\/\.coop\/config\.json, then start a new Cursor session/);

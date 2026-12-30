@@ -145,6 +145,8 @@ test('a command without an invite leaves the daemon of a session on an older ver
   const session = developer('dana', world.clones.dana, relay, TOKEN, {}, script);
   await session.stop();
   await session.hook('SessionStart');
+  // The command asks once who runs here, for 0.3 seconds: on a slow machine a daemon that is still starting does not answer in that time.
+  await waitFor(async () => (await relayLine(session)) === `connected to ${relay.url}`, { what: "the session's daemon to be ready" });
   const pid = daemonPid();
   const refused = await developer('dana', world.clones.dana, relay, '').coop('who');
   assert.match(refused.stderr, /a session here still runs co-op 1\.0\.0, older than this command \(\d+\.\d+\.\d+\)\. Start that session again, or open any file in a newer one, then run this again/);
