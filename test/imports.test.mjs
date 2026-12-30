@@ -204,6 +204,21 @@ test('files looked at only to see whether they were deleted leave room for those
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /a\.ts uses `three`, which bob's unmerged price\.ts no longer has/);
 });
 
+for (const mover of ['alice', 'bob']) test(`a folder that ${mover} moved, with more files that both changed than are looked at, hides nothing that does not build elsewhere (#623)`, async (t) => {
+  const lines = Array.from({ length: 9 }, (_, i) => `export const l${i} = ${i};\n`).join('');
+  const folder = (name, text) => Object.fromEntries(Array.from({ length: 13 }, (_, i) => [`${name}/page${i}.ts`, text && `export const page = ${i};\n${text}`]));
+  const { alice, bob, put, sees } = await goSetup(t, {}, { 'price.ts': price, ...folder('old', lines) });
+  const moved = { ...folder('old', null), ...folder('new', lines) };
+  const edited = folder('old', lines.replace('l7 = 7', 'l7 = 70'));
+  await put(alice, { 'a.ts': use('three') }, 60);
+  await put(alice, mover === 'alice' ? moved : edited);
+  const his = { 'price.ts': price.replace('three', 'drei'), ...(mover === 'bob' ? moved : edited) };
+  await put(bob, his);
+  await sees(alice, his);
+  // That bob moved them is known once the trials in the background have his versions.
+  await waitFor(async () => /a\.ts uses `three`, which bob's unmerged price\.ts no longer has/.test((await alice.hook('Stop')).json?.reason ?? ''));
+});
+
 test('an agent on top of a teammate whose new files use names it removed is held, once (#72)', async (t) => {
   const { alice, bob } = await setup(t);
   const put = async (dev, file, text) => {

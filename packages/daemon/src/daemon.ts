@@ -3668,10 +3668,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!graph) return [];
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     const sources = new Set<string>();
+    /** Those that either side deleted, as each file of a folder that was moved. */
+    const gone = new Set(ownGone);
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       for (const light of peer.lights) {
-        if (light.kind === 'edit' && light.path !== edit?.path) sources.add(light.path);
+        if (light.kind !== 'edit' || light.path === edit?.path) continue;
+        sources.add(light.path);
+        if (theirVersions.get(`${peer.clientId}|${light.path}`)?.reply.status === 'deleted') gone.add(light.path);
       }
     }
     if (!sources.size && !(edit && sharingOn(edit.path).length)) return [];
@@ -3681,7 +3685,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const near = recent.map((l) => l.path).filter((path) => sources.has(path) || graph.code.reaches(path, sources) || names(path));
     // In Go, Java and C# every file of the package is: those that name nothing of theirs come last (#389).
     const rest = new Set(near.filter((path) => (path.endsWith('.go') || byNamespace(path)) && !names(path)));
-    const consumers = [...near.filter((path) => !rest.has(path)), ...rest].slice(0, MAX_STOP_TRIALS);
+    // A folder that was moved would take every place: its files have their own, after the others (#623).
+    const consumers = [false, true].flatMap((moved) => [...near.filter((path) => !rest.has(path)), ...rest].filter((path) => gone.has(path) === moved).slice(0, MAX_STOP_TRIALS));
     if (edit) consumers.unshift(edit.path);
     const checks: Promise<BrokenImport[]>[] = [];
     const pending = new Map<string, Promise<{ was: string; reply: CodeReply } | null>>();

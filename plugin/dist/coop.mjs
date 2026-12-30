@@ -1407,7 +1407,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+f3c66e4642" : "dev";
+var BUILD = true ? "2.0.6+94bd2297fd" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7976,10 +7976,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!graph2) return [];
     const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     const sources = /* @__PURE__ */ new Set();
+    const gone = new Set(ownGone);
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       for (const light of peer.lights) {
-        if (light.kind === "edit" && light.path !== edit?.path) sources.add(light.path);
+        if (light.kind !== "edit" || light.path === edit?.path) continue;
+        sources.add(light.path);
+        if (theirVersions.get(`${peer.clientId}|${light.path}`)?.reply.status === "deleted") gone.add(light.path);
       }
     }
     if (!sources.size && !(edit && sharingOn(edit.path).length)) return [];
@@ -7987,7 +7990,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const names = (path) => graph2.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
     const near = recent.map((l) => l.path).filter((path) => sources.has(path) || graph2.code.reaches(path, sources) || names(path));
     const rest = new Set(near.filter((path) => (path.endsWith(".go") || byNamespace(path)) && !names(path)));
-    const consumers = [...near.filter((path) => !rest.has(path)), ...rest].slice(0, MAX_STOP_TRIALS);
+    const consumers = [false, true].flatMap((moved) => [...near.filter((path) => !rest.has(path)), ...rest].filter((path) => gone.has(path) === moved).slice(0, MAX_STOP_TRIALS));
     if (edit) consumers.unshift(edit.path);
     const checks = [];
     const pending = /* @__PURE__ */ new Map();
