@@ -2697,7 +2697,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     /** Which of the versions that were given this branch does not have, and which are on main. A detached HEAD is a look at a commit, or a branch with no name yet: no other work. */
     const left = async (): Promise<Partial<CodeReply>> => {
       const [apart, landed] = await Promise.all([isDetached(own.branch) ? [] : lookForGiven(request.path), lookForLanded(request.path, fork)]);
-      return { ...(apart.length ? { apart } : {}), ...(landed.length ? { landed } : {}) };
+      const merged = mainCommits.fork === fork ? peers.get(from)?.commits?.find((commit) => mainCommits.commits.has(commit)) : undefined;
+      return { ...(apart.length ? { apart } : {}), ...(landed.length ? { landed } : {}), ...(merged ? { merged } : {}) };
     };
 
     if (request.want === 'adopt') {
@@ -3118,8 +3119,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return () => (asked ??= freshCommits().then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null })));
   };
 
-  /** The newest commit both branches have besides main's: one developer pushed it, the other pulled, merged or checked it out. */
-  const sharedCommit = (peer: Presence): string | undefined => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
+  /** The newest commit both branches have besides main's: one developer pushed it, the other pulled, merged or checked it out. With `reply`, also one that is on their main, not fetched here. */
+  const sharedCommit = (peer: Presence, reply?: CodeReply): string | undefined => ownCommits.commits.find((commit) => peer.commits?.includes(commit) || commit === reply?.merged);
 
   /** `path` in the newest commit made here that they still have, when an amend or a rebase replaced it: what they have of it is no change of theirs (#461). */
   const replaced = async (path: string, peer: Presence): Promise<string | null | undefined> => {
@@ -3187,8 +3188,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const [was, now] = [toLf(before), toLf(after)];
       // Not known here, their main has the file unless it is new on their branch: a commit that left it otherwise is not on it (#623).
       const had = (met !== null || (after === null) === (theirs.status === 'added')) && (seenIn.has(key) || carries(was, now, text, share));
+      // As they say, which is how git sees it, whatever became of those lines. shortcut: one that a merge brought here is told by its text only, see `fileSteps`.
+      const onTheirs = theirs.merged !== undefined && (await once(inCommits, `${commit}..${theirs.merged}`, async () => (await gitResult(repo.root, ['merge-base', '--is-ancestor', commit, theirs.merged as string])).code === 0));
       // With their main here, that says whether a commit is on it: the same lines in their text can be their own.
-      if (!had || (met === ours && !(await onMain((there) => carries(was, now, there))))) {
+      if (!onTheirs && (!had || (met === ours && !(await onMain((there) => carries(was, now, there)))))) {
         // They may have changed those lines since: then all of this branch up to here has to be on main, since of an earlier commit it may have only a part.
         const [upTo, first] = [`${range}|${commit}|${theirs.base}|${pushed.tip}`, toLf(start)];
         if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await onMain(async (there) => there === now || (there !== null && now !== null && carries(first, now, there) && (await mergeFile(there, first ?? '', now)).merged === there)));
@@ -3279,8 +3282,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }));
       if (edit) ours.set(edit.path, edit.text);
       const theirs = new Map(replies.flatMap((reply, i) => (reply.ok ? [[lights[i]?.path ?? '', reply.status === 'deleted' ? null : reply.text] as const] : [])));
-      const base = replies.find((reply) => reply.ok)?.base;
-      const shared = sharedCommit(peer) ?? [];
+      const reply = replies.find(({ ok }) => ok);
+      const base = reply?.base;
+      const shared = sharedCommit(peer, reply) ?? [];
       // Their main may have a commit that this checkout has not fetched: its own is then the best guess.
       const from = base && base !== start && (await commonBase(repo.root, start, base)) ? base : start;
       return mergeBranches(repo.root, { parents: [start].concat(shared), files: ours }, { parents: [from].concat(shared), files: theirs });
@@ -3320,13 +3324,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const again = old === undefined ? trial : await trialMerge(mine, old, theirs.status === 'deleted' ? null : theirs.text, driver);
     if (conflictCount(again) < conflictCount(trial)) trial = again;
     // With something of main that theirs has not, some may be there without the change made here (#385). Not told apart in a file that either took, or on top of a commit that both have: what was taken out here again looks like main's there.
-    if (trial.notMine && !takenAt(path).length && sharedSnapshot(path, peer) === undefined && !sharedCommit(peer)) {
+    if (trial.notMine && !takenAt(path).length && sharedSnapshot(path, peer) === undefined && !sharedCommit(peer, theirs)) {
       const { ours, text } = await start();
       const common = text === null ? null : await commonBase(repo.root, ours ?? '', theirs.base);
       if (text !== null && common && common !== ours) for (const one of await trial.notMine(text)) one.main = true;
     }
     // Main has a part of the older branch, and the newer one changed it: git, for which a squash is not that part, starts from where the older one left main (#531).
-    if (!conflictCount(trial) && !takenAt(path).length && sharedSnapshot(path, peer) === undefined && !sharedCommit(peer) && (await replaced(path, peer)) === undefined) {
+    if (!conflictCount(trial) && !takenAt(path).length && sharedSnapshot(path, peer) === undefined && !sharedCommit(peer, theirs) && (await replaced(path, peer)) === undefined) {
       const { ours, text } = await start();
       const common = ours && theirs.base && ours !== theirs.base ? await commonBase(repo.root, ours, theirs.base) : undefined;
       const older = common === null ? 'unfetched' : common && (common === ours ? 'mine' : common === theirs.base ? 'theirs' : undefined);
@@ -3425,7 +3429,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Of one that git carries over, only a change to it where it is now is news.
       const to = moving.get(key);
       const lights = to ? [own, ...peers.values()].flatMap((one) => one.lights.filter((light) => light.path === to)) : [own.lights, peer.lights];
-      const state = `${text}|${theirs.base}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${pushed.tip}|${sharedCommit(peer) ?? ''}|${mine.text !== null && theirs.status === 'modified' ? '' : digest(JSON.stringify(lights))}`;
+      const state = `${text}|${theirs.base}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${pushed.tip}|${sharedCommit(peer, theirs) ?? ''}|${mine.text !== null && theirs.status === 'modified' ? '' : digest(JSON.stringify(lights))}`;
       if (triedAt.get(key) === state) return;
       // Built on their deletion, and as it was when that was told: the change in it is still to be moved, and that it merges is no news (#327).
       if (shared === null && theirs.status === 'deleted' && toldTrial.get(key)?.text === text) return;
@@ -3996,7 +4000,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (!both.length) return [];
           // A name in the version of this file that both branches have, taken from here or in a commit of both, may have moved too.
           const shared = sharedSnapshot(path, peer);
-          const commit = shared === undefined ? sharedCommit(peer) : undefined;
+          const commit = shared === undefined ? sharedCommit(peer, theirs) : undefined;
           const common = commit ? await checkedOutAt(repo.root, commit, path) : shared;
           const moved = common ? graph.declares(path, common) : [];
           // One that moved within this file here is in the merge of it all the same.
@@ -4660,7 +4664,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return text;
       };
       // What git says of each file is read a few files at a time. What to do with them is then decided one by one.
-      const commits = [fork, common, sharedCommit(peer) ?? fork, common === fork ? peerFork : fork];
+      const commits = [fork, common, sharedCommit(peer, got.values().next().value?.reply) ?? fork, common === fork ? peerFork : fork];
       const readAhead = async (path: string): Promise<void> => {
         await mergeAttribute(repo.root, path);
         for (const commit of commits) await adoptionFile(commit, path);
@@ -4684,7 +4688,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (before && previous === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who);
         const had = before && !isLockFile(path) ? stack.snapshot(before.own) : null;
         // Or the newest commit both branches have, as for `coop merge-check`: what is in it is nobody's change.
-        const shared = before ? undefined : sharedCommit(peer);
+        const shared = before ? undefined : sharedCommit(peer, reply);
         const atShared = shared ? await adoptionFile(shared, path) : atFork;
         if (atShared === undefined) return fail(`cannot read ${path} at ${(shared as string).slice(0, 10)}, a commit both branches have: nothing was taken`, who);
         let base = before ? asFile(previous as string) : atShared;

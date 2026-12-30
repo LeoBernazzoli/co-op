@@ -178,7 +178,8 @@ function sanitizeCodeReply(raw) {
     ...fits && under.length ? { under } : {},
     ...isCommit(delta.from) && isSnapshotHash(delta.hash) ? { delta: { from: delta.from, hash: delta.hash } } : {},
     ...apart.length ? { apart } : {},
-    ...landed.length ? { landed } : {}
+    ...landed.length ? { landed } : {},
+    ...isCommit(r.merged) ? { merged: r.merged } : {}
   };
 }
 
@@ -1402,7 +1403,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+38e44be614" : "dev";
+var BUILD = true ? "2.0.5+3751d2de6f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7248,7 +7249,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
     const left = async () => {
       const [apart, landed] = await Promise.all([isDetached(own.branch) ? [] : lookForGiven(request2.path), lookForLanded(request2.path, fork)]);
-      return { ...apart.length ? { apart } : {}, ...landed.length ? { landed } : {} };
+      const merged = mainCommits.fork === fork ? peers.get(from)?.commits?.find((commit) => mainCommits.commits.has(commit)) : void 0;
+      return { ...apart.length ? { apart } : {}, ...landed.length ? { landed } : {}, ...merged ? { merged } : {} };
     };
     if (request2.want === "adopt") {
       if (!again && sent !== null && sent === before) return rescan().then(() => answerCode(from, user, request2, true));
@@ -7569,7 +7571,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     let asked2;
     return () => asked2 ??= freshCommits().then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null }));
   };
-  const sharedCommit = (peer) => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
+  const sharedCommit = (peer, reply2) => ownCommits.commits.find((commit) => peer.commits?.includes(commit) || commit === reply2?.merged);
   const replaced = async (path, peer) => {
     const commit = peer.commits?.find((one) => made.commits.has(one));
     return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, made.commits.get(commit), path) : void 0;
@@ -7617,7 +7619,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (large) await new Promise(setImmediate);
       const [was, now] = [toLf(before), toLf(after)];
       const had = (met !== null || after === null === (theirs.status === "added")) && (seenIn.has(key3) || carries(was, now, text2, share));
-      if (!had || met === ours && !await onMain2((there) => carries(was, now, there))) {
+      const onTheirs = theirs.merged !== void 0 && await once(inCommits, `${commit}..${theirs.merged}`, async () => (await gitResult(repo.root, ["merge-base", "--is-ancestor", commit, theirs.merged])).code === 0);
+      if (!onTheirs && (!had || met === ours && !await onMain2((there) => carries(was, now, there)))) {
         const [upTo, first] = [`${range}|${commit}|${theirs.base}|${pushed.tip}`, toLf(start)];
         if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await onMain2(async (there) => there === now || there !== null && now !== null && carries(first, now, there) && (await mergeFile(there, first ?? "", now)).merged === there));
         if (allOnMain.get(upTo)) base = after;
@@ -7675,16 +7678,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const look2 = async () => {
       if (!trial && (lights !== all || own.lights.length >= LIMITS.maxLights)) return void 0;
       const [start, replies] = await Promise.all([trial ? trial().then(({ ours: ours2 }) => ours2) : freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
-      if (!start || replies.some((reply2, i) => !reply2.ok && !NEVER_SENT.test(reply2.error) && !(trial && existsSync5(join10(repo.root, lights[i]?.path ?? ""))))) return void 0;
+      if (!start || replies.some((reply3, i) => !reply3.ok && !NEVER_SENT.test(reply3.error) && !(trial && existsSync5(join10(repo.root, lights[i]?.path ?? ""))))) return void 0;
       if (replies.reduce((sum, { text: text2 }) => sum + text2.length, 0) > MAX_TOGETHER_BYTES) return void 0;
       const ours = new Map(mine.flatMap(({ path }) => {
         const here = readOwn(path);
         return "error" in here ? [] : [[path, here.text]];
       }));
       if (edit) ours.set(edit.path, edit.text);
-      const theirs = new Map(replies.flatMap((reply2, i) => reply2.ok ? [[lights[i]?.path ?? "", reply2.status === "deleted" ? null : reply2.text]] : []));
-      const base = replies.find((reply2) => reply2.ok)?.base;
-      const shared2 = sharedCommit(peer) ?? [];
+      const theirs = new Map(replies.flatMap((reply3, i) => reply3.ok ? [[lights[i]?.path ?? "", reply3.status === "deleted" ? null : reply3.text]] : []));
+      const reply2 = replies.find(({ ok }) => ok);
+      const base = reply2?.base;
+      const shared2 = sharedCommit(peer, reply2) ?? [];
       const from = base && base !== start && await commonBase(repo.root, start, base) ? base : start;
       return mergeBranches(repo.root, { parents: [start].concat(shared2), files: ours }, { parents: [from].concat(shared2), files: theirs });
     };
@@ -7714,12 +7718,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const old = conflictCount(trial) ? await replaced(path, peer) : void 0;
     const again = old === void 0 ? trial : await trialMerge(mine, old, theirs.status === "deleted" ? null : theirs.text, driver);
     if (conflictCount(again) < conflictCount(trial)) trial = again;
-    if (trial.notMine && !takenAt(path).length && sharedSnapshot(path, peer) === void 0 && !sharedCommit(peer)) {
+    if (trial.notMine && !takenAt(path).length && sharedSnapshot(path, peer) === void 0 && !sharedCommit(peer, theirs)) {
       const { ours, text: text2 } = await start();
       const common = text2 === null ? null : await commonBase(repo.root, ours ?? "", theirs.base);
       if (text2 !== null && common && common !== ours) for (const one of await trial.notMine(text2)) one.main = true;
     }
-    if (!conflictCount(trial) && !takenAt(path).length && sharedSnapshot(path, peer) === void 0 && !sharedCommit(peer) && await replaced(path, peer) === void 0) {
+    if (!conflictCount(trial) && !takenAt(path).length && sharedSnapshot(path, peer) === void 0 && !sharedCommit(peer, theirs) && await replaced(path, peer) === void 0) {
       const { ours, text: text2 } = await start();
       const common = ours && theirs.base && ours !== theirs.base ? await commonBase(repo.root, ours, theirs.base) : void 0;
       const older = common === null ? "unfetched" : common && (common === ours ? "mine" : common === theirs.base ? "theirs" : void 0);
@@ -7791,7 +7795,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const text2 = textOf(mine);
       const to = moving.get(key3);
       const lights = to ? [own, ...peers.values()].flatMap((one) => one.lights.filter((light2) => light2.path === to)) : [own.lights, peer.lights];
-      const state2 = `${text2}|${theirs.base}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${takenAt(path)[0]?.baseHash ?? ""}|${ownFork}|${pushed.tip}|${sharedCommit(peer) ?? ""}|${mine.text !== null && theirs.status === "modified" ? "" : digest(JSON.stringify(lights))}`;
+      const state2 = `${text2}|${theirs.base}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${takenAt(path)[0]?.baseHash ?? ""}|${ownFork}|${pushed.tip}|${sharedCommit(peer, theirs) ?? ""}|${mine.text !== null && theirs.status === "modified" ? "" : digest(JSON.stringify(lights))}`;
       if (triedAt.get(key3) === state2) return;
       if (shared2 === null && theirs.status === "deleted" && toldTrial.get(key3)?.text === text2) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
@@ -8242,7 +8246,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const both2 = graph2.sameInPackage(path, text2, fresh, light.path, theirs.text, await sharedBase(light.path, theirs, peer));
           if (!both2.length) return [];
           const shared2 = sharedSnapshot(path, peer);
-          const commit = shared2 === void 0 ? sharedCommit(peer) : void 0;
+          const commit = shared2 === void 0 ? sharedCommit(peer, theirs) : void 0;
           const common = commit ? await checkedOutAt(repo.root, commit, path) : shared2;
           const moved = common ? graph2.declares(path, common) : [];
           const there = both2.some((name) => moved.includes(name)) ? peer.lights.find((other) => other.kind === "edit" && other.path === path) : void 0;
@@ -8763,7 +8767,7 @@ ${toLf(theirs.text)}
         read2.set(key3, text2);
         return text2;
       };
-      const commits = [fork, common, sharedCommit(peer) ?? fork, common === fork ? peerFork : fork];
+      const commits = [fork, common, sharedCommit(peer, got.values().next().value?.reply) ?? fork, common === fork ? peerFork : fork];
       const readAhead = async (path) => {
         await mergeAttribute(repo.root, path);
         for (const commit of commits) await adoptionFile(commit, path);
@@ -8784,7 +8788,7 @@ ${toLf(theirs.text)}
         const previous = before ? stack.snapshot(before.baseHash) : null;
         if (before && previous === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who3);
         const had = before && !isLockFile(path) ? stack.snapshot(before.own) : null;
-        const shared2 = before ? void 0 : sharedCommit(peer);
+        const shared2 = before ? void 0 : sharedCommit(peer, reply2);
         const atShared = shared2 ? await adoptionFile(shared2, path) : atFork;
         if (atShared === void 0) return fail(`cannot read ${path} at ${shared2.slice(0, 10)}, a commit both branches have: nothing was taken`, who3);
         let base = before ? asFile(previous) : atShared;

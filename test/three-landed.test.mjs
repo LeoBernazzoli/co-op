@@ -187,8 +187,40 @@ const push = async (dir, ...args) => {
   await git(dir, 'push', '-q', 'origin', 'HEAD:main');
 };
 
+for (const how of ['--no-ff', '--ff-only']) {
+  test(`merged with its commits (${how}), and not fetched yet: what they made of those lines is no conflict for their owner, and a new change to them is stopped`, async (t) => {
+    const { alice, bob, ...w } = await setup(t, ['alice', 'bob']);
+    const his = FILES[FLOW].replace('load()', 'load(tax)');
+    await w.write(bob, FLOW, his);
+    await w.write(bob, HELP, 'export const help = 2\n');
+    await w.adopt(alice, '--all', '--from', 'bob');
+    await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(tax, rate)'));
+    for (const dev of [bob, alice]) await w.commit(dev);
+    await git(bob.clone, 'push', '-q', 'origin', 'HEAD');
+    // This one is not on main.
+    const next = his.replace('save()', 'save(1)');
+    await w.write(bob, FLOW, next);
+    await w.commit(bob);
+    await waitFor(async () => (await bob.who()) && (await alice.who()).peers[0].commits.length === 2, { what: "alice to see bob's commits" });
+    await push(w.seed, ['fetch', '-q', 'origin'], ['merge', '-q', how, '-m', 'merged', 'origin/feat/bob']);
+    await git(alice.clone, 'fetch', '-q', 'origin');
+    assert.equal((await w.restack(alice)).status, 'done');
+    await git(alice.clone, 'rm', '-q', HELP);
+    await git(alice.clone, 'commit', '-qm', 'no help');
+    await alice.who();
+    await waitFor(async () => (await bob.who()).peers.some((p) => !p.builtOn && p.lights.length === 2), { what: "bob to see alice's branch after the restack" });
+
+    await git(bob.clone, 'fetch', '-q', alice.clone, 'HEAD');
+    await git(bob.clone, 'merge-tree', '--write-tree', 'HEAD', 'FETCH_HEAD');
+    const { stdout } = await bob.coop('merge-check');
+    assert.deepEqual(stdout.match(/merges cleanly$/gm)?.length, 2, `as git says: ${stdout}`);
+    assert.equal((await bob.hook('Stop')).stdout, '');
+    assert.match(await stopOf(bob, 'load(tax)', 'load(all)'), /1 conflict added/);
+    assert.equal(await stopOf(bob, 'save(1)', 'save(2)'), '');
+  });
+}
+
 for (const [how, land] of [
-  ['a merge commit', [['merge', '-q', '--no-ff', '-m', 'merged', 'origin/feat/bob']]],
   ['a squash', [['merge', '-q', '--squash', 'origin/feat/bob'], ['commit', '-qm', 'squashed']]],
   ['a rebase', [['cherry-pick', 'origin/main..origin/feat/bob']]],
 ]) {
@@ -222,7 +254,7 @@ for (const [how, land] of [
     await git(bob.clone, 'fetch', '-q', 'origin');
     await waitFor(async () => (await said(bob)).includes(`${FLOW} now merges cleanly with alice's unmerged version`), { what: 'the answer after the fetch' });
     // A squash is not his commit to git, which starts from before it until he merges main (#531).
-    assert.match(await check(), how === 'a merge commit' ? /merges cleanly$/m : /merges cleanly once you have merged main \(git merge origin\/main\)$/m);
+    assert.match(await check(), /merges cleanly once you have merged main \(git merge origin\/main\)$/m);
   });
 }
 

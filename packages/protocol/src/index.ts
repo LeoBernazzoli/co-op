@@ -238,6 +238,8 @@ export interface CodeReply {
   apart?: string[];
   /** Those that teammates took from another branch of the sender and that are on the main this one starts from, as they were or reworked: who built on them waits for no branch of the sender, only for `coop restack` (#529). */
   landed?: string[];
+  /** Of the asker's own commits, as its board names them, the newest that the main this branch starts from has: until the asker fetches that main, nothing there tells. */
+  merged?: string;
 }
 
 export type ClientMessage =
@@ -470,5 +472,6 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
     ...(isCommit(delta.from) && isSnapshotHash(delta.hash) ? { delta: { from: delta.from, hash: delta.hash } } : {}),
     ...(apart.length ? { apart } : {}),
     ...(landed.length ? { landed } : {}),
+    ...(isCommit(r.merged) ? { merged: r.merged } : {}),
   };
 }
