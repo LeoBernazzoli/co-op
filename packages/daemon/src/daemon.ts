@@ -819,6 +819,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let own: { branch: string; rebasing: string | null; lights: Light[] } = { branch: '', rebasing: null, lights: [] };
   /** Of the changed files, those that are as they were taken on another branch here: nobody's change, and never sent (`answerCode`). */
   let asTaken: ReadonlySet<string> = new Set();
+  /** Files that git has as deleted here, as of the last look. */
+  let ownGone: ReadonlySet<string> = new Set();
   /** What this branch took from a teammate to build on, and what it gave. */
   const stack = new Stack(repo, log);
   /** `text`: null for a file that is deleted. */
@@ -1414,6 +1416,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       asTaken = unchanged;
+      ownGone = gone;
       scannedAt = started;
       // Only now: a trial does nothing for a file that is not on the board yet, and git can take longer than it waits (#498).
       for (const { path } of changed) queueTrial(path);
@@ -2223,7 +2226,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const path = repoRelative(repo, file);
     if (!path || process.platform === 'linux') return path;
     const known = [own, ...peers.values()].flatMap(({ lights }) => lights.map((light) => light.path));
-    if (known.includes(path)) return path;
+    if (known.includes(path)) return isRecased(path) ? nameOnDisk(repo, file) : path;
     const fold = (name: string) => name.normalize('NFC').toLowerCase();
     const [folded, onDisk] = [fold(path), nameOnDisk(repo, file)];
     return known.find((name) => fold(name) === folded && nameOnDisk(repo, join(repo.root, name)) === onDisk) ?? onDisk;
@@ -2583,6 +2586,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** Whether `path` is where it says, and not somewhere else through a linked file or folder. */
   const isInside = (path: string): boolean => repoRelative(repo, join(repo.root, path)) === path;
+  /** Whether this disk does not tell upper from lower case, as on most Macs and on Windows. */
+  const foldsCase = existsSync(join(repo.root, '.GIT'));
+  /** Whether two names differ in upper and lower case, and in nothing else. */
+  const onlyCase = (one: string, other: string): boolean => one !== other && one.toLowerCase() === other.toLowerCase();
+  /** Whether git has `path` as deleted and the file that opens under that name is another one: renamed only in upper and lower case, on a disk that does not tell them apart. */
+  const isRecased = (path: string): boolean => ownGone.has(path) && nameOnDisk(repo, join(repo.root, path)) !== path;
 
   /** This checkout's copy of a file: its text, null when it is not there, or why it cannot be used. */
   const readOwn = (path: string): { text: string | null } | { error: string } => {
@@ -2592,6 +2601,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const stat = lstatSync(full);
       if (!stat.isFile()) return { error: 'not a regular file' };
       if (!isInside(path)) return { error: 'behind a linked folder' };
+      if (isRecased(path)) return { text: null };
       if (stat.size > largest(path)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
       const bytes = readFileSync(full);
       // In another encoding, what cannot be read as UTF-8 would be compared, and written, as one same character.
@@ -3294,7 +3304,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const crossed = async (peer: Presence, deadline: Promise<void>): Promise<boolean> => {
     const mine = new Set(own.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
     const both = peer.lights.filter((light) => light.kind === 'edit' && mine.has(light.path));
-    return (await Promise.all(both.map(async (light) => !existsSync(join(repo.root, light.path)) || (await Promise.race([theirVersion(peer, light), deadline]))?.status === 'deleted'))).includes(true);
+    return (await Promise.all(both.map(async (light) => !existsSync(join(repo.root, light.path)) || isRecased(light.path) || (await Promise.race([theirVersion(peer, light), deadline]))?.status === 'deleted'))).includes(true);
   };
 
   /** `deadline`: how long to wait for what git makes of a file that one side deleted, when a hook waits for it: else as long as an answer may take. */
@@ -3808,7 +3818,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     const before = new Map<string, Promise<string | null>>();
     const checks: Promise<void>[] = [];
-    const deleted = new Set([...mine].filter((path) => !movesFreely(path) && !existsSync(join(repo.root, path))));
+    const deleted = new Set([...mine].filter((path) => !movesFreely(path) && (!existsSync(join(repo.root, path)) || isRecased(path))));
     const mergeWith = togetherOnce(deadline);
     const isApart = (peer: Presence) => !taken.some((item) => item.from === peer.clientId);
     /** A file changed here too, or one that uses here what changed here. */
@@ -4196,6 +4206,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * of the same name they added elsewhere. Null when there is none, or several. One that is here was there all along, unless it was taken.
    */
   const movedTo = (peer: Presence, path: string): string | null => {
+    const recased = peer.lights.find((light) => light.kind === 'edit' && onlyCase(light.path, path));
+    if (recased) return recased.path;
     const name = path.slice(path.lastIndexOf('/') + 1);
     // Every folder may have one.
     if (/^(index\.|__init__\.py$)/.test(name)) return null;
@@ -4238,7 +4250,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     peer.code === true &&
     !pathTo(peer.clientId, clientId) &&
     !takenElsewhere(peer, path) &&
-    !unsafeToWrite(path);
+    !unsafeToWrite(path) &&
+    // `coop adopt` leaves out a file that is another one on this disk.
+    !(foldsCase && [...own.lights, ...peer.lights].some((light) => onlyCase(light.path, path)));
 
   /**
    * Files this branch took that are part of main as this checkout now has it
@@ -4532,7 +4546,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       /** Another name of the same file, on a disk that does not tell upper from lower case: git would not see that it was renamed. */
       const sameFile = (path: string): string | undefined => {
         const at = (name: string) => statSync(join(repo.root, name), { throwIfNoEntry: false })?.ino;
-        const other = spelled.get(path.toLowerCase())?.find((name) => name !== path && at(path) !== undefined && at(name) === at(path));
+        // One that git still has here is so too while it is deleted on disk only.
+        const other = spelled.get(path.toLowerCase())?.find((name) => name !== path && (at(path) === undefined ? foldsCase && known.includes(name) : at(name) === at(path)));
         if (other) return other;
         // Or a new file in a folder that they renamed so.
         for (let folder = dirname(path); folder !== dirname(folder); folder = dirname(folder)) {
