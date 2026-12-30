@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
-    <img src="docs/images/logo.svg" height="112" alt="co-op">
+    <img src="docs/images/logo.svg" height="72" alt="co-op">
   </picture>
 </p>
 
@@ -21,7 +21,7 @@
 <p>
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/story-still.webp">
-    <img src="docs/images/story.webp" alt="A cartoon office. Jonas's agent wants to put a search box on the spot that Maya is changing. The relay, a small computer with round amber eyes, holds up a stop sign and shows it her lines. The agent puts the search box somewhere else, and git merges both without a conflict.">
+    <img src="docs/images/story.webp" alt="Two streams of code run to the same place in a toolbar: Maya's is black, that of Jonas's agent is white. Before the agent writes its search box there, an orange line stops it once, with co-op's message, coop: stop before editing src/components/Toolbar.tsx, and Maya's Dark mode button, which is not committed yet. The white stream goes round hers, and git merges both without a conflict.">
   </picture>
 </p>
 
@@ -89,10 +89,7 @@ Ask your agent for `coop view`, a live page of who is changing what, here in a s
 
 We wrote three pairs of clashing features for a small React app. Two Claude Code agents built each pair at once, nine times without co-op and five with the last build we measured. A clean merge has no conflict, builds and passes the tests.
 
-| | Clean merges |
-| --- | --- |
-| Without co-op | **0 of 27** |
-| With co-op | **15 of 15**: 5 straight away, the other 10 after `coop restack` |
+![Clean merges without co-op: 0 of 27. Drawn as 27 pairs of lines that run side by side and break off. Clean merges with co-op: 15 of 15, 5 straight away, the other 10 after coop restack. Drawn as 15 pairs, where the two lines become one and run on.](docs/images/results.svg)
 
 With co-op the job was between 17% cheaper and 6% dearer, and between 57 seconds faster and 25 slower, counting the agent that repairs a failed merge.
 
@@ -192,6 +189,8 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 ## What leaves your machine
 
 co-op sends this to your team's relay. There is no co-op cloud.
+
+![Your machine, your team's relay and a teammate. Always, and your plan, tasks and prompt unless you switch it off: lines run from your machine through the relay to the teammate. When a teammate's agent asks: the files you have changed go the same way, and the relay stores none. Never: files you have not changed, or named like secrets, such as .env. Those lines end inside your machine.](docs/images/privacy.svg)
 
 - **Always:** your name, branch names, commit ids, whose work you build on, the names of the files and functions you changed, and your agent's notes and [decisions](docs/guide.md#decisions) for the team.
 - **Unless you [switch it off](docs/guide.md#settings):** your plan, tasks and up to 200 characters of your current prompt.
