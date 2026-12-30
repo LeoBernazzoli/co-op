@@ -29,6 +29,8 @@ async function setup(t, { partial = false, env = {} } = {}) {
     world.clones.bob = join(world.dir, 'bob-partial');
     await git(world.dir, ...CLONE, '-c', 'user.name=bob', '-c', 'user.email=bob@example.invalid', '--filter=blob:none', '--no-checkout', pathToFileURL(origin).href, world.clones.bob);
     await git(world.clones.bob, 'checkout', '-q', '--no-track', '-b', 'feat/bob', 'origin/main^');
+    // The address as Ann has it: on Windows file:///D:/x and D:\x are two boards.
+    await git(world.clones.bob, 'remote', 'set-url', 'origin', (await git(world.clones.ann, 'remote', 'get-url', 'origin')).trim());
   } else await git(world.clones.bob, 'fetch', '-q');
   const [ann, bob] = ['ann', 'bob'].map((name) => developer(name, world.clones[name], relay, 'moved-token', { COOP_SHARE_CODE: 'true', ...(name === 'bob' ? env : {}) }));
   t.after(async () => {
