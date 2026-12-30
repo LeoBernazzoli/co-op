@@ -3653,17 +3653,22 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const disk = readOwn(consumer);
       if ('error' in disk) continue;
       const text = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
-      if (!text || Buffer.byteLength(text) > LIMITS.maxCodeBytes) continue;
-      if (consumer === edit?.path) next = { path: consumer, text };
-      // Of its own names, those that their version of this very file has no more (#600).
+      // One that is gone here may have moved. That is for the end of the turn: at every edit it would take one more merge of all that both changed.
+      if (text === undefined || (edit && text === null) || Buffer.byteLength(text ?? '') > LIMITS.maxCodeBytes) continue;
+      // Of its own names, those that their version of this very file has no more (#600), also when one of the two moved it (#628).
       for (const { peer, light } of sharingOn(consumer)) {
         checks.push(Promise.race([theirVersion(peer, light), deadline]).then(async (reply) => {
-          if (!reply?.ok || reply.truncated || reply.status === 'deleted') return [];
-          const { merged } = await tryMerge(consumer, text, reply, peer, undefined, deadline);
-          const missing = merged === undefined ? [] : await undeclaredBy(graph, consumer, merged, text, reply.text, () => startOfTheirs(consumer, peer, reply));
-          return missing.length ? [{ consumer, source: consumer, peer, missing, adoptable: canAdoptFrom(peer, consumer), ...((await comesAfter(peer)) ? { follows: true as const } : {}) }] : [];
+          if (!reply?.ok || reply.truncated) return [];
+          const { merged, moved } = await tryMerge(consumer, text, reply, peer, undefined, deadline);
+          const at = moved?.to ?? consumer;
+          const [ours = '', theirs = ''] = moved?.sides ?? [text ?? '', reply.text];
+          const missing = merged === undefined ? [] : await undeclaredBy(graph, at, merged, ours, theirs, () => startOfTheirs(consumer, peer, reply));
+          const source = reply.status === 'deleted' ? at : consumer;
+          return missing.length ? [{ consumer: text === null ? at : consumer, source, peer, missing, adoptable: canAdoptFrom(peer, source), ...((await comesAfter(peer)) ? { follows: true as const } : {}) }] : [];
         }));
       }
+      if (!text) continue;
+      if (consumer === edit?.path) next = { path: consumer, text };
       const uses = graph.imports(consumer, text);
       // One it takes no name of matters only if they deleted it: during an edit nobody is asked for that, and these are counted apart (#368).
       if (!edit) for (const source of graph.lost(consumer, text, new Set(sources.keys()), [consumer])) if (!uses.has(source) && !movesFreely(source)) uses.set(source, []);
@@ -3722,7 +3727,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               if (!hits.length || (reply.base === ownBase && toLf(await checkedOutAt(repo.root, reply.base, source)) !== toLf(local))) return [];
               const all = (await crossed(peer, deadline)) ? await mergeFor(consumer, peer) : undefined;
               const placed = all && inMerge(all, consumer);
-              if (placed) return without(await against(graph.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at), placed.text, all.theirs.get(placed.at) ?? (await startOfTheirs(consumer, peer, reply)), placed.at);
+              if (placed) return without(await against(graph.mergedImports(placed.at, placed.text, placed.sides, [], placed.from).get(source) ?? [], placed.text, placed.at), placed.text, all.theirs.get(placed.at) ?? (await startOfTheirs(consumer, peer, reply)), placed.at);
               const changed = (by?: Presence) => by?.lights.find((l) => l.kind === 'edit' && l.path === consumer);
               // Taken from a third and left as it was, it is not among their changes: their branch has it as that one does (#364).
               const from = changed(peer) ? undefined : buildsOn(peer).find((on) => on.clientId !== clientId && on.files.some((file) => file.path === consumer));
@@ -3866,12 +3871,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           for (const { source, at } of all ? await leadNowhere(graph, all, light.path, 'theirs', peer) : []) hits.push({ consumer: light.path, source, peer, missing: [''], adoptable: true, ...(at ? { at } : {}), ...(apart ? { apart } : {}) });
           const placed = moves && all ? inMerge(all, light.path) : undefined;
           if (placed) ({ text, sides } = placed);
-          const at = placed?.at ?? light.path;
+          const { at, from } = placed ?? { at: light.path, from: light.path };
           const how = { adoptable: true, ...(apart ? { apart } : {}) };
           const [here = '', other] = sides;
-          const gone = other !== undefined && mine.has(light.path) ? await undeclaredBy(graph, at, text, other, here, () => fileAt(repo.root, base, light.path)) : [];
-          if (gone.length) hits.push({ consumer: light.path, source: light.path, peer, missing: gone, ...how });
-          for (const [source, imports] of graph.mergedImports(at, text, sides, mine)) {
+          const gone = other !== undefined && mine.has(from) ? await undeclaredBy(graph, at, text, other, here, () => fileAt(repo.root, base, from)) : [];
+          if (gone.length) hits.push({ consumer: light.path, source: mine.has(at) ? at : from, peer, missing: gone, ...how });
+          for (const [source, imports] of graph.mergedImports(at, text, sides, mine, from)) {
             if (!mine.has(source)) continue;
             const here = readOwn(source);
             if ('error' in here || (here.text === null && !movesFreely(source))) continue;

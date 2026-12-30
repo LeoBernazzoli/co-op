@@ -849,12 +849,12 @@ export class LocalGraph {
     return names.filter((name) => there && was?.declared?.includes(name) && !was.imports.some((item) => item.local === name) && !there.free?.includes(name));
   }
 
-  /** `imports` of what a merge made of a file, with those of the `sides` it was made from that it lost and still uses (#297). */
-  mergedImports(path: string, merged: string, sides: string[], also: Iterable<string> = []): Map<string, ImportInfo[]> {
+  /** `imports` of what a merge made of a file, with those of the `sides` it was made from that it lost and still uses (#297). `from`: where the file was before one side moved it. */
+  mergedImports(path: string, merged: string, sides: string[], also: Iterable<string> = [], from = path): Map<string, ImportInfo[]> {
     const found = this.imports(path, merged, also);
     const lost = this.unimported(path, merged, sides);
     for (const side of lost.length ? sides : []) {
-      for (const [source, items] of this.imports(path, side, also)) found.set(source, [...(found.get(source) ?? []), ...items.filter((item) => lost.includes(item.local))]);
+      for (const at of new Set([path, from])) for (const [source, items] of this.imports(at, side, also)) found.set(source, [...(found.get(source) ?? []), ...items.filter((item) => lost.includes(item.local))]);
     }
     return found;
   }

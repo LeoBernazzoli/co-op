@@ -458,11 +458,12 @@ export interface Together {
   theirs: Branch['files'];
 }
 
-/** `path` of either side as the merge has it, and where, with what each side has there; undefined when it is not there, or does not merge. */
-export function inMerge({ files, moved, conflicts, ours, theirs }: Together, path: string): { at: string; text: string; sides: string[] } | undefined {
+/** `path` of either side as the merge has it, and where, with what each side has there, or where it was before one moved it (`from`); undefined when it is not there, or does not merge. */
+export function inMerge({ files, moved, conflicts, ours, theirs }: Together, path: string): { at: string; from: string; text: string; sides: string[] } | undefined {
   const at = moved.get(path) ?? path;
+  const from = [...moved].find(([, to]) => to === at)?.[0] ?? at;
   const text = files.get(at);
-  return text == null || conflicts.has(at) ? undefined : { at, text, sides: [ours.get(at) ?? '', theirs.get(at) ?? ''] };
+  return text == null || conflicts.has(at) ? undefined : { at, from, text, sides: [ours, theirs].map((side) => side.get(at) ?? side.get(from) ?? '') };
 }
 
 /**

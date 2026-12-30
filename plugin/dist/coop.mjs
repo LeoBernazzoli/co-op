@@ -1395,7 +1395,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+a044f9b9b7" : "dev";
+var BUILD = true ? "2.0.5+80467cafef" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2095,8 +2095,9 @@ ${lines.join("\n")}
 }
 function inMerge({ files, moved, conflicts, ours, theirs }, path) {
   const at = moved.get(path) ?? path;
+  const from = [...moved].find(([, to]) => to === at)?.[0] ?? at;
   const text2 = files.get(at);
-  return text2 == null || conflicts.has(at) ? void 0 : { at, text: text2, sides: [ours.get(at) ?? "", theirs.get(at) ?? ""] };
+  return text2 == null || conflicts.has(at) ? void 0 : { at, from, text: text2, sides: [ours, theirs].map((side) => side.get(at) ?? side.get(from) ?? "") };
 }
 function byTurns(most = 2 * LIMITS.maxLockBytes) {
   let line = Promise.resolve();
@@ -2908,12 +2909,12 @@ var LocalGraph = class _LocalGraph {
     const [was, there] = names.length ? [side, other].map((text2) => this.inspect(path, text2, "names")) : [];
     return names.filter((name) => there && was?.declared?.includes(name) && !was.imports.some((item) => item.local === name) && !there.free?.includes(name));
   }
-  /** `imports` of what a merge made of a file, with those of the `sides` it was made from that it lost and still uses (#297). */
-  mergedImports(path, merged, sides, also = []) {
+  /** `imports` of what a merge made of a file, with those of the `sides` it was made from that it lost and still uses (#297). `from`: where the file was before one side moved it. */
+  mergedImports(path, merged, sides, also = [], from = path) {
     const found = this.imports(path, merged, also);
     const lost = this.unimported(path, merged, sides);
     for (const side of lost.length ? sides : []) {
-      for (const [source, items] of this.imports(path, side, also)) found.set(source, [...found.get(source) ?? [], ...items.filter((item) => lost.includes(item.local))]);
+      for (const at of /* @__PURE__ */ new Set([path, from])) for (const [source, items] of this.imports(at, side, also)) found.set(source, [...found.get(source) ?? [], ...items.filter((item) => lost.includes(item.local))]);
     }
     return found;
   }
@@ -7958,16 +7959,20 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const disk = readOwn(consumer);
       if ("error" in disk) continue;
       const text2 = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
-      if (!text2 || Buffer.byteLength(text2) > LIMITS.maxCodeBytes) continue;
-      if (consumer === edit?.path) next = { path: consumer, text: text2 };
+      if (text2 === void 0 || edit && text2 === null || Buffer.byteLength(text2 ?? "") > LIMITS.maxCodeBytes) continue;
       for (const { peer, light } of sharingOn(consumer)) {
         checks.push(Promise.race([theirVersion(peer, light), deadline]).then(async (reply2) => {
-          if (!reply2?.ok || reply2.truncated || reply2.status === "deleted") return [];
-          const { merged } = await tryMerge(consumer, text2, reply2, peer, void 0, deadline);
-          const missing = merged === void 0 ? [] : await undeclaredBy(graph2, consumer, merged, text2, reply2.text, () => startOfTheirs(consumer, peer, reply2));
-          return missing.length ? [{ consumer, source: consumer, peer, missing, adoptable: canAdoptFrom(peer, consumer), ...await comesAfter(peer) ? { follows: true } : {} }] : [];
+          if (!reply2?.ok || reply2.truncated) return [];
+          const { merged, moved } = await tryMerge(consumer, text2, reply2, peer, void 0, deadline);
+          const at = moved?.to ?? consumer;
+          const [ours = "", theirs = ""] = moved?.sides ?? [text2 ?? "", reply2.text];
+          const missing = merged === void 0 ? [] : await undeclaredBy(graph2, at, merged, ours, theirs, () => startOfTheirs(consumer, peer, reply2));
+          const source = reply2.status === "deleted" ? at : consumer;
+          return missing.length ? [{ consumer: text2 === null ? at : consumer, source, peer, missing, adoptable: canAdoptFrom(peer, source), ...await comesAfter(peer) ? { follows: true } : {} }] : [];
         }));
       }
+      if (!text2) continue;
+      if (consumer === edit?.path) next = { path: consumer, text: text2 };
       const uses = graph2.imports(consumer, text2);
       if (!edit) {
         for (const source of graph2.lost(consumer, text2, new Set(sources.keys()), [consumer])) if (!uses.has(source) && !movesFreely(source)) uses.set(source, []);
@@ -8020,7 +8025,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
               if (!hits.length || reply2.base === ownBase && toLf(await checkedOutAt(repo.root, reply2.base, source)) !== toLf(local)) return [];
               const all = await crossed(peer, deadline) ? await mergeFor(consumer, peer) : void 0;
               const placed = all && inMerge(all, consumer);
-              if (placed) return without(await against(graph2.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at), placed.text, all.theirs.get(placed.at) ?? await startOfTheirs(consumer, peer, reply2), placed.at);
+              if (placed) return without(await against(graph2.mergedImports(placed.at, placed.text, placed.sides, [], placed.from).get(source) ?? [], placed.text, placed.at), placed.text, all.theirs.get(placed.at) ?? await startOfTheirs(consumer, peer, reply2), placed.at);
               const changed = (by) => by?.lights.find((l) => l.kind === "edit" && l.path === consumer);
               const from = changed(peer) ? void 0 : buildsOn(peer).find((on) => on.clientId !== clientId && on.files.some((file) => file.path === consumer));
               const holder = from ? peers.get(from.clientId) : peer;
@@ -8132,12 +8137,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
           for (const { source, at: at2 } of all ? await leadNowhere(graph2, all, light.path, "theirs", peer) : []) hits.push({ consumer: light.path, source, peer, missing: [""], adoptable: true, ...at2 ? { at: at2 } : {}, ...apart ? { apart } : {} });
           const placed = moves && all ? inMerge(all, light.path) : void 0;
           if (placed) ({ text: text2, sides } = placed);
-          const at = placed?.at ?? light.path;
+          const { at, from } = placed ?? { at: light.path, from: light.path };
           const how = { adoptable: true, ...apart ? { apart } : {} };
           const [here = "", other] = sides;
-          const gone2 = other !== void 0 && mine.has(light.path) ? await undeclaredBy(graph2, at, text2, other, here, () => fileAt(repo.root, base, light.path)) : [];
-          if (gone2.length) hits.push({ consumer: light.path, source: light.path, peer, missing: gone2, ...how });
-          for (const [source, imports] of graph2.mergedImports(at, text2, sides, mine)) {
+          const gone2 = other !== void 0 && mine.has(from) ? await undeclaredBy(graph2, at, text2, other, here, () => fileAt(repo.root, base, from)) : [];
+          if (gone2.length) hits.push({ consumer: light.path, source: mine.has(at) ? at : from, peer, missing: gone2, ...how });
+          for (const [source, imports] of graph2.mergedImports(at, text2, sides, mine, from)) {
             if (!mine.has(source)) continue;
             const here2 = readOwn(source);
             if ("error" in here2 || here2.text === null && !movesFreely(source)) continue;

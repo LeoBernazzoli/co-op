@@ -5,6 +5,7 @@ import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { setup } from './many-people.mjs';
 
 const TOKEN = 'five-token';
 
@@ -26,10 +27,14 @@ async function team(files, names, body) {
   }
 }
 
-/** `dev` writes these files, an hour ago or `ago` ms, and `others` know. */
+/** `dev` writes these files, an hour ago or `ago` ms, or takes them away (null), and `others` know. */
 async function wrote(dev, files, others, ago = 3_600_000) {
   const then = new Date(Date.now() - ago);
   for (const [path, text] of Object.entries(files)) {
+    if (text === null) {
+      rmSync(join(dev.clone, path));
+      continue;
+    }
     mkdirSync(dirname(join(dev.clone, path)), { recursive: true });
     writeFileSync(join(dev.clone, path), text);
     utimesSync(join(dev.clone, path), then, then);
@@ -38,7 +43,7 @@ async function wrote(dev, files, others, ago = 3_600_000) {
   for (const other of others) {
     await waitFor(async () => {
       const lights = (await other.who()).peers.find((peer) => peer.user === dev.name)?.lights ?? [];
-      return Object.keys(files).every((path) => lights.some((light) => light.path === path && Math.abs(light.touchedAt - then) < 1000));
+      return Object.keys(files).every((path) => lights.some((light) => light.path === path && (files[path] === null || Math.abs(light.touchedAt - then) < 1000)));
     }, { timeoutMs: 30_000, what: `${other.name} to see what ${dev.name} wrote` });
   }
 }
@@ -275,6 +280,48 @@ test('who renamed a function is told at the end of the turn that a teammate who 
   await team({ 'src/store.ts': STORE }, ['ann', 'bob'], async ([ann, bob]) => {
     await wrote(bob, { 'src/store.ts': USED }, [ann]);
     assert.match(await writes(ann, 'src/store.ts', RENAMED), /bob's unmerged src\/store\.ts uses `load`, which your src\/store\.ts no longer has/);
+  });
+});
+
+const MOVED = { 'src/store.ts': null };
+test('a function that a teammate renamed in a file that one of the two moved is told where git puts the file, and the rest of it is no news (#628)', async () => {
+  await team({ 'src/store.ts': STORE }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(bob, { ...MOVED, 'src/lib/store.ts': RENAMED }, [ann]);
+    assert.doesNotMatch(await writes(ann, 'src/store.ts', `${STORE}\nexport const two = size(one);\n`), /no longer has/);
+    const said = (await ann.hook('PreToolUse', { tool: 'Write', file: 'src/store.ts', toolInput: { content: USED } })).json.hookSpecificOutput;
+    assert.equal(said.permissionDecision, undefined);
+    assert.match(said.additionalContext, /src\/store\.ts uses `load`, which bob's unmerged src\/lib\/store\.ts no longer has\. git says nothing of that/);
+  });
+  await team({ 'src/store.ts': STORE }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(bob, { 'src/store.ts': RENAMED }, [ann]);
+    await wrote(ann, { ...MOVED, 'src/lib/store.ts': STORE }, [bob]);
+    assert.equal((await ann.hook('Stop')).json, null);
+    const { reason } = (await wrote(ann, { 'src/lib/store.ts': USED }, [bob]), (await ann.hook('Stop')).json);
+    assert.match(reason, /src\/lib\/store\.ts uses `load`, which bob's unmerged src\/store\.ts no longer has\. git says nothing of that/);
+  });
+});
+
+test('who renamed a function is told where a teammate who is done uses it, also when one of the two moved the file (#628)', async (t) => {
+  await team({ 'src/store.ts': STORE }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(bob, { 'src/store.ts': USED }, [ann]);
+    await wrote(ann, { ...MOVED, 'src/lib/store.ts': RENAMED }, [bob]);
+    assert.match((await ann.hook('Stop')).json.reason, /bob's unmerged src\/store\.ts uses `load`, which your src\/lib\/store\.ts no longer has/);
+  });
+  const { alice, teammate } = await setup(t, { 'src/store.ts': STORE });
+  await teammate('bob', { 'src/store.ts': '', 'src/lib/store.ts': USED }, { answer: ({ path }) => (path === 'src/store.ts' ? { status: 'deleted' } : {}) });
+  assert.match(await writes(alice, 'src/store.ts', RENAMED), /bob's unmerged src\/lib\/store\.ts uses `load`, which your src\/store\.ts no longer has/);
+});
+
+test('a name whose import a teammate changed in a file that they moved is told at the end of the turn, on both sides (#628)', async () => {
+  const api = 'export const load = (path: string): string => path;\n';
+  const use = STORE.replace(/function load.*?\n}\n/s, "import { load } from './api';\n");
+  const call = `${use}\nexport const two = load('two');\n`;
+  const renamed = { 'src/api.ts': api.replace('load', 'fetchAll'), 'src/use.ts': null, 'src/lib/use.ts': use.replaceAll('load', 'fetchAll').replace('./api', '../api') };
+  await team({ 'src/api.ts': api, 'src/use.ts': use }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(ann, { 'src/use.ts': call }, [bob]);
+    await wrote(bob, renamed, [ann]);
+    assert.match((await ann.hook('Stop')).json?.reason ?? '', /src\/use\.ts uses `load`, which bob's unmerged src\/api\.ts no longer has/);
+    assert.match((await bob.hook('Stop')).json?.reason ?? '', /ann's unmerged src\/use\.ts uses `load`, which your src\/api\.ts no longer has/);
   });
 });
 
