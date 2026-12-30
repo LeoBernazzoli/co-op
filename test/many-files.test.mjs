@@ -6,14 +6,15 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
-async function start(t, files, { share = true, preload } = {}) {
+async function start(t, files, { share = true, preload, relayPreload } = {}) {
   const world = await makeWorld(files, ['alice', 'bob']);
-  const relay = await startRelay(world.dir, 'tok');
-  const env = share ? { COOP_SHARE_CODE: 'true' } : {};
-  if (preload) {
-    writeFileSync(join(world.dir, 'preload.mjs'), preload);
-    env.NODE_OPTIONS = `--import=${pathToFileURL(join(world.dir, 'preload.mjs'))}`;
-  }
+  const loading = (name, code) => {
+    if (!code) return {};
+    writeFileSync(join(world.dir, name), code);
+    return { NODE_OPTIONS: `--import=${pathToFileURL(join(world.dir, name))}` };
+  };
+  const relay = await startRelay(world.dir, 'tok', { env: loading('relay-preload.mjs', relayPreload) });
+  const env = { ...(share ? { COOP_SHARE_CODE: 'true' } : {}), ...loading('preload.mjs', preload) };
   const [alice, bob] = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', env));
   t.after(async () => {
     for (const dev of [alice, bob]) await dev.stop();
@@ -197,8 +198,22 @@ test('a daemon that cannot start costs a hook no wait, and the first one that ca
   await waitFor(async () => (await alice.who()).connected, { what: 'the daemon to serve' });
 });
 
-test('a git worktree that is removed leaves the board; a daemon that only stops keeps its work on it', async (t) => {
-  const { world, relay, env, alice, bob } = await start(t, { 'a.txt': 'one\n' });
+test('a git worktree that is removed leaves the board, also when the relay is busy; a daemon that only stops keeps its work on it', async (t) => {
+  // The relay reads nothing for as many milliseconds as the file `busy` says, from when it takes that file away.
+  const relayPreload = `import { readFileSync, rmSync } from 'node:fs';
+    const busy = new URL('busy', import.meta.url);
+    setInterval(() => {
+      let ms = 0;
+      try { ms = Number(readFileSync(busy, 'utf8')); } catch {}
+      if (!ms) return;
+      rmSync(busy);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    }, 5).unref();`;
+  const { world, relay, env, alice, bob } = await start(t, { 'a.txt': 'one\n' }, { relayPreload });
+  const keepBusy = async (ms) => {
+    writeFileSync(join(world.dir, 'busy'), String(ms));
+    await waitFor(() => !existsSync(join(world.dir, 'busy')), { what: 'the relay to be busy' });
+  };
   const tree = join(world.dir, 'tree');
   await git(alice.clone, 'worktree', 'add', '-q', '-b', 'feat/tree', tree, 'main');
   const second = developer('carol', tree, relay, 'tok', env);
@@ -217,6 +232,8 @@ test('a git worktree that is removed leaves the board; a daemon that only stops 
   await waitFor(async () => (await second.who()).connected, { what: 'it to be back' });
   const state = daemon();
   await git(alice.clone, 'worktree', 'remove', '--force', tree);
+  // On Windows what the relay has not read when the daemon ends is lost (#669).
+  await keepBusy(600);
   // What its timer does every 20 seconds.
   await ask(state, '/rescan');
   await waitFor(async () => (await board()).length === 0, { what: 'the board without it' });
@@ -249,6 +266,14 @@ test('a git worktree that is removed leaves the board; a daemon that only stops 
   await ask(apart, '/rescan');
   await waitFor(async () => (await bob.who()).peers.find((peer) => peer.user === 'dave')?.online === false, { what: 'dave to be offline' });
   assert.deepEqual(await seesOf(bob, 'dave')(), ['a.txt']);
+
+  // A relay that never answers does not keep a daemon.
+  await keepBusy(60_000);
+  const from = Date.now();
+  await alice.stop();
+  const took = Date.now() - from;
+  relay.child.kill('SIGKILL');
+  assert.ok(took < 6_000, `${took} ms`);
 });
 
 test('past 200 changed files the names stay exact, and a file git cannot read takes no other off the board', async (t) => {

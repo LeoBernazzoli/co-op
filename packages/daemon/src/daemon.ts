@@ -170,6 +170,8 @@ import type { ToolCall } from './translate.ts';
 const IDLE_EXIT_MS = 30 * 60_000;
 const RESCAN_MS = 20_000;
 const RESCAN_DEBOUNCE_MS = 200;
+/** How long a daemon that ends waits for the relay to close its side: longer than the second for which the relay pauses a link that sends a lot. */
+const RELAY_CLOSE_MS = 2_000;
 /** How long a teammate's refusal to give a file is taken as their answer, while the file stays as it is. The tests wait less. */
 const REFUSAL_MS = Number(process.env.COOP_REFUSAL_MS) || 10_000;
 const NOTICE_TTL_MS = 60 * 60_000;
@@ -5477,7 +5479,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const shutdown = (keepFiles = false) => {
     if (stopping) return;
     stopping = true;
-    relay?.stop();
+    const closed = relay?.stop();
     if (!keepFiles) {
       for (const path of [statePath(repo), lockPath(repo)]) {
         try {
@@ -5489,7 +5491,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     http.close();
     // Give the last HTTP reply a moment to flush.
-    setTimeout(() => process.exit(0), 50);
+    setTimeout(async () => {
+      // Whoever still waits for an answer is not kept waiting for the relay.
+      http.closeAllConnections();
+      setTimeout(() => process.exit(0), RELAY_CLOSE_MS);
+      // Windows takes back what the relay has not read when the process ends (#669).
+      await closed;
+      process.exit(0);
+    }, 50);
   };
   process.on('SIGTERM', () => shutdown());
   process.on('SIGINT', () => shutdown());

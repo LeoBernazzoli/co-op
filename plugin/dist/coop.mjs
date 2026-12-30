@@ -1140,6 +1140,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/relay.ts
+import { once } from "node:events";
 import { isIP as isIP2 } from "node:net";
 import { connect } from "node:tls";
 var LIVENESS = { pingAfterMs: 2e4, pongWithinMs: 1e4, openWithinMs: 15e3, welcomeWithinMs: 6e4 };
@@ -1247,14 +1248,17 @@ var Relay = class {
     this.socket.send(text2);
     return true;
   }
-  stop() {
+  /** Settles once the relay has closed its side too, which it does after reading all that was sent; at once when not connected. */
+  async stop() {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     if (this.watchdog) clearInterval(this.watchdog);
+    const closed = this.connected && this.socket && once(this.socket, "close");
     try {
       this.socket?.close();
     } catch {
     }
+    await closed;
   }
   open() {
     if (this.stopped) return;
@@ -1407,7 +1411,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+0308172f17" : "dev";
+var BUILD = true ? "2.0.6+ff1d68ae26" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3733,8 +3737,8 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId) || (forecast(hit)?.after ?? 0) > 0);
   const tried = quiet.map(forecast).filter((f) => f !== void 0);
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : "";
-  const once = [...new Set(tried.flatMap((f) => f.once ?? []))].join(" and ");
-  const merges = tried.length && quiet.every((hit) => hit.light.kind === "intent" || forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length) ? ` A trial merge says this edit, as written, merges with their version${once && ` once ${once}`}.` : "";
+  const once2 = [...new Set(tried.flatMap((f) => f.once ?? []))].join(" and ");
+  const merges = tried.length && quiet.every((hit) => hit.light.kind === "intent" || forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length) ? ` A trial merge says this edit, as written, merges with their version${once2 && ` once ${once2}`}.` : "";
   const still = tried.filter((f) => f.after > 0 && !f.unsure);
   const left = tried.some((f) => f.unsure && !f.gone) ? ` The file does not merge with their version already, and it is not known yet whether this edit adds a conflict: once it is made, coop merge-check ${shellPath(path)} tells.` : still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? ". That is between main and them, and theirs to solve when they merge main: leave those lines as main has them." : ""}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : "";
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? " Your copy may not include their work; keep this edit narrow to ease the merge." : "";
@@ -4151,11 +4155,11 @@ function notePushed(path, main2, { name, spec, author, at, conflicts }, others) 
 }
 var noteBehind = (path, user, merge) => `coop: a part of your branch is on main already, and ${user} changed ${path} there since. Commit, then ${merge}, before their branch is merged: once it is on main too, git conflicts in that part.`;
 var noteMainMoved = (path, there, user, more2, merge) => `coop: main moved ${safeName(path)} to ${safeName(there)}, where ${user} has unmerged changes to it${more2 ? `; the same goes for ${more2} more of the files you changed` : ""}. To git that is one file, and co-op does not try the two versions. Commit, then ${merge}, before you go on with it.`;
-function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests = [], once, between, main: main2 = false } = {}) {
+function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests = [], once: once2, between, main: main2 = false } = {}) {
   const count2 = trialCount(report);
   const { path } = report;
   const user = fromName(report);
-  if (count2 === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version${once ? ` once ${once}` : ""}.` : void 0;
+  if (count2 === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version${once2 ? ` once ${once2}` : ""}.` : void 0;
   if (before !== void 0 && count2 <= before) return void 0;
   const atMerge = `that is a conflict at merge time${report.unsure ? UNLESS_CARRIED : ""}.`;
   if (report.whole === "deleted-here") {
@@ -5622,6 +5626,7 @@ function buildViewGraph(input) {
 var IDLE_EXIT_MS = 30 * 6e4;
 var RESCAN_MS = 2e4;
 var RESCAN_DEBOUNCE_MS = 200;
+var RELAY_CLOSE_MS = 2e3;
 var REFUSAL_MS = Number(process.env.COOP_REFUSAL_MS) || 1e4;
 var NOTICE_TTL_MS = 60 * 6e4;
 var INTENT_TTL_MS = 2 * 60 * 6e4;
@@ -7495,12 +7500,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const hasGiven = /* @__PURE__ */ new Map();
   const inCommits = /* @__PURE__ */ new Map();
   const brought = /* @__PURE__ */ new Map();
-  const once = (kept, key3, ask) => {
+  const once2 = (kept, key3, ask) => {
     const asked2 = kept.get(key3) ?? ask();
     kept.set(key3, asked2);
     return asked2;
   };
-  const isIn = (fork, to, path, hash, start) => once(inCommits, `${fork}..${to}|${path}|${hash}`, async () => {
+  const isIn = (fork, to, path, hash, start) => once2(inCommits, `${fork}..${to}|${path}|${hash}`, async () => {
     const [text2, steps] = await Promise.all([start ?? fileAt(repo.root, fork, path), fileSteps(repo.root, fork, to, path)]);
     return steps.some(({ after }) => carries(text2, asFile(stack.snapshot(hash) ?? ""), after));
   });
@@ -7511,7 +7516,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     for (const { hash } of given.filter((file) => file.path === path)) {
       const [key3, at, { fork, by }] = [givenKey(path, hash), head ?? "HEAD", stack.givenElsewhere(own.branch, path, hash)];
       if (!fork || isLockFile(path)) continue;
-      const whole = once(brought, `${at}|${by}`, () => broughtWhole(repo, ownFork ?? fork, at, by));
+      const whole = once2(brought, `${at}|${by}`, () => broughtWhole(repo, ownFork ?? fork, at, by));
       const start = fileAt(repo.root, fork, path);
       let has = await isIn(fork, at, path, hash, start);
       if (!has) for (const { tip, files } of await whole) has ||= files.includes(path) && await isIn(fork, tip, path, hash, start);
@@ -7533,7 +7538,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const [start, now] = await Promise.all([fork, main2].map((commit) => fileAt(repo.root, commit, path)));
         if (carries(start, asFile(stack.snapshot(hash) ?? ""), now)) return true;
         const log2 = statSync5(join10(repo.gitDir, "logs", "HEAD"), { throwIfNoEntry: false })?.size;
-        const whole = once(brought, `${fork}..${main2}|${by}|${log2}`, () => broughtWhole(repo, fork, main2, by));
+        const whole = once2(brought, `${fork}..${main2}|${by}|${log2}`, () => broughtWhole(repo, fork, main2, by));
         const inHistory = await isIn(fork, head ?? "HEAD", path, hash) && await isIn(fork, main2, path, hash);
         return inHistory || (await whole).some(({ files }) => files.includes(path));
       })
@@ -7647,7 +7652,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (large) await new Promise(setImmediate);
       const [was, now] = [toLf(before), toLf(after)];
       const had = (met !== null || after === null === (theirs.status === "added")) && (seenIn.has(key3) || carries(was, now, text2, share));
-      const onTheirs = theirs.merged !== void 0 && await once(inCommits, `${commit}..${theirs.merged}`, async () => (await gitResult(repo.root, ["merge-base", "--is-ancestor", commit, theirs.merged])).code === 0);
+      const onTheirs = theirs.merged !== void 0 && await once2(inCommits, `${commit}..${theirs.merged}`, async () => (await gitResult(repo.root, ["merge-base", "--is-ancestor", commit, theirs.merged])).code === 0);
       if (!onTheirs && (!had || met === ours && !await onMain2((there) => carries(was, now, there)))) {
         const [upTo, first] = [`${range}|${commit}|${theirs.base}|${pushed.tip}`, toLf(start)];
         if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await onMain2(async (there) => there === now || there !== null && now !== null && carries(first, now, there) && (await mergeFile(there, first ?? "", now)).merged === there));
@@ -9454,7 +9459,7 @@ ${toLf(theirs.text)}
   const shutdown = (keepFiles = false) => {
     if (stopping) return;
     stopping = true;
-    relay?.stop();
+    const closed = relay?.stop();
     if (!keepFiles) {
       for (const path of [statePath(repo), lockPath(repo)]) {
         try {
@@ -9464,7 +9469,12 @@ ${toLf(theirs.text)}
       }
     }
     http.close();
-    setTimeout(() => process.exit(0), 50);
+    setTimeout(async () => {
+      http.closeAllConnections();
+      setTimeout(() => process.exit(0), RELAY_CLOSE_MS);
+      await closed;
+      process.exit(0);
+    }, 50);
   };
   process.on("SIGTERM", () => shutdown());
   process.on("SIGINT", () => shutdown());

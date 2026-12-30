@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { isIP } from 'node:net';
 import { connect } from 'node:tls';
 import { LIMITS, type ClientMessage, type ServerMessage } from '@coop/protocol';
@@ -166,15 +167,18 @@ export class Relay {
     return true;
   }
 
-  stop(): void {
+  /** Settles once the relay has closed its side too, which it does after reading all that was sent; at once when not connected. */
+  async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     if (this.watchdog) clearInterval(this.watchdog);
+    const closed = this.connected && this.socket && once(this.socket, 'close');
     try {
       this.socket?.close();
     } catch {
       // Already gone.
     }
+    await closed;
   }
 
   private open(): void {
