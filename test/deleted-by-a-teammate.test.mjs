@@ -249,6 +249,34 @@ test('a file that both took away: told where git stops, for two names or one del
   assert.equal(said.restack.match(/that code is here twice/g).length, 2, 'not of the one she followed, nor of one that he deleted, nor of a file of her own at the old path');
 });
 
+test('told to both also when he is on a main that she has not fetched, before and after her commit (#623)', async (t) => {
+  const text = (name) => long.replaceAll('export const ', `export const ${name}_`);
+  const { alice, bob, sees, heard } = await setup(t, { 'src/Left.ts': text('Left'), 'src/Gone.ts': text('Gone'), 'src/Both.ts': text('Both') });
+  await git(bob.clone, 'commit', '-q', '--allow-empty', '-m', 'main goes on');
+  await git(bob.clone, 'push', '-q', 'origin', 'HEAD:main');
+  await git(bob.clone, 'fetch', '-q');
+  const move = async (dev, moves) => {
+    for (const [name, to, more = ''] of moves) {
+      rmSync(join(dev.clone, `src/${name}.ts`));
+      if (to) put(dev.clone, to, text(name) + more);
+    }
+    await dev.hook('PostToolUse', { tool: 'Bash' });
+  };
+  await move(alice, [['Left', 'src/a/left.ts'], ['Gone', 'src/a/gone.ts'], ['Both', 'src/c/both.ts', 'export const last = 1;\n']]);
+  await move(bob, [['Left', 'src/b/left.ts'], ['Gone', null], ['Both', 'src/c/both.ts', 'export const last = 2;\n']]);
+  await sees(alice, bob, ['src/Left.ts', 'src/Gone.ts', 'src/Both.ts', 'src/c/both.ts']);
+  const checked = async () => JSON.parse((await alice.coop('merge-check', '--json')).stdout).files.map(({ path, split, conflicts, once }) => [path, split ?? conflicts.length, once]).sort();
+  const found = [['src/Both.ts', 0, undefined], ['src/Gone.ts', ['src/a/gone.ts', null], undefined], ['src/Left.ts', ['src/a/left.ts', 'src/b/left.ts'], undefined], ['src/c/both.ts', 1, undefined]];
+  assert.deepEqual(await checked(), found);
+  await heard(alice, /you moved src\/Left\.ts to src\/a\/left\.ts, and bob moved it to src\/b\/left\.ts/);
+  await git(alice.clone, 'add', '-A');
+  await git(alice.clone, 'commit', '-qm', 'moved');
+  assert.deepEqual(await checked(), found, 'her commit is not on that main');
+  assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Bash' })).stdout, /merges cleanly/);
+  await git(alice.clone, 'fetch', '-q');
+  assert.deepEqual(await checked(), found, 'nor is it once she has that main');
+});
+
 test('the name that a file was moved to on main is said as a name, whatever is in it', { skip: process.platform === 'win32' }, async (t) => {
   const { alice, bob, sees, adopt, land, said } = await setup(t, { 'src/Old.ts': long });
   put(alice.clone, 'src/Old.ts', long.replace("'six'", "'6'"));

@@ -1402,7 +1402,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+c260fdbe6d" : "dev";
+var BUILD = true ? "2.0.5+38e44be614" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5818,6 +5818,7 @@ async function runDaemon(repo, origin) {
   let clockOffset = 0;
   let own = { branch: "", rebasing: null, lights: [] };
   let asTaken = /* @__PURE__ */ new Set();
+  let ownGone = /* @__PURE__ */ new Set();
   const stack = new Stack(repo, log);
   const isAsTaken = (branch, path, text2) => stack.takenAnywhere(branch, path).some(({ baseHash }) => baseHash === (text2 === null ? GONE_HASH : textHash(text2)));
   let ownBase = null;
@@ -6254,6 +6255,7 @@ ${state2}`;
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       asTaken = unchanged;
+      ownGone = gone;
       scannedAt = started;
       for (const { path } of changed) queueTrial(path);
       queueMoved();
@@ -6884,7 +6886,7 @@ ${state2}`;
     const path = repoRelative(repo, file);
     if (!path || process.platform === "linux") return path;
     const known = [own, ...peers.values()].flatMap(({ lights }) => lights.map((light) => light.path));
-    if (known.includes(path)) return path;
+    if (known.includes(path)) return isRecased(path) ? nameOnDisk(repo, file) : path;
     const fold = (name) => name.normalize("NFC").toLowerCase();
     const [folded, onDisk] = [fold(path), nameOnDisk(repo, file)];
     return known.find((name) => fold(name) === folded && nameOnDisk(repo, join10(repo.root, name)) === onDisk) ?? onDisk;
@@ -7167,12 +7169,16 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const digest = (text2) => createHash6("sha1").update(text2).digest("base64url");
   const planner = (sessionId) => digest(sessionId).slice(0, 12);
   const isInside = (path) => repoRelative(repo, join10(repo.root, path)) === path;
+  const foldsCase = existsSync5(join10(repo.root, ".GIT"));
+  const onlyCase = (one, other) => one !== other && one.toLowerCase() === other.toLowerCase();
+  const isRecased = (path) => ownGone.has(path) && nameOnDisk(repo, join10(repo.root, path)) !== path;
   const readOwn = (path) => {
     const full = join10(repo.root, path);
     try {
       const stat = lstatSync3(full);
       if (!stat.isFile()) return { error: "not a regular file" };
       if (!isInside(path)) return { error: "behind a linked folder" };
+      if (isRecased(path)) return { text: null };
       if (stat.size > largest(path)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
       const bytes = readFileSync8(full);
       return bytes.includes(0) || !isUtf8(bytes) ? { error: "a binary file" } : { text: bytes.toString("utf8") };
@@ -7610,7 +7616,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const key3 = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
       if (large) await new Promise(setImmediate);
       const [was, now] = [toLf(before), toLf(after)];
-      const had = seenIn.has(key3) || carries(was, now, text2, share);
+      const had = (met !== null || after === null === (theirs.status === "added")) && (seenIn.has(key3) || carries(was, now, text2, share));
       if (!had || met === ours && !await onMain2((there) => carries(was, now, there))) {
         const [upTo, first] = [`${range}|${commit}|${theirs.base}|${pushed.tip}`, toLf(start)];
         if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await onMain2(async (there) => there === now || there !== null && now !== null && carries(first, now, there) && (await mergeFile(there, first ?? "", now)).merged === there));
@@ -7698,7 +7704,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const crossed = async (peer, deadline) => {
     const mine = new Set(own.lights.filter((light) => light.kind === "edit").map((light) => light.path));
     const both2 = peer.lights.filter((light) => light.kind === "edit" && mine.has(light.path));
-    return (await Promise.all(both2.map(async (light) => !existsSync5(join10(repo.root, light.path)) || (await Promise.race([theirVersion(peer, light), deadline]))?.status === "deleted"))).includes(true);
+    return (await Promise.all(both2.map(async (light) => !existsSync5(join10(repo.root, light.path)) || isRecased(light.path) || (await Promise.race([theirVersion(peer, light), deadline]))?.status === "deleted"))).includes(true);
   };
   const tryMerge = (path, mine, theirs, peer, start = startOf(path), deadline) => tryInTurn((mine?.length ?? 0) + theirs.text.length, () => tryNow(path, mine, theirs, peer, start, deadline));
   const tryInTurn = byTurns();
@@ -8087,7 +8093,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     const before = /* @__PURE__ */ new Map();
     const checks = [];
-    const deleted = new Set([...mine].filter((path) => !movesFreely(path) && !existsSync5(join10(repo.root, path))));
+    const deleted = new Set([...mine].filter((path) => !movesFreely(path) && (!existsSync5(join10(repo.root, path)) || isRecased(path))));
     const mergeWith = togetherOnce(deadline);
     const isApart = (peer) => !taken2.some((item) => item.from === peer.clientId);
     const matters = (path) => mine.has(path) || graph2?.code.reaches(path, mine) === true;
@@ -8409,6 +8415,8 @@ ${toLf(theirs.text)}
     return null;
   };
   const movedTo = (peer, path) => {
+    const recased = peer.lights.find((light) => light.kind === "edit" && onlyCase(light.path, path));
+    if (recased) return recased.path;
     const name = path.slice(path.lastIndexOf("/") + 1);
     if (/^(index\.|__init__\.py$)/.test(name)) return null;
     const same = peer.lights.filter((light) => light.kind === "edit" && light.path !== path && light.path.slice(light.path.lastIndexOf("/") + 1) === name && (!existsSync5(join10(repo.root, light.path)) || takenAt(light.path).length > 0));
@@ -8432,7 +8440,8 @@ ${toLf(theirs.text)}
     return theirs ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(fromName(peers.get(here.from) ?? here))})` : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
   };
   const headOf = () => own.branch.startsWith("gitbutler/") ? "GitButler" : isDetached(own.branch) && existsSync5(join10(repo.root, ".jj")) ? "jj" : "";
-  const canAdoptFrom = (peer, path) => config?.adopt === true && !headOf() && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !unsafeToWrite(path);
+  const canAdoptFrom = (peer, path) => config?.adopt === true && !headOf() && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !unsafeToWrite(path) && // `coop adopt` leaves out a file that is another one on this disk.
+  !(foldsCase && [...own.lights, ...peer.lights].some((light) => onlyCase(light.path, path)));
   const settleLanded = async (branch, fork) => {
     const at = `${branch}|${head}`;
     for (const main2 of settledAt === at ? [] : stack.cameIn(branch).reverse()) {
@@ -8664,7 +8673,7 @@ ${toLf(theirs.text)}
       for (const path of known) for (let folder = dirname3(path); folder !== "." && !folders.has(folder); folder = dirname3(folder)) folders.add(folder);
       const sameFile = (path) => {
         const at = (name) => statSync5(join10(repo.root, name), { throwIfNoEntry: false })?.ino;
-        const other = spelled.get(path.toLowerCase())?.find((name) => name !== path && at(path) !== void 0 && at(name) === at(path));
+        const other = spelled.get(path.toLowerCase())?.find((name) => name !== path && (at(path) === void 0 ? foldsCase && known.includes(name) : at(name) === at(path)));
         if (other) return other;
         for (let folder = dirname3(path); folder !== dirname3(folder); folder = dirname3(folder)) {
           if (folders.has(folder)) return void 0;

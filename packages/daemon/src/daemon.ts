@@ -3185,7 +3185,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // About 45 ms each for 3 MB: hooks are answered in between.
       if (large) await new Promise(setImmediate);
       const [was, now] = [toLf(before), toLf(after)];
-      const had = seenIn.has(key) || carries(was, now, text, share);
+      // Not known here, their main has the file unless it is new on their branch: a commit that left it otherwise is not on it (#623).
+      const had = (met !== null || (after === null) === (theirs.status === 'added')) && (seenIn.has(key) || carries(was, now, text, share));
       // With their main here, that says whether a commit is on it: the same lines in their text can be their own.
       if (!had || (met === ours && !(await onMain((there) => carries(was, now, there))))) {
         // They may have changed those lines since: then all of this branch up to here has to be on main, since of an earlier commit it may have only a part.
