@@ -1395,7 +1395,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.5+d8c066d9e0" : "dev";
+var BUILD = true ? "2.0.5+f78c323702" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7918,6 +7918,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const before = names.length ? graph2.undeclared(path, merged, await start() ?? "", other) : [];
     return names.filter((name) => before.includes(name));
   };
+  const startOfTheirs = async (path, peer, reply2) => sharedSnapshot(path, peer) ?? (reply2.base ? fileAt(repo.root, reply2.base, path) : null);
+  const isAtWork = (peer) => peer.lights.some((light) => light.kind === "edit" && light.touchedAt > serverNow() - DONE_AFTER_MS);
+  const addsLine = (name, text2, theirs) => {
+    const word = name.replace(/\(.*/s, "").split(".").at(-1);
+    const lines = (of) => toLf(of).split("\n").filter((line) => line.split(/[^\p{L}\p{N}_$]+/u).includes(word));
+    const left = lines(theirs);
+    return lines(text2).some((line) => !left.includes(line) || !left.splice(left.indexOf(line), 1));
+  };
   const findBrokenImports = async (deadline, edit) => {
     const graph2 = code;
     if (!graph2) return [];
@@ -7965,7 +7973,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         checks.push(Promise.race([theirVersion(peer, light), deadline]).then(async (reply2) => {
           if (!reply2?.ok || reply2.truncated || reply2.status === "deleted") return [];
           const { merged } = await tryMerge(consumer, text2, reply2, peer, void 0, deadline);
-          const missing = merged === void 0 ? [] : await undeclaredBy(graph2, consumer, merged, text2, reply2.text, async () => sharedSnapshot(consumer, peer) ?? (reply2.base ? fileAt(repo.root, reply2.base, consumer) : null));
+          const missing = merged === void 0 ? [] : await undeclaredBy(graph2, consumer, merged, text2, reply2.text, () => startOfTheirs(consumer, peer, reply2));
           return missing.length ? [{ consumer, source: consumer, peer, missing, adoptable: canAdoptFrom(peer, consumer), ...await comesAfter(peer) ? { follows: true } : {} }] : [];
         }));
       }
@@ -8006,6 +8014,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
                 const { missing, gained } = await misfit(graph2, { path, text: as }, source, was, there, dropped(reply2) ? uses2.filter((item) => item.index) : uses2, peer, deadline);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
+              const without = async (hits2, as, version4, path = consumer) => {
+                const still = hits2.length && version4 !== null && !light.commit && isAtWork(peer) ? await against(graph2.imports(path, version4).get(source) ?? [], version4, path) : [];
+                const isTheirs = (of, name) => still.some((hit) => hit.of === of && hit.missing.includes(name)) && !addsLine(of ?? name, as, version4);
+                return hits2.map((hit) => ({ ...hit, missing: hit.missing.filter((name) => !isTheirs(hit.of, name)) })).filter((hit) => hit.missing.length);
+              };
               let hits = await against(imports, text2);
               if (hits.length && was !== local && await commonBase(repo.root, ownFork ?? "", reply2.base) === reply2.base) {
                 const trial = await trialMerge(local, was, there);
@@ -8016,16 +8029,16 @@ If it changes what you are about to hand over, deal with it now or say so in you
               if (!hits.length || reply2.base === ownBase && toLf(await checkedOutAt(repo.root, reply2.base, source)) !== toLf(local)) return [];
               const all = await crossed(peer, deadline) ? await mergeFor(consumer, peer) : void 0;
               const placed = all && inMerge(all, consumer);
-              if (placed) return against(graph2.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at);
+              if (placed) return without(await against(graph2.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at), placed.text, all.theirs.get(placed.at) ?? await startOfTheirs(consumer, peer, reply2), placed.at);
               const changed = (by) => by?.lights.find((l) => l.kind === "edit" && l.path === consumer);
               const from = changed(peer) ? void 0 : buildsOn(peer).find((on) => on.clientId !== clientId && on.files.some((file) => file.path === consumer));
               const holder = from ? peers.get(from.clientId) : peer;
               const both2 = changed(holder);
-              if (!holder || !both2) return hits;
+              if (!holder || !both2) return from ? hits : without(hits, text2, await startOfTheirs(consumer, peer, reply2));
               const theirs = await Promise.race([theirVersion(holder, both2), deadline]);
               if (!theirs?.ok || theirs.truncated) return from ? hits : [];
               const { merged } = await tryMerge(consumer, text2, theirs, holder, void 0, deadline);
-              return merged === void 0 ? hits : against(graph2.mergedImports(consumer, merged, [text2, theirs.text]).get(source) ?? [], merged);
+              return without(merged === void 0 ? hits : await against(graph2.mergedImports(consumer, merged, [text2, theirs.text]).get(source) ?? [], merged), merged ?? text2, theirs.text);
             })
           );
         }
@@ -8080,7 +8093,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     for (const peer of [...peers.values()].sort((a, b) => changedAt2(b) - changedAt2(a))) {
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
-      if (apart && (!mine.size || peer.lights.some((light) => light.kind === "edit" && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
+      if (apart && (!mine.size || isAtWork(peer))) continue;
       for (const light of peer.lights) {
         if (light.kind !== "edit" || apart && !graph2?.isSupported(light.path) || settled(peer, light)) continue;
         files.push({ peer, light, apart, rank: (apart ? 3 : 0) + (matters(light.path) ? 0 : mayUse(light.path) ? 1 : 2) });

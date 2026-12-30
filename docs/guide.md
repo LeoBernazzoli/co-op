@@ -903,6 +903,7 @@ coop adopt --all --from bob
 It comes as your agent writes or edits such code, once per name and teammate. It never stops an edit and never takes a file by itself.
 
 - **His change comes after your code was written.** Your agent hears of it at its next edit.
+- **He is still going through his own callers.** A line that his version of that file also still has is his to update, so your agent hears nothing of it. It does once he has updated the file and your version brings an old use back, has committed the change, or has changed no file for a minute. A line of your own with the old name is told at once.
 - **Your agent ends its turn with such code still there**, and his version can be built on. It is kept from finishing, once per teammate, with the names and the same way out. It is told to finish the task in a way that merges and say so, without leaving it to its user.
 - **He removes more names after that.** Those are told at the end of the turn too, once each.
 - **Several teammates changed that file.** It can be [built on one of them](#building-on-several-teammates) only, so the way out is given for one: as a rule, who changed it last. Other names that only another one removed are told without it.
@@ -986,6 +987,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - What is on `main` already. co-op compares with work that is not merged yet, so on a branch that stays open for days, merge `main` often and build. Only `coop adopt` looks at `main` too, when [the teammate's branch starts from a newer one](#rarer-cases-when-you-take-his-version).
 - A teammate's file that does not parse at that moment, or that has an `export *` itself.
 - A declaring file that both sides changed, unless he moved or deleted it. The [trial merge](#unmerged-code-on-request) speaks only when the two changes collide. If they merge, your agent may hear nothing of a name that is gone.
+- A caller that a teammate never updated, when both of you end your turns within a minute of his last change and he has not committed it. The next edit after that minute tells you.
 - A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
 - A declaring file where a teammate's change conflicts with the `main` your branch is on. That is theirs to resolve when they merge `main`, and it is compared from then on.
 - What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:

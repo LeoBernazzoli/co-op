@@ -26,9 +26,9 @@ async function team(files, names, body) {
   }
 }
 
-/** `dev` writes these files, an hour ago, and `others` know. */
-async function wrote(dev, files, others) {
-  const then = new Date(Date.now() - 3_600_000);
+/** `dev` writes these files, an hour ago or `ago` ms, and `others` know. */
+async function wrote(dev, files, others, ago = 3_600_000) {
+  const then = new Date(Date.now() - ago);
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dev.clone, path)), { recursive: true });
     writeFileSync(join(dev.clone, path), text);
@@ -38,7 +38,7 @@ async function wrote(dev, files, others) {
   for (const other of others) {
     await waitFor(async () => {
       const lights = (await other.who()).peers.find((peer) => peer.user === dev.name)?.lights ?? [];
-      return Object.keys(files).every((path) => lights.some((light) => light.path === path));
+      return Object.keys(files).every((path) => lights.some((light) => light.path === path && Math.abs(light.touchedAt - then) < 1000));
     }, { timeoutMs: 30_000, what: `${other.name} to see what ${dev.name} wrote` });
   }
 }
@@ -298,3 +298,52 @@ for (const [who, hers, his, said] of [
     });
   });
 }
+
+const API = 'export interface Doc {\n  title: string;\n}\n\nexport function load(id: string): Doc {\n  return { title: id };\n}\n';
+const PAGE = "import { load, type Doc } from './api';\n\nexport function page(doc: Doc): string {\n  return doc.title + load('a').title;\n}\n\nexport function one(): number {\n  return 1;\n}\n\nexport function two(): number {\n  return 2;\n}\n";
+/** A change of his that uses nothing of api.ts. */
+const elsewhere = (page) => page.replace('return 2', 'return 22');
+
+for (const [what, from, to, own] of [
+  ['a name', /load/g, 'fetchDoc', "load('b')"],
+  ['a field', /title/g, 'heading', '({} as Doc).title'],
+  ['a parameter more', /id: string/, 'id: string, lang: string', "load('b')"],
+]) {
+  test(`a teammate who changes ${what} and has yet to come to the caller is not told as a break of it, a use of one's own is`, async () => {
+    await team({ 'src/api.ts': API, 'src/page.ts': PAGE }, ['ann', 'bob'], async ([ann, bob]) => {
+      await wrote(ann, { 'src/api.ts': API.replace(from, to) }, [bob], 0);
+      assert.doesNotMatch(await writes(bob, 'src/page.ts', elsewhere(PAGE)), /no longer has|now requires/);
+      assert.match(await writes(bob, 'src/page.ts', `${elsewhere(PAGE)}\nexport const mine = ${own};\n`), /page\.ts.*(no longer has|now requires)/);
+    });
+  });
+}
+
+test('a caller that a teammate left as it was is told once they have changed no file for a minute, or have committed the rename', async () => {
+  await team({ 'src/api.ts': API, 'src/page.ts': PAGE }, ['ann', 'bob'], async ([ann, bob]) => {
+    const renamed = { 'src/api.ts': API.replace('load', 'fetchDoc') };
+    await wrote(ann, renamed, [bob], 0);
+    assert.doesNotMatch(await writes(bob, 'src/page.ts', elsewhere(PAGE)), /no longer has/);
+    await git(ann.clone, 'commit', '-qam', 'rename');
+    await ann.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'git commit' } });
+    await waitFor(async () => (await bob.who()).peers[0].lights.some((light) => light.commit), { timeoutMs: 30_000, what: 'the commit on the board' });
+    assert.match(await writes(bob, 'src/note.ts', 'export const note = 1;\n'), /`load`, which ann's unmerged src\/api\.ts no longer has/);
+  });
+  await team({ 'src/api.ts': API, 'src/page.ts': PAGE }, ['ann', 'bob'], async ([ann, bob]) => {
+    const renamed = { 'src/api.ts': API.replace('load', 'fetchDoc') };
+    await wrote(ann, renamed, [bob], 0);
+    assert.doesNotMatch(await writes(bob, 'src/page.ts', elsewhere(PAGE)), /no longer has/);
+    await wrote(ann, renamed, [bob], 90_000);
+    assert.match(await writes(bob, 'src/note.ts', 'export const note = 1;\n'), /`load`, which ann's unmerged src\/api\.ts no longer has/);
+  });
+});
+
+test('an old use that is left once the teammate has updated the caller is told then', async () => {
+  // By another name here, so that his new use shows no `load` of its own.
+  const page = PAGE.replace('{ load,', '{ load as read,').replace('load(', 'read(');
+  await team({ 'src/api.ts': API, 'src/page.ts': page }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(ann, { 'src/api.ts': API.replace('load', 'fetchDoc') }, [bob], 0);
+    assert.doesNotMatch(await writes(bob, 'src/page.ts', `${page}\nexport const mine = read('b');\n`), /no longer has/);
+    await wrote(ann, { 'src/page.ts': PAGE.replaceAll('load', 'fetchDoc') }, [bob], 0);
+    assert.match((await bob.hook('Stop')).json?.reason ?? '', /`load`, which ann's unmerged src\/api\.ts no longer has/);
+  });
+});

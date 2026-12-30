@@ -3589,6 +3589,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return names.filter((name) => before.includes(name));
   };
 
+  /** `path` as their branch had it before they changed it, by the commit that a `reply` of theirs starts from. */
+  const startOfTheirs = async (path: string, peer: Presence, reply: CodeReply): Promise<string | null> => sharedSnapshot(path, peer) ?? (reply.base ? fileAt(repo.root, reply.base, path) : null);
+
+  const isAtWork = (peer: Presence): boolean => peer.lights.some((light) => light.kind === 'edit' && light.touchedAt > serverNow() - DONE_AFTER_MS);
+
+  /** Whether `text` has a line with this name (`load`, `Doc.title`, `open(id)`) that `theirs` has not, or has it once more. */
+  const addsLine = (name: string, text: string, theirs: string): boolean => {
+    const word = name.replace(/\(.*/s, '').split('.').at(-1) as string;
+    const lines = (of: string) => toLf(of).split('\n').filter((line) => line.split(/[^\p{L}\p{N}_$]+/u).includes(word));
+    const left = lines(theirs);
+    return lines(text).some((line) => !left.includes(line) || !left.splice(left.indexOf(line), 1));
+  };
+
   /**
    * A clean text merge can still remove a name this edit needs. Check the
    * proposed text first, then recent consumers in case the rename came later.
@@ -3649,7 +3662,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         checks.push(Promise.race([theirVersion(peer, light), deadline]).then(async (reply) => {
           if (!reply?.ok || reply.truncated || reply.status === 'deleted') return [];
           const { merged } = await tryMerge(consumer, text, reply, peer, undefined, deadline);
-          const missing = merged === undefined ? [] : await undeclaredBy(graph, consumer, merged, text, reply.text, async () => sharedSnapshot(consumer, peer) ?? (reply.base ? fileAt(repo.root, reply.base, consumer) : null));
+          const missing = merged === undefined ? [] : await undeclaredBy(graph, consumer, merged, text, reply.text, () => startOfTheirs(consumer, peer, reply));
           return missing.length ? [{ consumer, source: consumer, peer, missing, adoptable: canAdoptFrom(peer, consumer), ...((await comesAfter(peer)) ? { follows: true as const } : {}) }] : [];
         }));
       }
@@ -3693,6 +3706,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
                 const { missing, gained } = await misfit(graph, { path, text: as }, source, was, there, dropped(reply) ? uses.filter((item) => item.index) : uses, peer, deadline);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
+              /** Without what their own `version` of the file has on the same lines while they are at work and have not committed `source`: a rename goes through the callers one by one, and those are theirs to bring up to date. */
+              const without = async (hits: BrokenImport[], as: string, version: string | null, path = consumer): Promise<BrokenImport[]> => {
+                const still = hits.length && version !== null && !light.commit && isAtWork(peer) ? await against(graph.imports(path, version).get(source) ?? [], version, path) : [];
+                const isTheirs = (of: string | undefined, name: string) => still.some((hit) => hit.of === of && hit.missing.includes(name)) && !addsLine(of ?? name, as, version as string);
+                return hits.map((hit) => ({ ...hit, missing: hit.missing.filter((name) => !isTheirs(hit.of, name)) })).filter((hit) => hit.missing.length);
+              };
               let hits = await against(imports, text);
               // This branch is on a newer main: what counts is what git makes of that one and theirs. A conflict between the two is theirs to solve, when they merge main.
               if (hits.length && was !== local && (await commonBase(repo.root, ownFork ?? '', reply.base)) === reply.base) {
@@ -3705,18 +3724,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               if (!hits.length || (reply.base === ownBase && toLf(await checkedOutAt(repo.root, reply.base, source)) !== toLf(local))) return [];
               const all = (await crossed(peer, deadline)) ? await mergeFor(consumer, peer) : undefined;
               const placed = all && inMerge(all, consumer);
-              if (placed) return against(graph.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at);
+              if (placed) return without(await against(graph.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at), placed.text, all.theirs.get(placed.at) ?? (await startOfTheirs(consumer, peer, reply)), placed.at);
               const changed = (by?: Presence) => by?.lights.find((l) => l.kind === 'edit' && l.path === consumer);
               // Taken from a third and left as it was, it is not among their changes: their branch has it as that one does (#364).
               const from = changed(peer) ? undefined : buildsOn(peer).find((on) => on.clientId !== clientId && on.files.some((file) => file.path === consumer));
               const holder = from ? peers.get(from.clientId) : peer;
               const both = changed(holder);
-              if (!holder || !both) return hits;
+              if (!holder || !both) return from ? hits : without(hits, text, await startOfTheirs(consumer, peer, reply));
               // They changed the consumer too, and may have brought these very lines up to date: what counts is what the merge makes of it.
               const theirs = await Promise.race([theirVersion(holder, both), deadline]);
               if (!theirs?.ok || theirs.truncated) return from ? hits : [];
               const { merged } = await tryMerge(consumer, text, theirs, holder, undefined, deadline);
-              return merged === undefined ? hits : against(graph.mergedImports(consumer, merged, [text, theirs.text]).get(source) ?? [], merged);
+              return without(merged === undefined ? hits : await against(graph.mergedImports(consumer, merged, [text, theirs.text]).get(source) ?? [], merged), merged ?? text, theirs.text);
             }),
           );
         }
@@ -3796,7 +3815,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const peer of [...peers.values()].sort((a, b) => changedAt(b) - changedAt(a))) {
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
-      if (apart && (!mine.size || peer.lights.some((light) => light.kind === 'edit' && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
+      if (apart && (!mine.size || isAtWork(peer))) continue;
       for (const light of peer.lights) {
         if (light.kind !== 'edit' || (apart && !graph?.isSupported(light.path)) || settled(peer, light)) continue;
         files.push({ peer, light, apart, rank: (apart ? 3 : 0) + (matters(light.path) ? 0 : mayUse(light.path) ? 1 : 2) });
