@@ -6064,9 +6064,18 @@ function withPlainTypeArguments(source, parser) {
   }
   return out2 + source.slice(done);
 }
+var JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|\{/gu;
+function withoutModuleImports(source) {
+  let inType = false;
+  return source.replace(JAVA_TOKEN, (token) => {
+    inType ||= token === "{";
+    return token.startsWith("import") && !inType ? token.replace(/./g, " ") : token;
+  });
+}
 function readable(source, grammar, parser) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
   if (grammar === "python") return withoutDefaults(source);
+  if (grammar === "java") return withoutModuleImports(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
   return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"), parser);
 }

@@ -1245,6 +1245,35 @@ test('Java: declarations by their type, uses through the package whatever its fo
   assert(code.uses(`${ledger}#Ledger`).includes('src/main/java/shed/stock/Sizes.java#Level'));
 });
 
+test('Java: an import of a module, as from Java 25, does not hide the file (#725)', () => {
+  const body = 'public class Cart {\n  int total(List<Integer> items) { int module = Prices.twice(1); return items.size() + module; }\n}\n';
+  const read = (imports, check, rest = body) => extract('Cart.java', `package shop;\n${imports}\n${rest}`, check);
+  const plain = read('import java.util.List;', 'imports');
+  assert(plain.uses.some((use) => use.name === 'Prices.twice'));
+  for (const line of ['import module java.base;', 'import  module\tjava.base ;', 'import module shop;', 'import module java.base; // List']) {
+    const info = read(line, 'imports');
+    assert.deepEqual(info?.uses, plain.uses, line);
+    assert.deepEqual(info.symbols, plain.symbols, line);
+    assert.deepEqual([info.imports, info.sees], [[], ['shop']], `${line} brings no type`);
+    assert.equal(read(line).broken, undefined, line);
+  }
+  // Around other imports, on one line and on two: what comes after keeps its number.
+  const among = (first, second) => read(`${first}\nimport java.util.List;\n${second}\nimport static shop.Rates.rate;`, 'imports');
+  assert.deepEqual(among('import module java.base;', 'import module\r\n  java.sql;'), among('', '\n'));
+  // `module` as the name of a package.
+  assert.deepEqual(read('import module.Cart;', 'imports').imports, [{ local: 'Cart', imported: 'Cart', from: 'module' }]);
+  assert.deepEqual(read('import module java.base;\nimport module.Rates;\nimport module.*;', 'imports').imports, [{ local: 'Rates', imported: 'Rates', from: 'module' }]);
+  // Half-written.
+  for (const line of ['import module java.base', 'import module java.base;\nimport java.util.', 'import java.util.List\nimport module java.base;']) assert.equal(read(line, 'imports'), null, line);
+  assert.equal(read('import module java.base;', 'imports', body.slice(0, -2)), null);
+  for (const line of ['import module java.;', 'import module java..base;']) assert.equal(read(line, 'imports'), null, line);
+  assert.equal(read('', 'imports', 'class A { import module java.base; }\n'), null, 'an import inside a type');
+  // Words of a comment or a string are not an import, and a type can be called `module`.
+  const odd = '/* { */\npublic class Cart { // import\n  module price;\n  String s = "import module a;";\n}\n';
+  assert.deepEqual(read('import module java.base; // import\n', 'imports', odd), read('\n', 'imports', odd));
+  assert(read('import module java.base;', 'imports', odd).symbols.some((symbol) => symbol.name === 'Cart.price'));
+});
+
 test('Java: what a file uses, by the types it declares; silent where the text does not tell (#140)', () => {
   const inside = (body, head = 'class Desk') => usedTypes('Desk.java', `package app;\nimport shed.stock.Ledger;\nimport static shed.stock.Sizes.max;\n${head} {\n${body}\n}\n`).filter((name) => !/^(Ledger|Sizes|Sizes\.max)$/.test(name));
   assert.deepEqual(inside('int f(Ledger l) { return l.find("a").free() + Ledger.Kind.IN.code + max(1, 2); }'), ['Ledger find() free(0)', 'Ledger.find(1)', 'Ledger Kind IN code', 'Ledger.Kind.IN', 'Ledger.Kind.IN.code', 'Ledger Kind IN', 'Ledger.Kind', 'max(2)']);

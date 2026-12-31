@@ -165,11 +165,24 @@ function withPlainTypeArguments(source: string, parser: Parser): string {
   return out + source.slice(done);
 }
 
+/** What `withoutModuleImports` goes over as a whole, comments and strings; an import of a module, as from Java 25; and where a type begins. Not `import module.Cart;`, where `module` is a package. */
+const JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|\{/gu;
+
+/** The same code with spaces for `import module java.base;`. Imports come before the first type: nothing is taken out after that. */
+function withoutModuleImports(source: string): string {
+  let inType = false;
+  return source.replace(JAVA_TOKEN, (token) => {
+    inType ||= token === '{';
+    return token.startsWith('import') && !inType ? token.replace(/./g, ' ') : token;
+  });
+}
+
 /** The same code, as long, without what a grammar takes for an error although the language does not. */
 function readable(source: string, grammar: Grammar, parser: Parser): string {
   // `len` takes any value, and is no name of the package either.
   if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
   if (grammar === 'python') return withoutDefaults(source);
+  if (grammar === 'java') return withoutModuleImports(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
   return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'), parser);
