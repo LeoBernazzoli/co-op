@@ -5,7 +5,7 @@ Problems, questions and ideas are welcome as [issues](https://github.com/LeoBern
 ## Sending a change
 
 1. Start from an issue: open one, or comment on one you would like to take, such as a [good first issue](https://github.com/LeoBernazzoli/co-op/labels/good%20first%20issue). For a typo, skip this.
-2. You need Node.js 22.13 or newer and git 2.40 or newer. In your fork:
+2. You need Node.js 22.18 or newer (the tests import TypeScript as it is) and git 2.40 or newer. In your fork:
 
    ```bash
    npm ci --ignore-scripts
@@ -13,7 +13,7 @@ Problems, questions and ideas are welcome as [issues](https://github.com/LeoBern
    npm test
    ```
 
-   `npm test` builds everything first and takes a minute or two. [The guide](docs/guide.md#layout) says what is where.
+   `npm test` builds everything first and takes about ten minutes. While you work, run the test file you need: `npm run build && node --test test/<name>.test.mjs`. [The guide](docs/guide.md#layout) says what is where.
 3. **Commit `plugin/dist/` too.** Claude Code installs the plugin by copying that folder, so it must match the sources, and a check fails when it does not. `npm test` has rebuilt it for you. Once your pull request is open, leave it: when main moves on, this folder conflicts or its check goes red, and we put that right before the merge.
 4. Open one pull request per issue. A bug fix comes with a test that fails without it.
 
