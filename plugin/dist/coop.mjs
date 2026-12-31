@@ -1058,9 +1058,10 @@ async function commonBase(root, a, b) {
   return base;
 }
 var leftOut = async (root) => (await gitResult(root, ["config", "--get-regexp", "^remote\\..*\\.(promisor|partialclonefilter)$"])).stdout;
-async function movedBetween(root, from, to) {
+async function movedBetween(root, from, to, among = []) {
+  if (among.join(" ").length > MAX_PATHS_LENGTH) return /* @__PURE__ */ new Map();
   const partial = await leftOut(root);
-  const said = partial.includes("tree:") ? [] : splitNul(await tryGit(root, ["diff-tree", "-r", "-z", partial ? "-M100%" : "-M", "-l7000", "--no-rename-empty", "--diff-filter=R", "--name-status", from, to]));
+  const said = partial.includes("tree:") ? [] : splitNul(await tryGit(root, ["--literal-pathspecs", ...to ? ["diff-tree", "-r"] : ["diff", "--no-ext-diff"], "-z", partial ? "-M100%" : "-M", "-l7000", "--no-rename-empty", "--diff-filter=R", "--name-status", from, ...to ? [to] : [], "--", ...among]));
   return new Map(said.flatMap((_, i) => i % 3 ? [] : [[said[i + 1], said[i + 2]]]));
 }
 async function resolveCommit(root, ref) {
@@ -1411,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+6f0a674cd0" : "dev";
+var BUILD = true ? "2.0.6+63092bbfa8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6161,6 +6162,10 @@ ${state2}`;
       const away = known?.away ?? unlanded?.added.filter((path) => tracked?.files.includes(path) && !tracked.added.includes(path)) ?? [];
       const taken2 = stack.adopted(branch);
       const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files, ...untracked, ...taken2.map((item) => item.path)]);
+      const [left, there] = [tracked?.gone.filter((path) => mine && !mine.has(path)) ?? [], tracked?.added.filter((path) => mine?.has(path)) ?? []];
+      if (base && left.length && there.length) for (const path of (await movedBetween(repo.root, base, null, [...left, ...there])).keys()) mine?.add(path);
+      const names = new Set(left.length ? untracked.map((path) => basename2(path)) : []);
+      for (const path of left) if (names.has(basename2(path))) mine?.add(path);
       let files = known?.files ?? [.../* @__PURE__ */ new Set([...tracked?.files ?? [], ...untracked.sort()])].filter((path) => !mine || mine.has(path));
       const gone = known?.gone ?? new Set(tracked?.gone);
       for (const path of untracked) gone.delete(path);
@@ -6217,8 +6222,8 @@ ${state2}`;
         const name = async (path) => {
           if (!loose.has(path) && !hunks.has(path)) return;
           if (gone.has(path) ? existsSync5(join10(repo.root, path)) : !isInside(path)) return;
-          const names = await graph2.changedSymbols(path, base, hunks.get(path));
-          if (names) symbols.set(path, names);
+          const names2 = await graph2.changedSymbols(path, base, hunks.get(path));
+          if (names2) symbols.set(path, names2);
         };
         for (let i = 0; i < files.length; i += MAX_GIT_AT_ONCE) await Promise.all(files.slice(i, i + MAX_GIT_AT_ONCE).map(name));
       }
@@ -6238,10 +6243,10 @@ ${state2}`;
         const secret2 = secretFile(path);
         const all = secret2 ? [] : symbols.get(path) ?? [];
         const named4 = all.filter((name) => !credentialShaped(name));
-        const names = named4.length && (named4.length === all.length || all.length < LIMITS.maxSymbols) ? named4 : void 0;
+        const names2 = named4.length && (named4.length === all.length || all.length < LIMITS.maxSymbols) ? named4 : void 0;
         const areas = [];
         const commit = state2.includes(` ${path}\0`) ? void 0 : ownCommits.last.get(path)?.commit;
-        return { nodeId: path, path, kind: "edit", areas, ...names ? { symbols: names } : {}, touchedAt: Math.round(modified + clockOffset), ...commit ? { commit } : {} };
+        return { nodeId: path, path, kind: "edit", areas, ...names2 ? { symbols: names2 } : {}, touchedAt: Math.round(modified + clockOffset), ...commit ? { commit } : {} };
       });
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
       const changed = lights.filter((light) => ownTouched.get(light.path) !== light.touchedAt);
@@ -7779,12 +7784,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const common = text2 === null ? null : await commonBase(repo.root, ours ?? "", theirs.base);
       if (text2 !== null && common && common !== ours) for (const one of await trial.notMine(text2)) one.main = true;
     }
-    if (!conflictCount(trial) && !takenAt(path).length && sharedSnapshot(path, peer) === void 0 && !sharedCommit(peer, theirs) && await replaced(path, peer) === void 0) {
+    const clean = !conflictCount(trial);
+    if ((clean || trial.whole === "deleted-there") && !takenAt(path).length && sharedSnapshot(path, peer) === void 0 && !sharedCommit(peer, theirs) && await replaced(path, peer) === void 0) {
       const { ours, text: text2 } = await start();
       const common = ours && theirs.base && ours !== theirs.base ? await commonBase(repo.root, ours, theirs.base) : void 0;
       const older = common === null ? "unfetched" : common && (common === ours ? "mine" : common === theirs.base ? "theirs" : void 0);
       const from = older === "theirs" ? await checkedOutAt(repo.root, peer.commits?.find((commit) => mainCommits.commits.has(commit)) ?? theirs.base, path) : text2;
-      if (older && from !== sides.base && conflictCount(await trialMerge(mine, from, sides.theirs, driver))) {
+      const took = from === null && mine === null !== (sides.theirs === null);
+      if (older && took && (older === "unfetched" || sides.base === null)) return { ...trial, behind: older, at: null };
+      if (clean && older && from !== sides.base && (took || conflictCount(await trialMerge(mine, from, sides.theirs, driver)))) {
         trial.behind = older;
         if (older === "theirs") waitsForMain.add(theirs);
       }
@@ -7861,8 +7869,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (toldTrial.has(key3) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === void 0) moving.delete(key3);
       else moving.set(key3, trial.at ?? moving.get(key3) ?? "");
-      if (trial.at !== null) triedAt.set(key3, state2);
-      else if (moving.get(key3) || !conflictCount(trial)) return;
+      if (trial.at !== null || trial.behind) triedAt.set(key3, state2);
+      if (trial.at === null && (moving.get(key3) || !conflictCount(trial))) return;
       const report = {
         path,
         user: peer.user,
@@ -8352,6 +8360,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
         const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start, half), tryMerge(path, next, theirs, peer, start, half)]);
+        if (after.behind && after.at === null) {
+          if (next === null) return;
+          after.whole = "deleted-there";
+        }
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join("\n")));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join("\n")));
         const grew = after.conflicts.length > before.conflicts.length;
@@ -8450,8 +8462,8 @@ ${toLf(theirs.text)}
           return { path, user: fromName(peer), error: "error" in mine ? `your ${path} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] };
         }
         const trial = await tryMerge(path, mine.text, theirs, peer, start, sleep2(Math.max(CODE_TIMEOUT_MS, until - Date.now())));
-        if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: "it is not known yet whether git carries the change over to where that code is now", conflicts: [] };
-        if (trial.at === null && !trial.conflicts.length) return { path, user: fromName(peer), error: "you both deleted or moved it, and it is not known whether git can merge that", conflicts: [] };
+        if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: "it is not known yet whether git carries the change over to where that code is now", conflicts: [], first: await fetchFirst(path, [peer]) };
+        if (trial.at === null && !trial.conflicts.length) return { path, user: fromName(peer), error: `${!trial.behind ? "you both" : mine.text === null ? "you" : "they"} deleted or moved it, and it is not known whether git can merge that`, conflicts: [], first: await fetchFirst(path, [peer]) };
         await markTaken(path, peer, trial);
         return { path, user: fromName(peer), ...trial.whole ? { whole: trial.whole } : {}, ...trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}, conflicts: located(path, trial.conflicts).map((one) => ({ ...one, ours: cut(one.ours), theirs: cut(one.theirs) })), once: onceOf(trial), first: conflictCount(trial) ? await fetchFirst(path, [peer]) : void 0 };
       };

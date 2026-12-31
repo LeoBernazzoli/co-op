@@ -1292,6 +1292,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const away = known?.away ?? unlanded?.added.filter((path) => tracked?.files.includes(path) && !tracked.added.includes(path)) ?? [];
       const taken = stack.adopted(branch);
       const mine = unlanded && new Set([...unlanded.files, ...untracked, ...taken.map((item) => item.path)]);
+      // One that main has no more either stays when this branch moved it, and changed it there or to another place than main: to git that is one file, and without the old name nobody could tell (#623).
+      const [left, there] = [tracked?.gone.filter((path) => mine && !mine.has(path)) ?? [], tracked?.added.filter((path) => mine?.has(path)) ?? []];
+      if (base && left.length && there.length) for (const path of (await movedBetween(repo.root, base, null, [...left, ...there])).keys()) mine?.add(path);
+      // One moved with git not told of it goes by its name.
+      const names = new Set(left.length ? untracked.map((path) => basename(path)) : []);
+      for (const path of left) if (names.has(basename(path))) mine?.add(path);
       let files = known?.files ?? [...new Set([...(tracked?.files ?? []), ...untracked.sort()])].filter((path) => !mine || mine.has(path));
       // Deleted to git. What is on disk there all the same is ignored, or behind a link: nothing is told of it.
       const gone = known?.gone ?? new Set(tracked?.gone);
@@ -3396,13 +3402,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (text !== null && common && common !== ours) for (const one of await trial.notMine(text)) one.main = true;
     }
     // Main has a part of the older branch, and the newer one changed it: git, for which a squash is not that part, starts from where the older one left main (#531).
-    if (!conflictCount(trial) && !takenAt(path).length && sharedSnapshot(path, peer) === undefined && !sharedCommit(peer, theirs) && (await replaced(path, peer)) === undefined) {
+    const clean = !conflictCount(trial);
+    if ((clean || trial.whole === 'deleted-there') && !takenAt(path).length && sharedSnapshot(path, peer) === undefined && !sharedCommit(peer, theirs) && (await replaced(path, peer)) === undefined) {
       const { ours, text } = await start();
       const common = ours && theirs.base && ours !== theirs.base ? await commonBase(repo.root, ours, theirs.base) : undefined;
       const older = common === null ? 'unfetched' : common && (common === ours ? 'mine' : common === theirs.base ? 'theirs' : undefined);
       // Merged as it was, a commit of theirs is where git starts from, also while they have not fetched that main.
       const from = older === 'theirs' ? await checkedOutAt(repo.root, peer.commits?.find((commit) => mainCommits.commits.has(commit)) ?? theirs.base, path) : text;
-      if (older && from !== sides.base && conflictCount(await trialMerge(mine, from, sides.theirs, driver))) {
+      // The older branch brought it to main, maybe by moving it, and the newer one took it away there: git stops at the move until the older one has that main (#623).
+      const took = from === null && (mine === null) !== (sides.theirs === null);
+      // What git makes of it then is not known without that main here, or with another text of it there.
+      if (older && took && (older === 'unfetched' || sides.base === null)) return { ...trial, behind: older, at: null };
+      if (clean && older && from !== sides.base && (took || conflictCount(await trialMerge(mine, from, sides.theirs, driver)))) {
         trial.behind = older;
         if (older === 'theirs') waitsForMain.add(theirs);
       }
@@ -3510,8 +3521,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (trial.at === undefined) moving.delete(key);
       else moving.set(key, trial.at ?? moving.get(key) ?? '');
       // Tried again at the next look when that was not known in time: until then what was known holds, and nothing is said to merge.
-      if (trial.at !== null) triedAt.set(key, state);
-      else if (moving.get(key) || !conflictCount(trial)) return;
+      // Where only a fetch can tell, `state` changes with it.
+      if (trial.at !== null || trial.behind) triedAt.set(key, state);
+      if (trial.at === null && (moving.get(key) || !conflictCount(trial))) return;
       const report: TrialReport = {
         path,
         user: peer.user,
@@ -4131,6 +4143,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
         const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start, half), tryMerge(path, next, theirs, peer, start, half)]);
+        // Not known before this side has that main: said so, as of any file they deleted, and not that it merges.
+        if (after.behind && after.at === null) {
+          if (next === null) return;
+          after.whole = 'deleted-there';
+        }
         // Their side of the conflicts that were not there before the edit.
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join('\n')));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join('\n')));
@@ -4241,8 +4258,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           return { path, user: fromName(peer), error: 'error' in mine ? `your ${path} is ${mine.error}` : (theirs?.error ?? 'no answer'), conflicts: [] };
         }
         const trial = await tryMerge(path, mine.text, theirs, peer, start, sleep(Math.max(CODE_TIMEOUT_MS, until - Date.now())));
-        if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: 'it is not known yet whether git carries the change over to where that code is now', conflicts: [] };
-        if (trial.at === null && !trial.conflicts.length) return { path, user: fromName(peer), error: 'you both deleted or moved it, and it is not known whether git can merge that', conflicts: [] };
+        if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: 'it is not known yet whether git carries the change over to where that code is now', conflicts: [], first: await fetchFirst(path, [peer]) };
+        if (trial.at === null && !trial.conflicts.length) return { path, user: fromName(peer), error: `${!trial.behind ? 'you both' : mine.text === null ? 'you' : 'they'} deleted or moved it, and it is not known whether git can merge that`, conflicts: [], first: await fetchFirst(path, [peer]) };
         await markTaken(path, peer, trial);
         return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), ...(trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}), conflicts: located(path, trial.conflicts).map((one) => ({ ...one, ours: cut(one.ours), theirs: cut(one.theirs) })), once: onceOf(trial), first: conflictCount(trial) ? await fetchFirst(path, [peer]) : undefined };
       };
