@@ -118,3 +118,15 @@ test('orange is for two people on the same code, not for one who uses what the o
   assert.equal(orange('side').length, 1);
   assert.match(orange('side')[0], /^Barbar\.ts/);
 });
+
+test('the board page uses singular "file" for one file in the code graph', async () => {
+  const { $, poll } = open();
+  await poll(board({ graph: { available: true, indexing: false, loading: false, indexed: 1, total: 1 } }));
+  assert.match($('status').textContent, /1 file in the code graph\b/);
+  await poll(board({ graph: { available: true, indexing: false, loading: false, indexed: 2, total: 2 } }));
+  assert.match($('status').textContent, /2 files in the code graph\b/);
+  await poll(board({ graph: { available: true, indexing: true, loading: false, indexed: 1, total: 1 } }));
+  assert.match($('status').textContent, /Reading the code: 1 of 1 file\b/);
+  await poll(board({ graph: { available: true, indexing: true, loading: false, indexed: 1, total: 2 } }));
+  assert.match($('status').textContent, /Reading the code: 1 of 2 files\b/);
+});

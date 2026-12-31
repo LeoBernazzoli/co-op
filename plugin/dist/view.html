@@ -320,7 +320,7 @@ function renderHeader() {
   else if (state.connected) items.push(['good', '●', 'Connected to the relay']);
   else items.push(['bad', '✕', state.relayProblem ? `Not connected to the relay, and nothing current is known about the others: ${state.relayProblem}` : 'Relay unreachable: nothing current is known about the others']);
   const g = state.graph;
-  if (g.available) items.push(['', '', g.indexing ? `Reading the code: ${g.indexed} of ${g.total} files` : `${g.indexed} files in the code graph`]);
+  if (g.available) items.push(['', '', g.indexing ? `Reading the code: ${g.indexed} of ${g.total} ${g.total === 1 ? 'file' : 'files'}` : `${g.indexed} ${g.indexed === 1 ? 'file' : 'files'} in the code graph`]);
   else items.push(['', '', g.loading ? 'Reading the code…' : 'Code graph off: shown per file']);
   patch($('status'), items.map(([cls, mark, text]) => h('span', { class: cls }, mark && h('span', { class: 'mark', 'aria-hidden': 'true' }, mark), text)));
 }
