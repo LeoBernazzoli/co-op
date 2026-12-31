@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+cfb27bc558" : "dev";
+var BUILD = true ? "2.0.6+74076bf10e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1450,8 +1450,8 @@ function readJson(path) {
   }
 }
 function inviteOf(token) {
-  const [, address, secret] = /^(.+)#([^#]*)$/s.exec((token ?? "").replace(/^(["'`“‘])(.*)["'`”’]$/s, "$2")) ?? [];
-  return address !== void 0 && secret !== void 0 && (address.includes("://") || /^[\w-]{43}$/.test(secret)) ? { address: address.trim(), secret: secret.trim() } : null;
+  const [, address, secret] = /^(.+)#([^#]*)$/.exec((token ?? "").replace(/\s/g, "").replace(/^(["'`“‘])(.*)["'`”’]$/, "$2")) ?? [];
+  return address !== void 0 && secret !== void 0 && (address.includes("://") || /^[\w-]{43}$/.test(secret)) ? { address, secret } : null;
 }
 function shownAddress(raw) {
   const address = raw.split("#")[0].trim();

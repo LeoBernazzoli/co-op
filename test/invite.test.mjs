@@ -69,6 +69,7 @@ test('the line alone connects, from each place a setting comes from, and goes to
     'an old address left in the option': { env: { CLAUDE_PLUGIN_OPTION_SERVER_URL: elsewhere(), CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: line } },
     'an old address left in the file': { file: { server_url: elsewhere(), team_token: line } },
     'the line in quotes': { env: { COOP_TOKEN: `"${line}"` } },
+    'the line as a chat breaks it': { env: { COOP_TOKEN: `${line.slice(0, 9)}\n${line.slice(9, -20)}\r\n  ${line.slice(-20)}` } },
     'a file saved with a byte order mark': { file: `\uFEFF${JSON.stringify({ team_token: line })}` },
     'the line in quotes in the file': { file: { team_token: `“${line}”` } },
     'the address and the line, as before': { env: { COOP_SERVER: relay.url, COOP_TOKEN: line } },

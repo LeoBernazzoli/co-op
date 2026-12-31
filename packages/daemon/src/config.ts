@@ -93,11 +93,12 @@ function readJson(path: string): Record<string, unknown> | null {
 
 /**
  * The two halves of the line `coop-server invite` prints, `<address>#<secret>`; null for a team token, which may hold a #.
- * An address without its ws:// is still one: the secret must not go anywhere else. Quotes around the line are not part of it.
+ * An address without its ws:// is still one: the secret must not go anywhere else. Quotes around the line are not part of it,
+ * nor are the spaces and line breaks that a chat puts in it.
  */
 function inviteOf(token: string | undefined): { address: string; secret: string } | null {
-  const [, address, secret] = /^(.+)#([^#]*)$/s.exec((token ?? '').replace(/^(["'`“‘])(.*)["'`”’]$/s, '$2')) ?? [];
-  return address !== undefined && secret !== undefined && (address.includes('://') || /^[\w-]{43}$/.test(secret)) ? { address: address.trim(), secret: secret.trim() } : null;
+  const [, address, secret] = /^(.+)#([^#]*)$/.exec((token ?? '').replace(/\s/g, '').replace(/^(["'`“‘])(.*)["'`”’]$/, '$2')) ?? [];
+  return address !== undefined && secret !== undefined && (address.includes('://') || /^[\w-]{43}$/.test(secret)) ? { address, secret } : null;
 }
 
 /** An address as it may be shown: without what follows a #, and not at all when it is something else, such as a token. */
