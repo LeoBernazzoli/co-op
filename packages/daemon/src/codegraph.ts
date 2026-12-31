@@ -40,7 +40,7 @@ export interface Relations {
 function parseLooseJson(text: string): unknown {
   let out = '';
   let inString = false;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = text.startsWith('\uFEFF') ? 1 : 0; i < text.length; i++) {
     const char = text[i] as string;
     if (inString) {
       out += char;
@@ -152,7 +152,7 @@ function packages(root: string, files: readonly string[]): NonNullable<Aliases['
   for (const file of files.filter((file) => /\/package\.json$/.test(file)).sort((a, b) => a.split('/').length - b.split('/').length)) {
     let config: { name?: unknown; exports?: unknown; types?: unknown; main?: unknown } | null = null;
     try {
-      config = JSON.parse(readFileSync(join(root, file), 'utf8'));
+      config = JSON.parse(readFileSync(join(root, file), 'utf8').replace(/^\uFEFF/, ''));
     } catch {
       // Gone since it was listed, or a template.
     }
@@ -190,7 +190,7 @@ function ownImports(root: string, files: readonly string[]): NonNullable<Aliases
   const found = [...dirs].sort((a, b) => b.split('/').length - a.split('/').length || Number(a === '.') - Number(b === '.')).map((dir): [string, Aliases['paths']] => {
     let names: unknown;
     try {
-      names = (JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')) as { imports?: unknown } | null)?.imports;
+      names = (JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8').replace(/^\uFEFF/, '')) as { imports?: unknown } | null)?.imports;
     } catch {
       // None in the root, gone since it was listed, or a template.
     }

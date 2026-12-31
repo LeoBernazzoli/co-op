@@ -947,6 +947,30 @@ test('tsconfig: a Nuxt 4 config referencing .nuxt/tsconfig.app.json resolves ~/ 
   assert.equal(resolve(otherPackage, 'app/composables/useCart.ts', '~/utils/money'), null, 'another package config is not taken');
 });
 
+test('tsconfig: a byte order mark, as some programs on Windows write it, hides neither a tsconfig nor a package.json (#724)', (t) => {
+  const files = { 'src/money.ts': '', 'packages/ui/index.ts': '' };
+  const resolve = (specifier, tsconfig, manifest, from = 'src/cart.ts') => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const all = { ...files, 'tsconfig.json': tsconfig, 'packages/ui/package.json': manifest };
+    for (const [path, text] of Object.entries(all)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return resolveAmong(from, specifier, new Set(Object.keys(all)), loadAliases(root, Object.keys(all)));
+  };
+  const tsconfig = '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }';
+  const manifest = '{ "name": "@acme/ui", "imports": { "#money": "./index.ts" } }';
+  for (const mark of ['', '\uFEFF']) {
+    assert.equal(resolve('@/money', mark + tsconfig, mark + manifest), 'src/money.ts');
+    assert.equal(resolve('@acme/ui', mark + tsconfig, mark + manifest), 'packages/ui/index.ts');
+    assert.equal(resolve('#money', mark + tsconfig, mark + manifest, 'packages/ui/cart.ts'), 'packages/ui/index.ts');
+    assert.equal(resolve('@/money', `${mark}{${tsconfig}`, mark + manifest), null, 'not valid JSON');
+    assert.equal(resolve('@acme/ui', mark + tsconfig, `${mark}{${manifest}`), null, 'not valid JSON');
+    assert.equal(resolve('@/money', `${mark}/* paths */${tsconfig}`, mark + manifest), 'src/money.ts');
+  }
+});
+
 test('an import by the name of a package of the repository leads to its sources (#217)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

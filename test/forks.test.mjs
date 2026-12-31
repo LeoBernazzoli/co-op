@@ -177,3 +177,10 @@ test('stop, adopt, landing on the project and restack between two forks, one of 
   await git(zoe.clone, 'merge-base', '--is-ancestor', 'upstream/main', 'HEAD');
   assert.deepEqual((await zoe.who()).own.map((light) => light.path), [FILE]);
 });
+
+test("the project's list of forks counts with a byte order mark, as some programs on Windows write it (#724)", async () => {
+  const { maya } = devs;
+  await land((seed) => writeFileSync(join(seed, '.coop.json'), `\uFEFF${JSON.stringify({ board: project, forks: [address('maya')] })}`));
+  await git(maya.clone, 'fetch', '--quiet', 'upstream');
+  assert.match(await line(maya, 'fork'), /it is on that board and not on its own, and main is upstream's$/);
+});

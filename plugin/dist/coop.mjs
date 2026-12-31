@@ -541,7 +541,7 @@ async function remoteKey(root, remote) {
 }
 function boardFor(origin, json) {
   try {
-    const { board: board2, forks } = JSON.parse(json ?? "{}");
+    const { board: board2, forks } = JSON.parse((json ?? "{}").replace(/^\uFEFF/, ""));
     if (typeof board2 !== "string" || !Array.isArray(forks)) return null;
     return forks.some((fork) => typeof fork === "string" && writtenAddress(fork.trim()) === origin) ? writtenAddress(board2.trim()) : null;
   } catch {
@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+31d2691c8c" : "dev";
+var BUILD = true ? "2.0.7+53e6b90365" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2252,7 +2252,7 @@ var AMBIENT = /^(document|location|history|(local|session)Storage|(request|cance
 function parseLooseJson(text2) {
   let out = "";
   let inString = false;
-  for (let i = 0; i < text2.length; i++) {
+  for (let i = text2.startsWith("\uFEFF") ? 1 : 0; i < text2.length; i++) {
     const char = text2[i];
     if (inString) {
       out += char;
@@ -2329,7 +2329,7 @@ function packages(root, files) {
   for (const file of files.filter((file2) => /\/package\.json$/.test(file2)).sort((a, b) => a.split("/").length - b.split("/").length)) {
     let config = null;
     try {
-      config = JSON.parse(readFileSync6(join5(root, file), "utf8"));
+      config = JSON.parse(readFileSync6(join5(root, file), "utf8").replace(/^\uFEFF/, ""));
     } catch {
     }
     const name = config?.name;
@@ -2358,7 +2358,7 @@ function ownImports(root, files) {
   const found = [...dirs].sort((a, b) => b.split("/").length - a.split("/").length || Number(a === ".") - Number(b === ".")).map((dir) => {
     let names;
     try {
-      names = JSON.parse(readFileSync6(join5(root, dir, "package.json"), "utf8"))?.imports;
+      names = JSON.parse(readFileSync6(join5(root, dir, "package.json"), "utf8").replace(/^\uFEFF/, ""))?.imports;
     } catch {
     }
     const targets = (value) => typeof value === "string" ? value.startsWith("./") ? [posix2.join(dir, value)] : [] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
