@@ -1596,7 +1596,7 @@ It prints each file it writes:
 
 #### Changing, updating or removing it
 
-Run `install` again to change an option, or from a newer `coop-server.cjs` to update the relay. The options you do not give stay as they were, and the database is kept.
+Run `install` again to change an option, or from a newer `coop-server.cjs` to update the relay. The options you do not give stay as they were, and the database is kept. To see which version a relay is, run `node ~/.coop/coop-server.cjs --version`, or read the line `coop-server <version> listening on` in its log, which also has the time it started.
 
 - **To take a certificate away**, give `--tls-cert "" --tls-key ""` and the new address, `--address ws://<relay-host>:7667`. Without it, new invites still say `wss://`.
 - **To change the port** when you had given an `--address`, give that again too, with the new port.
