@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+ed8d83ab1a" : "dev";
+var BUILD = true ? "2.0.6+b7c0bd66cc" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -9987,7 +9987,7 @@ function readStdin() {
     process.stdin.on("error", () => done(""));
   });
 }
-function parseArgs(args, valued, plain2 = []) {
+function parseArgs(args, valued, plain2 = [], maxRest) {
   const flags = /* @__PURE__ */ new Map();
   const rest = [];
   for (let i = 0; i < args.length; i++) {
@@ -10005,6 +10005,7 @@ function parseArgs(args, valued, plain2 = []) {
     else if (given !== void 0) throw new Error(`${name} takes no value (see coop help)`);
     else flags.set(name, "true");
   }
+  if (maxRest !== void 0 && rest.length > maxRest) throw new Error(`unexpected argument ${rest[maxRest]} (see coop help)`);
   return { flags, rest };
 }
 async function nodeHere(typed) {
@@ -10168,7 +10169,7 @@ function lightLines(lights, now) {
   return lines;
 }
 async function who2(args) {
-  const { flags } = parseArgs(args, [], ["--json"]);
+  const { flags } = parseArgs(args, [], ["--json"], 0);
   const r = await board();
   if (flags.has("--json")) {
     console.log(JSON.stringify(r, null, 2));
@@ -10210,7 +10211,7 @@ function planLines(heading, plan2, full) {
   return lines;
 }
 async function plan(args) {
-  const { flags, rest: [user] } = parseArgs(args, [], ["--full"]);
+  const { flags, rest: [user] } = parseArgs(args, [], ["--full"], 1);
   const full = flags.has("--full");
   const r = await board();
   if (!r.connected) console.log(`coop: ${await connection(r)}`);
@@ -10239,6 +10240,7 @@ Read one with: coop plan <user> [--full]` : "Nobody has shared a plan.");
 async function msg(args) {
   const [action, ...rest] = args;
   if (action === "inbox") {
+    parseArgs(rest, [], [], 0);
     const r = await board();
     if (!r.connected) console.log(`coop: ${await connection(r)}`);
     if (r.notes.length === 0) {
@@ -10283,14 +10285,15 @@ async function decide(args) {
 }
 async function listDecisions(args) {
   const { flags, rest } = parseArgs(args, [], ["--json"]);
-  const daemon = await daemonHere();
   if (rest[0] === "forget") {
     if (!rest[1]) throw new Error("usage: coop decisions forget <id>");
-    const result = await request(daemon, "POST", "/undecide", { id: rest[1] }, 15e3);
+    if (rest.length > 2) throw new Error(`unexpected argument ${rest[2]} (see coop help)`);
+    const result = await request(await daemonHere(), "POST", "/undecide", { id: rest[1] }, 15e3);
     if (!result.ok) throw new Error(`not withdrawn: ${result.error ?? "unknown error"}`);
     console.log(`coop: withdrawn the decision about ${result.node ?? "that code"}.`);
     return;
   }
+  const daemon = await daemonHere();
   const json = flags.has("--json");
   const query = await nodeHere(rest.join(" "));
   const r = await request(daemon, "GET", `/decisions?q=${encodeURIComponent(query)}`, void 0, 2e4);
@@ -10313,7 +10316,7 @@ async function listDecisions(args) {
   console.log(lines.join("\n"));
 }
 async function view(args) {
-  const { flags } = parseArgs(args, [], ["--open", "--no-open"]);
+  const { flags } = parseArgs(args, [], ["--open", "--no-open"], 0);
   const daemon = await daemonHere();
   const { key: key2 } = await request(daemon, "GET", "/view/key", void 0, 5e3);
   const url = `http://127.0.0.1:${daemon.port}/view#${key2}`;
@@ -10395,7 +10398,7 @@ async function graph(args) {
 var SHOW_LINES = 300;
 var HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin option share_code, or "shareCode": true in .coop.json on the main branch.';
 async function show(args) {
-  const { flags, rest } = parseArgs(args, ["--from"], ["--diff", "--all"]);
+  const { flags, rest } = parseArgs(args, ["--from"], ["--diff", "--all"], 1);
   if (!rest[0]) throw new Error("usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]");
   const node = await nodeHere(rest[0]);
   const r = await request(await daemonHere(), "POST", "/show", { node, from: flags.get("--from") ?? "", diff: flags.has("--diff") }, 12e3);
@@ -10416,7 +10419,7 @@ async function show(args) {
   if (r.truncated) console.log("... cut: too large to send whole");
 }
 async function mergeCheck(args) {
-  const { flags, rest } = parseArgs(args, ["--from"], ["--json"]);
+  const { flags, rest } = parseArgs(args, ["--from"], ["--json"], 1);
   const json = flags.has("--json");
   const r = await request(await daemonHere(), "POST", "/merge-check", { path: await nodeHere(rest[0] ?? ""), from: flags.get("--from") ?? "" }, 9e4);
   if (json) {
@@ -10579,7 +10582,7 @@ async function adopt(args) {
   console.log([...lines, ...byName].join("\n"));
 }
 async function diff(args) {
-  const stat = parseArgs(args, [], ["--stat"]).flags.has("--stat");
+  const stat = parseArgs(args, [], ["--stat"], 0).flags.has("--stat");
   const r = await request(await daemonHere(), "GET", `/diff${stat ? "?stat=1" : ""}`, void 0, 3e4);
   if (!r.ok) throw new Error(r.error ?? "no answer");
   const on = r.builtOn ? `, without ${r.builtOn.user}'s unmerged work it is built on (${count(r.builtOn.files, "file")} of theirs: coop stack)` : " against main";
@@ -10589,7 +10592,7 @@ async function diff(args) {
 ${r.added.map((path) => `  ${path}`).join("\n")}`);
 }
 async function stackShow(args) {
-  const { flags } = parseArgs(args, [], ["--json"]);
+  const { flags } = parseArgs(args, [], ["--json"], 0);
   const r = await request(await daemonHere(), "GET", "/stack", void 0, 2e4);
   if (flags.has("--json")) {
     console.log(JSON.stringify(r, null, 2));
@@ -10622,6 +10625,8 @@ async function stackShow(args) {
 }
 async function restack2(args) {
   const { flags, rest } = parseArgs(args, ["--onto"], ["--landed", "--json"]);
+  const maxRest = flags.has("--landed") ? 1 : 0;
+  if (rest.length > maxRest) throw new Error(`unexpected argument ${rest[maxRest]} (see coop help)`);
   const r = await request(await daemonHere(), "POST", "/restack", { onto: flags.get("--onto") ?? "", landed: flags.has("--landed"), whose: flags.has("--landed") ? rest[0] ?? "" : "", joins: true }, 6e5);
   if (flags.has("--json")) {
     console.log(JSON.stringify(r));
@@ -10734,7 +10739,7 @@ async function restack2(args) {
   throw new Error(lines.join("\n"));
 }
 async function status2(args) {
-  parseArgs(args, []);
+  parseArgs(args, [], [], 0);
   const r = await board();
   const fork = await forkOf(r);
   const option2 = agentHere() === "Claude Code" ? "the plugin option share_code (/plugin configure coop@coop)" : '"share_code": true in ~/.coop/config.json';
@@ -10764,7 +10769,7 @@ async function status2(args) {
   );
 }
 async function stop(args) {
-  parseArgs(args, []);
+  parseArgs(args, [], [], 0);
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error("not inside a git repository");
   const daemon = await ensureDaemon(repo, { start: false, timeoutMs: 0, origin: "command" });

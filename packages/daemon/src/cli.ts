@@ -127,8 +127,8 @@ function readStdin(): Promise<string> {
   });
 }
 
-/** Options with a value (`--x y` or `--x=y`), options without, and what is left. Throws on any other, before the command does something else than asked. */
-function parseArgs(args: string[], valued: string[], plain: string[] = []): { flags: Map<string, string>; rest: string[] } {
+/** Options with a value (`--x y` or `--x=y`), options without, and what is left. Throws on any other, or on extra positional words past `maxRest`, before the command does something else than asked. */
+function parseArgs(args: string[], valued: string[], plain: string[] = [], maxRest?: number): { flags: Map<string, string>; rest: string[] } {
   const flags = new Map<string, string>();
   const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -146,6 +146,7 @@ function parseArgs(args: string[], valued: string[], plain: string[] = []): { fl
     else if (given !== undefined) throw new Error(`${name} takes no value (see coop help)`);
     else flags.set(name, 'true');
   }
+  if (maxRest !== undefined && rest.length > maxRest) throw new Error(`unexpected argument ${rest[maxRest]} (see coop help)`);
   return { flags, rest };
 }
 
@@ -376,7 +377,7 @@ function lightLines(lights: Light[], now: number): string[] {
 }
 
 async function who(args: string[]): Promise<void> {
-  const { flags } = parseArgs(args, [], ['--json']);
+  const { flags } = parseArgs(args, [], ['--json'], 0);
   const r = await board();
   if (flags.has('--json')) {
     console.log(JSON.stringify(r, null, 2));
@@ -432,7 +433,7 @@ function planLines(heading: string, plan: OwnPlan, full: boolean): string[] {
 }
 
 async function plan(args: string[]): Promise<void> {
-  const { flags, rest: [user] } = parseArgs(args, [], ['--full']);
+  const { flags, rest: [user] } = parseArgs(args, [], ['--full'], 1);
   const full = flags.has('--full');
   const r = await board();
   if (!r.connected) console.log(`coop: ${await connection(r)}`);
@@ -465,6 +466,7 @@ async function plan(args: string[]): Promise<void> {
 async function msg(args: string[]): Promise<void> {
   const [action, ...rest] = args;
   if (action === 'inbox') {
+    parseArgs(rest, [], [], 0);
     const r = await board();
     if (!r.connected) console.log(`coop: ${await connection(r)}`);
     if (r.notes.length === 0) {
@@ -516,14 +518,15 @@ async function decide(args: string[]): Promise<void> {
 
 async function listDecisions(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, [], ['--json']);
-  const daemon = await daemonHere();
   if (rest[0] === 'forget') {
     if (!rest[1]) throw new Error('usage: coop decisions forget <id>');
-    const result = await request<DecideResult>(daemon, 'POST', '/undecide', { id: rest[1] }, 15_000);
+    if (rest.length > 2) throw new Error(`unexpected argument ${rest[2]} (see coop help)`);
+    const result = await request<DecideResult>(await daemonHere(), 'POST', '/undecide', { id: rest[1] }, 15_000);
     if (!result.ok) throw new Error(`not withdrawn: ${result.error ?? 'unknown error'}`);
     console.log(`coop: withdrawn the decision about ${result.node ?? 'that code'}.`);
     return;
   }
+  const daemon = await daemonHere();
   const json = flags.has('--json');
   const query = await nodeHere(rest.join(' '));
   const r = await request<DecisionsReport>(daemon, 'GET', `/decisions?q=${encodeURIComponent(query)}`, undefined, 20_000);
@@ -551,7 +554,7 @@ async function listDecisions(args: string[]): Promise<void> {
  * which browsers keep to themselves: it is never sent in a request line.
  */
 async function view(args: string[]): Promise<void> {
-  const { flags } = parseArgs(args, [], ['--open', '--no-open']);
+  const { flags } = parseArgs(args, [], ['--open', '--no-open'], 0);
   const daemon = await daemonHere();
   const { key } = await request<{ key: string }>(daemon, 'GET', '/view/key', undefined, 5_000);
   const url = `http://127.0.0.1:${daemon.port}/view#${key}`;
@@ -644,7 +647,7 @@ const SHOW_LINES = 300;
 const HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin option share_code, or "shareCode": true in .coop.json on the main branch.';
 
 async function show(args: string[]): Promise<void> {
-  const { flags, rest } = parseArgs(args, ['--from'], ['--diff', '--all']);
+  const { flags, rest } = parseArgs(args, ['--from'], ['--diff', '--all'], 1);
   if (!rest[0]) throw new Error('usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]');
   const node = await nodeHere(rest[0]);
   const r = await request<ShowResult>(await daemonHere(), 'POST', '/show', { node, from: flags.get('--from') ?? '', diff: flags.has('--diff') }, 12_000);
@@ -667,7 +670,7 @@ async function show(args: string[]): Promise<void> {
 }
 
 async function mergeCheck(args: string[]): Promise<void> {
-  const { flags, rest } = parseArgs(args, ['--from'], ['--json']);
+  const { flags, rest } = parseArgs(args, ['--from'], ['--json'], 1);
   const json = flags.has('--json');
   const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? ''), from: flags.get('--from') ?? '' }, 90_000);
   if (json) {
@@ -844,7 +847,7 @@ async function adopt(args: string[]): Promise<void> {
 }
 
 async function diff(args: string[]): Promise<void> {
-  const stat = parseArgs(args, [], ['--stat']).flags.has('--stat');
+  const stat = parseArgs(args, [], ['--stat'], 0).flags.has('--stat');
   const r = await request<OwnDiff>(await daemonHere(), 'GET', `/diff${stat ? '?stat=1' : ''}`, undefined, 30_000);
   if (!r.ok) throw new Error(r.error ?? 'no answer');
   const on = r.builtOn ? `, without ${r.builtOn.user}'s unmerged work it is built on (${count(r.builtOn.files, 'file')} of theirs: coop stack)` : ' against main';
@@ -854,7 +857,7 @@ async function diff(args: string[]): Promise<void> {
 }
 
 async function stackShow(args: string[]): Promise<void> {
-  const { flags } = parseArgs(args, [], ['--json']);
+  const { flags } = parseArgs(args, [], ['--json'], 0);
   const r = await request<StackReport>(await daemonHere(), 'GET', '/stack', undefined, 20_000);
   if (flags.has('--json')) {
     console.log(JSON.stringify(r, null, 2));
@@ -889,6 +892,8 @@ async function stackShow(args: string[]): Promise<void> {
 
 async function restack(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--onto'], ['--landed', '--json']);
+  const maxRest = flags.has('--landed') ? 1 : 0;
+  if (rest.length > maxRest) throw new Error(`unexpected argument ${rest[maxRest]} (see coop help)`);
   const r = await request<RestackResult>(await daemonHere(), 'POST', '/restack', { onto: flags.get('--onto') ?? '', landed: flags.has('--landed'), whose: flags.has('--landed') ? (rest[0] ?? '') : '', joins: true }, 600_000);
   if (flags.has('--json')) {
     console.log(JSON.stringify(r));
@@ -1032,7 +1037,7 @@ async function restack(args: string[]): Promise<void> {
 }
 
 async function status(args: string[]): Promise<void> {
-  parseArgs(args, []);
+  parseArgs(args, [], [], 0);
   const r = await board();
   const fork = await forkOf(r);
   const option = agentHere() === 'Claude Code' ? 'the plugin option share_code (/plugin configure coop@coop)' : '"share_code": true in ~/.coop/config.json';
@@ -1068,7 +1073,7 @@ async function status(args: string[]): Promise<void> {
 }
 
 async function stop(args: string[]): Promise<void> {
-  parseArgs(args, []);
+  parseArgs(args, [], [], 0);
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error('not inside a git repository');
   const daemon = await ensureDaemon(repo, { start: false, timeoutMs: 0, origin: 'command' });
