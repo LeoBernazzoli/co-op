@@ -14,7 +14,7 @@ Problems, questions and ideas are welcome as [issues](https://github.com/LeoBern
    ```
 
    `npm test` builds everything first and takes a minute or two. [The guide](docs/guide.md#layout) says what is where.
-3. **Commit `plugin/dist/` too.** Claude Code installs the plugin by copying that folder, so it must match the sources, and a check fails when it does not. `npm test` has rebuilt it for you. If it conflicts with main, do not merge it by hand: take main's, then run `npm run build` again.
+3. **Commit `plugin/dist/` too.** Claude Code installs the plugin by copying that folder, so it must match the sources, and a check fails when it does not. `npm test` has rebuilt it for you. Once your pull request is open, leave it: when main moves on, this folder conflicts or its check goes red, and we put that right before the merge.
 4. Open one pull request per issue. A bug fix comes with a test that fails without it.
 
 ## What to know before changing the code
