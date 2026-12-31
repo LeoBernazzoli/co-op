@@ -279,7 +279,7 @@ To play the two people yourself on one machine, run `node scripts/live-world.mjs
 
 Leave it running. Ctrl-C stops the relay and the clones' daemons, and deletes the repository and its clones. The `co-op` folder you cloned stays: delete it yourself.
 
-Each command starts a real Claude Code session on your account. They set variables the way `sh` does, which PowerShell and cmd do not accept: on Windows, paste them into Git Bash (not tried yet).
+Each command starts a real Claude Code session on your account. They set variables the way `sh` does, and on Windows the script prints them for PowerShell instead: paste them there, not into `cmd`.
 
 The commands that start Claude Code use the plugin of the clone you ran the script in, through `--plugin-dir`. Their settings come from environment variables, which win over an installed plugin's options.
 
