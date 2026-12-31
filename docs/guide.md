@@ -2208,7 +2208,7 @@ Without a model in the loop:
 - **clocks** 10 minutes off, either way, changed nothing: every time is translated to the relay's clock;
 - **Windows**: the whole test suite, on GitHub's Windows runners, with Node.js 22 and 24. A Claude Code session on Windows: not yet ([#14](https://github.com/LeoBernazzoli/co-op/issues/14)).
 
-To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line.
+To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line. When co-op could not answer a call, `unanswered` says why: outside a git repository, for example, or after `coop stop`.
 
 ## Benchmark
 

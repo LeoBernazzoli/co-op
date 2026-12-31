@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+e739ca0e2a" : "dev";
+var BUILD = true ? "2.0.8+f6e30c0b7a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -10317,12 +10317,12 @@ async function nodeHere(typed2, use = "node") {
   }
   return hasFile(path) || changed(inside) ? inside + symbol : typed2;
 }
-function trace(input, output) {
+function trace(input, output, unanswered) {
   const file = process.env.COOP_TRACE;
   if (!file) return;
   try {
     const env2 = Object.keys(process.env).filter((name) => name.startsWith("CLAUDE")).sort();
-    appendFileSync2(file, `${JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), input, output, env: env2 })}
+    appendFileSync2(file, `${JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), input, output, env: env2, unanswered })}
 `);
   } catch {
   }
@@ -10337,8 +10337,14 @@ export PATH="$PATH":'${join11(root, "bin").replaceAll("'", "'\\''")}'
 async function hook(eventFromArgv) {
   let repo = null;
   let output = null;
+  let received = "";
+  let unanswered = "the input is not JSON";
   try {
-    const sent = JSON.parse((await readStdin()).replace(/^[^{]+/, ""));
+    const typed2 = await readStdin();
+    received = typed2;
+    const sent = JSON.parse(typed2.replace(/^[^{]+/, ""));
+    received = sent;
+    unanswered = "grok runs the plugin of Claude Code without its options";
     if (process.env.GROK_HOOK_EVENT && !("cursor_version" in sent)) return;
     sent.hook_event_name ??= eventFromArgv;
     if (sent.tool_input === null) delete sent.tool_input;
@@ -10348,6 +10354,7 @@ async function hook(eventFromArgv) {
     const junie = kiro ? void 0 : fromJunie(sent);
     const devin = kiro || junie ? void 0 : fromDevin(sent);
     const input = antigravity ? fromAntigravity(sent) : kiro ?? junie ?? devin ?? fromCursor(fromCopilot(fromOpenCode(fromAmp(fromCline(fromDroid(sent))))));
+    unanswered = "co-op does nothing on this event";
     if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -10357,6 +10364,7 @@ async function hook(eventFromArgv) {
     if (file && call?.file_path !== void 0) call.file_path = file;
     const home = findRepo(cwd);
     repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
+    unanswered = "not in a git repository";
     if (!repo) return;
     const start = repo.root === home?.root || EDIT_TOOLS.has(tool);
     input.visiting = home !== null && !start;
@@ -10364,7 +10372,9 @@ async function hook(eventFromArgv) {
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
     const config = starting ? await resolveConfig(repo) : null;
     const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
-    const starts = start && input.hook_event_name !== "SessionEnd" && (starting && input.source !== "clear" || !existsSync6(stoppedPath(repo)));
+    const stopped = (!starting || input.source === "clear") && existsSync6(stoppedPath(repo));
+    const starts = start && input.hook_event_name !== "SessionEnd" && !stopped;
+    unanswered = stopped ? "stopped with `coop stop`" : starts ? "the daemon did not start" : "no daemon runs in this checkout";
     const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
     if (!daemon) return;
     const { prompt } = input;
@@ -10380,6 +10390,7 @@ ${said[first]}`;
     else if (kiro) {
       const { stdout, stderr } = answer ? toKiro(answer) : {};
       trace(sent, answer);
+      unanswered = null;
       if (stdout) process.stdout.write(stdout);
       if (stderr) {
         process.stderr.write(stderr);
@@ -10389,7 +10400,9 @@ ${said[first]}`;
     } else if (junie || devin) output = answer && (junie ? toJunie(answer) : toDevin(answer));
     else output = answer && (process.env.DROID_PLUGIN_ROOT ? toDroid(answer) : input.agent === "cursor" ? toCursor(answer) : input.agent === "copilot" ? toCopilot(answer) : answer);
     trace(sent, output);
+    unanswered = null;
   } catch (error) {
+    if (unanswered && received && typeof received === "object") unanswered = `failed: ${String(error)}`;
     if (repo && process.env.COOP_DEBUG) {
       try {
         appendFileSync2(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} hook failed: ${String(error)}
@@ -10398,6 +10411,7 @@ ${said[first]}`;
       }
     }
   } finally {
+    if (unanswered) trace(received, output, unanswered);
     if (output) process.stdout.write(JSON.stringify(output));
   }
 }
