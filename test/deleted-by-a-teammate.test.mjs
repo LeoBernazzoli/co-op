@@ -1,10 +1,11 @@
 // #224: a teammate split and deleted the file an agent goes on editing, and neither branch is built on the other.
 // In the first run with five agents that file was the only conflict left: nothing held the agent at the end of its turn.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 import { deleted, helpers, list, put, restructured, row, setup as start } from './restructure.mjs';
 
 /** What git makes of a move takes many processes, each of them slow on some machines: these tests are about what it says, not how soon (#328). */
@@ -181,6 +182,96 @@ test('who moves a file that a teammate is changing is told of no conflict once g
   assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Bash', session: 'newer' })).stdout, /Moved/);
 });
 
+test('a file he moved since co-op looked at his files is told neither as deleted nor to merge before it has looked again (#627)', { skip: process.platform === 'win32' }, async (t) => {
+  const bin = mkdtempSync(join(tmpdir(), 'coop-git-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const [hold, asked] = [join(bin, 'hold'), join(bin, 'asked')];
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *"/bob "*" status "*) while [ -e '${hold}' ]; do : > '${asked}'; sleep 0.05; done;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  const [edited, deletedHere] = ['src/Edited.tsx', 'src/Deleted.tsx'];
+  const { alice, bob, sees, heard } = await setup(t, { [edited]: long, [deletedHere]: long.replaceAll('const ', 'const the_') }, { ...PATIENT, PATH: `${bin}:${process.env.PATH}` });
+  t.after(() => rmSync(hold, { force: true }));
+  // Not with a hook, which has his files looked at once more a little later.
+  const save = async (path, from, to) => {
+    put(bob.clone, path, readFileSync(join(bob.clone, path), 'utf8').replace(from, to));
+    await bob.who();
+  };
+  /** He moves it, and what she is told then: no look at his files ends before one was asked for. */
+  const move = async (path, to, tell) => {
+    writeFileSync(hold, '');
+    renameSync(join(bob.clone, path), join(bob.clone, to));
+    const told = tell();
+    await Promise.race([told, waitFor(() => existsSync(asked), { what: 'his files to be looked at' })]);
+    rmSync(hold);
+    rmSync(asked, { force: true });
+    return told;
+  };
+
+  await save(edited, "'two'", "'2'");
+  await sees(alice, bob, [edited]);
+  const call = { tool: 'Edit', file: edited, toolInput: { old_string: "'six'", new_string: "'6'" } };
+  const edit = await move(edited, 'src/Elsewhere.tsx', () => alice.hook('PreToolUse', call));
+  assert.equal(denied(edit), '');
+  assert.match(edit.json?.hookSpecificOutput?.additionalContext ?? '', /merges with their version/);
+  put(alice.clone, edited, long.replace("'six'", "'6'"));
+  assert.doesNotMatch((await alice.hook('PostToolUse', call)).stdout, /deleted|conflict/);
+
+  await save(deletedHere, "'two'", "'2'");
+  await sees(alice, bob, [deletedHere]);
+  rmSync(join(alice.clone, deletedHere));
+  await heard(alice, /you deleted src\/Deleted\.tsx, which bob is changing/);
+  const { pid } = JSON.parse(readFileSync(join(alice.clone, '.git', 'coop', 'daemon.json'), 'utf8'));
+  // She hears of his next save only once he has moved the file.
+  process.kill(pid, 'SIGSTOP');
+  const said = await (async () => {
+    try {
+      await save(deletedHere, "'three'", "'3'");
+      return await move(deletedHere, 'src/Moved.tsx', () => (process.kill(pid, 'SIGCONT'), heard(alice, /you deleted src\/Deleted\.tsx, and bob moved it to src\/Moved\.tsx/)));
+    } finally {
+      process.kill(pid, 'SIGCONT');
+    }
+  })();
+  assert.doesNotMatch(said, /merges cleanly/);
+
+  for (const dev of [alice, bob]) {
+    await git(dev.clone, 'add', '-A');
+    await git(dev.clone, 'commit', '-qm', dev.name);
+  }
+  await git(alice.clone, 'fetch', '-q', bob.clone, 'HEAD');
+  const merge = await run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', 'FETCH_HEAD'], { cwd: alice.clone });
+  assert.deepEqual(merge.stdout.trim().split('\n').slice(1), ['src/Moved.tsx'], 'as git does');
+});
+
+test('a file that he moved by hand is not told to his agent as deleted before co-op has looked at his files again (#627)', async (t) => {
+  const { alice, bob, sees } = await setup(t, { 'src/Moved.tsx': long });
+  const save = async (dev, path, text) => {
+    put(dev.clone, path, text);
+    await dev.who();
+  };
+  /** Of all hooks, the one before a read has nobody look at the files. */
+  const reads = async (pattern) => {
+    let said = '';
+    await waitFor(async () => pattern.test((said += (await bob.hook('PreToolUse', { tool: 'Read', file: 'README.md' })).json?.hookSpecificOutput?.additionalContext ?? '')), { what: `bob to read ${pattern}` }).catch((error) => assert.fail(`${error.message}; read instead: ${said}`));
+    return said;
+  };
+  const hers = long.replace("'two'", "'II'");
+  await save(alice, 'src/Moved.tsx', hers);
+  await sees(bob, alice, ['src/Moved.tsx']);
+  await save(bob, 'src/Moved.tsx', long.replace("'two'", "'2'"));
+  await reads(/src\/Moved\.tsx as you have it now would not merge/);
+
+  put(bob.clone, 'src/far/Other.tsx', long.replace("'six'", "'6'"));
+  rmSync(join(bob.clone, 'src/Moved.tsx'));
+  await save(alice, 'src/Moved.tsx', hers.replace("'eight'", "'8'"));
+  assert.doesNotMatch(await reads(/src\/Moved\.tsx now merges cleanly with alice's/), /you deleted/);
+
+  for (const dev of [alice, bob]) {
+    await git(dev.clone, 'add', '-A');
+    await git(dev.clone, 'commit', '-qm', dev.name);
+  }
+  await git(bob.clone, 'fetch', '-q', alice.clone, 'HEAD');
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'FETCH_HEAD');
+});
+
 test('an edit of a file she moved is stopped on a line he changed under its old name, and only there; what the stop says to do merges (#579)', async (t) => {
   const { alice, bob, sees, heard, adopt, land } = await setup(t, { 'src/Old.ts': long });
   put(bob.clone, 'src/Old.ts', long.replace("'six'", "'6'"));
@@ -202,6 +293,70 @@ test('an edit of a file she moved is stopped on a line he changed under its old 
   await alice.hook('PostToolUse', { tool: 'Bash' });
   const files = await land();
   assert.deepEqual(['src/Old.ts', 'src/new/Name.ts'].map((path) => files.includes(path)), [false, true]);
+});
+
+test('both moved a file to the same new name: coop adopt takes his where git merges the two, with the changes of both in it, and restack merges (#623)', async (t) => {
+  const NEW = 'src/new/Name.ts';
+  const { alice, bob, sees, adopt, states, land } = await setup(t, { 'src/Old.ts': long });
+  const move = async (dev, text) => {
+    put(dev.clone, NEW, text);
+    rmSync(join(dev.clone, 'src/Old.ts'), { force: true });
+    await dev.hook('PostToolUse', { tool: 'Bash' });
+  };
+  const here = () => readFileSync(join(alice.clone, NEW), 'utf8');
+  const hers = long.replace("'two'", "'2'");
+  await move(alice, hers);
+  await git(alice.clone, 'add', '-A');
+  await git(alice.clone, 'commit', '-qm', 'move');
+  await move(bob, long.replace("'two'", "'II'"));
+  await sees(alice, bob, ['src/Old.ts', NEW]);
+  const refused = await adopt(alice, '--all', '--from', 'bob');
+  assert.match(refused.error, /^nothing was taken: your version of src\/new\/Name\.ts does not merge cleanly with bob's/);
+  assert.equal(here(), hers);
+
+  await move(bob, long.replace("'six'", "'6'"));
+  await waitFor(async () => /merges cleanly/.test((await alice.coop('merge-check', NEW)).stdout), { what: 'his other change' });
+  const taken = await adopt(alice, '--all', '--from', 'bob');
+  assert.equal(taken.code, 0, taken.error);
+  assert.equal(states(taken)[NEW], 'merged');
+  assert.equal(here(), hers.replace("'six'", "'6'"), 'as git merges them');
+  assert.deepEqual((await alice.coop('diff')).stdout.match(/^[+-](?![+-]).*/gm), ["-export const two = 'two';", "+export const two = '2';"]);
+
+  // Of a line that was in the file all along, neither of them wrote it: once he takes it out it goes, as in git, and is not said to be hers.
+  const less = (text) => text.replace("export const eight = 'eight';\n", '');
+  await move(bob, less(long.replace("'six'", "'6'")));
+  await waitFor(async () => !/eight/.test((await alice.coop('show', NEW, '--from', 'bob')).stdout), { what: 'the line to be gone' });
+  const again = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(again.code, 0, again.stderr);
+  assert.doesNotMatch(again.stdout, /had written too/);
+  const files = await land();
+  assert.deepEqual(['src/Old.ts', NEW].map((path) => files.includes(path)), [false, true]);
+  assert.equal(here(), less(hers.replace("'six'", "'6'")));
+});
+
+test('both moved a file that main changed under its old name after he branched: coop adopt refuses his until he has that main, for what main did would count as hers (#623)', async (t) => {
+  const NEW = 'src/new/Name.ts';
+  const { alice, bob, sees, adopt } = await setup(t, { 'src/Old.ts': long });
+  const main = long.replace("'four'", "'4'");
+  put(alice.clone, 'src/Old.ts', main);
+  await git(alice.clone, 'commit', '-qam', 'main');
+  await git(alice.clone, 'push', '-q', 'origin', 'HEAD:main');
+  for (const [dev, text] of [[alice, main.replace("'two'", "'2'")], [bob, long.replace("'six'", "'6'")]]) {
+    put(dev.clone, NEW, text);
+    rmSync(join(dev.clone, 'src/Old.ts'));
+    await dev.hook('PostToolUse', { tool: 'Bash' });
+  }
+  await sees(alice, bob, ['src/Old.ts', NEW]);
+  assert.match((await adopt(alice, '--all', '--from', 'bob')).error, /^nothing was taken: your version of src\/new\/Name\.ts does not merge cleanly with bob's/);
+  assert.equal(readFileSync(join(alice.clone, NEW), 'utf8'), main.replace("'two'", "'2'"));
+
+  await git(bob.clone, 'add', '-A');
+  await git(bob.clone, 'commit', '-qm', 'move');
+  await git(bob.clone, 'pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main');
+  await waitFor(async () => (await bob.who()) && /'4'/.test((await alice.coop('show', NEW, '--from', 'bob')).stdout), { what: 'his merge of main' });
+  assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
+  assert.equal(readFileSync(join(alice.clone, NEW), 'utf8'), main.replace("'two'", "'2'").replace("'six'", "'6'"));
+  assert.deepEqual((await alice.coop('diff')).stdout.match(/^[+-](?![+-]).*/gm), ["-export const two = 'two';", "+export const two = '2';"]);
 });
 
 test('a file that both took away: told where git stops, for two names or one deleted, and restack names one that stays under both, or under its old name (#579)', async (t) => {
@@ -450,6 +605,43 @@ test('git carries her edit to where he moved the file, and a third one who built
   const change = async (from, to) => denied(await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/Long.ts', toolInput: { old_string: `'${from}'`, new_string: `'${to}'` } }));
   assert.equal(await change('two', '2'), '', 'another line');
   assert.match(await change('six', '6'), /bob \(branch feat\/bob\) deleted this file/);
+});
+
+test('git carries her edit to where he moved the file, and a third one who has it there from main changed the same line: a stop (#623)', async (t) => {
+  const { alice, bob, carol, sees } = await three(t, { 'src/Long.ts': long });
+  put(bob.clone, 'src/list/Long.ts', long);
+  rmSync(join(bob.clone, 'src/Long.ts'));
+  await git(bob.clone, 'add', '-A');
+  await git(bob.clone, 'commit', '-qm', 'move');
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  // Squashed onto main, which only Carol has.
+  await git(carol.clone, 'fetch', '-q', bob.clone, 'HEAD');
+  await git(carol.clone, 'push', '-q', 'origin', `${(await git(carol.clone, 'commit-tree', 'FETCH_HEAD^{tree}', '-p', 'origin/main', '-m', 'move (squashed)')).trim()}:main`);
+  await git(carol.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  put(carol.clone, 'src/list/Long.ts', long.replace("'six'", "'VI'"));
+  await carol.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, 'src/Long.ts');
+  for (const other of [bob, carol]) await sees(alice, other, 'src/list/Long.ts');
+  const change = async (from, to) => denied(await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/Long.ts', toolInput: { old_string: `'${from}'`, new_string: `'${to}'` } }));
+  assert.equal(await change('two', '2'), '', 'another line');
+  assert.match(await change('six', '6'), /bob \(branch feat\/bob\) deleted this file/);
+});
+
+test('git carries her edit to where he moved the file, and a third one has a new file of his own by that name: no stop, for only those two conflict (#623)', async (t) => {
+  const { alice, bob, carol, sees } = await three(t, { 'src/Long.ts': long });
+  put(carol.clone, 'src/list/Long.ts', 'export const other = 1;\n');
+  await carol.hook('PostToolUse', { tool: 'Bash' });
+  put(bob.clone, 'src/list/Long.ts', long);
+  rmSync(join(bob.clone, 'src/Long.ts'));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, 'src/Long.ts');
+  for (const other of [bob, carol]) await sees(alice, other, 'src/list/Long.ts');
+  assert.equal(denied(await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/Long.ts', toolInput: { old_string: "'six'", new_string: "'6'" } })), '');
+  put(alice.clone, 'src/Long.ts', long.replace("'six'", "'6'"));
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  const checked = async (dev) => JSON.parse((await dev.coop('merge-check', '--json')).stdout).files.map(({ path, user, whole, conflicts }) => [path, user, whole ?? conflicts.length]);
+  assert.deepEqual(await checked(alice), [['src/Long.ts', 'bob', 0]]);
+  assert.deepEqual(await checked(carol), [['src/list/Long.ts', 'bob', 1]]);
 });
 
 test('a third one builds on both: that does not take the hold away, and restack names the file for who ignores it', async (t) => {

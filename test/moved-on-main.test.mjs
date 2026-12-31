@@ -1,7 +1,7 @@
 // #622: main moved a file. A teammate on that main and one whose branch is older change it, each under
 // the name it has on their branch: to git, which looks from where the two part, it is one file.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -101,18 +101,79 @@ test('in conflict with a teammate who then merges that main: told that the file 
   assert.doesNotMatch(heard + (await news(bob)), /no longer has the changes/);
 });
 
-test('not told of a teammate who moved it herself and has its old name on her board: the two versions are tried. Told once she has fetched, and that ends', async (t) => {
-  const { ann, bob, edit, hears, news } = await setup(t, { behind: true });
+/** Whether git merges the two branches as they are now: what it stops at. */
+async function conflicts(seed, ...devs) {
+  for (const dev of devs) {
+    await git(dev.clone, 'add', '-A');
+    await run('git', ['commit', '-qm', dev.name], { cwd: dev.clone });
+    await git(dev.clone, 'push', '-qf', 'origin', `HEAD:refs/heads/done/${dev.name}`);
+  }
+  await git(seed, 'fetch', '-q');
+  const { stdout } = await run('git', ['merge-tree', '--write-tree', ...devs.map(({ name }) => `origin/done/${name}`)], { cwd: seed });
+  return stdout.match(/^CONFLICT.*/gm) ?? [];
+}
+const checked = async (dev) => Object.fromEntries(JSON.parse((await dev.coop('merge-check', '--json')).stdout).files.map(({ path, ...found }) => [path, found]));
+
+// Where main has it by now, or elsewhere; and with a plain mv, which git is not told of.
+for (const [there, add] of [[NOW, true], ['lib/b.ts', true], ['lib/a.ts', false]]) {
+  test(`a teammate moved it herself, to ${there}${add ? '' : ' and git is not told'}: the two versions are tried, also once she has fetched (#623)`, async (t) => {
+    const { seed, ann, bob, edit, news } = await setup(t, { behind: true });
+    mkdirSync(join(ann.clone, there, '..'), { recursive: true });
+    if (add) await git(ann.clone, 'mv', WAS, there);
+    else renameSync(join(ann.clone, WAS), join(ann.clone, there));
+    await edit(ann, there, 'three', bob);
+    let heard = await edit(bob, WAS, 'five', ann);
+    assert.match(heard, /A trial merge says this edit, as written, merges with their version/);
+    await git(ann.clone, 'fetch', '-q');
+    await edit(ann, there, 'one', bob);
+    heard += await edit(bob, WAS, 'six', ann);
+    for (const dev of [ann, bob]) assert.equal((await checked(dev))[WAS]?.conflicts.length, 0, dev.name);
+    assert.deepEqual(await conflicts(seed, ann, bob), []);
+    for (let i = 0; i < 5; i++) heard += await news(bob);
+    assert.doesNotMatch(heard, /main moved|stop before|conflict at merge/);
+
+    assert.match(await edit(bob, WAS, 'three', ann), /stop before editing src\/a\.ts\. ann .* deleted this file/);
+    for (const [dev, whole] of [[ann, 'deleted-here'], [bob, 'deleted-there']]) await waitFor(async () => (await checked(dev))[WAS]?.whole === whole, { what: `${dev.name}'s conflict` });
+    assert.deepEqual(await conflicts(seed, ann, bob), [`CONFLICT (content): Merge conflict in ${there}`]);
+  });
+}
+
+test('her move is on main, squashed, and he moves or deletes the file there: not told that it merges before she has that main (#623)', async (t) => {
+  const { seed, ann, bob, edit, news } = await setup(t, { behind: true });
   mkdirSync(join(ann.clone, 'app'));
-  await git(ann.clone, 'mv', WAS, NOW);
-  await edit(ann, NOW, 'three', bob);
-  let heard = await edit(bob, WAS, 'five', ann);
-  assert.match(heard, /A trial merge says this edit, as written, merges with their version/);
-  for (let i = 0; i < 10; i++) heard += await news(bob);
-  assert.doesNotMatch(heard, /main moved/);
+  for (const name of ['a.ts', 'b.ts']) await git(ann.clone, 'mv', `src/${name}`, `app/${name}`);
+  // As main has them.
+  writeFileSync(join(ann.clone, 'app/b.ts'), `${readFileSync(join(ann.clone, 'app/b.ts'), 'utf8')}export {}\n`);
+  await git(ann.clone, 'commit', '-qam', 'the app folder');
+  await git(bob.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  mkdirSync(join(bob.clone, 'lib'));
+  await git(bob.clone, 'mv', NOW, 'lib/a.ts');
+  await git(bob.clone, 'rm', '-q', 'app/b.ts');
+  for (const [dev, other] of [[ann, bob], [bob, ann]]) {
+    await dev.hook('PostToolUse', { tool: 'Bash' });
+    await waitFor(async () => (await other.who()).peers[0]?.lights.filter(({ path }) => path.startsWith('app/')).length === 2, { what: `${dev.name}'s changes` });
+  }
+  const [hers, his] = [await checked(ann), await checked(bob)];
+  for (const path of [NOW, 'app/b.ts']) {
+    assert.equal(hers[path].error, 'they deleted or moved it, and it is not known whether git can merge that');
+    assert.match(hers[path].first, /first run `git fetch`/);
+    assert.equal(his[path].once, 'they have merged main');
+  }
+  const stops = await conflicts(seed, ann, bob);
+  assert.match(stops.join('\n'), /\(rename\/rename\): src\/a\.ts/);
+  assert.match(stops.join('\n'), /\(rename\/delete\): src\/b\.ts/);
+
+  // She goes on with one of them: a conflict to both, also once she has fetched.
+  let heard = await edit(ann, NOW, 'three', bob);
+  assert.match(heard, /first run `git fetch`[^]*bob .* deleted this file .* It is not known yet whether git carries this edit over/);
+  const told = (dev, what) => waitFor(async () => (heard += await news(dev)).includes(what), { what });
+  await told(bob, 'you deleted app/a.ts, which ann is changing');
   await git(ann.clone, 'fetch', '-q');
-  await ann.who();
-  await hears(bob, SAID);
+  await told(ann, 'bob deleted app/a.ts, which you are changing');
+  assert.equal((await checked(ann))[NOW].whole, 'deleted-there');
+  assert.equal((await checked(bob))[NOW].whole, 'deleted-here');
+  assert.doesNotMatch(heard + (await news(bob)), /merges cleanly/);
+  assert.match((await conflicts(seed, ann, bob)).join('\n'), /\(rename\/rename\): src\/a\.ts/);
 });
 
 test('no hook waits for what git says of it, and one git is asked once', { skip: process.platform === 'win32' && 'its git is a shell script' }, async (t) => {

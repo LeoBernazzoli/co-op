@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, cameFrom, changedFiles, commitWithFiles, commonBase, fileAt, fileSteps, findGit, gitResult, hasFilter, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, repoKey, roomFor, treeDiff, treeStatus, untrackedFiles } from '../packages/daemon/src/git.ts';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, commonBase, fileAt, fileHunks, fileSteps, findGit, gitResult, hasFilter, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, repoKey, roomFor, treeDiff, treeStatus, untrackedFiles } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 import { FILES, LIST, setup, TWO } from './three.mjs';
 
@@ -820,6 +820,17 @@ test('a submodule that is only behind is nothing to commit; a staged one is', as
   assert.equal(await isClean(alice), false);
   await git(alice, 'config', 'submodule.vendor.ignore', 'all');
   assert.equal(await isClean(alice), false, 'also one that git is told to ignore');
+});
+
+test('what lies between two changes is not changed, also with diff.interHunkContext', async (t) => {
+  const lines = ['1', '2', '3', '4', '5', ''];
+  const world = await makeWorld({ 'a.txt': lines.join('\n') }, ['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  await git(alice, 'config', 'diff.interHunkContext', '9');
+  writeFileSync(join(alice, 'a.txt'), lines.with(0, 'one').with(4, 'five').join('\n'));
+  const { hunks } = await fileHunks(alice, await baseCommit(alice), ['a.txt']);
+  assert.deepEqual(hunks.get('a.txt').newRanges, [[1, 1], [5, 5]]);
 });
 
 test('signed commits are read the same with log.showSignature', async (t) => {

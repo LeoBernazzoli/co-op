@@ -269,6 +269,16 @@ test('a file is in the checkout under every name that opens its folder', (t) => 
   assert.equal(repoRelative({ root: folder, gitDir: '' }, join(others[0], 'out', 'x.ts')), null, 'a link leads out of it all the same');
 });
 
+test('a name at the root that starts with two dots is in the checkout', (t) => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-test-'));
+  t.after(() => removeTree(dir));
+  const repo = { root: dir, gitDir: join(dir, '.git') };
+  assert.equal(repoRelative(repo, join(dir, '..foo')), '..foo');
+  assert.equal(repoRelative(repo, join(dir, '..config', 'settings.json')), '..config/settings.json');
+  assert.equal(repoRelative(repo, join(dir, '..', 'outside.ts')), null);
+  assert.equal(repoRelative(repo, dir), null);
+});
+
 test('a worktree whose main clone was renamed is no checkout, and does not make its folder again', async (t) => {
   const { world, dev } = await start(t, ['alice']);
   const tree = join(world.dir, 'tree');

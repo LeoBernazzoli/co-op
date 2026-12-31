@@ -98,7 +98,8 @@ let monitor: Promise<string> | null = null;
 const settings = async (root: string): Promise<string[]> => {
   monitor ??= new Promise((resolve) => runGit(['-C', root, 'config', '--type=bool', '--get', 'core.fsmonitor'], { timeout: 15_000 }, (error, stdout) => resolve(!error && stdout.trim() === 'true' ? 'true' : 'false')));
   // `git diff` otherwise writes the index anew, whatever GIT_OPTIONAL_LOCKS says, and the developer's commit finds it locked.
-  return ['-C', root, '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', '-c', 'log.showSignature=false', '-c', `core.fsmonitor=${await monitor}`];
+  // With context between hunks, what lies between two changes would count as changed.
+  return ['-C', root, '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', '-c', 'log.showSignature=false', '-c', 'diff.interHunkContext=0', '-c', `core.fsmonitor=${await monitor}`];
 };
 
 async function git(root: string, args: string[]): Promise<string> {
@@ -1173,11 +1174,12 @@ export async function commonBase(root: string, a: string, b: string): Promise<st
 /** What says that this is a partial clone, with what git left out of it and downloads once something reads it; empty in any other. */
 export const leftOut = async (root: string): Promise<string> => (await gitResult(root, ['config', '--get-regexp', '^remote\\..*\\.(promisor|partialclonefilter)$'])).stdout;
 
-/** The files that moved between two commits, as git pairs them in a merge: the new name of each by the old one. In a partial clone only what was not changed too, and nothing in one without its folders: git would download the rest to compare it. */
-export async function movedBetween(root: string, from: string, to: string): Promise<Map<string, string>> {
+/** The files that moved between two commits, as git pairs them in a merge: the new name of each by the old one. In a partial clone only what was not changed too, and nothing in one without its folders: git would download the rest to compare it. `to`: null for the working tree. `among`: these files only, and nothing when a command line cannot hold them. */
+export async function movedBetween(root: string, from: string, to: string | null, among: string[] = []): Promise<Map<string, string>> {
+  if (among.join(' ').length > MAX_PATHS_LENGTH) return new Map();
   const partial = await leftOut(root);
   // Of each: how alike the two are, the old name, the new one.
-  const said = partial.includes('tree:') ? [] : splitNul(await tryGit(root, ['diff-tree', '-r', '-z', partial ? '-M100%' : '-M', '-l7000', '--no-rename-empty', '--diff-filter=R', '--name-status', from, to]));
+  const said = partial.includes('tree:') ? [] : splitNul(await tryGit(root, ['--literal-pathspecs', ...(to ? ['diff-tree', '-r'] : ['diff', '--no-ext-diff']), '-z', partial ? '-M100%' : '-M', '-l7000', '--no-rename-empty', '--diff-filter=R', '--name-status', from, ...(to ? [to] : []), '--', ...among]));
   return new Map(said.flatMap((_, i) => (i % 3 ? [] : [[said[i + 1], said[i + 2]] as [string, string]])));
 }
 
