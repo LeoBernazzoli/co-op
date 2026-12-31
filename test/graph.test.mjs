@@ -119,6 +119,19 @@ test('a name finds its node', () => {
   assert.deepEqual(graph.find('nothing'), []);
 });
 
+test('a part of a name or of a path finds what contains it, only for who searches (#715)', () => {
+  assert.deepEqual(graph.containing('toolbar'), ['src/Toolbar.tsx', 'src/Toolbar.tsx#Toolbar'], 'other capitals');
+  assert.deepEqual(graph.containing('ELP'), ['src/store/helpers.ts', 'src/store/helpers.ts#helper'], 'the middle of a name');
+  assert.deepEqual(graph.containing('store.AD'), ['src/store/Store.ts#Store.add'], 'a member with its class');
+  assert.deepEqual(graph.containing('ad'), ['src/store/Store.ts#Store.add'], 'a member by its own name');
+  assert.deepEqual(graph.containing('./src/lib'), ['src/lib/format.ts'], 'a folder');
+  assert.deepEqual(graph.containing('l', 3), ['src/lib/format.ts', 'src/lib/format.ts#lower', 'src/Toolbar.tsx'], 'those that start with it first, up to the limit');
+  assert.deepEqual(graph.containing('l', 1), ['src/lib/format.ts']);
+  for (const none of ['nothing', '', ' ', './', 'src/Button.tsx#But']) assert.deepEqual(graph.containing(none), [], `"${none}"`);
+  // Decisions, plans and coop show take what find gives as the thing that was named.
+  for (const part of ['toolbar', 'Tool', 'Store.ad', 'src/lib', 'button.tsx']) assert.deepEqual(graph.find(part), [], `"${part}" is not a whole name`);
+});
+
 test('re-reading one file updates its edges without touching the others', () => {
   const local = new CodeGraph();
   local.setUniverse(Object.keys(FILES));

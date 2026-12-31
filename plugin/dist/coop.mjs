@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+9a9a167bf2" : "dev";
+var BUILD = true ? "2.0.7+f3ba851269" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -9307,9 +9307,14 @@ ${toLf(theirs.text)}
   };
   const graphState = () => code ? { available: true, loading: false, ...code.progress } : { available: false, loading: graphLoading, indexed: 0, total: 0, leftOut: 0, indexing: false };
   const graphReport = async (query) => {
-    const report = { ...graphState(), now: serverNow(), query, matches: [], node: null };
+    const report = { ...graphState(), now: serverNow(), query, matches: [], part: false, node: null };
     if (!code) return report;
     report.matches = code.code.find(query, MAX_GRAPH_LIST);
+    if (!report.matches.length) {
+      report.matches = code.code.containing(query, MAX_GRAPH_LIST);
+      report.part = report.matches.length > 0;
+      return report;
+    }
     const id = report.matches.length === 1 ? report.matches[0] : void 0;
     if (!id) return report;
     const { path, symbol } = splitNodeId(id);
@@ -10373,8 +10378,11 @@ function activityLabel(a, now) {
 function graphLines(r) {
   const node = r.node;
   if (!node) {
-    if (r.matches.length > 1) return [`coop: "${r.query}" names ${r.matches.length}${r.matches.length >= 40 ? "+" : ""} declarations; ask for one of:`, ...r.matches.map((id) => `  ${id}`)];
-    return [`coop: nothing called "${r.query}" in the code graph (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
+    const many = `${r.matches.length}${r.matches.length >= 40 ? "+" : ""}`;
+    const list = r.matches.map((id) => `  ${id}`);
+    if (r.part) return [`coop: nothing called "${r.query}" in the code graph; names and paths that contain it: ${many}. Ask for one of:`, ...list];
+    if (r.matches.length > 1) return [`coop: "${r.query}" names ${many} declarations; ask for one of:`, ...list];
+    return [`coop: nothing called "${r.query}" in the code graph, and no name or path contains it (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
   }
   const lines = [];
   const range = (l) => l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]}-${l[1]}`;

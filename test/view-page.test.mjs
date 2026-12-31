@@ -181,7 +181,7 @@ test('search announces a summary once, without reading out every path', async ()
   await search('seven', ['file-7.ts']);
   assert.equal(status.textContent, '1 result for seven.');
   await search('missing', []);
-  assert.match(status.textContent, /^Nothing with that name/);
+  assert.match(status.textContent, /^No name or path with that text/);
   assert.equal(status.textContent, $('results').textContent);
   await search('', []);
   assert.equal(status.textContent, '');

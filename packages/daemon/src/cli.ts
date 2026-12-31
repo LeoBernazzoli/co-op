@@ -591,8 +591,11 @@ function activityLabel(a: GraphActivity, now: number): string {
 function graphLines(r: GraphReport): string[] {
   const node = r.node;
   if (!node) {
-    if (r.matches.length > 1) return [`coop: "${r.query}" names ${r.matches.length}${r.matches.length >= 40 ? '+' : ''} declarations; ask for one of:`, ...r.matches.map((id) => `  ${id}`)];
-    return [`coop: nothing called "${r.query}" in the code graph (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
+    const many = `${r.matches.length}${r.matches.length >= 40 ? '+' : ''}`;
+    const list = r.matches.map((id) => `  ${id}`);
+    if (r.part) return [`coop: nothing called "${r.query}" in the code graph; names and paths that contain it: ${many}. Ask for one of:`, ...list];
+    if (r.matches.length > 1) return [`coop: "${r.query}" names ${many} declarations; ask for one of:`, ...list];
+    return [`coop: nothing called "${r.query}" in the code graph, and no name or path contains it (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
   }
   const lines: string[] = [];
   const range = (l: [number, number]) => (l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]}-${l[1]}`);

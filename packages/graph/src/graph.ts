@@ -213,6 +213,25 @@ export class CodeGraph {
     return found;
   }
 
+  /** For people who search: names and paths that contain the text, whatever the capitals, those with a part that starts with it first. */
+  containing(query: string, limit = 20): string[] {
+    const q = query.trim().replace(/^\.\//, '').toLowerCase();
+    if (!q) return [];
+    const first: string[] = [];
+    const rest: string[] = [];
+    const look = (text: string, separator: string, path: string, name?: string) => {
+      const low = text.toLowerCase();
+      if (!low.includes(q)) return;
+      const list = low.startsWith(q) || low.includes(separator + q) ? first : rest;
+      if (list.length < limit) list.push(nodeId(path, name));
+    };
+    for (const [path, entry] of this.entries) {
+      look(path, '/', path);
+      for (const name of entry.top.keys()) look(name, '.', path, name);
+    }
+    return [...first, ...rest].slice(0, limit);
+  }
+
   // ---- building ------------------------------------------------------------------------------
 
   private refresh(): void {
