@@ -774,6 +774,34 @@ test('tsconfig: a relative extends is followed, the child wins, and a file takes
   assert.deepEqual(loadAliases(root), { ...aliases, nested: [] });
 });
 
+test('tsconfig: ${configDir} is the folder of the config that was asked for, not of the one it is written in (#677)', (t) => {
+  const leads = (specifier, base, config = '{ "extends": "../../config/base.json" }') => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const files = {
+      'config/base.json': '{ "extends": "../tsconfig.shared.json" }',
+      'tsconfig.shared.json': JSON.stringify({ compilerOptions: base }),
+      'packages/ui/tsconfig.json': config,
+      'packages/ui/tsconfig.app.json': '{ "extends": "../../tsconfig.shared.json" }',
+      'packages/ui/src/b.ts': '',
+      'src/b.ts': '',
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return resolveAmong('packages/ui/src/a.ts', specifier, new Set(Object.keys(files)), loadAliases(root, Object.keys(files)));
+  };
+  const at = (target) => ({ paths: { '@/*': [target] } });
+  assert.equal(leads('@/b', at('${configDir}/src/*')), 'packages/ui/src/b.ts');
+  assert.equal(leads('b', { baseUrl: '${configDir}/src' }), 'packages/ui/src/b.ts');
+  assert.equal(leads('src/b', { baseUrl: '${configDir}' }), 'packages/ui/src/b.ts');
+  assert.equal(leads('@/b', { baseUrl: './config', ...at('${configDir}/src/*') }), 'packages/ui/src/b.ts', 'whatever the baseUrl');
+  assert.equal(leads('@/b', at('${configDir}/src/*'), '{ "references": [{ "path": "./tsconfig.app.json" }] }'), 'packages/ui/src/b.ts', 'through a config beside it');
+  assert.equal(leads('@/b', at('./src/*')), 'src/b.ts', 'without it, from the config that says so');
+  assert.equal(leads('@/b', at('./${configDir}/src/*')), null, 'only at the start, as in TypeScript');
+});
+
 test('tsconfig: one that only references others takes the paths of the first beside it that has them (#217)', (t) => {
   const paths = '"compilerOptions": { "paths": { "@/*": ["./src/*"] } }';
   const app = { 'web/src/money.ts': '', 'web/tsconfig.node.json': '{}', 'web/tsconfig.app.json': `{ ${paths} }` };

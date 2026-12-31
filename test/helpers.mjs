@@ -114,7 +114,7 @@ export async function startRelay(dir, token, { tls, port: wanted = 0, env } = {}
  * that git otherwise starts after every commit, merge and fetch, and without
  * signatures: nobody has a key of these people.
  */
-export const CLONE = ['clone', '--quiet', '-c', 'core.autocrlf=false', '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false'];
+export const CLONE = ['clone', '--quiet', '-c', 'core.autocrlf=false', '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false', '-c', 'core.excludesFile='];
 
 /**
  * An origin with one commit on main, and one clone per name, each on its own
@@ -131,7 +131,7 @@ export async function makeWorld(files, names) {
     mkdirSync(dirname(join(seed, path)), { recursive: true });
     writeFileSync(join(seed, path), content);
   }
-  const inOrigin = ['--git-dir', origin, '--work-tree', seed, '-c', 'core.autocrlf=false', '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false'];
+  const inOrigin = ['--git-dir', origin, '--work-tree', seed, '-c', 'core.autocrlf=false', '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false', '-c', 'core.excludesFile='];
   await git(seed, ...inOrigin, 'add', '-A');
   await git(seed, ...inOrigin, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid', 'commit', '--quiet', '-m', 'initial');
   removeTree(seed);
