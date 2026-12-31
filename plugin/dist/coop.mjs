@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+63092bbfa8" : "dev";
+var BUILD = true ? "2.0.6+6ffaee39e4" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7813,6 +7813,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (other.lights.some((one) => one.kind === "edit" && one.path === path)) continue;
       const reply2 = await Promise.race([theirVersion(other, light), wait]);
       if (!reply2?.ok) return { ...trial, at: null };
+      if (reply2.status === "added" && !buildsOn(other).some((on) => on.files.some((file) => file.path === placed.at))) continue;
       if (conflictCount(await trialMerge(placed.text, all.theirs.get(placed.at) ?? null, reply2.status === "deleted" ? null : reply2.text, driver))) return { ...trial, at: placed.at };
     }
     const each = [all.ours, all.theirs].map((side) => side.get(placed.at) ?? side.get(path) ?? "");
@@ -8693,6 +8694,24 @@ ${toLf(theirs.text)}
       trial ? { peerId, path, merges: conflictCount(trial) === 0 } : void 0
     );
   };
+  const movedFrom = (peer, commits) => {
+    const look2 = async (path) => {
+      const all = await together(peer, sleep2(CODE_TIMEOUT_MS), void 0, startOf(path));
+      const gone = [...all?.ours ?? []].flatMap(([old, text2]) => text2 === null && all?.theirs.get(old) === null ? [old] : []);
+      const texts = await filesAt(repo.root, gone.flatMap((old) => commits.map((commit) => `${commit}:${old}`))) ?? [];
+      return { all, olds: texts.flatMap((text2, i) => text2 === null || i % commits.length ? [] : [{ text: text2, lines: toLf(text2).split("\n"), same: texts.slice(i, i + commits.length).every((one) => one === text2) }]) };
+    };
+    let asked2;
+    return async (path, mine, theirs, flags) => {
+      const { all, olds } = await (asked2 ??= look2(path));
+      const both2 = all && inMerge(all, path);
+      if (both2?.at !== path) return null;
+      const lines = new Set(toLf(mine).split("\n"));
+      const alike2 = olds.map((old2) => old2.lines.filter((line) => lines.has(line)).length);
+      const old = olds[alike2.indexOf(Math.max(...alike2))];
+      return old?.same && toLf((await mergeFile(mine, old.text, theirs, flags)).merged) === toLf(both2.text) ? old.text : null;
+    };
+  };
   const readAt = async (commit, path) => {
     const blob = await gitResult(repo.root, ["cat-file", "blob", `${commit}:${path}`]);
     if (blob.code === 0) return blob.stdout;
@@ -8848,6 +8867,7 @@ ${toLf(theirs.text)}
         if (atFork !== void 0) knownAt(repo.root, fork, path, atFork);
       };
       for await (const _ of inTurn([...got.keys()], readAhead)) ;
+      const oldText = movedFrom(peer, [...commits, peerFork]);
       for (const [path, { reply: reply2, because }] of got) {
         written.add(path);
         const mine = readOwn(path);
@@ -8870,6 +8890,7 @@ ${toLf(theirs.text)}
           const aligned2 = await mergeFile(atFork, ancestor, atShared);
           if (!aligned2.conflicts) base = aligned2.merged;
         }
+        if (!before && base === null && mine.text !== null && reply2.status !== "deleted") base = await oldText(path, mine.text, reply2.text, flags);
         const under = [...reply2.under ?? []];
         if (common === fork && peerFork !== fork) {
           const atTheirs = await adoptionFile(peerFork, path);

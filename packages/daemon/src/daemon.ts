@@ -63,6 +63,7 @@ import {
   fileDiff,
   fileSteps,
   fileHunks,
+  filesAt,
   findGit,
   gitResult,
   gitVersion,
@@ -3433,11 +3434,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     const placed = all && inMerge(all, path);
     if (!placed || sharedSnapshot(placed.at, peer) !== undefined) return { ...trial, at: all ? (placed?.at ?? '') : null };
-    // Who built on the move and changed the file there has no change to it here on their board: no other trial sees them.
+    // Who built on the move, or has it from main, and changed the file there has no change to it here on their board: no other trial sees them.
     for (const { peer: other, light } of mine === null ? [] : sharingOn(placed.at)) {
       if (other.lights.some((one) => one.kind === 'edit' && one.path === path)) continue;
       const reply = await Promise.race([theirVersion(other, light), wait]);
       if (!reply?.ok) return { ...trial, at: null };
+      // New on their branch, and not taken from there: another file, that only has the name.
+      if (reply.status === 'added' && !buildsOn(other).some((on) => on.files.some((file) => file.path === placed.at))) continue;
       if (conflictCount(await trialMerge(placed.text, all.theirs.get(placed.at) ?? null, reply.status === 'deleted' ? null : reply.text, driver))) return { ...trial, at: placed.at };
     }
     // Each side as it has the file, there or here.
@@ -4566,6 +4569,32 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     );
   };
 
+  /**
+   * Of a file that is new on both sides, the text of the one that both moved here, which git merges the two from: what they have alike is from there, and
+   * neither wrote it. Null when git does not merge them so, or when these commits do not all have that text: main changed it, and its change is nobody's here.
+   * What does not depend on the file is asked once, for all those of one command.
+   */
+  const movedFrom = (peer: Presence, commits: string[]) => {
+    // shortcut: past MAX_TOGETHER files of theirs, one whose version is not here yet is refused as a conflict; ask for those that are taken first if that is ever met.
+    const look = async (path: string) => {
+      const all = await together(peer, sleep(CODE_TIMEOUT_MS), undefined, startOf(path));
+      const gone = [...(all?.ours ?? [])].flatMap(([old, text]) => (text === null && all?.theirs.get(old) === null ? [old] : []));
+      const texts = (await filesAt(repo.root, gone.flatMap((old) => commits.map((commit) => `${commit}:${old}`)))) ?? [];
+      return { all, olds: texts.flatMap((text, i) => (text === null || i % commits.length ? [] : [{ text, lines: toLf(text).split('\n'), same: texts.slice(i, i + commits.length).every((one) => one === text) }])) };
+    };
+    let asked: ReturnType<typeof look> | undefined;
+    return async (path: string, mine: string, theirs: string, flags: string[] | null): Promise<string | null> => {
+      const { all, olds } = await (asked ??= look(path));
+      const both = all && inMerge(all, path);
+      if (both?.at !== path) return null;
+      const lines = new Set(toLf(mine).split('\n'));
+      const alike = olds.map((old) => old.lines.filter((line) => lines.has(line)).length);
+      // The most alike, as for git, and only if it gives what git made: of another file, or of a version that they changed since, it does not.
+      const old = olds[alike.indexOf(Math.max(...alike))];
+      return old?.same && toLf((await mergeFile(mine, old.text, theirs, flags)).merged) === toLf(both.text) ? old.text : null;
+    };
+  };
+
   /** null means absent. A missing object or a failed read must never look like a new file. */
   const readAt = async (commit: string, path: string): Promise<string | null | undefined> => {
     const blob = await gitResult(repo.root, ['cat-file', 'blob', `${commit}:${path}`]);
@@ -4765,6 +4794,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (atFork !== undefined) knownAt(repo.root, fork, path, atFork);
       };
       for await (const _ of inTurn([...got.keys()], readAhead));
+      const oldText = movedFrom(peer, [...commits, peerFork]);
       for (const [path, { reply, because }] of got) {
         written.add(path);
         const mine = readOwn(path);
@@ -4790,6 +4820,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const aligned = await mergeFile(atFork, ancestor, atShared);
           if (!aligned.conflicts) base = aligned.merged;
         }
+        if (!before && base === null && mine.text !== null && reply.status !== 'deleted') base = await oldText(path, mine.text, reply.text, flags);
         // What theirs was made from, when that is not this fork: main as it is there, and the teammates they build on.
         const under = [...(reply.under ?? [])];
         if (common === fork && peerFork !== fork) {
