@@ -1,10 +1,11 @@
 // #224: a teammate split and deleted the file an agent goes on editing, and neither branch is built on the other.
 // In the first run with five agents that file was the only conflict left: nothing held the agent at the end of its turn.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 import { deleted, helpers, list, put, restructured, row, setup as start } from './restructure.mjs';
 
 /** What git makes of a move takes many processes, each of them slow on some machines: these tests are about what it says, not how soon (#328). */
@@ -179,6 +180,96 @@ test('who moves a file that a teammate is changing is told of no conflict once g
   await bob.hook('PostToolUse', { tool: 'Bash' });
   await waitFor(async () => (await alice.who()).peers.some((peer) => peer.branch === 'feat/next' && !peer.lights.length));
   assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Bash', session: 'newer' })).stdout, /Moved/);
+});
+
+test('a file he moved since co-op looked at his files is told neither as deleted nor to merge before it has looked again (#627)', { skip: process.platform === 'win32' }, async (t) => {
+  const bin = mkdtempSync(join(tmpdir(), 'coop-git-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const [hold, asked] = [join(bin, 'hold'), join(bin, 'asked')];
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *"/bob "*" status "*) while [ -e '${hold}' ]; do : > '${asked}'; sleep 0.05; done;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  const [edited, deletedHere] = ['src/Edited.tsx', 'src/Deleted.tsx'];
+  const { alice, bob, sees, heard } = await setup(t, { [edited]: long, [deletedHere]: long.replaceAll('const ', 'const the_') }, { ...PATIENT, PATH: `${bin}:${process.env.PATH}` });
+  t.after(() => rmSync(hold, { force: true }));
+  // Not with a hook, which has his files looked at once more a little later.
+  const save = async (path, from, to) => {
+    put(bob.clone, path, readFileSync(join(bob.clone, path), 'utf8').replace(from, to));
+    await bob.who();
+  };
+  /** He moves it, and what she is told then: no look at his files ends before one was asked for. */
+  const move = async (path, to, tell) => {
+    writeFileSync(hold, '');
+    renameSync(join(bob.clone, path), join(bob.clone, to));
+    const told = tell();
+    await Promise.race([told, waitFor(() => existsSync(asked), { what: 'his files to be looked at' })]);
+    rmSync(hold);
+    rmSync(asked, { force: true });
+    return told;
+  };
+
+  await save(edited, "'two'", "'2'");
+  await sees(alice, bob, [edited]);
+  const call = { tool: 'Edit', file: edited, toolInput: { old_string: "'six'", new_string: "'6'" } };
+  const edit = await move(edited, 'src/Elsewhere.tsx', () => alice.hook('PreToolUse', call));
+  assert.equal(denied(edit), '');
+  assert.match(edit.json?.hookSpecificOutput?.additionalContext ?? '', /merges with their version/);
+  put(alice.clone, edited, long.replace("'six'", "'6'"));
+  assert.doesNotMatch((await alice.hook('PostToolUse', call)).stdout, /deleted|conflict/);
+
+  await save(deletedHere, "'two'", "'2'");
+  await sees(alice, bob, [deletedHere]);
+  rmSync(join(alice.clone, deletedHere));
+  await heard(alice, /you deleted src\/Deleted\.tsx, which bob is changing/);
+  const { pid } = JSON.parse(readFileSync(join(alice.clone, '.git', 'coop', 'daemon.json'), 'utf8'));
+  // She hears of his next save only once he has moved the file.
+  process.kill(pid, 'SIGSTOP');
+  const said = await (async () => {
+    try {
+      await save(deletedHere, "'three'", "'3'");
+      return await move(deletedHere, 'src/Moved.tsx', () => (process.kill(pid, 'SIGCONT'), heard(alice, /you deleted src\/Deleted\.tsx, and bob moved it to src\/Moved\.tsx/)));
+    } finally {
+      process.kill(pid, 'SIGCONT');
+    }
+  })();
+  assert.doesNotMatch(said, /merges cleanly/);
+
+  for (const dev of [alice, bob]) {
+    await git(dev.clone, 'add', '-A');
+    await git(dev.clone, 'commit', '-qm', dev.name);
+  }
+  await git(alice.clone, 'fetch', '-q', bob.clone, 'HEAD');
+  const merge = await run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', 'FETCH_HEAD'], { cwd: alice.clone });
+  assert.deepEqual(merge.stdout.trim().split('\n').slice(1), ['src/Moved.tsx'], 'as git does');
+});
+
+test('a file that he moved by hand is not told to his agent as deleted before co-op has looked at his files again (#627)', async (t) => {
+  const { alice, bob, sees } = await setup(t, { 'src/Moved.tsx': long });
+  const save = async (dev, path, text) => {
+    put(dev.clone, path, text);
+    await dev.who();
+  };
+  /** Of all hooks, the one before a read has nobody look at the files. */
+  const reads = async (pattern) => {
+    let said = '';
+    await waitFor(async () => pattern.test((said += (await bob.hook('PreToolUse', { tool: 'Read', file: 'README.md' })).json?.hookSpecificOutput?.additionalContext ?? '')), { what: `bob to read ${pattern}` }).catch((error) => assert.fail(`${error.message}; read instead: ${said}`));
+    return said;
+  };
+  const hers = long.replace("'two'", "'II'");
+  await save(alice, 'src/Moved.tsx', hers);
+  await sees(bob, alice, ['src/Moved.tsx']);
+  await save(bob, 'src/Moved.tsx', long.replace("'two'", "'2'"));
+  await reads(/src\/Moved\.tsx as you have it now would not merge/);
+
+  put(bob.clone, 'src/far/Other.tsx', long.replace("'six'", "'6'"));
+  rmSync(join(bob.clone, 'src/Moved.tsx'));
+  await save(alice, 'src/Moved.tsx', hers.replace("'eight'", "'8'"));
+  assert.doesNotMatch(await reads(/src\/Moved\.tsx now merges cleanly with alice's/), /you deleted/);
+
+  for (const dev of [alice, bob]) {
+    await git(dev.clone, 'add', '-A');
+    await git(dev.clone, 'commit', '-qm', dev.name);
+  }
+  await git(bob.clone, 'fetch', '-q', alice.clone, 'HEAD');
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'FETCH_HEAD');
 });
 
 test('an edit of a file she moved is stopped on a line he changed under its old name, and only there; what the stop says to do merges (#579)', async (t) => {

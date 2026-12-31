@@ -2674,6 +2674,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const [rules, onDisk] = [rulesOf([request.path]), readOwn(request.path)];
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
+    // Gone since the last look: when it was moved, the board does not say yet where to (#627).
+    if (!again && onDisk.text === null && !ownGone.has(request.path)) return rescan().then(() => answerCode(from, user, request, true));
     if (onDisk.text !== null && isAsTaken(own.branch, request.path, onDisk.text)) return send(unchanged);
     const size = Buffer.byteLength(onDisk.text ?? '');
     if (size > largest(request.path, edited)) {
@@ -3316,6 +3318,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * start of the trial it is for, those of the name of the one in `edit` are enough, and one that is not given and that this checkout has too is left out.
    */
   const together = (peer: Presence, deadline: Promise<void>, edit?: { path: string; text: string | null }, trial?: ReturnType<typeof startOf>): Promise<Together | undefined> => {
+    // Their board can be newer than the one that the caller asked them for a file from: a file that is gone comes after the look that found where it went (#627).
+    peer = peers.get(peer.clientId) ?? peer;
     const [mine, all] = [own.lights, peer.lights].map((lights) => lights.filter((light) => light.kind === 'edit' && !secretFile(light.path))) as [Light[], Light[]];
     const named = (light: Light): number => Number(basename(light.path) === basename(edit?.path ?? ''));
     // shortcut: of more than MAX_TOGETHER files, those of the same name first: past these, one moved and renamed is stopped and held for once, and no lost import is told.
@@ -3466,6 +3470,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * merges again.
    */
   const runTrials = async (path: string, afterOwnEdit: LocalSession | false = false, atOnce = afterOwnEdit !== false): Promise<void> => {
+    // Gone since the last look: when it was moved here, only a new one says where to (#627).
+    if (!existsSync(join(repo.root, path)) && !ownGone.has(path) && !hidden.has(path)) await rescan();
     const on = branchOnDisk(repo.gitDir);
     const mine = readOwn(path);
     // One that stays empty is tried a little later, or at once when a hook waits for it: its agent has written it.

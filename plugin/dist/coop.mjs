@@ -1411,7 +1411,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+20309743d9" : "dev";
+var BUILD = true ? "2.0.6+6f0a674cd0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7238,6 +7238,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
     const [rules, onDisk] = [rulesOf([request2.path]), readOwn(request2.path)];
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
+    if (!again && onDisk.text === null && !ownGone.has(request2.path)) return rescan().then(() => answerCode(from, user, request2, true));
     if (onDisk.text !== null && isAsTaken(own.branch, request2.path, onDisk.text)) return send(unchanged);
     const size2 = Buffer.byteLength(onDisk.text ?? "");
     if (size2 > largest(request2.path, edited)) {
@@ -7714,6 +7715,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const lastJoined = /* @__PURE__ */ new Map();
   const together = (peer, deadline, edit, trial) => {
+    peer = peers.get(peer.clientId) ?? peer;
     const [mine, all] = [own.lights, peer.lights].map((lights2) => lights2.filter((light) => light.kind === "edit" && !secretFile(light.path)));
     const named3 = (light) => Number(basename2(light.path) === basename2(edit?.path ?? ""));
     const lights = all.length > MAX_TOGETHER ? [...all].sort((a, b) => named3(b) - named3(a)).slice(0, MAX_TOGETHER) : all;
@@ -7829,6 +7831,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return conflicts.map((conflict) => ({ ...conflict, symbols: info && conflict.lines ? symbolsAt(info, [conflict.lines], 4) : [] }));
   };
   const runTrials = async (path, afterOwnEdit = false, atOnce = afterOwnEdit !== false) => {
+    if (!existsSync5(join10(repo.root, path)) && !ownGone.has(path) && !hidden.has(path)) await rescan();
     const on = branchOnDisk(repo.gitDir);
     const mine = readOwn(path);
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
