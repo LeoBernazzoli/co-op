@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+ed8d83ab1a" : "dev";
+var BUILD = true ? "2.0.6+517e2cc472" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1782,11 +1782,10 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
+    const fits = (alias) => (alias.exact ? specifier === alias.prefix : specifier.length >= alias.prefix.length + alias.suffix.length) && specifier.startsWith(alias.prefix) && specifier.endsWith(alias.suffix);
     const follow = (among) => {
       for (const alias of among) {
-        if (sure && alias.guess) continue;
-        if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-        if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
+        if (sure && alias.guess || !fits(alias)) continue;
         const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
         for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
       }
@@ -1795,6 +1794,8 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     if (baseUrl !== null) bases.push(posix.join(baseUrl, specifier));
     const name = /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? "";
     if (aliases.packages && Object.hasOwn(aliases.packages, name)) follow(aliases.packages[name]);
+    const own = specifier.startsWith("#") ? aliases.imports?.find(([dir]) => dir === "." || from.startsWith(`${dir}/`))?.[1].find(fits) : void 0;
+    if (own) follow([own]);
   }
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
@@ -2339,6 +2340,20 @@ function packages(root, files) {
   }
   return found;
 }
+function ownImports(root, files) {
+  const dirs = /* @__PURE__ */ new Set([".", ...files.filter((file) => /\/package\.json$/.test(file)).map((file) => posix2.dirname(file))]);
+  const found = [...dirs].sort((a, b) => b.split("/").length - a.split("/").length || Number(a === ".") - Number(b === ".")).map((dir) => {
+    let names;
+    try {
+      names = JSON.parse(readFileSync6(join5(root, dir, "package.json"), "utf8"))?.imports;
+    } catch {
+    }
+    const targets = (value) => typeof value === "string" ? value.startsWith("./") ? [posix2.join(dir, value)] : [] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
+    const paths = Object.entries(names && typeof names === "object" ? names : {}).filter(([name]) => name.startsWith("#")).map(([name, value]) => aliasOf(name, targets(value)));
+    return [dir, paths.sort((a, b) => Number(b.exact) - Number(a.exact) || b.prefix.length - a.prefix.length || b.suffix.length - a.suffix.length)];
+  });
+  return found.some(([, paths]) => paths.length) ? found : [];
+}
 function goModules(root, files) {
   const read = (file) => {
     try {
@@ -2396,7 +2411,8 @@ function loadAliases(root, files = []) {
     if (aliases) nested.push([dir, aliases]);
   }
   const rust = crates(root, files);
-  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, packages: packages(root, files), modules: goModules(root, files), ...rust.length && { crates: rust } };
+  const imports = ownImports(root, files);
+  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, packages: packages(root, files), modules: goModules(root, files), ...imports.length && { imports }, ...rust.length && { crates: rust } };
 }
 var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
 var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;

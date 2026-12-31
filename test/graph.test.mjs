@@ -845,6 +845,54 @@ test('an import by the name of a package of the repository leads to its sources 
   for (const other of ['@acme/ui-kit', '@acme', 'acme', 'react', 'constructor', '3']) assert.equal(resolve(other), null, other);
 });
 
+test('a name with a # leads to the file that imports in the nearest package.json names (#717)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const imports = {
+    '#*': './src/any/*.ts',
+    '#lib/*': './src/lib/*.ts',
+    '#lib/old/*': null,
+    '#lib/cash': './src/lib/money.ts',
+    '#money': './src/lib/money.ts',
+    '#js/*': './src/lib/*.js',
+    '#env': { development: './src/env.dev.ts', default: './src/env.ts' },
+    '#built': { node: { import: './dist/env.js' }, default: './src/env.ts' },
+    '#log': 'pino',
+  };
+  const files = {
+    'package.json': JSON.stringify({ name: 'shop', imports }),
+    'src/lib/money.ts': '',
+    'src/lib/cash.ts': '',
+    'src/lib/old/tax.ts': '',
+    'src/any/cart.ts': '',
+    'src/any/lib/gone.ts': '',
+    'src/env.ts': '',
+    'pino.ts': '',
+    'packages/ui/package.json': '{ "imports": { "#lib/*": "./lib/*.ts" } }',
+    'packages/ui/lib/money.ts': '',
+    'packages/ui/plain/package.json': '{ "type": "module" }',
+    'packages/broken/package.json': '{{ name }}',
+    'packages/odd/package.json': '{ "imports": "./src/*" }',
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const aliases = loadAliases(root, Object.keys(files));
+  const resolve = (specifier, from = 'src/cart.ts') => resolveAmong(from, specifier, new Set(Object.keys(files)), aliases);
+  assert.equal(resolve('#lib/money'), 'src/lib/money.ts');
+  assert.equal(resolve('#money'), 'src/lib/money.ts');
+  assert.equal(resolve('#js/money'), 'src/lib/money.ts', 'the source of a .js that is built beside it');
+  assert.equal(resolve('#env'), 'src/env.ts', 'the first of the conditions that the repository has');
+  assert.equal(resolve('#built'), 'src/env.ts', 'conditions in conditions');
+  assert.equal(resolve('#lib/cash'), 'src/lib/money.ts', 'a name without a * comes before a pattern');
+  assert.equal(resolve('#cart'), 'src/any/cart.ts');
+  for (const none of ['#lib/old/tax', '#lib/gone', '#log', '#moneys']) assert.equal(resolve(none), null, none);
+  assert.equal(resolve('#lib/money', 'packages/ui/Button.tsx'), 'packages/ui/lib/money.ts');
+  for (const from of ['packages/ui/Button.tsx', 'packages/ui/plain/a.ts', 'packages/broken/a.ts', 'packages/odd/a.ts']) assert.equal(resolve('#money', from), null, `${from}: not those of the root`);
+  assert.equal(resolveAmong('src/cart.ts', '#lib/money', new Set(Object.keys(files)), loadAliases(root)), 'src/lib/money.ts', 'the one in the root is not among the files');
+});
+
 const GO = {
   'go.mod': 'module example.com/shed // ours\n\ngo 1.24\n',
   'stock/ledger.go': [
