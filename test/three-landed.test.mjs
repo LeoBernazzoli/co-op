@@ -201,7 +201,7 @@ for (const how of ['--no-ff', '--ff-only']) {
     const next = his.replace('save()', 'save(1)');
     await w.write(bob, FLOW, next);
     await w.commit(bob);
-    await waitFor(async () => (await bob.who()) && (await alice.who()).peers[0].commits.length === 2, { what: "alice to see bob's commits" });
+    await waitFor(async () => (await bob.who()) && (await alice.who()).peers[0].commits?.length === 2, { what: "alice to see bob's commits" });
     await push(w.seed, ['fetch', '-q', 'origin'], ['merge', '-q', how, '-m', 'merged', 'origin/feat/bob']);
     await git(alice.clone, 'fetch', '-q', 'origin');
     assert.equal((await w.restack(alice)).status, 'done');

@@ -150,7 +150,7 @@ test('the owner starts another branch and changes the same file there: both side
   await onBranch('fix-flow-', [{ name: 'bob' }, { name: 'alice' }]);
   await w.write(bob, HELP, 'export const help = 2\n');
   await w.adopt(alice, HELP, '--from', 'bob');
-  await waitFor(async () => (await bob.who()).peers[0].builtOn.branch === 'fix-flow-', { what: 'the board to say which branch of his she took from last' });
+  await waitFor(async () => (await bob.who()).peers[0].builtOn?.branch === 'fix-flow-', { what: 'the board to say which branch of his she took from last' });
   await onBranch('fix-flow-', [{ name: 'bob' }, { name: 'alice' }]);
   await w.commit(bob);
   await git(bob.clone, 'switch', '-qc', 'feat/next', 'origin/main');
