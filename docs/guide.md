@@ -92,6 +92,8 @@ On a machine everyone can reach:
 git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/co-op-relay && cd ~/co-op-relay && npm install && npm run build
 ```
 
+On Windows, use Git Bash: the PowerShell that comes with Windows does not know `&&`, and Command Prompt makes a folder that is called `~`.
+
 Make it a service of yours, then let each person in, with the repositories they work on:
 
 ```bash
