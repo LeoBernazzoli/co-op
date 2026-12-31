@@ -69,12 +69,21 @@ interface Options {
   references?: string[];
 }
 
+const CONFIG_DIR = '${configDir}';
+
+/** Where a path of a config leads: from `dir`, or from `configDir` when it starts with `${configDir}`, as in TypeScript. */
+function pathFrom(dir: string, configDir: string, path: string): string {
+  const slashed = path.replace(/\\/g, '/');
+  return slashed.startsWith(CONFIG_DIR) ? posix.join(configDir, slashed.slice(CONFIG_DIR.length)) : posix.join(dir, slashed);
+}
+
 /**
  * `baseUrl` and `paths` of one config, repository-relative, with those it `extends`
  * by a relative path underneath: what the child declares wins, as in TypeScript.
+ * `configDir` is the folder of the config that was asked for first.
  * shortcut: `extends` naming a package (`@tsconfig/node22`) is skipped, read node_modules when one with `paths` shows up.
  */
-function readOptions(root: string, file: string, depth = 0): Options {
+function readOptions(root: string, file: string, configDir = posix.dirname(file), depth = 0): Options {
   const config = parseLooseJson(readFileSync(join(root, file), 'utf8')) as { extends?: unknown; references?: { path?: unknown }[]; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
   const dir = posix.dirname(file);
   const merged: Options = {};
@@ -83,13 +92,13 @@ function readOptions(root: string, file: string, depth = 0): Options {
     if (typeof parent !== 'string' || !/^\.\.?\//.test(parent) || depth >= 8) continue;
     const path = posix.join(dir, parent.endsWith('.json') ? parent : `${parent}.json`);
     try {
-      if (!path.startsWith('../')) Object.assign(merged, readOptions(root, path, depth + 1));
+      if (!path.startsWith('../')) Object.assign(merged, readOptions(root, path, configDir, depth + 1));
     } catch {
       // A parent that cannot be read takes nothing from the child.
     }
   }
   const options = config.compilerOptions ?? {};
-  if (typeof options.baseUrl === 'string') merged.baseUrl = posix.join(dir, options.baseUrl.replace(/\\/g, '/'));
+  if (typeof options.baseUrl === 'string') merged.baseUrl = pathFrom(dir, configDir, options.baseUrl);
   if (options.paths && typeof options.paths === 'object') Object.assign(merged, { paths: options.paths, pathsDir: dir });
   merged.references = [config.references].flat().flatMap((item) => (typeof item?.path === 'string' ? posix.join(dir, item.path) : []));
   return merged;
@@ -117,7 +126,7 @@ function aliasesIn(root: string, dir: string): Aliases | null {
       const paths: Aliases['paths'] = [];
       for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
         if (!Array.isArray(targets)) continue;
-        paths.push(aliasOf(pattern, targets.filter((t): t is string => typeof t === 'string').map((t) => posix.join(options.baseUrl ?? options.pathsDir ?? '.', t.replace(/\\/g, '/')))));
+        paths.push(aliasOf(pattern, targets.filter((t): t is string => typeof t === 'string').map((t) => pathFrom(options.baseUrl ?? options.pathsDir ?? '.', dir, t))));
       }
       return { baseUrl: options.baseUrl ?? null, paths };
     } catch {

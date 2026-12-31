@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+6fb143027d" : "dev";
+var BUILD = true ? "2.0.6+5fd9e6867c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2265,7 +2265,12 @@ function parseLooseJson(text2) {
   }
   return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
 }
-function readOptions(root, file, depth = 0) {
+var CONFIG_DIR = "${configDir}";
+function pathFrom(dir, configDir, path) {
+  const slashed = path.replace(/\\/g, "/");
+  return slashed.startsWith(CONFIG_DIR) ? posix2.join(configDir, slashed.slice(CONFIG_DIR.length)) : posix2.join(dir, slashed);
+}
+function readOptions(root, file, configDir = posix2.dirname(file), depth = 0) {
   const config = parseLooseJson(readFileSync6(join5(root, file), "utf8"));
   const dir = posix2.dirname(file);
   const merged = {};
@@ -2273,12 +2278,12 @@ function readOptions(root, file, depth = 0) {
     if (typeof parent !== "string" || !/^\.\.?\//.test(parent) || depth >= 8) continue;
     const path = posix2.join(dir, parent.endsWith(".json") ? parent : `${parent}.json`);
     try {
-      if (!path.startsWith("../")) Object.assign(merged, readOptions(root, path, depth + 1));
+      if (!path.startsWith("../")) Object.assign(merged, readOptions(root, path, configDir, depth + 1));
     } catch {
     }
   }
   const options = config.compilerOptions ?? {};
-  if (typeof options.baseUrl === "string") merged.baseUrl = posix2.join(dir, options.baseUrl.replace(/\\/g, "/"));
+  if (typeof options.baseUrl === "string") merged.baseUrl = pathFrom(dir, configDir, options.baseUrl);
   if (options.paths && typeof options.paths === "object") Object.assign(merged, { paths: options.paths, pathsDir: dir });
   merged.references = [config.references].flat().flatMap((item) => typeof item?.path === "string" ? posix2.join(dir, item.path) : []);
   return merged;
@@ -2302,7 +2307,7 @@ function aliasesIn(root, dir) {
       const paths = [];
       for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
         if (!Array.isArray(targets)) continue;
-        paths.push(aliasOf(pattern, targets.filter((t) => typeof t === "string").map((t) => posix2.join(options.baseUrl ?? options.pathsDir ?? ".", t.replace(/\\/g, "/")))));
+        paths.push(aliasOf(pattern, targets.filter((t) => typeof t === "string").map((t) => pathFrom(options.baseUrl ?? options.pathsDir ?? ".", dir, t))));
       }
       return { baseUrl: options.baseUrl ?? null, paths };
     } catch {
