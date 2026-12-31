@@ -98,7 +98,8 @@ let monitor: Promise<string> | null = null;
 const settings = async (root: string): Promise<string[]> => {
   monitor ??= new Promise((resolve) => runGit(['-C', root, 'config', '--type=bool', '--get', 'core.fsmonitor'], { timeout: 15_000 }, (error, stdout) => resolve(!error && stdout.trim() === 'true' ? 'true' : 'false')));
   // `git diff` otherwise writes the index anew, whatever GIT_OPTIONAL_LOCKS says, and the developer's commit finds it locked.
-  return ['-C', root, '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', '-c', 'log.showSignature=false', '-c', `core.fsmonitor=${await monitor}`];
+  // With context between hunks, what lies between two changes would count as changed.
+  return ['-C', root, '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', '-c', 'log.showSignature=false', '-c', 'diff.interHunkContext=0', '-c', `core.fsmonitor=${await monitor}`];
 };
 
 async function git(root: string, args: string[]): Promise<string> {

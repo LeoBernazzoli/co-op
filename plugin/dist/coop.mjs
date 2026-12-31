@@ -344,7 +344,7 @@ function startGit(args, options, done, input = "") {
 var monitor = null;
 var settings = async (root) => {
   monitor ??= new Promise((resolve5) => runGit(["-C", root, "config", "--type=bool", "--get", "core.fsmonitor"], { timeout: 15e3 }, (error, stdout) => resolve5(!error && stdout.trim() === "true" ? "true" : "false")));
-  return ["-C", root, "-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "-c", "log.showSignature=false", "-c", `core.fsmonitor=${await monitor}`];
+  return ["-C", root, "-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "-c", "log.showSignature=false", "-c", "diff.interHunkContext=0", "-c", `core.fsmonitor=${await monitor}`];
 };
 async function git(root, args) {
   const before = await settings(root);
@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+6ffaee39e4" : "dev";
+var BUILD = true ? "2.0.6+692beda312" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
