@@ -8,7 +8,7 @@ import { connect as connectTcp } from 'node:net';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { connect } from 'node:tls';
-import { SERVER, developer, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+import { SERVER, developer, endProcess, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'tls-token';
 const hasOpenssl = spawnSync('openssl', ['version']).status === 0;
@@ -167,10 +167,7 @@ test('a plain relay on a network interface warns that the token and code travel 
   try {
     await waitFor(() => /warning: plain WebSocket on a network interface/.test(output), { what: `the warning: ${output}` });
   } finally {
-    await new Promise((resolve) => {
-      child.once('exit', resolve);
-      child.kill('SIGTERM');
-    });
+    await endProcess(child);
   }
 });
 
@@ -220,11 +217,7 @@ test('#762: a TLS relay logs certificate validity at start and warns when expire
       );
     }
   } finally {
-    await new Promise((resolve) => {
-      if (child.exitCode !== null) return resolve();
-      child.once('exit', resolve);
-      child.kill('SIGTERM');
-    });
+    await endProcess(child);
   }
 });
 

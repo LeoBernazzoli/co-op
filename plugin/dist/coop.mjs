@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+0e1425f902" : "dev";
+var BUILD = true ? "2.0.7+f6653e00db" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1445,7 +1445,13 @@ function isLocal(address) {
 }
 function readJson(path) {
   try {
-    return parseSettings(readFileSync3(path, "utf8"));
+    const bytes = readFileSync3(path);
+    if (bytes[0] === 255 && bytes[1] === 254) {
+      if (bytes.length % 2 !== 0) return null;
+      return parseSettings(bytes.subarray(2).toString("utf16le"));
+    }
+    if (bytes[0] === 254 && bytes[1] === 255) return parseSettings(bytes.subarray(2).swap16().toString("utf16le"));
+    return parseSettings(bytes.toString("utf8"));
   } catch (error) {
     return error.code === "ENOENT" ? {} : null;
   }

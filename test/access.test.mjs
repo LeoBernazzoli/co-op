@@ -10,7 +10,7 @@ import { WebSocket as WebSocketClient } from 'ws';
 import { roomFor } from '../packages/daemon/src/git.ts';
 import { openDatabase, People, secretHash } from '../packages/server/src/access.ts';
 import { startServer } from '../packages/server/src/server.ts';
-import { SERVER, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
+import { SERVER, developer, endProcess, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const ADDRESS = 'wss://relay.example.com:7667';
 const SHOP = 'github.com/acme/shop';
@@ -440,7 +440,7 @@ test('open on loopback until someone is invited; on a network it does not start 
   await relay.stop();
 
   const child = spawn(process.execPath, [SERVER, '--host', '0.0.0.0', '--port', '0', '--db', db], { env: { ...process.env, ...env } });
-  running.push({ stop: () => new Promise((resolve) => (child.once('exit', resolve), child.kill())) });
+  running.push({ stop: () => endProcess(child) });
   let output = '';
   child.stdout.on('data', (chunk) => (output += chunk));
   await waitFor(() => /listening on ws:\/\/0\.0\.0\.0:\d+\n/.test(output), { what: 'a relay with someone invited to start on a network' });

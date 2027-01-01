@@ -211,14 +211,13 @@ test("a relay's own words about a refusal never reach coop status, which agents 
 
 const INVITE = `ws://127.0.0.1:1#${'s'.repeat(43)}`;
 /** The settings a session gets from these places and no others. */
-async function resolved(clone, { env = {}, file, shared } = {}) {
-  const home = mkdtempSync(join(world.dir, 'home-'));
-  const text = (content) => (typeof content === 'string' ? content : JSON.stringify(content));
+async function resolved(clone, { env = {}, file, shared, home = mkdtempSync(join(world.dir, 'home-')) } = {}) {
+  const bytes = (content) => (Buffer.isBuffer(content) || typeof content === 'string' ? content : JSON.stringify(content));
   if (file) {
-    mkdirSync(join(home, '.coop'));
-    writeFileSync(join(home, '.coop', 'config.json'), text(file));
+    mkdirSync(join(home, '.coop'), { recursive: true });
+    writeFileSync(join(home, '.coop', 'config.json'), bytes(file));
   }
-  if (shared) writeFileSync(join(clone, '.coop.json'), text(shared));
+  if (shared) writeFileSync(join(clone, '.coop.json'), bytes(shared));
   else rmSync(join(clone, '.coop.json'), { force: true });
   const before = { ...process.env };
   for (const key of Object.keys(process.env)) if (/^(COOP_|CLAUDE_PLUGIN_OPTION_)/.test(key)) delete process.env[key];
@@ -395,4 +394,64 @@ test('a test does not go by the agent or the co-op of who runs it, and git keeps
     console.log(JSON.stringify([Object.keys(process.env).filter((key) => /^(CODEX|CURSOR|COOP)_/.test(key)), existsSync(homedir() + '/.coop'), name.trim()]));`;
   const { stdout, stderr } = await run(process.execPath, ['--input-type=module', '-e', script], { env: theirs });
   assert.deepEqual(JSON.parse(stdout || '0'), [['COOP_RANDOM_SEED'], false, 'Who Runs It'], stderr);
+});
+
+test('#784: settings files in UTF-16 (LE/BE BOM) and UTF-8 (with or without BOM) are read alike and never rewritten', async () => {
+  const clone = world.clones.erin;
+  const utf16le = (text) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+  const utf16be = (text) => Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, 'utf16le').swap16()]);
+  const utf8bom = (text) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text, 'utf8')]);
+  const utf8 = (text) => Buffer.from(text, 'utf8');
+
+  const ownObj = { team_token: INVITE, display_name: 'José', share_code: true, share_prompt: false };
+  const ownText = `${JSON.stringify(ownObj, null, 2).replace(/\n/g, '\r\n')}\r\n`;
+  const repoObj = { server: 'ws://127.0.0.1:1', adopt: false };
+  const repoText = `${JSON.stringify(repoObj)}\r\n`;
+  const baseline = await resolved(clone, { file: utf8(ownText), shared: utf8(repoText) });
+  assert.equal(baseline.serverProblem, null);
+  assert.equal(baseline.notApplied, null);
+  assert.equal(baseline.user, 'José');
+  assert.equal(baseline.shareCode, true);
+  assert.equal(baseline.sharePrompt, false);
+  assert.equal(baseline.adopt, false);
+
+  for (const [label, encode] of [['UTF-16LE BOM', utf16le], ['UTF-16BE BOM', utf16be], ['UTF-8 BOM', utf8bom], ['UTF-8', utf8]]) {
+    const home = mkdtempSync(join(world.dir, 'home-'));
+    const ownBytes = encode(ownText);
+    const repoBytes = encode(repoText);
+    const got = await resolved(clone, { home, file: ownBytes, shared: repoBytes });
+    assert.deepEqual(got, baseline, label);
+    assert.deepEqual(readFileSync(join(home, '.coop', 'config.json')), ownBytes, `${label}: config.json bytes untouched`);
+    assert.deepEqual(readFileSync(join(clone, '.coop.json')), repoBytes, `${label}: .coop.json bytes untouched`);
+  }
+
+  // Broken UTF-16 JSON still reports the same invalid-JSON error, keeps everything off, and is not rewritten.
+  const invited = { COOP_TOKEN: INVITE };
+  const brokenOwn = utf16le('{ "share_prompt": true, "share_plan": true, "share_code": true, "adopt": true, }');
+  const brokenHome = mkdtempSync(join(world.dir, 'home-'));
+  const brokenWithToken = await resolved(clone, { home: brokenHome, env: invited, file: brokenOwn });
+  assert.match(brokenWithToken.notApplied, /^~\/\.coop\/config\.json is not valid JSON/);
+  assert.equal(brokenWithToken.sharePrompt, false);
+  assert.equal(brokenWithToken.sharePlan, false);
+  assert.equal(brokenWithToken.shareCode, false);
+  assert.equal(brokenWithToken.adopt, false);
+  assert.deepEqual(readFileSync(join(brokenHome, '.coop', 'config.json')), brokenOwn);
+  assert.match((await resolved(clone, { file: brokenOwn })).serverProblem, /^~\/\.coop\/config\.json is not valid JSON/);
+
+  const brokenRepo = utf16le('{ "adopt": true, }');
+  const brokenRepoRes = await resolved(clone, { env: invited, shared: brokenRepo });
+  assert.equal(brokenRepoRes.adopt, false);
+  assert.match(brokenRepoRes.notApplied, /^this repository's \.coop\.json is not valid JSON/);
+  assert.deepEqual(readFileSync(join(clone, '.coop.json')), brokenRepo);
+  assert.match((await resolved(clone, { shared: brokenRepo })).serverProblem, /^this repository's \.coop\.json is not valid JSON/);
+
+  // Odd-length (truncated) UTF-16 payloads are treated as invalid JSON rather than dropping the trailing byte.
+  for (const [label, truncated] of [
+    ['truncated UTF-16LE', Buffer.concat([utf16le(JSON.stringify({ share_prompt: true })), Buffer.from([0x00])])],
+    ['truncated UTF-16BE', Buffer.concat([utf16be(JSON.stringify({ share_prompt: true })), Buffer.from([0x00])])],
+  ]) {
+    const res = await resolved(clone, { env: invited, file: truncated });
+    assert.equal(res.sharePrompt, false, label);
+    assert.match(res.notApplied, /^~\/\.coop\/config\.json is not valid JSON/, label);
+  }
 });

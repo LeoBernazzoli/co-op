@@ -84,6 +84,14 @@ export async function waitFor(check, { timeoutMs = 20_000, what = 'condition' } 
   }
 }
 
+/** End `child` and wait until it is gone. One that a signal ended already has no exit code. */
+export const endProcess = (child) =>
+  new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode) return resolve();
+    child.once('exit', () => resolve());
+    child.kill('SIGTERM');
+  });
+
 /** Start the relay on a free port, or on `port`, with `env` added to its environment; with `tls: { cert, key }` (two PEM files) it speaks wss:// on `localhost`. */
 export async function startRelay(dir, token, { tls, port: wanted = 0, env } = {}) {
   const extra = tls ? ['--tls-cert', tls.cert, '--tls-key', tls.key] : [];
@@ -111,12 +119,7 @@ export async function startRelay(dir, token, { tls, port: wanted = 0, env } = {}
     port,
     output: () => output,
     child,
-    stop: () =>
-      new Promise((resolve) => {
-        if (child.exitCode !== null || child.signalCode) return resolve();
-        child.once('exit', () => resolve());
-        child.kill('SIGTERM');
-      }),
+    stop: () => endProcess(child),
   };
 }
 

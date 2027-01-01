@@ -82,10 +82,16 @@ function isLocal(address: string): boolean {
   }
 }
 
-/** Empty when there is no such file, null when it cannot be read as settings. Some Windows editors put a byte order mark first. */
+/** Empty when there is no such file, null when it cannot be read as settings. Some Windows editors and PowerShell 5.1 put a byte order mark first, and PowerShell writes UTF-16LE. */
 function readJson(path: string): Record<string, unknown> | null {
   try {
-    return parseSettings(readFileSync(path, 'utf8'));
+    const bytes = readFileSync(path);
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      if (bytes.length % 2 !== 0) return null;
+      return parseSettings(bytes.subarray(2).toString('utf16le'));
+    }
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) return parseSettings(bytes.subarray(2).swap16().toString('utf16le'));
+    return parseSettings(bytes.toString('utf8'));
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
   }
