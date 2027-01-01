@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { text, visible, type Light, type PlanTask } from '@coop/protocol';
+import { LIMITS, text, visible, type Light, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, ping, request, serves, type Origin, type Running } from './client.ts';
 import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
 import { TOP_LEVEL, splitNodeId } from '@coop/graph/model';
@@ -410,7 +410,10 @@ function lightLines(lights: Light[], now: number): string[] {
   const width = Math.min(48, Math.max(0, ...shown.map((l) => l.path.length)));
   const lines = shown.map((l) => {
     const when = l.kind === 'intent' ? 'planned' : l.touchedAt > 0 ? `edited ${ago(now - l.touchedAt)} ago` : '';
-    const what = l.symbols?.length ? l.symbols.map(symbolLabel).join(', ') : l.areas.map(safeName).join(' | ');
+    const names = l.symbols?.map(symbolLabel).join(', ');
+    // The board has no more names than this, and does not say whether there were any.
+    const capped = (l.symbols?.length ?? 0) >= LIMITS.maxSymbols ? ` and more (list capped at ${LIMITS.maxSymbols})` : '';
+    const what = names ? names + capped : l.areas.map(safeName).join(' | ');
     return ['  ' + safeName(l.path).padEnd(width), when, what].filter(Boolean).join('  ').trimEnd();
   });
   if (lights.length > shown.length) lines.push(`  ... and ${lights.length - shown.length} more`);
@@ -614,6 +617,7 @@ async function listDecisions(args: string[]): Promise<void> {
     if (!json) throw new Error(GRAPH_NOT_READY);
     const { server, connected, key, relayProblem, now } = await request<BoardReport>(daemon, 'GET', '/board', undefined, 1_000);
     console.log(JSON.stringify({ server, connected, key, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    process.exitCode = 1;
     return;
   }
   const r = await request<DecisionsReport>(daemon, 'GET', `/decisions?q=${encodeURIComponent(query)}`, undefined, 20_000);

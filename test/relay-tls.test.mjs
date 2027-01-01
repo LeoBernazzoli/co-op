@@ -305,3 +305,30 @@ test('the relay stops at once, whatever connections are open that never became a
     }
   }
 });
+
+test('a certificate without the rest of its chain is told from one that is not trusted', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+  const { readFileSync } = await import('node:fs');
+  const { createServer } = await import('node:tls');
+  const { tlsProblem } = await import('../packages/daemon/src/relay.ts');
+  const dir = join(world.dir, 'chain');
+  mkdirSync(dir);
+  const openssl = (args) => assert.equal(spawnSync('openssl', args.split(' '), { cwd: dir }).status, 0, args);
+  // An authority that this machine does not know, and a certificate that it signed.
+  const authority = certificate(dir, 'authority', 'authority', 'DNS:authority.invalid');
+  writeFileSync(join(dir, 'names.txt'), 'subjectAltName=DNS:localhost\n');
+  openssl('req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=localhost -keyout key.pem -out request.pem');
+  openssl('x509 -req -in request.pem -CA authority.cert.pem -CAkey authority.key.pem -CAcreateserial -days 2 -extfile names.txt -out cert.pem');
+  const [cert, key, signer] = [join(dir, 'cert.pem'), join(dir, 'key.pem'), authority.cert].map((path) => readFileSync(path, 'utf8'));
+  /** What a developer reads when the relay has this in its --tls-cert. */
+  const said = async (chain) => {
+    const server = createServer({ cert: chain, key }).on('tlsClientError', () => {});
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const problem = await tlsProblem(`wss://localhost:${server.address().port}`);
+    server.close();
+    return problem;
+  };
+  assert.match(await said(cert + signer), /^its TLS certificate is not trusted on this machine/, 'the whole chain: as today');
+  const alone = await said(cert);
+  assert.match(alone, /--tls-cert/, 'the certificate alone: what whoever runs the relay has to do');
+  assert.match(alone, /NODE_EXTRA_CA_CERTS/, 'the certificate alone, from an authority of your own');
+});

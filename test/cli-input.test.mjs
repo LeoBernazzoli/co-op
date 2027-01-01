@@ -464,3 +464,13 @@ test('with --json, adopt --drop and decisions answer in JSON, also when somethin
   assert.match(wrong.error, /no file or declaration called "nowhere\.ts"/);
   assert.equal(wrong.code, 1);
 });
+
+test('coop who says when it does not name every declaration that changed in a file', async () => {
+  const functions = (count) => Array.from({ length: count }, (_, i) => `export const f${i} = () => ${i};\n`).join('');
+  write(bob, 'src/many.ts', functions(30));
+  write(bob, 'src/few.ts', functions(3));
+  const { stdout } = await bob.coop('who');
+  assert.match(stdout, /^  src\/many\.ts .* f23 and more \(list capped at 24\)$/m);
+  assert.match(stdout, /^  src\/few\.ts .* f0, f1, f2$/m);
+  for (const file of ['src/many.ts', 'src/few.ts']) rmSync(join(bob.clone, file));
+});
