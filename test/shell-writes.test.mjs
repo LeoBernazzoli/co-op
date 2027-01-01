@@ -1,0 +1,83 @@
+// What an agent writes with a shell command is known only afterwards: the answer to that very call says what does not merge (#910).
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { git, removeTree, waitFor } from './helpers.mjs';
+import { FILES, FLOW, LIST, NOTE, said, setup } from './three.mjs';
+
+const NEW = 'src/new.ts';
+const third = (name) => FILES[LIST].replace('third', `thirdOf${name}`);
+
+test('a file that a shell command wrote, added or deleted is tried before that very call is answered, and one that merges is not mentioned', async (t) => {
+  const { alice, bob, write } = await setup(t, ['alice', 'bob']);
+  const put = (file, content) => writeFileSync(join(alice.clone, file), content);
+  await write(bob, LIST, third('Bob'));
+  await write(bob, NOTE, 'export const note = 2\n');
+  await write(bob, NEW, 'export const his = 1\n');
+  await said(alice);
+
+  put(LIST, FILES[LIST].replace('first', 'firstOfAlice'));
+  assert.equal(await said(alice), '', 'it merges');
+  put(LIST, third('Alice'));
+  // As `cp -p` and `tar` leave it.
+  utimesSync(join(alice.clone, LIST), 1e9, 1e9);
+  const told = await said(alice);
+  assert.match(told, /^coop: src\/list\.ts as you have it now would not merge with bob's unmerged version/);
+  assert.match(told, /coop adopt --all --from bob/);
+  assert.equal(await said(alice), '', 'once');
+
+  put(NEW, 'export const hers = 1\n');
+  assert.match(await said(alice), /src\/new\.ts as you have it now would not merge with bob's/);
+  rmSync(join(alice.clone, NOTE));
+  assert.match(await said(alice), /you deleted src\/note\.ts, which bob is changing/);
+  await git(alice.clone, 'checkout', '--', LIST, NOTE);
+  rmSync(join(alice.clone, NEW));
+  assert.doesNotMatch(await said(alice), /would not merge|you deleted/);
+});
+
+test('a command that wrote nothing teammates changed is answered while git says nothing', { skip: process.platform === 'win32' && 'its git stands in as a shell script', timeout: 90_000 }, async (t) => {
+  const bin = mkdtempSync(join(tmpdir(), 'coop-test-'));
+  const hold = join(bin, 'hold');
+  t.after(() => removeTree(bin));
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nwhile [ -e '${hold}' ]; do sleep 0.05; done\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  // A call that waited for this git would come back long after the test has ended.
+  const { alice, bob, write } = await setup(t, ['alice', 'bob'], FILES, { alice: { COOP_TRIAL_WAIT_MS: '200000', PATH: `${bin}:${process.env.PATH}` } });
+  await write(bob, LIST, third('Bob'));
+  await write(alice, LIST, FILES[LIST].replace('first', 'firstOfAlice'));
+  writeFileSync(hold, '');
+  try {
+    assert.equal(await said(alice), '');
+    writeFileSync(join(alice.clone, FLOW), 'export const flow = 2\n');
+    writeFileSync(join(alice.clone, 'src/other.ts'), 'export const other = 1\n');
+    assert.equal(await said(alice), '');
+    writeFileSync(join(alice.clone, LIST), third('Alice'));
+    const call = said(alice);
+    rmSync(hold);
+    assert.match(await call, /src\/list\.ts as you have it now would not merge with bob's/);
+  } finally {
+    rmSync(hold, { force: true });
+  }
+});
+
+test('when both write the same lines at once, one is told to go on and the other to build on it', async (t) => {
+  const { alice, bob } = await setup(t, ['alice', 'bob']);
+  for (const dev of [alice, bob]) writeFileSync(join(dev.clone, LIST), third(dev.name));
+  const heard = { alice: '', bob: '' };
+  const hear = async (dev) => (heard[dev.name] += await said(dev)).includes('would not merge');
+  await Promise.all([alice, bob].map((dev) => waitFor(() => hear(dev), { what: `${dev.name} to hear of it` })));
+  const goesOn = [alice, bob].filter(({ name }) => heard[name].includes('You are both at work now'));
+  assert.equal(goesOn.length, 1, JSON.stringify(heard));
+  const [first, second] = goesOn[0] === alice ? [alice, bob] : [bob, alice];
+  assert.match(heard[first.name], new RegExp(`that is for ${second.name} to do: leave your change as it is and go on\\.`));
+  assert.match(heard[second.name], new RegExp(`build on their version: undo your change to those lines, run \`coop adopt --all --from ${first.name}\``));
+
+  // Nobody is at work there any more: a session that hears of it now is the one to do it.
+  utimesSync(join(second.clone, LIST), 1e9, 1e9);
+  await second.who();
+  await waitFor(async () => (await first.who()).peers[0]?.lights.every((light) => light.touchedAt < Date.now() - 60_000), { what: 'the older date' });
+  const later = (await first.hook('PostToolUse', { tool: 'Bash', session: 'later' })).stdout;
+  assert.match(later, /build on their version: undo your change/);
+  assert.doesNotMatch(later, /both at work/);
+});

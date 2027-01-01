@@ -595,6 +595,8 @@ interface LocalSession extends SessionState {
   holds: number;
   /** When its context began; 0 for one that goes on from an earlier one. */
   began: number;
+  /** When its last call that can write came to an end: see `changedSince`. */
+  calledAt: number;
   /** Cursor and Copilot: what the agent could not be told yet, and what held the last turn. */
   later?: string[];
   followup?: string;
@@ -621,6 +623,8 @@ interface Notice {
   moved?: { peerId: string; path: string; merges: boolean };
   /** Said in place of `text` to a session that heard the last one on this `topic` in the same `state`. */
   again?: { topic: string; state: string; text: string };
+  /** Of a conflict on lines that both wrote, for the one of the two that goes on: said in place of `text` while that teammate is at work too. */
+  goOn?: string;
   /** Of a trial: the branch here, the teammate and the file, and a digest of what does not merge, '' when that ended. Back on that branch, a session is not told the same again (#343). */
   tried?: { of: string; state: string };
   /** Of a conflict that is only between main and their version: told, and for as long as it holds, but no turn waits for it (#385). */
@@ -945,7 +949,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (saved.plan && saved.shared !== 2) saved.plan = { tasks: saved.plan.tasks, at: saved.plan.at, sessionId: saved.plan.sessionId };
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== 'string' || typeof item.prompt !== 'string') continue;
-        sessions.set(item.id, { ...newSessionState(), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0 });
+        sessions.set(item.id, { ...newSessionState(), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
         // Where 2.0.0 had them.
         if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks as [string, PlanTask][]));
       }
@@ -969,7 +973,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   const session = (id: string): LocalSession => {
     let s = sessions.get(id);
-    if (!s) sessions.set(id, (s = { ...newSessionState(), id, prompt: '', promptAt: 0, lastSeen: 0, holds: 0, began: Date.now() }));
+    if (!s) sessions.set(id, (s = { ...newSessionState(), id, prompt: '', promptAt: 0, lastSeen: 0, holds: 0, began: Date.now(), calledAt: Date.now() }));
     s.lastSeen = Date.now();
     return s;
   };
@@ -1531,7 +1535,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- relay ---------------------------------------------------------------------------------
 
-  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again' | 'tried' | 'main' | 'by'> = {}) => {
+  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again' | 'goOn' | 'tried' | 'main' | 'by'> = {}) => {
     if (noticeIds.has(id)) return;
     noticeIds.add(id);
     notices.push({ id, text, at: Date.now(), hold, ...more });
@@ -2142,11 +2146,28 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !(n.at < s.began && endedKey(n)));
   };
 
-  /** Looks at the working tree again when there is word of a conflict or of a file taken to tell: a switch of branch, a reset or the command that just ran can have ended it. `always`: also when there is none, for what comes next. */
-  const scanBeforeNews = async (s: LocalSession, always = false): Promise<void> => {
-    if (!always && !unheardBy(s).some((n) => /^(trial|overlap|taken|behind)\|/.test(n.id))) return;
+  /** When `path` was last written here or moved to its place, whatever its date says; of one that is not here, when something last came into its folder or left it. */
+  const onDiskSince = (path: string): number => {
+    try {
+      return statSync(join(repo.root, path), { throwIfNoEntry: false })?.ctimeMs ?? (path === '.' ? 0 : onDiskSince(dirname(path)));
+    } catch {
+      return 0;
+    }
+  };
+
+  /** The files with changes of teammates to try that were written or deleted here since `at`. Asked after every command, and most only read: the disk is asked, and not git. */
+  const changedSince = (at: number): string[] =>
+    [...new Set([...peers.values()].flatMap((peer) => (peer.online && peer.code ? peer.lights.flatMap((light) => (light.kind === 'edit' ? light.path : [])) : [])))].filter((path) => onDiskSince(path) >= at);
+
+  /** Looks at the working tree again when there is word of a conflict or of a file taken to tell: a switch of branch, a reset or the command that just ran can have ended it. `always`: also when there is none, for what comes next. `wrote`: files that the command may have changed, which the look tells. */
+  const scanBeforeNews = async (s: LocalSession, always = false, wrote: string[] = []): Promise<void> => {
+    if (!always && !wrote.length && !unheardBy(s).some((n) => /^(trial|overlap|taken|behind)\|/.test(n.id))) return;
     // That a file merges again is tried too: the same command can have ended that.
-    const tried = () => new Set(unheardBy(s).flatMap((n) => /^trial\|[^|]*\|(.*)\|/.exec(n.id)?.[1] ?? []));
+    const tried = () => {
+      const changed = own.lights.flatMap(({ kind, path }) => (kind === 'edit' && wrote.includes(path) ? path : []));
+      // More than these are a formatter's or a switch of branch: tried together, a moment later, they cost less.
+      return new Set([...unheardBy(s).flatMap((n) => /^trial\|[^|]*\|(.*)\|/.exec(n.id)?.[1] ?? []), ...(changed.length > MAX_STOP_TRIALS ? [] : changed)]);
+    };
     await Promise.race([rescan().then(() => Promise.all([...tried()].map((path) => trialsFor(path)))), sleep(TRIAL_WAIT_MS)]);
   };
 
@@ -2201,7 +2222,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // Two plans from one checkout can make the same sentence.
     const lines = [...new Set(fresh
       .filter((n) => !counted.has(n) && !older.has(n))
-      .map(({ text, again }) => {
+      .map(({ id, text: first, again, goOn }) => {
+        const peer = goOn && peers.get(id.split('|')[1] ?? '');
+        const text = peer && isAtWork(peer) ? goOn : first;
         if (!again) return text;
         if (s.toldLast?.get(again.topic) === again.state) return again.text;
         (s.toldLast ??= new Map()).set(again.topic, again.state);
@@ -2641,7 +2664,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             setPlanTasks(sessionId, [...tasks.values()]);
           }
         }
-        if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
+        let wrote: string[] = [];
+        if (!NO_WRITE_TOOLS.has(tool)) {
+          scheduleRescan();
+          const last = s.calledAt;
+          s.calledAt = Date.now();
+          if (relay?.connected) wrote = changedSince(last).filter((path) => !edits.some((edit) => edit.path === path));
+        }
         const beside = Promise.race([Promise.all([...new Set(edits.map((edit) => edit.path))].slice(0, MAX_FILES_TOLD).map((path) => besidePushed(s, path))), sleep(TRIAL_WAIT_MS)]).catch((error) => void log(`could not try the pushed branches: ${String(error)}`));
         // Nobody waited for the check before this edit: what the trials and the end of the turn do not say of it is said now.
         const unsaid = Promise.all(edits.flatMap(({ path }) => {
@@ -2650,8 +2679,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         })).catch((error) => void log(`could not check an edit again: ${String(error)}`));
         // The file just changed here: does it still merge with the teammates' versions of it?
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
-        if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, s))), sleep(TRIAL_WAIT_MS)]);
-        else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
+        await Promise.all([
+          tried.length && Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, s))), sleep(TRIAL_WAIT_MS)]),
+          (wrote.length || (!tried.length && !NO_WRITE_TOOLS.has(tool))) && scanBeforeNews(s, false, wrote),
+        ]);
         const waiting = ((await beside) ?? []).flat();
         const missed = (await unsaid) ?? [];
         await isThere();
@@ -3657,6 +3688,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const how = { between, main, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit').map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
       const note = count === 0 && last && endsUntold(key) ? undefined : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? 'first' : 'no' });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: 'again' }) : note;
+      // Both hear of it, and one goes on: the one that `answerCode` lets the other build on when both take at once.
+      const goOn = onTop && !report.whole && clientId > peer.clientId && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: 'theirs' }) : undefined;
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? (ours < count ? ours : undefined) : told?.ours, text, places, whole: report.whole, names });
       // Known by now: who has yet to hear of it hears it as it is.
@@ -3666,7 +3699,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const prefix = `trial|${key}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
         // That a file stopped merging is worth holding an agent that is about to finish; that it merges again, or that a teammate has to follow, is not.
-        addNotice(`${prefix}${++trialSeq}`, note, count > 0 && !(after && report.whole !== 'deleted-here'), { ...(short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: '', text: short } } : {}), tried: { of: `${on}|${key}`, state: count > 0 ? digest(JSON.stringify([names ?? text, theirs.status, theirs.text, between])) : '' }, main });
+        addNotice(`${prefix}${++trialSeq}`, note, count > 0 && !(after && report.whole !== 'deleted-here'), { ...(short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: '', text: short } } : {}), ...(goOn ? { goOn } : {}), tried: { of: `${on}|${key}`, state: count > 0 ? digest(JSON.stringify([names ?? text, theirs.status, theirs.text, between])) : '' }, main });
         // Nobody else heard the stop: a session is told of what stopped its subagent, as of any note that only that one had (#397).
         if (stopped) markHeard(stopped, notices.slice(-1));
       }
@@ -4566,8 +4599,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (await wentBack(asFile(version), taken, chain[i + 1] as Adopted, old.baseHash)) [taken, at] = [version, old];
         }
         if (!guess) stack.saw(item, at === item ? '' : at.baseHash);
-        // Seen as main has it, it is as one never taken, whatever is written there next: a line of theirs that is changed then is a change to main's. Not on the way of a rebase.
-        if (text !== null && text === start && item.baseHash !== GONE_HASH && !item.left && !rebasing) stack.leave(item, known?.text ?? stack.snapshot(item.baseHash));
+        // Seen as main has it, it is as one never taken, whatever is written there next: a line of theirs that is changed then is a change to main's. So it is as it was before this was taken, when nothing was there of what was taken earlier (#911). Not on the way of a rebase.
+        if (text !== null && (text === start || (item.anew && is === item.was)) && item.baseHash !== GONE_HASH && !item.left && !rebasing) stack.leave(item, known?.text ?? stack.snapshot(item.baseHash));
         const away = item.left !== '' && ![item.left, item.baseHash, at.baseHash].some((hash) => carries(start, stack.snapshot(hash), text));
         if (item.left && !away) stack.leave(item, null);
         if (away) guess = false;

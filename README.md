@@ -105,6 +105,8 @@ This was in December 2026, before version 1.5: 2.0 has not been measured. [Numbe
 git clone --depth 1 https://github.com/LeoBernazzoli/co-op.git && cd co-op && npm install && node scripts/demo.mjs
 ```
 
+On Windows, use Git Bash or Command Prompt: the PowerShell that comes with Windows does not know `&&`.
+
 Two people change the same line, first with git alone, then with co-op: the stop, `coop adopt`, `coop restack` and the merge. The two edits are scripted, the rest is real. After the download it takes about 15 seconds, in a temporary folder that it deletes.
 
 **Then play both people**, with Claude Code, in the same folder:

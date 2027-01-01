@@ -1815,6 +1815,84 @@ test('Rust: what a file uses, and what it gives; silent where the text does not 
   for (const text of ['cfg_rt! { fn a() {} }', 'pub use x::*;']) assert(extract('a.rs', text, 'exports').namedExports.has('*'), text);
 });
 
+test('Rust: members of values bound by Some and Ok patterns (#924)', async (t) => {
+  const stock = [
+    'pub struct Level { pub on_hand: u32 }',
+    'impl Level { pub fn free(&self) -> u32 { self.on_hand } }',
+    'pub struct Other; impl Other { pub fn free(&self) -> u32 { 0 } }',
+    'pub enum Kind { Out(Level) }',
+    'pub enum Custom { Some(Level), Ok(Level) }',
+    'pub struct Wrapper { pub inner: Level }',
+    'pub mod custom;',
+    'pub struct Ledger;',
+    'impl Ledger {',
+    '    pub fn find(&self) -> Option<Level> { None }',
+    '    pub fn checked(&self) -> Result<Level, ()> { Err(()) }',
+    '    pub async fn later(&self) -> Option<Level> { None }',
+    '    pub fn other(&self) -> Option<Other> { None }',
+    '    pub fn error(&self) -> Result<(), Level> { Ok(()) }',
+    '    pub fn kind(&self) -> Kind { todo!() }',
+    '    pub fn custom(&self) -> Custom { todo!() }',
+    '    pub fn pair(&self) -> Option<(Level, Level)> { None }',
+    '    pub fn wrapped(&self) -> Option<Wrapper> { None }',
+    '    pub fn fake(&self) -> custom::Option<Level> { todo!() }',
+    '    pub fn open() -> Option<Level> { None }',
+    '}',
+    'pub fn open() -> Result<Level, ()> { Err(()) }',
+  ].join('\n');
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod stock;\npub mod cart;\n',
+    'src/stock.rs': stock,
+    'src/stock/custom.rs': 'use super::Other; pub enum Option<T> { Some(Other), Phantom(T) }\n',
+    'src/cart.rs': '\n',
+  };
+  const changed = { 'src/stock.rs': stock.replace('pub fn free(&self)', 'pub fn available(&self)').replaceAll('self.on_hand', 'self.available_count').replace('pub on_hand:', 'pub available_count:') };
+  const run = (text, after = changed) => told(t, files, after, 'src/cart.rs', 'use crate::stock::{Ledger, Kind, Other, Level, open};\n' + text);
+  const fn = (body) => `fn f(ledger: &Ledger) { ${body} }`;
+  for (const [label, body, expected] of [
+    ['if let Some', fn('if let Some(level) = ledger.find() { level.free(); }'), ['Level.free']],
+    ['mutable binding', fn('if let Some(mut level) = ledger.find() { level.free(); }'), ['Level.free']],
+    ['reference binding', fn('if let Some(ref level) = ledger.find() { level.free(); }'), ['Level.free']],
+    ['standard glob', 'use std::option::Option::*; ' + fn('if let Some(level) = ledger.find() { level.free(); }'), ['Level.free']],
+    ['if let Ok', fn('if let Ok(level) = ledger.checked() { level.free(); }'), ['Level.free']],
+    ['while let', fn('while let Some(level) = ledger.find() { level.free(); }'), ['Level.free']],
+    ['while let Ok', fn('while let Ok(level) = ledger.checked() { level.free(); }'), ['Level.free']],
+    ['let else', fn('let Some(level) = ledger.find() else { return }; level.free();'), ['Level.free']],
+    ['let else Ok', fn('let Ok(level) = ledger.checked() else { return }; level.free();'), ['Level.free']],
+    ['match Some', fn('match ledger.find() { Some(level) => { level.free(); }, None => {} };'), ['Level.free']],
+    ['match Ok guard', fn('match ledger.checked() { Ok(level) if level.on_hand > 0 => { level.free(); }, _ => {} };'), ['Level.free', 'Level.on_hand']],
+    ['let chain', fn('if let Some(level) = ledger.find() && level.on_hand > 1 { level.free(); }'), ['Level.free', 'Level.on_hand']],
+    ['guard has its own typed parameter', 'fn f(ledger: &Ledger, gate: &crate::stock::Level) { match ledger.find() { Some(level) if gate.on_hand > 0 => { level.free(); }, _ => {} }; }', ['Level.free', 'Level.on_hand']],
+    ['same binding in separate functions', fn('if let Some(level) = ledger.find() { level.free(); }') + ' fn g(ledger: &Ledger) { if let Some(level) = ledger.other() { level.free(); } }', ['Level.free']],
+    ['self field', 'struct Desk { ledger: Ledger } impl Desk { fn f(&self) { if let Some(level) = self.ledger.find() { level.free(); } } }', ['Level.free']],
+    ['associated function', fn('if let Some(level) = Ledger::open() { level.free(); }'), ['Level.free']],
+    ['free function', fn('if let Ok(level) = open() { level.free(); }'), ['Level.free']],
+    ['await', 'async fn f(ledger: &Ledger) { if let Some(level) = ledger.later().await { level.free(); } }', ['Level.free']],
+    ['unwrap', fn('let level = ledger.find().unwrap(); level.free();'), ['Level.free']],
+    ['expect', fn('let level = ledger.find().expect("level"); level.free();'), ['Level.free']],
+    ['try', 'fn f(ledger: &Ledger) -> Option<()> { let level = ledger.find()?; level.free(); Some(()) }', ['Level.free']],
+  ]) await t.test(label, async () => {
+    assert.deepEqual((await run(body)).sort(), expected, body);
+    assert.deepEqual(await run(body, { 'src/stock.rs': stock }), [], 'unchanged: ' + body);
+  });
+  for (const [label, body] of [
+    ['Err', fn('if let Err(level) = ledger.error() { level.free(); }')],
+    ['custom variant', fn('if let Kind::Out(level) = ledger.kind() { level.free(); }')],
+    ['imported custom Some', 'use crate::stock::Custom::Some; ' + fn('if let Some(level) = ledger.custom() { level.free(); }')],
+    ['nested tuple', fn('if let Some((a, b)) = ledger.pair() { a.free(); b.free(); }')],
+    ['nested struct', fn('let Some(crate::stock::Wrapper { inner: level }) = ledger.wrapped() else { return }; level.free();')],
+    ['custom Option', 'use crate::stock::custom::Option::Some; ' + fn('if let Some(level) = ledger.fake() { level.free(); }')],
+    ['custom Option glob', 'use crate::stock::custom::Option::*; ' + fn('if let Some(level) = ledger.fake() { level.free(); }')],
+    ['same binding in Ok and Err', fn('match ledger.checked() { Ok(level) => { level.free(); }, Err(level) => { let _ = level; } };')],
+    ['or pattern', fn('match ledger.find() { Some(level) | Some(level) => { level.free(); }, _ => {} };')],
+    ['same name different type', fn('if let Some(level) = ledger.find() { level.free(); } if let Some(level) = ledger.other() { level.free(); }')],
+    ['shadowed', fn('if let Some(level) = ledger.find() { let level = Other; level.free(); }')],
+  ]) await t.test(label, async () => {
+    assert.deepEqual(await run(body, { 'src/stock.rs': stock.replace('pub fn free(&self)', 'pub fn available(&self)') }), [], body);
+  });
+});
+
 test('Rust: a path through super tells as much as one from crate, unless it stays in the file (#895)', async (t) => {
   const files = {
     'Cargo.toml': '[package]\nname = "shop"\n',

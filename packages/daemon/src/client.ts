@@ -1,7 +1,7 @@
 /** Talking to the checkout's daemon from a short-lived process (a hook or a CLI command). */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
-import { closeSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { BUILD } from './config.ts';
@@ -212,6 +212,8 @@ export async function ensureDaemon(
   const deadline = Date.now() + options.timeoutMs;
   while (Date.now() < deadline) {
     await sleep(40);
+    // Our start took that mark away: `coop stop` came after it, and is why ours ends.
+    if (child && existsSync(stoppedPath(repo))) return null;
     // One that ends with 0 left the checkout to another daemon, which may still be starting.
     const failed = Boolean(child?.exitCode);
     let found = await ping(repo, 200);
