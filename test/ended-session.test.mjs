@@ -190,3 +190,30 @@ test('coop stop holds also for a daemon that is starting or busy', async () => {
   assert.match((await slow.coop('stop')).stdout, /daemon stopped/);
   await waitFor(gone, { what: 'the busy one to end' });
 });
+
+test('a session start waits for its slow daemon, and replaces only one that ended', async () => {
+  const at = (name) => join(world.dir, name);
+  writeFileSync(at('first.mjs'), `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+    const at = (name) => new URL(name, import.meta.url);
+    if (process.argv[2] === 'daemon') {
+      appendFileSync(at('begun'), 'x');
+      const first = readFileSync(at('begun'), 'utf8') === 'x';
+      if (first && existsSync(at('ends'))) process.exit(0);
+      if (first) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);
+    }`);
+  const slow = developer('bob', bob.clone, relay, TOKEN, { NODE_OPTIONS: `--import=${pathToFileURL(at('first.mjs'))}` });
+  const running = () => existsSync(join(bob.clone, '.git', 'coop', 'daemon.json'));
+  const begun = () => readFileSync(at('begun'), 'utf8').length;
+
+  await bob.stop();
+  await slow.hook('SessionStart', { session: 'bob-2' });
+  assert.ok(running());
+  assert.equal(begun(), 1, 'a second one would take the checkout when the first is stopped');
+
+  await bob.stop();
+  rmSync(at('begun'));
+  writeFileSync(at('ends'), '');
+  await slow.hook('SessionStart', { session: 'bob-3' });
+  assert.ok(running());
+  assert.equal(begun(), 2);
+});

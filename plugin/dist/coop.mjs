@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+23f0a63222" : "dev";
+var BUILD = true ? "2.0.8+68c86d15b4" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1668,7 +1668,8 @@ async function ensureDaemon(repo, options) {
     if (failed && !found) return null;
     if (!starting) continue;
     if (found?.origin === "start" && found.build === BUILD && found.settings && found.state.pid !== before && !await outdated(found)) return found.state;
-    const settled = found ? found.build !== BUILD || found.settings !== "" : Date.now() - spawnedAt > 1e3;
+    const coming = child?.exitCode === null && child.signalCode === null;
+    const settled = found ? found.build !== BUILD || found.settings !== "" : !coming && Date.now() - spawnedAt > 1e3;
     if (!settled || respawns >= MAX_RESPAWNS) continue;
     if (found) await request(found.state, "POST", "/stop", void 0, 300).catch(() => null);
     child = spawnDaemon(repo, script, options.origin);
