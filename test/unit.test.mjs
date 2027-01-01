@@ -593,3 +593,35 @@ test('the title of a plan keeps the underscores and asterisks of the names in it
     assert.equal(planTitle(`# ${line}\n\nText.`), title, line);
   }
 });
+
+test('a file is found in a plan as @path and as path(line,column)', () => {
+  const files = ['src/cart.ts', 'src/price.ts', '@types/cart.d.ts', 'types/cart.d.ts', 'app/(shop)/page.tsx'];
+  const found = (text) => mentionedFiles(`Change ${text} first`, files);
+  // As today.
+  assert.deepEqual(found('@types/cart.d.ts'), ['@types/cart.d.ts']);
+  assert.deepEqual(found('(@types/cart.d.ts)'), ['@types/cart.d.ts']);
+  assert.deepEqual(found('@types/cart.d.ts(12,5)'), ['@types/cart.d.ts']);
+  assert.deepEqual(found('types/cart.d.ts'), ['types/cart.d.ts']);
+  assert.deepEqual(found('app/(shop)/page.tsx'), ['app/(shop)/page.tsx']);
+  assert.deepEqual(found('app/(shop)/page.tsx(12,5)'), ['app/(shop)/page.tsx']);
+  assert.deepEqual(found('ana@cart.ts'), []);
+  assert.deepEqual(found('"ana@cart.ts"'), []);
+
+  for (const text of ['@src/cart.ts', '`@src/cart.ts`', '(@src/cart.ts)', '@src/cart.ts,', '@src/cart.ts#L3-9', '@cart.ts']) {
+    assert.deepEqual(found(text), ['src/cart.ts'], text);
+  }
+  for (const text of ['src/cart.ts(12,5): error TS2345', '`src/cart.ts(12,5)`', '(src/cart.ts(12,5))', '[src/cart.ts(12,5)]', 'src/cart.ts(12)']) {
+    assert.deepEqual(found(text), ['src/cart.ts'], text);
+  }
+  assert.deepEqual(found('@src/cart.ts and src/price.ts(2,10): error TS2345'), ['src/cart.ts', 'src/price.ts']);
+});
+
+test('shell examples avoid trailing comments that interactive zsh treats as arguments', () => {
+  for (const file of ['README.md', 'CONTRIBUTING.md', 'docs/guide.md', 'bench/README.md']) {
+    const text = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+    for (const [, lang, block] of text.matchAll(/^ *```([^\r\n]*)\r?\n(.*?)^ *``` *\r?$/gms)) {
+      if (!['bash', 'sh', 'zsh', ''].includes(lang.trim())) continue;
+      for (const line of block.split(/\r?\n/)) assert.doesNotMatch(line, /\S\s+#/, file + ': ' + line);
+    }
+  }
+});

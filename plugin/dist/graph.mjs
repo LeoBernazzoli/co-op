@@ -5339,7 +5339,10 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     follow(paths);
     if (baseUrl !== null) bases.push(posix.join(baseUrl, specifier));
     const name2 = /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? "";
-    if (aliases.packages && Object.hasOwn(aliases.packages, name2)) follow(aliases.packages[name2]);
+    const asked = aliases.published?.get(name2);
+    let asks = posix.dirname(from);
+    while (asked && asks !== "." && !asked.has(asks)) asks = posix.dirname(asks);
+    if (aliases.packages && Object.hasOwn(aliases.packages, name2) && !asked?.get(asks)) follow(aliases.packages[name2]);
     const own = specifier.startsWith("#") ? aliases.imports?.find(([dir]) => dir === "." || from.startsWith(`${dir}/`))?.[1].find(fits) : void 0;
     if (own) follow([own]);
   }
@@ -7138,6 +7141,7 @@ function extractPython(root, check) {
 }
 
 // packages/graph/src/graph.ts
+import { isDeepStrictEqual } from "node:util";
 var MAX_REEXPORT_DEPTH = 5;
 var languageOf = (path) => path.slice(path.lastIndexOf(".")).toLowerCase();
 var nearness = (a, b) => {
@@ -7170,7 +7174,7 @@ var CodeGraph = class {
     this.stale = true;
   }
   setAliases(aliases) {
-    if (JSON.stringify(aliases) === JSON.stringify(this.aliases)) return;
+    if (isDeepStrictEqual(aliases, this.aliases)) return;
     this.aliases = aliases;
     this.stale = true;
   }

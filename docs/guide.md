@@ -161,6 +161,7 @@ Ask your agent for `coop status` and look at the `relay:` and `board:` lines. Af
 | `cannot reach it`, where programs go out through a proxy | Node.js has to be told to use the proxy: `NODE_USE_ENV_PROXY=1` and its address in `HTTPS_PROXY`, see [TLS](#through-a-proxy-on-the-way-out). Through a proxy, a certificate that is not trusted says `cannot reach it` too. |
 | `git names no origin and no commit here` | The repository has none yet, or git refuses to work in this folder. Run `git status` there: it says which, and mostly what to do. When the folder belongs to another user, as in a container, that is the `git config --global --add safe.directory …` that it prints. co-op connects by itself once git works. |
 | `its TLS certificate is not trusted on this machine` | Tell Node.js which certificates to trust: `NODE_EXTRA_CA_CERTS`, or `NODE_USE_SYSTEM_CA=1` when this machine already trusts it, see [TLS](#a-certificate-your-machines-do-not-trust). |
+| `it sends its TLS certificate without the rest of the chain` | Nothing is wrong with your machine. Whoever runs the relay gives `--tls-cert` the file with the whole chain, `fullchain.pem` and not `cert.pem`, and starts it again: see [TLS](#tls). When an authority of your own signed the certificate, set `NODE_EXTRA_CA_CERTS` to the authority's certificate: see [TLS](#a-certificate-your-machines-do-not-trust). |
 | `it does not know your invite` | Paste the whole line again. If it is whole, it is for another relay, or was replaced by a newer one: ask for a new invite. |
 | `your invite does not open this repository` | If it says to see the `fork:` line, do what that says. If `board:` is your own fork, do not have it added: see [Working from forks](#working-from-forks). If the repository is your team's, ask whoever runs the relay to add what `board:` shows (`coop-server allow`). If it is not, nothing is missing: the relay gets your name, the branch's and a hash of the repository's address, and refuses them. `claude plugin disable coop@coop --scope local`, run in that clone, ends the message and that too. |
 | `git: coop restack … needs git 2.40 or newer` | `coop restack` does not work with it, so a branch built on a teammate's work runs into conflicts at its merge that this command avoids. Before 2.38, co-op also says nothing of [pushed branches](#when-a-pushed-branch-waits-for-its-review), and stops an edit of a file that a teammate moved as if it were deleted. Install a newer git (on a Mac `brew install git`, on Ubuntu from `ppa:git-core/ppa`), then start a new session: `git --version` has to show the new one there. co-op also tells you, once per session. |
@@ -304,10 +305,12 @@ The commands that start Claude Code use the plugin of the clone you ran the scri
 
 #### To try it without installing anything
 
+If you have a team token, export `COOP_SERVER='ws://<relay-host>:7667'` and `COOP_USER='<your-name>'` first.
+
 Start Claude Code with the plugin for one session (it replaces an installed copy for that session):
 
 ```bash
-export COOP_TOKEN='<your invite>'   # with a team token, also COOP_SERVER=ws://<relay-host>:7667 COOP_USER=<your-name>
+export COOP_TOKEN='<your invite>'
 claude --plugin-dir /path/to/co-op/plugin
 ```
 
@@ -727,10 +730,9 @@ co-op remembers the exact text it took. From then on:
 
 ### Merging the two branches
 
-Your branch now contains bob's work, so his branch is merged first. Once it is on `main`, run:
+Your branch now contains bob's work, so his branch is merged first. Once it is on `main`, commit your work as usual, then run:
 
 ```
-git commit ...        # your work, as usual
 git fetch
 coop restack
 ```
@@ -1290,6 +1292,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 - co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path, and the names in `const { load } = await import('./a')` inside a function or block.
 - It follows the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path or by the name of a package of the repository (`@repo/typescript-config/nextjs.json`), not of one in `node_modules`. A path there that starts with `${configDir}` begins at the folder of that nearest config. When it has neither, those of the first config beside it or in `.nuxt/` that it `references` (`./tsconfig.app.json`, `./.nuxt/tsconfig.app.json`).
 - After those, it looks for a package of the repository by its name (`@acme/ui`, from any `package.json` below the root). The import leads to the file its `exports`, `types` or `main` name. When that file is built and not in git, it leads to the package's `src/index` or `index`.
+- An import of `@acme/ui` leads nowhere when the nearest `package.json` that asks for it does so by a version or a tag (`^2.0.0`, `latest`) and is in no workspace with it, as in an example: the published version is installed there, and its code here is not looked at. Workspaces are read from `workspaces` in a `package.json` and `packages:` in a `pnpm-workspace.yaml`. Where co-op cannot read them, or the package is `private`, the import leads to the one here.
 - `@acme/ui/button` leads also to `button` in the package's folder.
 - When none of these is there, the import leads to what the built file is named after: for `dist/forms/button.js` that is `src/forms/button`, or else `forms/button` in the package's folder. Last comes `button` in the package's `src/`.
 - A name that starts with a `#` (`#lib/money`) leads to the file that `imports` names in the nearest `package.json` above the file, the one in the root included.
@@ -1776,8 +1779,21 @@ Stop the relay and put the copy in place of the database, without the `-wal` and
 
 **An old copy brings back the people you removed since**: their secret opens the relay again. So look at what `people` lists before you run the last command, which starts the relay. `remove` them again: that works on a relay that is stopped too.
 
+On **Linux**, stop the relay with:
+
 ```bash
-systemctl --user stop coop-server   # on macOS: launchctl bootout gui/$(id -u)/io.github.leobernazzoli.coop-server
+systemctl --user stop coop-server
+```
+
+On **macOS**, stop it with:
+
+```bash
+launchctl bootout gui/$(id -u)/io.github.leobernazzoli.coop-server
+```
+
+On either system, continue only after the relay has stopped:
+
+```bash
 rm -f ~/.coop/server.db-wal ~/.coop/server.db-shm
 cp ~/coop-2026-01-31.db ~/.coop/server.db
 node ~/.coop/coop-server.cjs people
@@ -1821,7 +1837,7 @@ node packages/server/dist/coop-server.cjs --host 0.0.0.0 \
 - **After a renewal**, run `kill -HUP <relay pid>`, or [the command for a service](#on-each-system). The relay reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why. Windows has no such signal: restart the relay there.
 - **Certificate expiry** of the TLS certificate is written to the relay's log at start and after each `SIGHUP`, with a warning if the certificate has expired. A relay runs for months, so it looks at the certificate it uses once a day: from a fortnight before its end (or its last quarter, for a certificate that lasts a few days) the log says until when it is valid and that the relay has to be told once the files are renewed, with `SIGHUP` or by starting it again on Windows.
 - **A TLS-terminating proxy** in front of a plain relay works too. Invite someone before you start the relay, or start it with `--invited-only`. To a relay on loopback, whoever comes through a proxy on its machine is somebody on that machine, and with nobody invited it lets them in.
-- **A checkout cannot get in.** `coop status` says whether the certificate is not trusted, is for another host name or has expired. It also says when the address has `ws://` and the relay speaks TLS, or the other way round.
+- **A checkout cannot get in.** `coop status` says whether the certificate is not trusted, comes without the rest of its chain, is for another host name or has expired. It also says when the address has `ws://` and the relay speaks TLS, or the other way round.
 
 #### A certificate your machines do not trust
 

@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { text, visible, type Light, type PlanTask } from '@coop/protocol';
+import { LIMITS, text, visible, type Light, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, ping, request, serves, type Origin, type Running } from './client.ts';
 import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
 import { TOP_LEVEL, splitNodeId } from '@coop/graph/model';
@@ -410,7 +410,10 @@ function lightLines(lights: Light[], now: number): string[] {
   const width = Math.min(48, Math.max(0, ...shown.map((l) => l.path.length)));
   const lines = shown.map((l) => {
     const when = l.kind === 'intent' ? 'planned' : l.touchedAt > 0 ? `edited ${ago(now - l.touchedAt)} ago` : '';
-    const what = l.symbols?.length ? l.symbols.map(symbolLabel).join(', ') : l.areas.map(safeName).join(' | ');
+    const names = l.symbols?.map(symbolLabel).join(', ');
+    // The board has no more names than this, and does not say whether there were any.
+    const capped = (l.symbols?.length ?? 0) >= LIMITS.maxSymbols ? ` and more (list capped at ${LIMITS.maxSymbols})` : '';
+    const what = names ? names + capped : l.areas.map(safeName).join(' | ');
     return ['  ' + safeName(l.path).padEnd(width), when, what].filter(Boolean).join('  ').trimEnd();
   });
   if (lights.length > shown.length) lines.push(`  ... and ${lights.length - shown.length} more`);
@@ -598,6 +601,11 @@ async function listDecisions(args: string[]): Promise<void> {
     if (!rest[1]) throw new Error('usage: coop decisions forget <id>');
     if (rest.length > 2) throw new Error(`unexpected argument ${rest[2]} (see coop help)`);
     const result = await request<DecideResult>(await daemonHere(), 'POST', '/undecide', { id: rest[1] }, 15_000);
+    if (flags.has('--json')) {
+      console.log(JSON.stringify(result));
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
     if (!result.ok) throw new Error(`not withdrawn: ${result.error ?? 'unknown error'}`);
     console.log(`coop: withdrawn the decision about ${result.node ?? 'that code'}.`);
     return;
@@ -609,11 +617,13 @@ async function listDecisions(args: string[]): Promise<void> {
     if (!json) throw new Error(GRAPH_NOT_READY);
     const { server, connected, key, relayProblem, now } = await request<BoardReport>(daemon, 'GET', '/board', undefined, 1_000);
     console.log(JSON.stringify({ server, connected, key, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    process.exitCode = 1;
     return;
   }
   const r = await request<DecisionsReport>(daemon, 'GET', `/decisions?q=${encodeURIComponent(query)}`, undefined, 20_000);
   if (json) {
     console.log(JSON.stringify(r));
+    if (r.error) process.exitCode = 1;
     return;
   }
   if (!r.connected) console.log(`coop: ${await connection(r)}`);
@@ -855,6 +865,10 @@ async function adopt(args: string[]): Promise<void> {
   if (flags.has('--drop')) {
     if (rest.length === 0 && !flags.has('--all')) throw new Error(usage);
     const r = await request<{ dropped: string[] }>(await daemonHere(), 'POST', '/adopt', { drop: true, paths: rest, all: flags.has('--all') }, 20_000);
+    if (flags.has('--json')) {
+      console.log(JSON.stringify(r));
+      return;
+    }
     console.log(
       r.dropped.length
         ? `coop: ${r.dropped.join(', ')}: no longer treated as a teammate's version. What is in ${r.dropped.length === 1 ? 'it' : 'them'} counts as your own change from here on; the files themselves are untouched.`
