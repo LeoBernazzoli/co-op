@@ -1147,10 +1147,12 @@ export class LocalGraph {
       if (imported === 'default' || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
-      } else {
+        // In JavaScript a class also has what its code gives it: `this.total = 0`.
+      } else if (!/\.[cm]?jsx?$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
-        for (const name of members) if (was?.enums?.get(imported)?.has(name) && now?.enums?.get(imported)?.has(name) === false) missing.add(`${imported}.${name}`);
+        const [own, owns] = [was?.enums?.get(imported), now?.enums?.get(imported)];
+        for (const name of members) if (own?.has(name) && owns && !owns.has(name) && !owns.has(`${name}()`)) missing.add(`${imported}.${name}`);
         const [all, left] = [was?.classes?.get(imported), now?.classes?.get(imported)];
         for (const name of new Set(all && left ? reads : [])) {
           if (!all!.has(name) || left!.has(name) || left!.has(`${name}?`)) continue;

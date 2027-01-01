@@ -60,9 +60,9 @@ export interface ImportInfo {
   /** The name it has where it comes from; `default`, or `*` for a namespace import. */
   imported: string;
   from: string;
-  /** Only for an import check. Fields used on values explicitly typed with this import; in Python also those given by keyword to `Name(...)`. */
+  /** Only for an import check. Fields used on values explicitly typed with this import, or in TypeScript made with `new Name()`; in Python also those given by keyword to `Name(...)`. */
   fields?: string[];
-  /** TypeScript, Python: what is read on the import itself, `Status.Active`. Only those of an enum are compared, and of `export * as ui` in an index. */
+  /** TypeScript, Python: what is read on the import itself, `Status.Active`. Only those of an enum or a TypeScript class are compared, and of `export * as ui` in an index. */
   members?: string[];
   /** TypeScript, JavaScript: those of `members` that the code asks for first, or that the file itself supplies. */
   spared?: string[];
@@ -157,9 +157,9 @@ export interface FileInfo {
   uses?: Use[];
   /** Only for an import check. Every module named anywhere in the file, also without a binding (`import './a'`, `export * from './a'`). `names`: Python's `from a import b, c`, where each may be a module of its own. */
   modules?: { from: string; names: string[] }[];
-  /** Only for an export check. `?`: there may be others that are not here. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field. */
+  /** Only for an export check. `?`: there may be others that are not here. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field, or one of a TypeScript class that only the class can use. */
   namedExports?: Map<string, Set<string> | null>;
-  /** TypeScript, Python, only for an export check: the exported enums of which every member is known. */
+  /** TypeScript, Python, only for an export check: the exported enums of which every member is known. In TypeScript also the classes, with their static members. */
   enums?: Map<string, Set<string>>;
   /** Python, only for an export check: the classes of which every method and attribute is known. `name?`: a method of it uses `self.name`, so it may have it. */
   classes?: Map<string, Set<string>>;
