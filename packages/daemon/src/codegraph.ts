@@ -333,7 +333,7 @@ function crates(root: string, files: readonly string[]): [string, string][] {
 }
 
 /**
- * The modules and packages that the Python projects of this repository (a uv workspace) have at their top, each with its folder:
+ * The modules, packages and namespace folders that the Python projects of this repository (a uv workspace) have, each with its folder:
  * the project's `src/`, or the project itself when nothing is in there. Not one that two of them have: which is meant, no path tells.
  */
 function projects(files: readonly string[]): Record<string, string> {
@@ -348,8 +348,21 @@ function projects(files: readonly string[]): Record<string, string> {
     const top = file.startsWith(`${src}/`) && !packaged.has(src) ? src : dir;
     // What is in a package is never imported by its bare name.
     if (packaged.has(top)) continue;
-    const name = (top === '.' ? file : file.slice(top.length + 1)).split('/', 1)[0] as string;
-    tops.set(top, (tops.get(top) ?? new Set()).add(name.replace(/\.py$/, '')));
+    const parts = (top === '.' ? file : file.slice(top.length + 1)).split('/');
+    const names = tops.get(top) ?? new Set<string>();
+    tops.set(top, names);
+    if (parts.length === 1) {
+      names.add((parts[0] as string).replace(/\.py$/, ''));
+    } else {
+      let prefix = parts[0] as string;
+      names.add(prefix);
+      // Descend through namespace folders only; stop at the first real package (`__init__.py`).
+      for (let i = 1; i < parts.length - 1; i++) {
+        if (packaged.has(posix.join(top, prefix))) break;
+        prefix = `${prefix}/${parts[i] as string}`;
+        names.add(prefix);
+      }
+    }
   }
   const found = new Map<string, string | null>();
   for (const [top, names] of tops) {
@@ -357,8 +370,17 @@ function projects(files: readonly string[]): Record<string, string> {
     if (tops.has(posix.join(top, 'src'))) continue;
     for (const name of names) found.set(name, found.has(name) ? null : top);
   }
-  // The root is above every file: its own are found without this.
-  return Object.fromEntries([...found].filter((item): item is [string, string] => item[1] !== null && item[1] !== '.'));
+  const unique = new Map([...found].filter((item): item is [string, string] => item[1] !== null));
+  // Drop a deeper prefix when a shorter one already names the same project, and drop the root (found without this).
+  return Object.fromEntries(
+    [...unique].filter(([name, top]) => {
+      if (top === '.') return false;
+      for (let cut = name.lastIndexOf('/'); cut > 0; cut = name.lastIndexOf('/', cut - 1)) {
+        if (unique.get(name.slice(0, cut)) === top) return false;
+      }
+      return true;
+    }),
+  );
 }
 
 /**
@@ -629,7 +651,15 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     const info = this.inspect(path, text, 'imports');
     const before = [...also].filter((file) => file !== path && posix.extname(file) === posix.extname(path));
-    const inherited = new Map<string, boolean>();
+    // A partial class itself too: another part may have it.
+    const above = new Set(Object.entries(info?.bases ?? {}).flatMap(([own, bases]) => (bases.includes('?') ? [own, ...bases] : bases)));
+    const bases = [...above].map((type) => ({ type, files: this.graph.declarers(path, rootSymbol(type), info as FileInfo) }));
+    const inherited = new Map<string, SymbolInfo[]>();
+    /** What a type of this file has of that name from those it is made on, in this repository. */
+    const lent = (name: string): SymbolInfo[] => {
+      if (!inherited.has(name)) inherited.set(name, bases.flatMap(({ type, files }) => this.follow(files, type, [name]) ?? []).flatMap((at) => this.graph.symbol(nodeId(at.path, at.name)) ?? []));
+      return inherited.get(name) as SymbolInfo[];
+    };
     for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
       const [first = '', ...rest] = name.split('.');
       const imported = [info!.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join('.');
@@ -641,9 +671,11 @@ export class LocalGraph {
         // A static class is meant when it has the member, unless a base in this repository has a property called like the class.
         const members = rest.length ? [name] : info!.uses!.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
         if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
-        if (!inherited.has(first)) inherited.set(first, [...new Set(Object.entries(info!.bases ?? {}).flat(2))].some((type) => this.follow(this.graph.declarers(path, rootSymbol(type), info as FileInfo), type, [first]) !== null));
-        if (inherited.get(first)) continue;
+        if (lent(first).length) continue;
       }
+      // A type inside one of those is nearer than one of the namespace; but what the file imports by name has to be there.
+      const isImported = info!.imports.some((item) => item.local === first || rootSymbol(item.imported) === first);
+      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && /^(class|interface|enum|type)$/.test(symbol.kind))) continue;
       const dot = imported.lastIndexOf('.');
       const isMember = steps || (dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split('.').at(-1) !== imported.slice(dot + 1));
       if (isMember) {
@@ -672,7 +704,9 @@ export class LocalGraph {
       const [last, isCall] = [step.replace('()', ''), step.endsWith('()')];
       for (const path of at.files) {
         const file = this.graph.file(path);
-        const symbols = file?.symbols.filter((symbol) => symbol.name === (at.type ? `${at.type}.${last}` : last)) ?? [];
+        const full = at.type ? `${at.type}.${last}` : last;
+        // Asked first whether there is one: a base can have thousands of members.
+        const symbols = file && this.graph.symbol(nodeId(path, full)) ? file.symbols.filter((symbol) => symbol.name === full) : [];
         if (symbols.length) {
           // A Java record gives a zero-argument accessor method for each component stored as a field.
           const isRecord = file?.bases?.[at.type]?.includes('java.lang.Record') === true;
@@ -869,6 +903,9 @@ export class LocalGraph {
         const all = [...new Set([source, ...theirs.keys()])].filter((file) => file.endsWith('.rs') && file !== path).map((file) => ({ file, one: versionsOf(file) }));
         if (all.some(({ one }) => one.includes(null))) return [];
         const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each as FileInfo })));
+        /** What this checkout has of `source`: an enum of which a derive co-op does not know still writes every variant. */
+        let written: ReadonlySet<string> | undefined;
+        const variants = (): ReadonlySet<string> => (written ??= new Set((existsSync(join(this.repo.root, source)) ? this.inspect(source, readFileSync(join(this.repo.root, source), 'utf8'), 'exports') : null)?.variants ?? []));
         const before = new Set([...this.known, source]);
         const isHere = (file: string) => theirs.get(file) != null || ((!theirs.has(file) || changed.has(file)) && existsSync(join(this.repo.root, file)));
         const now = new Set(before);
@@ -888,7 +925,7 @@ export class LocalGraph {
           const cut = from.lastIndexOf('::');
           return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
         };
-        return names.filter((name) => uses.some((item) => item.imported === name.replace(/\(.*/s, '') && leads(item)) && (asks || name.endsWith(')') || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported))));
+        return names.filter((name) => uses.some((item) => item.imported === name.replace(/\(.*/s, '') && leads(item)) && (asks || name.endsWith(')') || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported), variants)));
       }
       if (types) {
         // The file is gone, but may have been written again in a language that is not read (#169).
@@ -926,8 +963,8 @@ export class LocalGraph {
     }
   }
 
-  /** Rust: the same for one name. What a path names is in that file or nowhere; but a type may have a function from an `impl` in another file, or a member through a trait, a `Deref` or a macro. */
-  private rustSettled(name: string, source: string, uses: ImportInfo[], versions: { file: string; one: FileInfo }[], stands: (item: ImportInfo) => boolean): boolean {
+  /** Rust: the same for one name. What a path names is in that file or nowhere; but a type may have a function from an `impl` in another file, or a member through a trait, a `Deref` or a macro. `variants`: the `Type.Variant` of `source` that no derive writes. */
+  private rustSettled(name: string, source: string, uses: ImportInfo[], versions: { file: string; one: FileInfo }[], stands: (item: ImportInfo) => boolean, variants: () => ReadonlySet<string>): boolean {
     // An `impl` writes what its trait declares and nothing else.
     if (uses.some((item) => item.imported === name && item.heir && name.includes('.'))) return versions.some(({ file, one }) => file === source && one.symbols.some((symbol) => symbol.name === rootSymbol(name) && symbol.kind === 'interface'));
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf('.') + 1)];
@@ -937,7 +974,8 @@ export class LocalGraph {
     // `type Level = Stock<u32>`: its members are those of the other.
     if (versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === 'type'))) return false;
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
-    if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === 'interface' && has(one, `${owner.name}.${last}`)))) return false;
+    // A variant is written in the enum, or nowhere: a derive that co-op does not know gives the type functions, not variants.
+    if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || (one.open?.includes(type) && !(one.variants?.some((each) => rootSymbol(each) === type) && variants().has(name))) || one.symbols.some((owner) => owner.kind === 'interface' && has(one, `${owner.name}.${last}`)))) return false;
     // A trait gives more functions than an `impl` of it writes: those of one of this repository are known by name, of another (`Iterator`) not.
     const traits = versions.flatMap(({ one }) => one.bases?.[type] ?? []).filter((trait) => !PLAIN_TRAITS.test(trait));
     const known = (trait: string): boolean => versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === trait && symbol.kind === 'interface')) || this.graph.find(trait, 200).some((id) => this.graph.symbol(id)?.kind === 'interface');

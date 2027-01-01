@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+9afcafebab" : "dev";
+var BUILD = true ? "2.0.9+3413a0b60d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1819,10 +1819,18 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
     if (dirs[0] === own) dirs.push(dirs.shift());
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
-    const name = specifier.split("/", 1)[0];
-    if (aliases.projects && Object.hasOwn(aliases.projects, name)) {
-      const near = dirs.flatMap((dir) => [posix.join(dir, name), posix.join(dir, "src", name)]);
-      if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(aliases.projects[name], specifier));
+    if (aliases.projects) {
+      const parts = specifier.split("/");
+      const name = parts[0];
+      let project;
+      for (let i = parts.length; i > 0 && !project; i--) {
+        const key2 = parts.slice(0, i).join("/");
+        if (Object.hasOwn(aliases.projects, key2)) project = aliases.projects[key2];
+      }
+      if (project) {
+        const near = dirs.flatMap((dir) => [posix.join(dir, name), posix.join(dir, "src", name)]);
+        if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(project, specifier));
+      }
     }
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
@@ -2528,15 +2536,36 @@ function projects2(files) {
     const src = posix2.join(dir, "src");
     const top = file.startsWith(`${src}/`) && !packaged.has(src) ? src : dir;
     if (packaged.has(top)) continue;
-    const name = (top === "." ? file : file.slice(top.length + 1)).split("/", 1)[0];
-    tops.set(top, (tops.get(top) ?? /* @__PURE__ */ new Set()).add(name.replace(/\.py$/, "")));
+    const parts = (top === "." ? file : file.slice(top.length + 1)).split("/");
+    const names = tops.get(top) ?? /* @__PURE__ */ new Set();
+    tops.set(top, names);
+    if (parts.length === 1) {
+      names.add(parts[0].replace(/\.py$/, ""));
+    } else {
+      let prefix = parts[0];
+      names.add(prefix);
+      for (let i = 1; i < parts.length - 1; i++) {
+        if (packaged.has(posix2.join(top, prefix))) break;
+        prefix = `${prefix}/${parts[i]}`;
+        names.add(prefix);
+      }
+    }
   }
   const found = /* @__PURE__ */ new Map();
   for (const [top, names] of tops) {
     if (tops.has(posix2.join(top, "src"))) continue;
     for (const name of names) found.set(name, found.has(name) ? null : top);
   }
-  return Object.fromEntries([...found].filter((item) => item[1] !== null && item[1] !== "."));
+  const unique = new Map([...found].filter((item) => item[1] !== null));
+  return Object.fromEntries(
+    [...unique].filter(([name, top]) => {
+      if (top === ".") return false;
+      for (let cut = name.lastIndexOf("/"); cut > 0; cut = name.lastIndexOf("/", cut - 1)) {
+        if (unique.get(name.slice(0, cut)) === top) return false;
+      }
+      return true;
+    })
+  );
 }
 function loadAliases(root, files = [], theirs = []) {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix2.dirname(file)));
@@ -2753,7 +2782,13 @@ var LocalGraph = class _LocalGraph {
     const result = /* @__PURE__ */ new Map();
     const info = this.inspect(path, text2, "imports");
     const before = [...also].filter((file) => file !== path && posix2.extname(file) === posix2.extname(path));
+    const above = new Set(Object.entries(info?.bases ?? {}).flatMap(([own, bases2]) => bases2.includes("?") ? [own, ...bases2] : bases2));
+    const bases = [...above].map((type) => ({ type, files: this.graph.declarers(path, rootSymbol(type), info) }));
     const inherited = /* @__PURE__ */ new Map();
+    const lent = (name) => {
+      if (!inherited.has(name)) inherited.set(name, bases.flatMap(({ type, files }) => this.follow(files, type, [name]) ?? []).flatMap((at) => this.graph.symbol(nodeId(at.path, at.name)) ?? []));
+      return inherited.get(name);
+    };
     for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
       const [first = "", ...rest] = name.split(".");
       const imported = [info.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join(".");
@@ -2764,9 +2799,10 @@ var LocalGraph = class _LocalGraph {
       if (bare && !declared(root).some((symbol) => symbol.kind === "enum")) {
         const members = rest.length ? [name] : info.uses.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
         if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
-        if (!inherited.has(first)) inherited.set(first, [...new Set(Object.entries(info.bases ?? {}).flat(2))].some((type) => this.follow(this.graph.declarers(path, rootSymbol(type), info), type, [first]) !== null));
-        if (inherited.get(first)) continue;
+        if (lent(first).length) continue;
       }
+      const isImported = info.imports.some((item) => item.local === first || rootSymbol(item.imported) === first);
+      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && /^(class|interface|enum|type)$/.test(symbol.kind))) continue;
       const dot = imported.lastIndexOf(".");
       const isMember = steps || dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split(".").at(-1) !== imported.slice(dot + 1);
       if (isMember) {
@@ -2792,7 +2828,8 @@ var LocalGraph = class _LocalGraph {
       const [last2, isCall] = [step.replace("()", ""), step.endsWith("()")];
       for (const path2 of at2.files) {
         const file = this.graph.file(path2);
-        const symbols = file?.symbols.filter((symbol) => symbol.name === (at2.type ? `${at2.type}.${last2}` : last2)) ?? [];
+        const full = at2.type ? `${at2.type}.${last2}` : last2;
+        const symbols = file && this.graph.symbol(nodeId(path2, full)) ? file.symbols.filter((symbol) => symbol.name === full) : [];
         if (symbols.length) {
           const isRecord = file?.bases?.[at2.type]?.includes("java.lang.Record") === true;
           return { path: path2, type: at2.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind) || isRecord && symbol.kind === "field") };
@@ -2968,6 +3005,8 @@ var LocalGraph = class _LocalGraph {
         const all = [.../* @__PURE__ */ new Set([source, ...theirs.keys()])].filter((file) => file.endsWith(".rs") && file !== path).map((file) => ({ file, one: versionsOf(file) }));
         if (all.some(({ one }) => one.includes(null))) return [];
         const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each })));
+        let written;
+        const variants = () => written ??= new Set((existsSync4(join5(this.repo.root, source)) ? this.inspect(source, readFileSync6(join5(this.repo.root, source), "utf8"), "exports") : null)?.variants ?? []);
         const before = /* @__PURE__ */ new Set([...this.known, source]);
         const isHere = (file) => theirs.get(file) != null || (!theirs.has(file) || changed.has(file)) && existsSync4(join5(this.repo.root, file));
         const now = new Set(before);
@@ -2985,7 +3024,7 @@ var LocalGraph = class _LocalGraph {
           const cut = from.lastIndexOf("::");
           return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
         };
-        return names.filter((name) => uses.some((item) => item.imported === name.replace(/\(.*/s, "") && leads(item)) && (asks || name.endsWith(")") || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported))));
+        return names.filter((name) => uses.some((item) => item.imported === name.replace(/\(.*/s, "") && leads(item)) && (asks || name.endsWith(")") || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported), variants)));
       }
       if (types) {
         const again = asks || versionsOf(source).length ? [] : [.../* @__PURE__ */ new Set([...this.known, ...changed, ...theirs.keys()])].filter((file) => rewrites(file, source)).flatMap((file) => {
@@ -3020,8 +3059,8 @@ var LocalGraph = class _LocalGraph {
       return [];
     }
   }
-  /** Rust: the same for one name. What a path names is in that file or nowhere; but a type may have a function from an `impl` in another file, or a member through a trait, a `Deref` or a macro. */
-  rustSettled(name, source, uses, versions, stands) {
+  /** Rust: the same for one name. What a path names is in that file or nowhere; but a type may have a function from an `impl` in another file, or a member through a trait, a `Deref` or a macro. `variants`: the `Type.Variant` of `source` that no derive writes. */
+  rustSettled(name, source, uses, versions, stands, variants) {
     if (uses.some((item) => item.imported === name && item.heir && name.includes("."))) return versions.some(({ file, one }) => file === source && one.symbols.some((symbol) => symbol.name === rootSymbol(name) && symbol.kind === "interface"));
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf(".") + 1)];
     const has = (one, name2) => one.symbols.some((symbol) => symbol.name === name2);
@@ -3029,7 +3068,7 @@ var LocalGraph = class _LocalGraph {
     if (!this.complete) return false;
     if (versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "type"))) return false;
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
-    if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === "interface" && has(one, `${owner.name}.${last}`)))) return false;
+    if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) && !(one.variants?.some((each) => rootSymbol(each) === type) && variants().has(name)) || one.symbols.some((owner) => owner.kind === "interface" && has(one, `${owner.name}.${last}`)))) return false;
     const traits = versions.flatMap(({ one }) => one.bases?.[type] ?? []).filter((trait) => !PLAIN_TRAITS.test(trait));
     const known = (trait) => versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === trait && symbol.kind === "interface")) || this.graph.find(trait, 200).some((id) => this.graph.symbol(id)?.kind === "interface");
     if (!traits.every(known)) return false;
