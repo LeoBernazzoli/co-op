@@ -775,7 +775,9 @@ async function search(q) {
   else if (report.matches.length === 0) box.replaceChildren(h('div', { class: 'none' }, 'No name or path with that text in the code graph, which reads TypeScript, JavaScript, Python, Go, Java, C# and Rust files. Type a part of a path or of a name, or a whole path#Name.'));
   else box.replaceChildren(...report.matches.map((id) => h('button', { onclick: () => { closeSearch(); select(id); } }, id)));
   const count = report.available ? report.matches.length : 0;
-  announceSearch(count ? `${count} result${count === 1 ? '' : 's'} for ${q.trim()}.` : box.textContent);
+  const capped = count >= GRAPH_LIST_LIMIT;
+  if (capped) box.append(h('div', { class: 'none' }, 'There may be more results. Type more of the name to narrow the search.'));
+  announceSearch(count ? `${count}${capped ? '+' : ''} result${count === 1 ? '' : 's'} for ${q.trim()}.` : box.textContent);
 }
 $('search').addEventListener('input', (event) => {
   clearTimeout(searchTimer);
