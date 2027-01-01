@@ -811,7 +811,7 @@ test('require() and import() with a literal path are imports; anything else is i
   assert.deepEqual(js.usedBy('lib/b.ts#one'), ['main.js#direct']);
   assert.deepEqual(
     extract('main.js', files['main.js'], 'imports').imports.map((i) => `${i.local}=${i.imported}@${i.from}`),
-    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a'],
+    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a', 'import ./lib/b default=default@./lib/b'],
   );
   for (const value of ["require('./lib/a')", "import('./lib/a')"]) {
     const info = extract('m.js', `export const f = ${value};\n`, 'exports');
@@ -2022,6 +2022,39 @@ test('Python: an import inside a function counts for that function, and is told 
     'def f():\n    from other.cart import total',
     'def f():\n    from . import cart',
   ]) assert.deepEqual(await use(code), [], code);
+});
+
+test("TypeScript: const { load } = await import('./api') inside a function is told when a teammate removed the name (#840)", async (t) => {
+  const base = { 'api.ts': 'export function load() { return 1; }\n', 'other.ts': 'export function load() { return 2; }\n' };
+  const after = { ...base, 'api.ts': 'export function fetchAll() { return 1; }\n' };
+  const use = (code) => told(t, base, after, 'page.ts', `${code}\n`, true);
+
+  for (const code of [
+    "export async function page() { const { load } = await import('./api'); return load(); }",
+    "class Page { async open() { const { load } = await import('./api'); return load(); } }",
+    "const open = async () => { const { load } = await import('./api'); return load(); };",
+    "if (ready) { const { load } = await import('./api'); load(); }",
+    "test('loads', async () => { const { load } = await import('./api'); load(); });",
+    "export async function page() { const { load: get } = await import('./api'); return get(); }",
+    "import { load } from './other';\nexport async function page() { const { load: get } = await import('./api'); return load() + get(); }",
+  ]) assert.deepEqual(await use(code), ['load'], code);
+
+  // Top-level await import is still reported once
+  assert.deepEqual(await use("const { load } = await import('./api');\nexport { load };"), ['load']);
+
+  // Silent where code handles a missing name, uses nested require(), or is out of scope
+  for (const code of [
+    "export async function page() { const { load = null } = await import('./api'); return load; }",
+    "export async function page() { const { load: get = null } = await import('./api'); return get; }",
+    "export async function page() { const { load } = await import('./api').catch(() => ({})); return load; }",
+    "export async function page() { const { ...all } = await import('./api'); return all; }",
+    "export function page() { const { load } = require('./api'); return load(); }",
+    "export async function page() { const api = await import('./api'); return api; }",
+  ]) assert.deepEqual(await use(code), [], code);
+
+  // Top-level import from './other' and nested await import from './api' stay apart
+  const mixed = extract('page.ts', "import { load } from './other';\nexport async function page() { const { load } = await import('./api'); return load(); }\n", 'imports');
+  assert.deepEqual(mixed.imports.map((i) => `${i.local}=${i.imported}@${i.from}`), ['load=load@./other', 'import ./api load=load@./api']);
 });
 
 test('Python: a name used through its module is told when a teammate removed it', async (t) => {

@@ -6219,16 +6219,21 @@ function requested(call) {
   if (callee?.type !== "import" && callee?.text !== "require" || argument?.type !== "string" || more) return null;
   return stringValue(argument) || null;
 }
-function requireInto(declarator, info2) {
-  const from = requested(declarator.childForFieldName("value"));
+function requireInto(declarator, info2, nested = false) {
+  const value = declarator.childForFieldName("value");
+  if (nested) {
+    const call = value?.type === "await_expression" ? named2(value)[0] : null;
+    if (call?.type !== "call_expression" || call.childForFieldName("function")?.type !== "import") return false;
+  }
+  const from = requested(value);
   const name2 = declarator.childForFieldName("name");
   if (!from || !name2) return false;
-  if (name2.type === "identifier") info2.imports.push({ local: name2.text, imported: "*", from });
+  if (!nested && name2.type === "identifier") info2.imports.push({ local: name2.text, imported: "*", from });
   else if (name2.type !== "object_pattern") return false;
   for (const part of named2(name2)) {
-    if (part.type === "shorthand_property_identifier_pattern") info2.imports.push({ local: part.text, imported: part.text, from });
-    const [key, value] = [part.childForFieldName("key"), part.childForFieldName("value")];
-    if (part.type === "pair_pattern" && key?.type === "property_identifier" && value?.type === "identifier") info2.imports.push({ local: value.text, imported: key.text, from });
+    const [key, target] = [part.childForFieldName("key"), part.childForFieldName("value")];
+    const [imported, local] = part.type === "shorthand_property_identifier_pattern" ? [part.text, part.text] : part.type === "pair_pattern" && key?.type === "property_identifier" && target?.type === "identifier" ? [key.text, target.text] : [];
+    if (imported && local) info2.imports.push({ local: nested ? `import ${from} ${imported}` : local, imported, from });
   }
   return true;
 }
@@ -6403,11 +6408,17 @@ function extract(root, check) {
   const info2 = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === "exports") info2.namedExports = /* @__PURE__ */ new Map();
   const localExports = [];
+  const topLevel = /* @__PURE__ */ new Set();
   for (const statement of named2(root)) {
     if (statement.type === "import_statement") importInto(statement, info2);
     else if (check === "imports") {
       if (statement.childForFieldName("source")) exportInto(statement, info2, localExports);
-      for (const declarator of named2(statement)) if (declarator.type === "variable_declarator") requireInto(declarator, info2);
+      for (const declarator of named2(statement)) {
+        if (declarator.type === "variable_declarator") {
+          topLevel.add(declarator.id);
+          requireInto(declarator, info2);
+        }
+      }
     } else if (statement.type === "export_statement") exportInto(statement, info2, localExports);
     else if (statement.type === "expression_statement") {
       const inner = named2(statement)[0];
@@ -6429,12 +6440,27 @@ function extract(root, check) {
   }
   if (check === "imports") {
     const direct = importedFields(root, info2.imports);
+    const seen = /* @__PURE__ */ new Set();
     for (const { imported, from } of info2.reexports) info2.imports.push({ local: "", imported, from });
     info2.modules = [];
-    for (const node of root.descendantsOfType(["import_statement", "import_require_clause", "export_statement", "call_expression"])) {
-      const from = node && (stringValue(node.childForFieldName("source")) || requested(node));
+    for (const node of root.descendantsOfType(["import_statement", "import_require_clause", "export_statement", "call_expression", "variable_declarator"])) {
+      if (!node) continue;
+      if (node.type === "variable_declarator") {
+        if (!topLevel.has(node.id)) {
+          const before = info2.imports.length;
+          requireInto(node, info2, true);
+          for (let i2 = info2.imports.length - 1; i2 >= before; i2--) {
+            const item = info2.imports[i2];
+            const key = `${item.from}\0${item.imported}`;
+            if (seen.has(key)) info2.imports.splice(i2, 1);
+            else seen.add(key);
+          }
+        }
+        continue;
+      }
+      const from = stringValue(node.childForFieldName("source")) || requested(node);
       if (from) info2.modules.push({ from, names: [] });
-      const name2 = node && direct.get(node.id);
+      const name2 = direct.get(node.id);
       if (from && name2) info2.imports.push({ local: `import ${from} ${name2}`, imported: name2, from });
     }
   }

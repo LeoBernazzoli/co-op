@@ -336,16 +336,25 @@ function requested(call: Node | null): string | null {
 }
 
 /** `const x = require('./a')`, `const { f, g: h } = await import('./a')`: an import under another spelling. */
-function requireInto(declarator: Node, info: FileInfo): boolean {
-  const from = requested(declarator.childForFieldName('value'));
+function requireInto(declarator: Node, info: FileInfo, nested = false): boolean {
+  const value = declarator.childForFieldName('value');
+  if (nested) {
+    const call = value?.type === 'await_expression' ? named(value)[0] : null;
+    if (call?.type !== 'call_expression' || call.childForFieldName('function')?.type !== 'import') return false;
+  }
+  const from = requested(value);
   const name = declarator.childForFieldName('name');
   if (!from || !name) return false;
-  if (name.type === 'identifier') info.imports.push({ local: name.text, imported: '*', from });
+  if (!nested && name.type === 'identifier') info.imports.push({ local: name.text, imported: '*', from });
   else if (name.type !== 'object_pattern') return false;
   for (const part of named(name)) {
-    if (part.type === 'shorthand_property_identifier_pattern') info.imports.push({ local: part.text, imported: part.text, from });
-    const [key, value] = [part.childForFieldName('key'), part.childForFieldName('value')];
-    if (part.type === 'pair_pattern' && key?.type === 'property_identifier' && value?.type === 'identifier') info.imports.push({ local: value.text, imported: key.text, from });
+    const [key, target] = [part.childForFieldName('key'), part.childForFieldName('value')];
+    const [imported, local] =
+      part.type === 'shorthand_property_identifier_pattern' ? [part.text, part.text]
+      : part.type === 'pair_pattern' && key?.type === 'property_identifier' && target?.type === 'identifier' ? [key.text, target.text]
+      : [];
+    // No identifier has a space: a nested binding stays apart from a top-level one of the same name.
+    if (imported && local) info.imports.push({ local: nested ? `import ${from} ${imported}` : local, imported, from });
   }
   return true;
 }
@@ -557,11 +566,17 @@ function extract(root: Node, check?: Check): FileInfo {
   const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === 'exports') info.namedExports = new Map();
   const localExports: LocalExports = [];
+  const topLevel = new Set<number>();
   for (const statement of named(root)) {
     if (statement.type === 'import_statement') importInto(statement, info);
     else if (check === 'imports') {
       if (statement.childForFieldName('source')) exportInto(statement, info, localExports);
-      for (const declarator of named(statement)) if (declarator.type === 'variable_declarator') requireInto(declarator, info);
+      for (const declarator of named(statement)) {
+        if (declarator.type === 'variable_declarator') {
+          topLevel.add(declarator.id);
+          requireInto(declarator, info);
+        }
+      }
     } else if (statement.type === 'export_statement') exportInto(statement, info, localExports);
     else if (statement.type === 'expression_statement') {
       // `namespace X {}` is wrapped in an expression statement.
@@ -585,14 +600,29 @@ function extract(root: Node, check?: Check): FileInfo {
   }
   if (check === 'imports') {
     const direct = importedFields(root, info.imports);
+    const seen = new Set<string>();
     // Passed on under no name of this file: `export { a } from './b'` needs `a` as an import does.
     for (const { imported, from } of info.reexports) info.imports.push({ local: '', imported, from });
     info.modules = [];
-    for (const node of root.descendantsOfType(['import_statement', 'import_require_clause', 'export_statement', 'call_expression'])) {
-      const from = node && (stringValue(node.childForFieldName('source')) || requested(node));
+    for (const node of root.descendantsOfType(['import_statement', 'import_require_clause', 'export_statement', 'call_expression', 'variable_declarator'])) {
+      if (!node) continue;
+      if (node.type === 'variable_declarator') {
+        if (!topLevel.has(node.id)) {
+          const before = info.imports.length;
+          requireInto(node, info, true);
+          for (let i = info.imports.length - 1; i >= before; i--) {
+            const item = info.imports[i]!;
+            const key = `${item.from}\0${item.imported}`;
+            if (seen.has(key)) info.imports.splice(i, 1);
+            else seen.add(key);
+          }
+        }
+        continue;
+      }
+      const from = stringValue(node.childForFieldName('source')) || requested(node);
       if (from) info.modules.push({ from, names: [] });
       // `const f = require('./a').f`: no identifier has a space, as above.
-      const name = node && direct.get(node.id);
+      const name = direct.get(node.id);
       if (from && name) info.imports.push({ local: `import ${from} ${name}`, imported: name, from });
     }
   }
