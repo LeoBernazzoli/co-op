@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+1b52f81221" : "dev";
+var BUILD = true ? "2.0.8+f1e5c597cd" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5142,10 +5142,30 @@ function isPlanFile(absolutePath) {
   if (extra && path.startsWith(resolve2(extra) + sep2)) return true;
   return path.split(sep2).join("/").includes("/.claude/plans/");
 }
+function stripInlineMarkdown(text2) {
+  let sep3 = "\0";
+  while (text2.includes(sep3)) sep3 += "\0";
+  const code = [];
+  const masked = text2.replace(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, (_, _ticks, inner) => {
+    const trimmed = inner.length >= 2 && inner.startsWith(" ") && inner.endsWith(" ") && inner.trim() ? inner.slice(1, -1) : inner;
+    return `${sep3}${code.push(trimmed) - 1}${sep3}`;
+  });
+  const emphasis = /(^|[\s(\[{"'—–])(\*{1,3}|_{1,3})(?!\s)(.+?)(?<!\s)\2(?=$|\s|[)\]}"'.,:;!?—–](?![\p{L}\p{N}_]))/gu;
+  let plain2 = masked;
+  for (; ; ) {
+    const next = plain2.replace(
+      emphasis,
+      (match, pre, _delim, inner) => /^[*_]+$/.test(inner) ? match : `${pre}${inner}`
+    );
+    if (next === plain2) break;
+    plain2 = next;
+  }
+  return plain2.replace(new RegExp(`${sep3}(\\d+)${sep3}`, "g"), (_, index) => code[Number(index)] ?? "");
+}
 function planTitle(text2) {
   const lines = text2.split("\n").map((line) => line.trim());
   const heading = lines.find((line) => /^#{1,6}\s+\S/.test(line));
-  const title = (heading ?? lines.find(Boolean) ?? "").replace(/^#{1,6}\s+/, "").replace(/[*_`]/g, "");
+  const title = stripInlineMarkdown((heading ?? lines.find(Boolean) ?? "").replace(/^#{1,6}\s+/, ""));
   return title.slice(0, LIMITS.maxPlanTitle);
 }
 function mentionedFiles(text2, files) {
