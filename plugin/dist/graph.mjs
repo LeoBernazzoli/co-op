@@ -6086,6 +6086,27 @@ function withPlainTypeArguments(source, parser) {
   }
   return out2 + source.slice(done);
 }
+var IMPORT_TYPE_PARTS = /\/\/.*|\/\*[^]*?(?:\*\/|$)|\b(?:keyof|readonly)(?=\s+import\()|\bimport\(\s*(?:'[^'\n]*'|"[^"\n]*")\s*\)((?:\s*\.\s*[\p{L}\p{N}_$]+)+)(?:(?=\[)|(<)(?!\s*>))|'[^'\n]*'|"[^"\n]*"|`[^`]*(?:`|$)|=>|[<,]\s*>|[<>()[\]{}]/gu;
+function withPlainImportTypes(source) {
+  const open = [];
+  let whole = true;
+  const plain2 = source.replace(IMPORT_TYPE_PARTS, (part, name2, angle) => {
+    if (/^(keyof|readonly)$/.test(part)) return " ".repeat(part.length);
+    if (name2) {
+      if (angle) open.push("import");
+      return `${part.slice(0, part.lastIndexOf(name2))}${name2.replace(/[^\n]/g, " ").slice(0, -1)}|${angle ? "[" : ""}`;
+    }
+    if (!open.length) return part;
+    if (/^[<([{]$/.test(part)) open.push(part);
+    else if (/^[>)\]}]$/.test(part)) {
+      const from = open.pop();
+      if (from === "import" && part === ">") return "]";
+      whole &&= /^(<>|\(\)|\[\]|\{\})$/.test(`${from}${part}`);
+    } else if (/^[<,]\s*>$/.test(part)) whole = false;
+    return part;
+  });
+  return whole && !open.length ? plain2 : source;
+}
 var JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
 var JAVA_ANNOTATION = /@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?/yu;
 var JAVA_SPACE = /\s*/y;
@@ -6141,7 +6162,7 @@ function readable(source, grammar, parser) {
   if (grammar === "java") return withoutUnsupportedJava(source);
   if (grammar === "rust") return readableRust(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
-  return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"), parser);
+  return withPlainTypeArguments(withPlainImportTypes(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *")), parser);
 }
 var MAX_BROKEN_MS = 300;
 var loading = null;

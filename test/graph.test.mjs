@@ -2188,6 +2188,47 @@ test('TypeScript: a type in front of a backtick, or that of a module in front of
   assert.deepEqual(symbols('Page.tsx', page)?.map((symbol) => symbol.name), ['Page', 'T']);
 });
 
+test("TypeScript: what follows import('./row').Row in a type does not hide the file (#844)", async (t) => {
+  const page = (type) => `import type { Item, Key } from './row';\nimport { total } from './money';\n\nexport function page(rows: ${type}, more = total) {\n  return (await import('./list')).list[0] ?? import('./more').then((m) => m.rows[0]);\n}\nexport const last = 1;\n`;
+  const types = {
+    "import('./a').Row[]": [],
+    "import('./a').Row[][]": [],
+    'import("./a").Row[\'id\'][]': [],
+    "import('./a').Row[Key]": ['Key'],
+    "import('./a').Page<string>": [],
+    "import('./a').Page<Item, Key>[]": ['Item', 'Key'],
+    "import('./a').Page<import('./b').Page<{ of: Item }>, (key: Key) => '>'>": ['Item', 'Key'],
+    "import('./a').ui.Page<\n  Item, // one, >\n  Map<string, Key>\n>": ['Item', 'Key'],
+    "keyof import('./a').Row": [],
+    "readonly import('./a').Row[]": [],
+    "Promise<import('./a').Row[]> | import('./a').P<Item>['id']": ['Item'],
+  };
+  for (const ext of ['ts', 'tsx']) {
+    for (const [type, used] of Object.entries(types)) {
+      const code = page(type);
+      const read = extract(`page.${ext}`, code, 'imports');
+      assert(read, `${ext} ${type}`);
+      for (const from of ['./a', './list', './more']) assert(read.modules.some((item) => item.from === from), `${type} ${from}`);
+      const { symbols } = extract(`page.${ext}`, code);
+      const end = code.split('\n').length - 2;
+      assert.deepEqual(symbols.map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]), [['page', 4, end], ['last', end + 1, end + 1]], type);
+      assert.deepEqual(symbols[0].refs.filter((ref) => /^(Item|Key)$/.test(ref)).sort(), used, type);
+    }
+    // Of the file that has such a type, and of what it takes from another.
+    const files = { [`page.${ext}`]: page("import('./a').Page<Item>[]"), 'money.ts': 'export const total = 1;\n' };
+    const his = { [`page.${ext}`]: files[`page.${ext}`].replace('function page', 'function list'), 'money.ts': 'export const sum = 1;\n' };
+    assert.deepEqual(await told(t, files, his, 'use.ts', "import { page } from './page';\npage([]);\n"), ['page']);
+    assert.deepEqual(await told(t, files, his, `page.${ext}`, files[`page.${ext}`]), ['total']);
+    for (const half of ['Row[', "Row['id'", 'Row<Item', 'Row<Item)', 'Row<Item]', 'Row<>', 'Row<Item, >', 'Row<\n  Item\n  Key\n>', 'Row<Map<Item, >>', 'Row<{ of: }>', 'Row<(Item>)'])
+      assert.equal(extract(`half.${ext}`, `export let rows: import('./a').${half};\n`, 'imports'), null, half);
+  }
+  // One pass, however deep: with one that starts again at each, this takes longer than anybody waits.
+  const before = process.cpuUsage();
+  for (const [open, close] of [["import('./a').B<", '>'], ["import('./a').B<1 2, ", '>'], ["import('./a').B<", ''], ["import('./a').B[", ''], ['[', ''], [' ', '']])
+    extract('deep.ts', `let broken = ;\nlet a: import('./a').B${open.repeat(1000)}C${close.repeat(1000)};\n`, 'imports');
+  assert(process.cpuUsage(before).user < 2e6, `${process.cpuUsage(before).user / 1000} ms`);
+});
+
 test('the graph keeps the names of a file in memory, not its text', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-heap-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -2330,6 +2371,7 @@ test('a file eight times as large takes about eight times as long to read, whate
     'calls on a module in one another': ['a.js', 'imports', 600, inside("const api = require('./a');\n", 'api.f(', '1', ')', ';')],
     'names read on a require in one list': ['a.js', 'imports', 150, lines('f(', (i) => `require('./a').x${i}, `, '1);')],
     'calls on a require in one another': ['a.js', 'imports', 60, inside('', "require('./a').f(", '1', ')', ';')],
+    'import types in one another': ['a.ts', 'imports', 60, inside('let a: ', "import('./a').B<", 'C', '>', ';')],
     'a Python function with many imports': ['a.py', undefined, 80, lines(`def f():\n${members}`, () => ' import x\n')],
     'a Python function with many different imports': ['a.py', undefined, 60, lines(`def f():\n${members}`, (i) => ` import x${i} as x\n`)],
     'Python tuples in tuples': ['a.py', 'names', 60, inside('a = ', '(q, ', 'q', ')')],
