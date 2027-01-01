@@ -387,6 +387,32 @@ test('#713: --version and -h answer without a database, and the line at the star
   assert.equal(/coop-server (\S+) /.exec(line)[1], version.stdout.trim());
 });
 
+test('#731: people, allow and remove end with 1 where there is no database, and make none', async (t) => {
+  const { dir } = folder(t);
+  for (const args of [['people'], ['allow', 'Maya'], ['remove', 'Maya']]) {
+    const missing = join(dir, `typo-${args[0]}`, 'relay.db');
+    const answer = await run(process.execPath, [SERVER, ...args, '--db', missing], { env });
+    assert.equal(answer.code, 1, args.join(' '));
+    assert.equal(answer.stdout, '', args.join(' '));
+    assert.ok(answer.stderr.includes(`no database at ${missing}`), answer.stderr);
+    assert.match(answer.stderr, /--db/, args.join(' '));
+    assert.throws(() => statSync(join(dir, `typo-${args[0]}`)), `${args.join(' ')} made a folder`);
+  }
+
+  // invite makes the database: on a new machine it can be the first command.
+  const fresh = join(dir, 'typo-invite', 'relay.db');
+  const made = await run(process.execPath, [SERVER, 'invite', 'Maya', '--repo', SHOP, '--address', ADDRESS, '--db', fresh], { env });
+  assert.equal(made.code, 0, made.stderr);
+  assert.match(made.stdout, /^wss:\/\/relay\.example\.com:7667#[A-Za-z0-9_-]{43}\n$/);
+
+  // A database that is there and holds nobody answers as it did, with 0.
+  const empty = join(dir, 'empty.db');
+  openDatabase(empty).close();
+  const people = await run(process.execPath, [SERVER, 'people', '--db', empty], { env });
+  assert.deepEqual({ code: people.code, stdout: people.stdout }, { code: 0, stdout: '' });
+  assert.match(people.stderr, /^nobody has an access in /);
+});
+
 test('the database of an older relay is upgraded with what it holds', async (t) => {
   const { db, command, invite, relay: start } = folder(t);
   const old = new DatabaseSync(db);
