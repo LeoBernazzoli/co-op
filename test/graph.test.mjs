@@ -3782,3 +3782,64 @@ test('a teammate moves a member to a nested base of a generic type, or removes i
     assert.deepEqual(await told(t, java, changed, 'shop/Report.java', use), present ? [] : ['Request.required']);
   }
 });
+
+test('Go: the elements of a slice or map type with a name of its own are followed to their type', async (t) => {
+  const level = 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc (l *Level) Free() int { return 0 }\n\ntype Other struct{ OnHand int }\n';
+  const list = 'package stock\n\ntype Levels []*Level\n\ntype ByBin map[string]Level\n\ntype Rows []Levels\n\ntype Others []Other\n\ntype Best = Levels\n\ntype List[T any] []T\n\nfunc (l Levels) Len() int { return len(l) }\n\nfunc Load() Levels { return nil }\n';
+  const sort = 'package app\n\nimport "shop/stock"\n\ntype byHand []stock.Level\n\ntype shelf struct{ levels stock.Levels }\n';
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': level, 'stock/list.go': list, 'app/sort.go': sort };
+  const use = (code, from = 'OnHand int }\n\nfunc', to = 'Count int }\n\nfunc', more = {}) => told(t, files, { 'stock/level.go': level.replace(from, to), ...more }, 'app/sort.go', `${sort}\n${code}\n`);
+  for (const code of [
+    // As today.
+    'func f(ls []stock.Level) { _ = ls[0].OnHand }',
+
+    'func f(ls stock.Levels) { _ = ls[0].OnHand }',
+    'func f(ls stock.Levels) { for _, l := range ls { _ = l.OnHand } }',
+    'func f(ls *stock.Levels) { _ = (*ls)[0].OnHand }',
+    'func f(ls stock.Best) { _ = ls[0].OnHand }',
+    'func f(all []stock.Levels) { _ = all[0][0].OnHand }',
+    'func (b byHand) Less(i, j int) bool { return b[i].OnHand < b[j].OnHand }',
+    'func f(m stock.ByBin) { _ = m["a"].OnHand }',
+    'func f(m stock.ByBin) { for _, l := range m { _ = l.OnHand } }',
+    'func f() { for _, l := range stock.Load() { _ = l.OnHand } }',
+    'func (s shelf) f() { _ = s.levels[0].OnHand }',
+    'func f(rows stock.Rows) { for _, ls := range rows { _ = ls[0].OnHand } }',
+    'var ls = stock.Levels{{OnHand: 1}}',
+    'var m = stock.ByBin{"a": {OnHand: 1}}',
+  ]) assert.deepEqual(await use(code), ['Level.OnHand'], code);
+  assert.deepEqual(await use('func f(ls stock.Levels) { ls[0].Free() }', 'Free()', 'Left()'), ['Level.Free'], 'a method');
+
+  for (const code of [
+    'func f(ls stock.Levels) { _ = ls.OnHand }',
+    'func f(ls stock.Levels) { for l := range ls { _ = l.OnHand } }',
+    'func f(ls stock.Others) { _ = ls[0].OnHand }',
+    'func f(rows stock.Rows) { _ = rows[0].OnHand }',
+    'func f(ls stock.List[stock.Other]) { _ = ls[0].OnHand }',
+    'func f() { type Levels []stock.Other; var ls Levels; _ = ls[0].OnHand }',
+    'func f(ls stock.Levels) { { ls := others(); _ = ls[0].OnHand } }',
+  ]) assert.deepEqual(await use(code), [], code);
+  // The file being written has another `byHand` than the one on disk.
+  assert.deepEqual(await told(t, files, { 'stock/level.go': level.replace('OnHand', 'Count') }, 'app/sort.go', `${sort.replace('[]stock.Level', '[]stock.Other')}\nfunc f(b byHand) { _ = b[0].OnHand }\n`), []);
+
+  // What the teammate's version of the types on the way says.
+  const root = mkdtempSync(join(tmpdir(), 'coop-levels-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const graph = new LocalGraph({ root }, await import('../packages/graph/src/index.ts'), extract, () => {});
+  await graph.sync();
+  while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
+  const settled = (text, his) => {
+    const uses = graph.imports('app/sort.go', text).get('stock/level.go') ?? [];
+    return graph.settled('app/sort.go', text, 'stock/level.go', ['Level.OnHand'], uses, new Map(Object.entries({ 'stock/level.go': level.replace('OnHand', 'Count'), ...his })), new Set());
+  };
+  const rows = `${sort}\nfunc f(rows stock.Rows) { _ = rows[0][0].OnHand }\n`;
+  assert.deepEqual(settled(rows, {}), ['Level.OnHand']);
+  assert.deepEqual(settled(rows, { 'stock/list.go': `${list}\nvar size = 1\n` }), ['Level.OnHand'], 'a change beside them');
+  for (const [from, to] of [['Levels []*Level', 'Levels []*Other'], ['Rows []Levels', 'Rows []Others'], ['type Rows []Levels', '']]) {
+    assert.deepEqual(settled(rows, { 'stock/list.go': list.replace(from, to) }), [], to || 'gone');
+  }
+});

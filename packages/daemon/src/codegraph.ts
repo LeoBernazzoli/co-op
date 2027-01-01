@@ -693,6 +693,8 @@ export class LocalGraph {
     // By folder, and apart what is used as a name of the file's own package (`local` is empty) and through an import.
     const wanted = new Map<string, { folder: string; own: boolean; items: ImportInfo[] }>();
     const want = (folder: string, own: boolean, item: Pick<ImportInfo, 'imported' | 'calls' | 'literals' | 'via'>) => {
+      // A declaration of this very file that is written otherwise now: the steps followed the one on disk.
+      if (item.via?.some((at) => at.path === path && !info.symbols.some((symbol) => symbol.name === at.name && symbol.result === at.result))) return;
       if (own && (declared.has(item.imported) || info.open?.includes(rootSymbol(item.imported)))) return;
       const key = `${folder}${own}`;
       if (!wanted.has(key)) wanted.set(key, { folder, own, items: [] });
@@ -737,13 +739,21 @@ export class LocalGraph {
       if (!symbol?.result || !next || !to) return false;
       via.push({ path, name: declaration, result: symbol.result });
       const value = { folder: to, name: next.name, many: next.many, channel: next.channel };
+      // `Levels(x)`: a type is no value.
+      if (symbol.kind === 'type' && !type) return false;
       [type, returns] = symbol.kind === 'function' || symbol.kind === 'method' ? [null, value] : [value, null];
       return true;
+    };
+    /** An element of `type`: for `type Levels []Level`, or a type made from that, by its declaration. */
+    const element = (): typeof type => {
+      for (let depth = 0; type && !type.many; depth++) if (depth > 5 || !enter(type.folder, type.name)) return null;
+      return type && !type.channel ? { folder: type.folder, name: type.name, many: false } : null;
     };
     if (held && !enter(folder, name)) return;
     for (const step of steps.slice(0, -1)) {
       if (step === '()') [type, returns] = [returns, null];
-      else if (step === '[]' || step === '<-') type = type?.many && (step === '<-' ? type.channel : !type.channel) ? { folder: type.folder, name: type.name, many: false } : null;
+      else if (step === '[]') type = element();
+      else if (step === '<-') type = type?.many && type.channel ? { folder: type.folder, name: type.name, many: false } : null;
       else if (!type || type.many || !enter(type.folder, `${type.name}.${step}`)) return;
       if (!type && !returns) return;
     }

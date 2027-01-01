@@ -4951,7 +4951,7 @@ function extractGo(root, check) {
     return type && free(type.of || type.name) ? { ...type, steps: [] } : null;
   };
   const step = (value, to) => value && !value.many && value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
-  const elementOf = (value) => value?.channel ? null : value?.many ? { ...value, many: false } : value?.held || value?.steps.length ? step(value, "[]") : null;
+  const elementOf = (value) => value?.channel ? null : value?.many ? { ...value, many: false } : step(value, "[]");
   const received = (value) => value?.channel ? { ...value, many: false, channel: void 0 } : value?.held || value?.steps.length ? step(value, "<-") : null;
   const valueOf = (node) => {
     if (!info2.uses || !node) return null;
@@ -5012,7 +5012,7 @@ function extractGo(root, check) {
   };
   const literal = (body2, value, indexed) => {
     const items = named(body2);
-    if (value && !value.many && !value.held && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
+    if (value && !value.many && !value.held && !value.steps.length && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
     for (const item of items) {
       const key = item.type === "keyed_element" ? named(item.childForFieldName("key"))[0] : null;
       const element = named(item.type === "keyed_element" ? item.childForFieldName("value") : item)[0];
@@ -5153,7 +5153,7 @@ function extractGo(root, check) {
     const name2 = spec.childForFieldName("name")?.text;
     const type = spec.childForFieldName("type");
     if (!name2 || !type) return;
-    add2(name2, type.type === "interface_type" ? "interface" : "type", range, used(() => visit(spec)));
+    add2(name2, type.type === "interface_type" ? "interface" : "type", range, used(() => visit(spec)), goType(type.text)?.channel ? void 0 : own(spec, type.text));
     let open = spec.type === "type_alias" || goType(type.text)?.many === false && !PREDECLARED.has(type.text);
     const inner = (part) => () => {
       if (!check) scoped(() => (bindTypeParameters(spec), visit(part)));

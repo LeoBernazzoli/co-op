@@ -990,7 +990,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **Go**
 
 - Names of the file's own package and of the packages it imports.
-- Fields and methods of their types, where the declarations say the type of what comes before the dot. In `l.OnHand`, that is a parameter, a receiver, a variable, an element of a slice or a map in a `for ... range`, or a value received from a channel (`<-jobs` or `for job := range jobs`). It can also be what a function returns: `stock.New().Find("a").OnHand`.
+- Fields and methods of their types, where the declarations say the type of what comes before the dot. In `l.OnHand`, that is a parameter, a receiver, a variable, an element of a slice or a map (`levels[0].OnHand`, or in a `for ... range`), also of one whose type has a name (`type Levels []Level`), or a value received from a channel (`<-jobs` or `for job := range jobs`). It can also be what a function returns: `stock.New().Find("a").OnHand`.
 - Structs written without field names (`Row{"a", 1}`), which have to give every field.
 
 **Java and C#**
