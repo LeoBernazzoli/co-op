@@ -1654,6 +1654,7 @@ The invite then says `wss://relay.example.com`. The relay itself is not reachabl
 
 - **The log:** `docker compose -f deploy/compose.yml logs relay`. It warns about plain WebSocket all the same, since the relay cannot know that it is behind Caddy.
 - **The image alone:** `docker build -f deploy/Dockerfile -t coop-relay .` makes it. It listens on 7667, keeps its database in `/data`, and lets in only people who were invited.
+- **In Kubernetes:** a Service named `coop` injects `COOP_PORT=tcp://...` into every pod in the namespace; start the relay with `--port 7667` (which wins over the variable) or set `enableServiceLinks: false` on the pod.
 
 ### Backup
 

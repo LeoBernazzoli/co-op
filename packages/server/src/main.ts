@@ -148,14 +148,22 @@ async function main(): Promise<void> {
   if (command === 'uninstall') return uninstall(dbPath);
   if (command !== undefined && !installing) return manage(command, names, dbPath, values.repo ?? [], address ?? addressOf(kept) ?? '');
 
-  const port = Number(values.port ?? (process.env.COOP_PORT || kept.port || DEFAULT_PORT));
+  const portSource =
+    values.port !== undefined
+      ? { from: '--port', raw: values.port }
+      : process.env.COOP_PORT
+        ? { from: 'COOP_PORT', raw: process.env.COOP_PORT }
+        : kept.port !== undefined
+          ? { from: 'installed port', raw: String(kept.port) }
+          : { from: 'default port', raw: String(DEFAULT_PORT) };
+  const port = portSource.raw.trim() === '' ? Number.NaN : Number(portSource.raw);
   const host = values.host ?? (process.env.COOP_HOST || kept.host || (installing ? '0.0.0.0' : '127.0.0.1'));
   const token = values.token ?? process.env.COOP_TOKEN ?? '';
   const ttlHours = Number(values['offline-ttl-hours'] ?? kept['offline-ttl-hours'] ?? 12);
   const certPath = values['tls-cert'] ?? (process.env.COOP_TLS_CERT || kept['tls-cert'] || '');
   const keyPath = values['tls-key'] ?? (process.env.COOP_TLS_KEY || kept['tls-key'] || '');
 
-  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`bad --port: ${values.port}`);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`bad ${portSource.from}: ${portSource.raw}`);
   if (!Number.isFinite(ttlHours) || ttlHours <= 0) throw new Error('bad --offline-ttl-hours');
   if (Boolean(certPath) !== Boolean(keyPath)) throw new Error('--tls-cert and --tls-key go together: pass both, or neither');
   const tls = certPath ? readTls(certPath, keyPath) : undefined;

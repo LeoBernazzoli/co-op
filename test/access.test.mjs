@@ -387,6 +387,59 @@ test('#713: --version and -h answer without a database, and the line at the star
   assert.equal(/coop-server (\S+) /.exec(line)[1], version.stdout.trim());
 });
 
+test('#763: bad COOP_PORT names the variable and value, empty --port is refused, and --port wins over COOP_PORT', async (t) => {
+  const { db, running } = folder(t);
+  const stopChild = (child) => () =>
+    new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
+      child.once('exit', resolve);
+      child.kill();
+    });
+
+  const k8s = await run(process.execPath, [SERVER, '--db', db], {
+    env: { ...env, COOP_PORT: 'tcp://10.96.12.7:7667' },
+  });
+  assert.equal(k8s.code, 1);
+  assert.equal(k8s.stderr.trim(), 'coop-server: bad COOP_PORT: tcp://10.96.12.7:7667');
+
+  const badFlag = await run(process.execPath, [SERVER, '--port', 'abc', '--db', db], { env });
+  assert.equal(badFlag.code, 1);
+  assert.equal(badFlag.stderr.trim(), 'coop-server: bad --port: abc');
+
+  const emptyFlag = await run(process.execPath, [SERVER, '--port', '', '--db', db], { env });
+  assert.equal(emptyFlag.code, 1);
+  assert.equal(emptyFlag.stderr.trim(), 'coop-server: bad --port:');
+
+  // --port 0 still picks a free port and overrides a Kubernetes-style COOP_PORT.
+  const child = spawn(process.execPath, [SERVER, '--port', '0', '--db', ':memory:'], {
+    env: { ...process.env, ...env, COOP_PORT: 'tcp://10.96.12.7:7667' },
+  });
+  running.push({ stop: stopChild(child) });
+  let out = '';
+  child.stdout.on('data', (chunk) => (out += chunk));
+  await waitFor(() => /listening on ws:\/\/127\.0\.0\.1:\d+/.test(out), {
+    what: '--port 0 to win over COOP_PORT and bind a free port',
+  });
+
+  // An empty COOP_PORT still counts as unset (falls back to default port 7667, never rejected as bad COOP_PORT).
+  const emptyEnvChild = spawn(process.execPath, [SERVER, '--db', ':memory:'], {
+    env: { ...process.env, ...env, COOP_PORT: '' },
+  });
+  running.push({ stop: stopChild(emptyEnvChild) });
+  let emptyEnvOut = '';
+  let emptyEnvErr = '';
+  emptyEnvChild.stdout.on('data', (chunk) => (emptyEnvOut += chunk));
+  emptyEnvChild.stderr.on('data', (chunk) => (emptyEnvErr += chunk));
+  await waitFor(
+    () =>
+      /listening on ws:\/\/127\.0\.0\.1:7667/.test(emptyEnvOut) ||
+      /EADDRINUSE/.test(emptyEnvErr) ||
+      emptyEnvChild.exitCode !== null,
+    { what: 'empty COOP_PORT to fall back to default port 7667' },
+  );
+  assert.doesNotMatch(emptyEnvErr, /bad COOP_PORT/);
+});
+
 test('the database of an older relay is upgraded with what it holds', async (t) => {
   const { db, command, invite, relay: start } = folder(t);
   const old = new DatabaseSync(db);
