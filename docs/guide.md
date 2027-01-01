@@ -129,7 +129,7 @@ Teammates who use another agent find its steps [below](#which-agent-does-what).
 #### On Windows
 
 - **The `coop` command** runs in Git Bash, PowerShell and cmd.
-- **Some agents need a script named `coop`.** The one shown in [their sections](#which-agent-does-what) is for Git Bash. For PowerShell or cmd make `coop.cmd` instead, with `@"<folder>\coop.cmd" %*`. There `<folder>` is the one that holds the `coop` the script runs.
+- **Some agents need a script named `coop`.** The one shown in [their sections](#which-agent-does-what) is for Git Bash. For PowerShell or cmd make `coop.cmd` instead, with `@"<folder>\coop.cmd" %*`. There `<folder>` is the one that holds the `coop` the script runs. For Codex the version is in its name: write the new one there after an update.
 - **Line ends.** Checkouts whose files end their lines with CRLF, as git makes them on Windows by default, work with teammates' LF ones.
 
 ### When it does not connect
@@ -217,7 +217,7 @@ What is the same for all of them but Claude Code:
 
 A [new version](https://github.com/LeoBernazzoli/co-op/releases) changes nothing until you ask for it. Update the relay first, then people in any order: the [README](../README.md#update-or-remove-it) has the commands for the relay and for Claude Code.
 
-- **Codex:** `codex plugin marketplace upgrade coop && codex plugin add coop@coop`. Then start it again and trust the hooks once more in `/hooks`.
+- **Codex:** quit it, then `codex plugin marketplace upgrade coop && codex plugin add coop@coop`. Start it again and trust the hooks once more in `/hooks`.
 - **The other agents:** their [sections](#which-agent-does-what) say how to update and how to remove co-op.
 - **Your `coop` script is from before 2.0.** Replace it with the one in your agent's setup prompt, which also tells co-op which agent you use.
 - **A relay with one team token, from before 1.4,** goes on working. Stop it and start it again as you did the first time, or [invite everyone](#inviting-and-removing-people) and drop the token.
