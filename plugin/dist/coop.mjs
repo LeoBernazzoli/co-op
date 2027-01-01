@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+e117c8835d" : "dev";
+var BUILD = true ? "2.0.8+ee9b5c3991" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6396,6 +6396,7 @@ ${state2}`;
       asTaken = unchanged;
       ownGone = gone;
       scannedAt = started;
+      forgetEnded();
       for (const { path } of changed) queueTrial(path);
       queueMoved();
       if (switched) for (const peer of peers.values()) {
@@ -6495,6 +6496,13 @@ ${state2}`;
     }
     return [...named3].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(b.online) - Number(a.online))[0];
   };
+  const forgetEnded = () => {
+    if (own.rebasing) return;
+    const standing = new Set([...toldTrial.keys()].map((key3) => `${own.branch}|${key3}`));
+    for (const s of sessions.values()) for (const { heard } of [s, ...s.subagents?.values() ?? []]) for (const of of heard?.keys() ?? []) {
+      if (of.startsWith(`${own.branch}|`) && !standing.has(of) && !own.lights.some((light) => light.kind === "edit" && of.endsWith(`|${light.path}`))) heard?.delete(of);
+    }
+  };
   const noteTakenBack = (peer, previous = peer) => {
     if (!own.branch) return;
     const edits = ({ lights }) => new Map(lights.filter((l) => l.kind === "edit").map((l) => [l.path, l.touchedAt]));
@@ -6511,6 +6519,7 @@ ${state2}`;
         }
       }
     }
+    forgetEnded();
   };
   const acceptPeer = (raw) => {
     if (!raw || raw.clientId === clientId) return;

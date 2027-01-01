@@ -1443,6 +1443,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       asTaken = unchanged;
       ownGone = gone;
       scannedAt = started;
+      forgetEnded();
       // Only now: a trial does nothing for a file that is not on the board yet, and git can take longer than it waits (#498).
       for (const { path } of changed) queueTrial(path);
       queueMoved();
@@ -1575,6 +1576,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return [...named].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(b.online) - Number(a.online))[0] as Presence;
   };
 
+  /** A conflict that ended, in a file that is undone here too: made again on both sides it is news, whether or not a session was told that it ended. In the middle of a rebase the file is only away. */
+  const forgetEnded = (): void => {
+    if (own.rebasing) return;
+    const standing = new Set([...toldTrial.keys()].map((key) => `${own.branch}|${key}`));
+    for (const s of sessions.values()) for (const { heard } of [s, ...(s.subagents?.values() ?? [])]) for (const of of heard?.keys() ?? []) {
+      if (of.startsWith(`${own.branch}|`) && !standing.has(of) && !own.lights.some((light) => light.kind === 'edit' && of.endsWith(`|${light.path}`))) heard?.delete(of);
+    }
+  };
+
   /** What was said about a file they no longer have changes in no longer holds. On another branch, or in the middle of a rebase, that says nothing. */
   const noteTakenBack = (peer: Presence, previous = peer): void => {
     // What changed here is not known yet: asked at the end of the first scan.
@@ -1595,6 +1605,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
       }
     }
+    forgetEnded();
   };
 
   const acceptPeer = (raw: Presence): void => {
