@@ -2481,6 +2481,57 @@ test('TypeScript: a method of an interface or an object type is a member like it
   assert.deepEqual(await told(t, lines, { 'line.ts': lines['line.ts'].replace('count', 'quantity') }, 'use.ts', "import type { Quote } from './quote';\nconst quote: Quote = { lines: [{ sku: 'a', count: 1 }], total: () => 1 };\n"), ['Line.count', 'Line without quantity']);
 });
 
+test('TypeScript: a member read on a field of the class that the code is in is told, and never where `this` or the field may be another (#946)', async (t) => {
+  const cart = (kind) => `export ${kind} Cart { total(): number${kind === 'class' ? ' { return 1; }' : ';'} items: string[]; }\n`;
+  const use = (code, kind = 'class') => told(t, { 'cart.ts': cart(kind) }, { 'cart.ts': cart(kind).replace('total', 'sum') }, 'use.ts', `import { Cart } from './cart';\n${code}\n`);
+  const reads = 'f() { return this.cart.total(); }';
+  for (const code of [
+    `class S { constructor(private readonly cart: Cart) {} ${reads} }`,
+    `class S { constructor(@Inject() protected cart: Cart) { this.cart.total(); } }`,
+    `class S { cart: Cart; ${reads} }`,
+    `class S { ${reads} private cart?: Cart | null; }`,
+    `export default class extends Base { declare cart: Cart; get size() { return this.cart.total(); } }`,
+    `const S = class { #cart: Cart; f = async () => { if (a) return [1].map(() => this.#cart?.total()); }; }`,
+    `class S { carts: Cart[]; f() { for (const cart of this.carts) cart.total(); } }`,
+    `class S { carts: Cart[]; f() { return this.carts.map((cart) => cart.total()); } }`,
+    `class S { carts: Cart[]; f() { return this.carts.filter((c) => c.items).map((cart) => cart.total()); } }`,
+    `class S { carts: Cart[]; f() { return this.carts.filter((c) => c.total()).length; } }`,
+    `class S { constructor(private readonly carts: Cart[]) {} f() { return this.carts.toSorted((a, b) => a.items.length - b.total()).slice(1); } }`,
+    `class S { carts: Cart[]; f() { const open = this.carts.filter((using) => using.items); return open.reduce((sum, using) => sum + using.total(), 0); } }`,
+    `class S { cart: Cart; f() { const { cart } = this; return cart.total(); } }`,
+    `class S { cart: Cart; f() { const self = this; return function () { return self.cart.total(); }; } }`,
+    `class S { cart: Cart; f() { class T { cart: Order; } return this.cart.total(); } }`,
+    `class S { cart: Cart; static cart: Order; g() { return this.cart instanceof Order; } ${reads} }`,
+    'function f(this: Cart) { return this.total(); }',
+  ]) for (const kind of ['class', 'interface']) assert.deepEqual(await use(code, kind), ['Cart.total'], `${kind} ${code}`);
+  assert.deepEqual(await use(`class S { cart = new Cart(); ${reads} }`), ['Cart.total']);
+  for (const code of [
+    // `this` is another.
+    `class S { cart: Cart; f() { return function () { return this.cart.total(); }; } }`,
+    `class S { cart: Cart; f() { return { cart: order, ${reads} }; } }`,
+    `class S { cart: Cart; static ${reads} static { this.cart.total(); } static g = () => this.cart.total(); }`,
+    `class S { cart: Cart; f() { return class T { cart: Order; ${reads} }; } }`,
+    `class S { cart: Cart; f() { return class T extends Base { ${reads} }; } }`,
+    `class S { cart: Cart; f() { return class T { static { this.cart.total(); } }; } }`,
+    `class S { cart: Cart; f() { function g(this: Order) { return this.cart.total(); } } }`,
+    `class S { cart: Cart; }\nthis.cart.total();\nfunction f() { return this.cart.total(); }`,
+    // The field is, or may be.
+    `class S { static cart: Cart; ${reads} }`,
+    `class S { cart; constructor(cart: Cart) { this.cart = cart; } ${reads} }`,
+    `class S { constructor(cart: Cart) { super(cart); } ${reads} }`,
+    `class S { cart: Cart | Order; ${reads} }`,
+    `class S { cart = new Cart() as Order; ${reads} }`,
+    `class S<Cart> { cart: Cart; ${reads} }`,
+    `class S { cart: Cart; f() { return this.cart instanceof Order && this.cart.total(); } }`,
+    `class S { cart: Cart; f() { if (!isOrder(this.cart)) return; this.cart.total(); } }`,
+    `class S { cart: Cart; f() { return supportsVat(this) && this.cart.total(); } }`,
+    `class S { carts: Cart; f() { return this.carts.filter((c) => c.total()).length; } }`,
+    `class S { carts: Cart[]; f() { return this.carts.filter((c) => c.items).map((c) => isOrder(c) && c.total()); } }`,
+    `class S { carts: Cart[]; f() { return this.carts.map((c) => c.items).filter((c) => c.total()); } }`,
+    `class S { cart: Cart; f() { return this.cart.items; } }`,
+  ]) assert.deepEqual(await use(code), [], code);
+});
+
 test('TypeScript: what a default export now requires is told, by the name the file that imports it gives it (#790)', async (t) => {
   const [was, his] = ['title: string', 'title: string; onDelete: () => void'].map((props) => (form) => `interface Props { ${props} }\n${form}\n`);
   const list = "import Row from './Row';\nexport const List = () => <Row title=\"a\" />;\n";
@@ -3517,6 +3568,7 @@ test('a file eight times as large takes about eight times as long to read, whate
     'calls in calls': ['a.ts', 'names', 250, inside(`${Q}let a = `, 'q(', '1', ')')],
     'a TypeScript pattern with many names': ['a.ts', 'exports', 250, lines('export const { ', (i) => `a${i} = b${i}, `, '} = q;')],
     'a TypeScript class with many members': ['a.ts', 'exports', 250, lines('export class A {', (i) => ` private a${i}() {}\n`, '}')],
+    'a TypeScript class that reads its many fields': ['a.ts', 'imports', 250, (n) => `${Q}class A { ${lines('', (i) => `a${i}: Q;\n`)(n)} f() { ${lines('', (i) => `this.a${i}.b;\n`)(n)} } }`],
     'a require in a require': ['a.ts', undefined, 400, inside('let a = ', "f(require('./a'), ", '1', ')')],
     'CommonJS exports set to one another': ['a.js', 'exports', 60, inside('', 'module.exports = exports = ', '{ a }', '')],
     'CommonJS exports in functions in functions': ['a.js', 'exports', 400, inside('', 'function f() { exports.a = 1; ', '', '}')],
