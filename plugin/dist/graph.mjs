@@ -5073,11 +5073,10 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
+    const fits = (alias) => (alias.exact ? specifier === alias.prefix : specifier.length >= alias.prefix.length + alias.suffix.length) && specifier.startsWith(alias.prefix) && specifier.endsWith(alias.suffix);
     const follow = (among) => {
       for (const alias of among) {
-        if (sure && alias.guess) continue;
-        if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-        if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
+        if (sure && alias.guess || !fits(alias)) continue;
         const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
         for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
       }
@@ -5086,6 +5085,8 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     if (baseUrl !== null) bases.push(posix.join(baseUrl, specifier));
     const name2 = /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? "";
     if (aliases.packages && Object.hasOwn(aliases.packages, name2)) follow(aliases.packages[name2]);
+    const own = specifier.startsWith("#") ? aliases.imports?.find(([dir]) => dir === "." || from.startsWith(`${dir}/`))?.[1].find(fits) : void 0;
+    if (own) follow([own]);
   }
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");

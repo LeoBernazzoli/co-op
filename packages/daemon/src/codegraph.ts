@@ -104,7 +104,7 @@ function readOptions(root: string, file: string, configDir = posix.dirname(file)
   return merged;
 }
 
-/** A pattern of `paths` or `exports`, with at most one `*`. */
+/** A pattern of `paths`, `exports` or `imports`, with at most one `*`. */
 function aliasOf(pattern: string, targets: string[]): Aliases['paths'][number] {
   const star = pattern.indexOf('*');
   return { prefix: star < 0 ? pattern : pattern.slice(0, star), suffix: star < 0 ? '' : pattern.slice(star + 1), exact: star < 0, targets };
@@ -171,6 +171,29 @@ function packages(root: string, files: readonly string[]): NonNullable<Aliases['
 }
 
 /**
+ * The names that each package.json, the one in the root too, gives to files of its own: its `imports`, all of which start with a `#`.
+ * A folder whose package.json has none is there as well: its files do not get those of a folder above. As in Node.js, a name
+ * without a `*` comes before a pattern, and the longer of two patterns before the shorter.
+ */
+function ownImports(root: string, files: readonly string[]): NonNullable<Aliases['imports']> {
+  const dirs = new Set(['.', ...files.filter((file) => /\/package\.json$/.test(file)).map((file) => posix.dirname(file))]);
+  const found = [...dirs].sort((a, b) => b.split('/').length - a.split('/').length || Number(a === '.') - Number(b === '.')).map((dir): [string, Aliases['paths']] => {
+    let names: unknown;
+    try {
+      names = (JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')) as { imports?: unknown } | null)?.imports;
+    } catch {
+      // None in the root, gone since it was listed, or a template.
+    }
+    // What does not start with `./` is an npm package.
+    const targets = (value: unknown): string[] =>
+      typeof value === 'string' ? (value.startsWith('./') ? [posix.join(dir, value)] : []) : value && typeof value === 'object' ? Object.values(value).flatMap(targets) : [];
+    const paths = Object.entries(names && typeof names === 'object' ? names : {}).filter(([name]) => name.startsWith('#')).map(([name, value]) => aliasOf(name, targets(value)));
+    return [dir, paths.sort((a, b) => Number(b.exact) - Number(a.exact) || b.prefix.length - a.prefix.length || b.suffix.length - a.suffix.length)];
+  });
+  return found.some(([, paths]) => paths.length) ? found : [];
+}
+
+/**
  * What the Go files of each module can import from this repository: the module itself, those a go.work puts beside
  * it, and those a `replace` takes from a folder. Of any other module the published version is built, not the one here.
  */
@@ -228,7 +251,7 @@ function crates(root: string, files: readonly string[]): [string, string][] {
 
 /**
  * `baseUrl` and `paths` of the root tsconfig or jsconfig, and of every other
- * folder of `files` that has one of its own; and the npm packages, the Go modules and the Rust crates among them.
+ * folder of `files` that has one of its own; and the npm packages, the names those give to files of their own, the Go modules and the Rust crates among them.
  */
 export function loadAliases(root: string, files: readonly string[] = []): Aliases {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
@@ -238,7 +261,8 @@ export function loadAliases(root: string, files: readonly string[] = []): Aliase
     if (aliases) nested.push([dir, aliases]);
   }
   const rust = crates(root, files);
-  return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested, packages: packages(root, files), modules: goModules(root, files), ...(rust.length && { crates: rust }) };
+  const imports = ownImports(root, files);
+  return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested, packages: packages(root, files), modules: goModules(root, files), ...(imports.length && { imports }), ...(rust.length && { crates: rust }) };
 }
 
 /** Rust: functions that a type also has by a derive, or by a trait everyone has in scope. */

@@ -14,6 +14,8 @@ export interface Aliases {
   nested?: [string, Aliases][];
   /** The packages of this repository by the name in their package.json, each with what it leads to: after a file's own `paths` and `baseUrl`. */
   packages?: Record<string, Aliases['paths']>;
+  /** The names with a `#` that a package.json gives to files of its own, `[folder, its names]`, deepest folder first. A file takes only those of the nearest one above it. */
+  imports?: [string, Aliases['paths']][];
   /** Go: every folder with a go.mod, deepest first. */
   modules?: GoModule[];
   /** Rust: the name of every library crate, and the file it starts from. */
@@ -163,11 +165,11 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, 'src', specifier)]));
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
+    const fits = (alias: Aliases['paths'][number]): boolean =>
+      (alias.exact ? specifier === alias.prefix : specifier.length >= alias.prefix.length + alias.suffix.length) && specifier.startsWith(alias.prefix) && specifier.endsWith(alias.suffix);
     const follow = (among: Aliases['paths']): void => {
       for (const alias of among) {
-        if (sure && alias.guess) continue;
-        if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-        if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
+        if ((sure && alias.guess) || !fits(alias)) continue;
         const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
         for (const target of alias.targets) bases.push(posix.normalize(target.replace('*', star)));
       }
@@ -176,6 +178,9 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
     if (baseUrl !== null) bases.push(posix.join(baseUrl, specifier));
     const name = /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? '';
     if (aliases.packages && Object.hasOwn(aliases.packages, name)) follow(aliases.packages[name] as Aliases['paths']);
+    // Only the first name that fits, as in Node.js: see `ownImports` for their order.
+    const own = specifier.startsWith('#') ? aliases.imports?.find(([dir]) => dir === '.' || from.startsWith(`${dir}/`))?.[1].find(fits) : undefined;
+    if (own) follow([own]);
   }
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, '').replace(/\/$/, '');

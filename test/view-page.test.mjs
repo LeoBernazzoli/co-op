@@ -28,11 +28,12 @@ class El {
   replaceWith(other) { this.parent.replaceChildren(...this.parent.kids.map((kid) => (kid === this ? other : kid))); }
   remove() { this.parent.replaceChildren(...this.parent.kids.filter((kid) => kid !== this)); }
   isEqualNode(other) { return this.tag === other.tag && this.className === other.className && this.textContent === other.textContent; }
-  setAttribute() {}
-  addEventListener() {}
+  setAttribute(name, value) { if (name === 'data-key') this.dataset.key = value; }
+  addEventListener(name, handler) { this[`on${name}`] = handler; }
   querySelectorAll() { return []; }
 }
 
+const all = (el) => [el, ...el.children.flatMap(all)];
 const person = (user, more) => ({ id: user, user, own: false, online: true, branch: `feat/${user}`, what: '', updatedAt: 0, plan: null, lights: [], ...more });
 const board = (more) => ({
   repo: 'shop', user: 'alice', branch: 'feat/alice', server: 'ws://relay', connected: true, relayProblem: null, now: Date.now(),
@@ -43,11 +44,23 @@ const board = (more) => ({
 /** The page as a browser has it after `poll`, each time with the next answer of the daemon; null: it does not answer. */
 function open() {
   const ids = {};
-  const $ = (id) => (ids[id] ??= new El(id));
+  const elements = () => Object.values(ids).flatMap(all);
+  let focused;
+  class PageEl extends El {
+    focus() { focused = this; }
+    get isConnected() { return elements().includes(this); }
+  }
+  const $ = (id) => (ids[id] ??= new PageEl(id));
   let answer;
   let next;
   const page = {
-    document: { getElementById: $, createElement: (tag) => new El(tag), querySelectorAll: () => [], querySelector: () => new El('div'), addEventListener() {}, activeElement: null, hidden: false },
+    document: {
+      getElementById: $, createElement: (tag) => new PageEl(tag), querySelectorAll: () => [],
+      querySelector: (selector) => elements().find((el) => selector === `[data-key="${el.dataset.key}"]`),
+      get activeElement() { return focused?.isConnected ? focused : null; },
+      addEventListener() {}, hidden: false,
+    },
+    CSS: { escape: (key) => key },
     window: { addEventListener() {} },
     location: { hash: '#key', pathname: '/view' },
     history: { replaceState() {} },
@@ -60,8 +73,31 @@ function open() {
     },
   };
   let again = () => runInNewContext(SCRIPT, page);
-  return { $, poll: async (state) => { answer = state; again = await new Promise((resolve) => { next = resolve; again(); }); } };
+  return { $, page, search: async (q, matches) => {
+    $('search').value = q;
+    answer = { available: true, matches };
+    await page.search(q);
+  }, poll: async (state) => { answer = state; again = await new Promise((resolve) => { next = resolve; again(); }); } };
 }
+
+test('the button to remove files added by hand keeps focus on redraw and gives it to the legend on removal', async () => {
+  const { $, page, poll } = open();
+  const button = () => all($('legend')).find((el) => el.tag === 'button');
+  await poll(board());
+  $('search').focus();
+  await page.select('extra.ts');
+  await poll(board({ hidden: 1 }));
+  assert.equal(page.document.activeElement, $('search'));
+  const before = button();
+  assert.equal(before.textContent, 'Remove 1 added by hand');
+  before.focus();
+  await poll(board());
+  assert.notEqual(button(), before);
+  assert.equal(page.document.activeElement, button());
+  button().onclick();
+  assert.equal(page.document.activeElement, $('legend'));
+  assert.equal(button(), undefined);
+});
 
 test('to who opens it alone the page says how others come to it, and not while it cannot know', async () => {
   const { $, poll } = open();
@@ -111,7 +147,6 @@ test('orange is for two people on the same code, not for one who uses what the o
     nodes,
     overlaps: [{ uses: false, ids: ['bar.ts#Bar'], lights: nodes[0].lights }, { uses: true, ids: ['bar.ts#Bar', 'api.ts#load'], lights: nodes[0].lights }],
   }));
-  const all = (el) => [el, ...el.children.flatMap(all)];
   const orange = (id) => all($(id)).filter((el) => / clash$/.test(el.className)).map((el) => el.textContent);
   assert.equal(orange('stage').length, 1);
   assert.match(orange('stage')[0], /Bar.*you · changing now.*bob · changing now/);
@@ -129,4 +164,25 @@ test('the board page uses singular "file" for one file in the code graph', async
   assert.match($('status').textContent, /Reading the code: 1 of 1 file\b/);
   await poll(board({ graph: { available: true, indexing: true, loading: false, indexed: 1, total: 2 } }));
   assert.match($('status').textContent, /Reading the code: 1 of 2 files\b/);
+});
+
+test('search announces a summary once, without reading out every path', async () => {
+  const { $, poll, search } = open();
+  await poll(board());
+  assert.match(PAGE, /id="search-status"[^>]+role="status"/);
+  const status = $('search-status');
+  const paths = Array.from({ length: 40 }, (_, i) => `file-${i}.ts`);
+  await search('file', paths);
+  assert.equal(status.textContent, '40 results for file.');
+  assert.equal($('results').children.length, 40);
+  const writes = status.writes;
+  await search('file', paths);
+  assert.equal(status.writes, writes);
+  await search('seven', ['file-7.ts']);
+  assert.equal(status.textContent, '1 result for seven.');
+  await search('missing', []);
+  assert.match(status.textContent, /^Nothing with that name/);
+  assert.equal(status.textContent, $('results').textContent);
+  await search('', []);
+  assert.equal(status.textContent, '');
 });

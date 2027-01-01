@@ -56,7 +56,8 @@
   .search { margin-left: auto; position: relative; }
   .search input { width: 260px; padding: 7px 10px; border: var(--edge); border-radius: 0; background: var(--surface); color: var(--text); font: inherit; }
   .search input::placeholder { color: var(--text-2); opacity: 1; }
-  .results { position: absolute; right: 0; top: calc(100% - 2px); width: 380px; max-height: 320px; overflow: auto; background: var(--surface); border: var(--edge); z-index: 20; }
+  #search-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .results { position: absolute; right: 0; top: calc(100% - 2px); width: min(380px, 100vw - 32px); max-height: 320px; overflow: auto; background: var(--surface); border: var(--edge); z-index: 20; }
   .results button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; cursor: pointer; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
   .results button + button { border-top: var(--rule); }
   .results button:hover { background: var(--wash); }
@@ -187,6 +188,7 @@
   <div id="status" class="status" role="status"></div>
   <div class="search">
     <input id="search" type="search" placeholder="Find a file or a declaration" aria-label="Find a file or a declaration in the code graph" autocomplete="off" spellcheck="false">
+    <div id="search-status" role="status"></div>
     <div id="results" class="results" hidden></div>
   </div>
 </header>
@@ -199,7 +201,7 @@
         <svg id="edges" aria-hidden="true"></svg>
       </div>
     </div>
-    <div id="legend" class="legend"></div>
+    <div id="legend" class="legend" role="group" aria-label="Diagram legend" tabindex="-1"></div>
   </div>
   <aside id="side" tabindex="-1" aria-label="Overlaps, decisions and notes"></aside>
 </main>
@@ -608,7 +610,16 @@ function renderLegend() {
   ];
   const more = [];
   if (state.hidden > 0) more.push(`${state.hidden} more not shown`);
-  if (focus.length) more.push(h('button', { onclick: () => { focus = []; poll(); } }, `Remove ${focus.length} added by hand`));
+  if (focus.length) more.push(h('button', {
+    'data-key': 'remove-added',
+    onclick: () => {
+      $('legend').focus({ preventScroll: true });
+      focus = [];
+      // A file now being edited stays in the picture, so the next poll may not redraw it.
+      renderLegend();
+      poll();
+    },
+  }, `Remove ${focus.length} added by hand`));
   if (more.length) legend.push(h('span', { class: 'more' }, ...more));
   $('legend').replaceChildren(...legend);
 }
@@ -722,7 +733,11 @@ async function select(id) {
 }
 
 let searchTimer = 0;
-function hideResults() { $('results').hidden = true; }
+function announceSearch(text) {
+  const status = $('search-status');
+  if (status.textContent !== text) status.replaceChildren(text);
+}
+function hideResults() { $('results').hidden = true; announceSearch(''); }
 /** The keyboard stays in the box: the result it was on goes away. */
 function closeSearch() { hideResults(); $('search').value = ''; $('search').focus(); }
 async function search(q) {
@@ -735,6 +750,8 @@ async function search(q) {
   if (!report.available) box.replaceChildren(h('div', { class: 'none' }, report.loading ? 'The code graph is still being read.' : 'The code graph is off for this checkout.'));
   else if (report.matches.length === 0) box.replaceChildren(h('div', { class: 'none' }, 'Nothing with that name in the code graph, which reads TypeScript, JavaScript, Python, Go, Java, C# and Rust files. Type a path, a name, or path#Name.'));
   else box.replaceChildren(...report.matches.map((id) => h('button', { onclick: () => { closeSearch(); select(id); } }, id)));
+  const count = report.available ? report.matches.length : 0;
+  announceSearch(count ? `${count} result${count === 1 ? '' : 's'} for ${q.trim()}.` : box.textContent);
 }
 $('search').addEventListener('input', (event) => {
   clearTimeout(searchTimer);
@@ -750,7 +767,26 @@ $('search').addEventListener('keydown', async (event) => {
     if ($('search').value === q && !$('results').hidden) $('results').querySelector('button')?.click();
   }
 });
-$('search').parentElement.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeSearch(); });
+$('search').parentElement.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') return closeSearch();
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  if ($('results').hidden || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const buttons = [...$('results').querySelectorAll('button')];
+  if (!buttons.length) return;
+  const index = buttons.indexOf(event.target);
+  if (index === -1 && event.key === 'ArrowUp') return;
+  event.preventDefault();
+  const next = event.key === 'ArrowDown' ? buttons[index + 1] : buttons[index - 1] ?? $('search');
+  if (!next) return;
+  next.focus({ preventScroll: true });
+  if (next !== $('search')) {
+    const box = $('results');
+    if (next.offsetTop < box.scrollTop) box.scrollTop = next.offsetTop;
+    else if (next.offsetTop + next.offsetHeight > box.scrollTop + box.clientHeight) {
+      box.scrollTop = next.offsetTop + next.offsetHeight - box.clientHeight;
+    }
+  }
+});
 for (const left of ['click', 'focusin']) document.addEventListener(left, (event) => { if (!event.target.closest('.search')) hideResults(); });
 
 // ---- the loop -------------------------------------------------------------------------------
