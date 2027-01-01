@@ -3198,3 +3198,22 @@ test('Go: a variable of the package has the type of the value it is made with (#
     ['var led = stock.Ledger{}.Name', add],
   ]) assert.deepEqual(await use(vars, body), [], `${vars}: ${body}`);
 });
+
+test('Java: Level::new is a use of the class Level (#968)', async (t) => {
+  const level = 'package shop;\npublic record Level(String sku) { public static Level of(String sku) { return null; } }\n';
+  const files = { 'shop/Level.java': level, 'shop/Shelf.java': 'package shop;\npublic class Shelf { public static class Level { } }\n' };
+  const use = (made, [from, to] = ['Level', 'Tier'], head = 'package shop;', more = '') =>
+    told(t, files, Object.fromEntries(Object.entries(files).map(([path, text]) => [path, text.replaceAll(from, to)])), 'shop/Report.java', `${head}\nclass Report { Object all(java.util.List<String> skus) { return skus.stream().map(${made}).toList(); } ${more} }\n`);
+  // As today.
+  assert.deepEqual(await use('Level::of'), ['Level']);
+  assert.deepEqual(await use('Level::of', ['of(', 'from(']), ['Level.of']);
+  assert.deepEqual(await use('Level[]::new'), ['Level']);
+  assert.deepEqual(await use('Shelf.Level::new'), ['Shelf.Level']);
+
+  assert.deepEqual(await use('Level::new'), ['Level'], 'Level::new, of the same package');
+  assert.deepEqual(await use('Level::new', undefined, 'package app;\nimport shop.*;'), ['Level'], 'import shop.*');
+  // No use of it, or nothing that the text tells.
+  assert.deepEqual(await use('Level::new', undefined, undefined, 'static class Level { Level(String sku) { } }'), [], 'a class of the file');
+  assert.deepEqual(await use('Level::new', ['of(', 'from(']), [], 'only a method was renamed');
+  assert.deepEqual(await use('Level::new', ['String sku) { public', 'String sku, int at) { public']), [], 'only the parameters changed');
+});

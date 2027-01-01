@@ -6072,7 +6072,13 @@ function usesOf2(root, java, info2) {
     } else if (node.type === "method_invocation") member(node.childForFieldName("object"), node.childForFieldName("name")?.text, argumentsOf(node));
     else if (node.type === "method_reference") {
       const [object, name2] = named(node);
-      if (object?.type === "identifier") member(object, name2?.text);
+      if (object?.type === "identifier") {
+        if (name2) member(object, name2.text);
+        else {
+          const path = typeAt(object);
+          if (path) use(path);
+        }
+      }
     } else if (node.type === "field_access") member(node.childForFieldName("object"), node.childForFieldName("field")?.text);
     else if (node.type === "member_access_expression") {
       const name2 = node.childForFieldName("name");

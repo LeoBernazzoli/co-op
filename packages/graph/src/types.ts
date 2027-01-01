@@ -460,7 +460,13 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     } else if (node.type === 'method_invocation') member(node.childForFieldName('object'), node.childForFieldName('name')?.text, argumentsOf(node));
     else if (node.type === 'method_reference') {
       const [object, name] = named(node);
-      if (object?.type === 'identifier') member(object, name?.text);
+      if (object?.type === 'identifier') {
+        if (name) member(object, name.text);
+        else {
+          const path = typeAt(object);
+          if (path) use(path);
+        }
+      }
     } else if (node.type === 'field_access') member(node.childForFieldName('object'), node.childForFieldName('field')?.text);
     else if (node.type === 'member_access_expression') {
       const name = node.childForFieldName('name');
