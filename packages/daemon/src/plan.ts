@@ -108,40 +108,35 @@ export function mentionedFiles(text: string, files: string[]): string[] {
       return true;
     }
     const candidates = bySuffix.get(candidate);
-    if (candidates?.length === 1 && candidates[0]) {
-      found.add(candidates[0]);
-      return true;
-    }
-    return false;
+    if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
+    return candidates !== undefined;
   };
   const stripLineSuffix = (value: string): string =>
     value.replace(/^\.\//, '').replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '');
-  const tryToken = (raw: string): void => {
-    if (!raw.includes('.') && !raw.includes('/')) return;
+  /** Whether the repository has that name, also when two files share it. */
+  const tryToken = (raw: string): boolean => {
+    if (!raw.includes('.') && !raw.includes('/')) return false;
     const plain = stripLineSuffix(raw);
-    if (match(plain)) return;
+    if (match(plain)) return true;
     // Shed outer Markdown emphasis, quotes and sentence punctuation before brackets, so `(shop)/cart.ts` and `[id]/page.tsx` stay intact.
     const trimmed = stripLineSuffix(raw.replace(/^[*<"']+/, '').replace(/[*>"'.,:;!?]+$/, ''));
-    if (match(trimmed)) return;
+    if (match(trimmed)) return true;
     const unwrapped = stripLineSuffix(
       trimmed
         .replace(/^[([]+/, '')
         .replace(/[.,:;!?)\]]+$/, ''),
     );
-    match(unwrapped);
+    return match(unwrapped);
   };
 
   // Backticked spans can name files with spaces, such as `my app/cart.ts`.
-  for (const span of text.matchAll(/`([^`\n]+)`/g)) {
-    const inner = span[1]?.trim();
-    if (inner) tryToken(inner);
-    if (found.size >= LIMITS.maxPlanNodes) return [...found].sort();
-  }
+  const rest = text.replace(/`([^`\n]+)`/g, (span, inner: string) => (found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? ' ' : span));
 
   // The text and the target of a Markdown link are two tokens.
-  for (const raw of text.replaceAll('](', ' ').match(/[^\s`]+/g) ?? []) {
-    tryToken(raw);
+  for (const raw of rest.replaceAll('](', ' ').match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
+    // More than a name: `src/pay.ts:42-50`, `src/a.ts,src/b.ts`, `("src/pay.ts")`.
+    if (!tryToken(raw)) for (const part of raw.match(/[\w@.+\-/[\]()$~&]+/g) ?? []) tryToken(part);
   }
   return [...found].sort();
 }

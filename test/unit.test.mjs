@@ -414,6 +414,15 @@ test('the files a plan names may contain spaces in code spans, accents, symbols 
   );
   assert.deepEqual(mentionedFiles('Change src/pay.ts, src/cart.ts.', ['src/pay.ts', 'src/cart.ts']), ['src/cart.ts', 'src/pay.ts']);
   assert.deepEqual(mentionedFiles('Change `cart.ts` first.', ['a/cart.ts', 'b/cart.ts']), []);
+  assert.deepEqual(mentionedFiles('Change `$postId.tsx` first.', ['a/$postId.tsx', 'b/$postId.tsx', 'c/postId.tsx']), []);
+  assert.deepEqual(mentionedFiles('Change `my app/cart.ts` first.', ['my app/cart.ts', 'app/cart.ts']), ['my app/cart.ts']);
+});
+
+test('a file is found in a plan also where its name ends at another sign than a space', () => {
+  for (const text of ['src/pay.ts:42-50', '`src/pay.ts:42-50`', 'src/pay.ts::total', 'src/pay.ts#total', '("src/pay.ts")', '(**src/pay.ts**)', '|src/pay.ts|', '{src/pay.ts}', 'src/pay.ts—then', '修改src/pay.ts文件']) {
+    assert.deepEqual(mentionedFiles(`Change ${text} first`, ['src/pay.ts', 'src/cart.ts']), ['src/pay.ts'], text);
+  }
+  assert.deepEqual(mentionedFiles('Change src/pay.ts,src/cart.ts first', ['src/pay.ts', 'src/cart.ts']), ['src/cart.ts', 'src/pay.ts']);
 });
 
 test('a task list is rebuilt from calls that change one task at a time', () => {
