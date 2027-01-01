@@ -133,8 +133,7 @@ export const CLONE = ['clone', '--quiet', '-c', 'core.autocrlf=false', '-c', 'ma
  * An origin with one commit on main, and one clone per name, each on its own
  * feature branch with its own git identity.
  */
-export async function makeWorld(files, names) {
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-test-'));
+export async function makeWorld(files, names, { dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-test-')) } = {}) {
   const origin = join(dir, 'origin.git');
   await git(dir, 'init', '--quiet', '--bare', '--initial-branch=main', origin);
 

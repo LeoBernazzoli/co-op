@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { removeTree } from './helpers.mjs';
 
 const DEMO = fileURLToPath(new URL('../scripts/demo.mjs', import.meta.url));
+const LIVE_WORLD = fileURLToPath(new URL('../scripts/live-world.mjs', import.meta.url));
 let dir;
 let temp;
 let env;
@@ -26,10 +27,10 @@ before(() => {
 });
 after(() => removeTree(dir));
 
-/** Runs the demo; `onOutput` gets the process and what it has printed so far. */
-function demo(onOutput = () => {}) {
+/** Runs a script; `onOutput` gets the process and what it has printed so far. */
+function node(args, { onOutput = () => {}, cwd = dir } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [DEMO], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     for (const stream of [child.stdout, child.stderr]) {
       stream.on('data', (chunk) => {
@@ -41,6 +42,58 @@ function demo(onOutput = () => {}) {
     child.on('close', (code) => resolve({ code, output }));
   });
 }
+
+/** Runs the demo. */
+function demo(onOutput = () => {}) {
+  return node([DEMO], { onOutput });
+}
+
+test('Node.js 18 and 20 stop the demo and the playground with one line and nothing left behind', async () => {
+  for (const version of ['18.20.8', '20.19.5']) {
+    const preload = join(dir, `old-${version}.cjs`);
+    writeFileSync(preload, `Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '${version}' } });`);
+    for (const script of [DEMO, LIVE_WORLD]) {
+      const { code, output } = await node(['--require', preload, script]);
+      assert.equal(code, 1, output);
+      assert.equal(output.trim().split('\n').length, 1, output);
+      assert.match(output, new RegExp(`Node\\.js 22\\.13 or newer is needed, and this is ${version.replaceAll('.', '\\.')}`));
+      assert.deepEqual(readdirSync(temp), []);
+    }
+  }
+});
+
+test('the playground without a build says what to run first and leaves nothing behind', async () => {
+  const root = join(dir, 'no-build');
+  mkdirSync(join(root, 'scripts'), { recursive: true });
+  writeFileSync(join(root, 'scripts', 'live-world.mjs'), readFileSync(LIVE_WORLD));
+  const { code, output } = await node([join(root, 'scripts', 'live-world.mjs')]);
+  assert.equal(code, 1, output);
+  assert.match(output, /npm run build/);
+  assert.doesNotMatch(output, /Cannot find module|^\s+at /m);
+  assert.deepEqual(readdirSync(temp), []);
+});
+
+// Windows has no signal to send: there kill() ends the process at once.
+test('interrupted while starting, the playground leaves nothing behind', { skip: process.platform === 'win32' }, async () => {
+  const child = spawn(process.execPath, [LIVE_WORLD], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (output += chunk));
+  let killed = false;
+  const timer = setInterval(() => {
+    if (!killed && readdirSync(temp).some((name) => name.startsWith('coop-test-'))) {
+      killed = true;
+      child.kill('SIGINT');
+    }
+  }, 10);
+  const code = await new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', resolve);
+  });
+  clearInterval(timer);
+  assert.equal(code, 130, output);
+  assert.ok(killed, 'the playground created its folder before it was interrupted');
+  assert.deepEqual(readdirSync(temp), []);
+});
 
 test('the same merge conflicts with git alone and is clean with co-op, and nothing is left behind', async () => {
   const { code, output } = await demo();

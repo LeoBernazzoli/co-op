@@ -7,8 +7,15 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { styleText } from 'node:util';
-import { developer, git, makeWorld, removeTree, run, SERVER, startRelay, waitFor } from '../test/helpers.mjs';
+
+const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 13)) {
+  console.error(`co-op: Node.js 22.13 or newer is needed, and this is ${process.versions.node} (${process.execPath})`);
+  process.exit(1);
+}
+
+const { styleText } = await import('node:util');
+const { developer, git, makeWorld, removeTree, run, SERVER, startRelay, waitFor } = await import('../test/helpers.mjs');
 
 const FILE = 'src/total.js';
 const LINE = 'return order.price;';
