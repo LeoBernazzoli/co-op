@@ -1,8 +1,8 @@
 // Three developers building on each other's work (#13): the world and the versions of the three-*.test.mjs files.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, giveId, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 export const TOKEN = 'three-token';
 export const FLOW = 'src/flow.ts';
@@ -39,10 +39,7 @@ export async function setup(t, names = ['alice', 'bob', 'carol'], files = FILES,
     world.cleanup();
   });
   for (const [i, name] of names.entries()) {
-    // Of two who wrote the same lines, the one named later is told to build on the other (#910), in every run.
-    const state = join(world.clones[name], '.git', 'coop');
-    mkdirSync(state);
-    writeFileSync(join(state, 'client-id'), `${names.length - i}-checkout`);
+    giveId(world.clones[name], `${names.length - i}-checkout`);
     devs[name] = developer(name, world.clones[name], relay, TOKEN, { COOP_SHARE_CODE: 'true', ...env[name] });
     await devs[name].hook('SessionStart');
   }

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, test } from 'node:test';
-import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, giveId, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'test-token';
 const TOOLBAR = 'src/Toolbar.tsx';
@@ -41,6 +41,7 @@ async function bobEdits() {
 
 beforeEach(async () => {
   world = await makeWorld(FILES, ['alice', 'bob']);
+  for (const name of ['alice', 'bob']) giveId(world.clones[name], `${name}-checkout`);
   relay = await startRelay(world.dir, TOKEN);
   const clock = join(world.dir, 'clock');
   writeFileSync(clock, '0');
