@@ -2305,6 +2305,233 @@ test('TypeScript: a field a teammate renamed is told after filter, slice, sort, 
   ]) assert.deepEqual(await use(code), [], code);
 });
 
+test('TypeScript: a member of a class that a teammate renamed is told, and never where the class or the value may have it in another way (#938)', async (t) => {
+  const was = [
+    'export class Cart implements Priced {',
+    '  public items: number[] = []; // all',
+    "  'note'?: string;",
+    '  #secret = 1;',
+    '  private cache = 1;',
+    '  constructor(readonly owner: string, protected db: string) {}',
+    '  get size(): number { return 1; }',
+    '  total(): number;',
+    '  total(vat?: number): number { return 1; }',
+    '  static of(): Cart { return new Cart("a", "b"); }',
+    '  static { Cart.of(); }',
+    '  *[Symbol.iterator]() {}',
+    '}',
+    '',
+  ].join('\n');
+  const use = (code, his, { from = "import { Cart } from './cart';", before = was, more = {} } = {}) => told(t, { 'cart.ts': before, ...more }, { 'cart.ts': his }, 'use.ts', `${from}\n${code}\n`);
+  const sum = was.replaceAll('total', 'sum');
+  const typed = 'export const f = (cart: Cart) => cart.total();';
+  for (const code of [
+    typed,
+    'const cart = new Cart("a", "b");\ncart.total();',
+    'new Cart("a", "b").total();',
+    'const { total } = new Cart<string>("a", "b");',
+    'interface Props { carts: Cart[] }\nconst f = ({ carts }: Props) => carts.map((cart) => cart?.total());',
+    'const f = (cart: Cart | null, more: unknown) => (more instanceof Date ? 0 : cart!.total());',
+    'const f = (carts: Cart[]) => Array.isArray(carts) && carts.map((cart) => cart.total());',
+    'const f = (cart: Cart) => cart.items instanceof List && cart.total();',
+    'const cart: Cart = { total: () => 1 };',
+  ]) assert.deepEqual(await use(code, sum), ['Cart.total'], code);
+  for (const name of ['items', 'note', 'size', 'owner']) assert.deepEqual(await use(typed.replace('total()', name), was.replace(name, 'other')), [`Cart.${name}`], name);
+  assert.deepEqual(await use('const f = (basket: Basket) => basket.total() + Basket.of();', sum.replace('of()', 'make()'), { from: "import { Cart as Basket } from './cart';" }), ['Cart.of', 'Cart.total']);
+  assert.deepEqual(await use(typed, sum, { from: "import { Cart } from './all';", more: { 'all.ts': "export * from './cart';\n" } }), ['Cart.total']);
+  assert.deepEqual(await use(typed.replace('Cart)', 'Basket)'), sum.replace('export ', '').concat('export { Cart as Basket };\n'), { from: "import { Basket } from './cart';", before: was.replace('export ', '').concat('export { Cart as Basket };\n') }), ['Basket.total']);
+  assert.deepEqual(await use(typed, was.replaceAll('total', '#total')), ['Cart.total']);
+  const shape = was.replace('class', 'abstract class').replace('  total(): number;\n', '').replace(/total\(vat.*/, 'abstract total(): number;');
+  assert.deepEqual(await use(typed, shape.replace('total', 'sum'), { before: shape }), ['Cart.total']);
+  // What every object and every function has.
+  const text = was.replace('total(): number;', 'toString(): string;').replace('static of', 'static bind');
+  assert.deepEqual(await use('const f = (cart: Cart) => cart.toString() + Cart.bind();', was, { before: text }), []);
+  assert.deepEqual(await use(typed, `${sum}Object.create(Cart.prototype);\n`), ['Cart.total']);
+  // The compiler sees of a class what it says, whatever a decorator does.
+  for (const decorated of [
+    (text) => `@priced\n${text}`,
+    (text) => text.replace('export class', '@priced() export class'),
+    (text) => text.replace('export class', 'export @priced class'),
+    (text) => text.replace('  public items', '  @Column({ name: "total" }) public items').replace('  get size', '  @cached()\n  get size').replace('readonly owner', '@Inject(TOTAL) readonly owner'),
+  ]) {
+    assert.deepEqual(await use(typed, decorated(sum), { before: decorated(was) }), ['Cart.total'], decorated(''));
+    for (const name of ['items', 'size', 'owner']) assert.deepEqual(await use(typed.replace('total()', name), decorated(was).replace(new RegExp(`\\b${name}\\b`), 'other'), { before: decorated(was) }), [`Cart.${name}`], name);
+  }
+  // Nobody else can use these.
+  for (const name of ['cache', 'db']) assert.deepEqual(await use(typed.replace('total()', name), was.replace(name, 'other')), [], name);
+
+  const both = `${typed}\nCart.total();`;
+  const old = was.replace('static of', 'static total');
+  const end = (more) => sum.replace(/\}\n$/, `  ${more}\n}\n`);
+  assert.deepEqual(await use(both, sum, { before: old }), ['Cart.total']);
+  // It is there in another way.
+  for (const his of [
+    end('get total() { return 1; }').replace('of()', 'total()'),
+    end('total = () => 1; static total = 1;'),
+    end("'total'() {} static 'total'() {}"),
+    end('private total() {} private static total() {}'),
+    "export { Cart } from './other';\n",
+    'export const Cart = make();\nexport type Cart = ReturnType<typeof make>;\n',
+    `${sum}export class Other {`,
+  ]) assert.deepEqual(await use(both, his, { before: old }), [], his);
+  // It may be: the text does not tell.
+  for (const his of [
+    sum.replace('class Cart', 'class Cart extends Base'),
+    sum.replace('class Cart', 'class Cart extends mixin(Base)'),
+    `class Base { total() {} static total() {} }\n${sum.replace('class Cart', 'class Cart extends Base')}`,
+    end('[key: string]: any;'),
+    end('[TOTAL]() {}'),
+    end('isFull(): this is Full { return true; }'),
+    sum.replace('export class', 'export declare class'),
+    `${sum}export interface Cart { total(): number }\n`,
+    `export interface Cart { extra: number }\n${sum}`,
+    `${sum}export namespace Cart { export const total = 1; }\n`,
+    `${sum}export declare interface Cart { total(): number }\n`,
+    `${sum}Object.assign(Cart.prototype, priced);\n`,
+    `${sum}Object.assign(Cart, priced);\n`,
+    `${sum}Cart.prototype.total = total;\n`,
+    `${sum}Object.defineProperty(Cart.prototype, 'total', { get });\n`,
+  ]) {
+    assert.deepEqual(await use(both, his, { before: old }), [], his);
+    assert.deepEqual(await use(both, sum, { before: his.replaceAll('sum', 'total') }), [], `before: ${his}`);
+  }
+  assert.deepEqual(await use('const f = (cart: Cart) => cart.owner;', was.replace('readonly owner: string, ', '').replace('size', 'owner')), []);
+  assert.deepEqual(await use('const f = (cart: Cart) => cart.size;', was.replace('get size', 'get count').replace('readonly owner', 'public size: number, readonly owner')), []);
+  for (const code of [
+    'const f = (cart: Cart) => cart instanceof Order && cart.total();',
+    'function f(cart: Cart) { if (!(cart instanceof Order)) return; cart.total(); }',
+    'const f = ({ cart }: { cart: Cart }) => isOrder(cart) && cart.total();',
+    'function f(props: { cart: Cart }) { if (props.cart instanceof Order) props.cart.total(); }',
+    'const f = (props: { cart: Cart }) => isOrder(props.cart) && props.cart.total();',
+    'function f(cart: Cart) { check.assertOrder(cart); cart.total(); }',
+    'const f = (cart: Cart) => (cart as Order).total();',
+    'const f = (cart: Cart & Priced, other: Cart | Order) => cart.total() + other.total();',
+    'const f = (cart: typeof Cart) => cart.total();',
+    'class Order extends Cart { f() { return this.total(); } }\nnew Order().total();',
+    'function f() { class Cart { total() {} } return new Cart().total(); }',
+    'const f = (Cart) => new Cart().total();',
+    'function f<Cart extends Priced>(cart: Cart) { return cart.total(); }',
+    'const f = (cart: Cart) => { const g = (cart) => cart.total(); return g; };',
+    "declare module './cart' { interface Cart { total(): number } }\nconst f = (cart: Cart) => cart.total();",
+  ]) assert.deepEqual(await use(code, sum), [], code);
+  // A check says nothing more of a module.
+  for (const api of ["import * as api from './cart';", "const api = require('./cart');"]) assert.deepEqual(await told(t, { 'cart.ts': 'export function total() {}\n' }, { 'cart.ts': 'export function sum() {}\n' }, 'use.ts', `${api}\nexport const f = () => isReady(api) && api.total();\n`), ['total'], api);
+  // Through a list, and a variable with a name that the grammar takes for a keyword (#948, #881).
+  for (const code of ['const f = (carts: Cart[]) => carts.filter((cart) => cart.items).toSorted((a, b) => a.size - b.size).map((cart) => cart.total());', 'const f = (carts: Cart[]) => carts.reduce((sum, cart) => sum + cart.total(), 0);', 'const f = (using: Cart) => using.total();', 'const f = (carts: Cart[]) => carts.slice(1).map((using) => using.total());']) assert.deepEqual(await use(code, sum), ['Cart.total'], code);
+  // Nor is a member of that name gone when such a variable comes into its file (#881).
+  for (const [his, names] of [['using = 1; static using = 1; f(using: number) {}', []], ['constructor(readonly using: number) {} static using<T>(a: T) {}', []], ['with = 1; f(using: number) {}', ['Cart.using']]]) assert.deepEqual(await use('const f = (cart: Cart) => cart.using;\nCart.using;', `export class Cart { ${his} }\n`, { before: 'export class Cart { using = 1; static using = 1; }\n' }), names, his);
+  const whole = "const Cart = require('./cart');\nnew Cart().total();\n";
+  assert.deepEqual(await told(t, { 'cart.ts': 'export function total() {}\n' }, { 'cart.ts': 'export function sum() {}\n' }, 'use.ts', whole), []);
+  // In JavaScript its code gives it more than its text lists.
+  assert.deepEqual(await told(t, { 'cart.js': 'export class Cart { total() {} }\n' }, { 'cart.js': 'export class Cart { constructor() { this.total = () => 1; } }\n' }, 'use.js', "import { Cart } from './cart';\nnew Cart().total();\n"), []);
+});
+
+test('TypeScript: a method of an interface or an object type is a member like its fields, and one that it asks for is missed (#945)', async (t) => {
+  const members = ['id: string;', 'total(): number;', 'total(vat: number): number;', 'map<T>(f: (cart: Cart) => T): T[];', 'note?(): string;', 'get size(): number;', 'toString(): string;'];
+  const forms = [(list) => `export interface Cart { ${list.join(' ')} }\n`, (list) => `export type Cart = { ${list.join(' ')} };\n`];
+  const use = (was, his, code) => told(t, { 'cart.ts': was }, { 'cart.ts': his }, 'use.tsx', `import { Cart, Row } from './cart';\n${code}\n`);
+  const reads = (name) => `const f = (cart: Cart) => cart.${name};`;
+  const other = (name) => members.map((one) => one.replace(new RegExp(`^(get )?${name}\\b`), '$1other'));
+  for (const form of forms) {
+    const was = form(members);
+    for (const name of ['id', 'total', 'map', 'note', 'size']) assert.deepEqual(await use(was, form(other(name)), reads(name)), [`Cart.${name}`], `${name} ${was}`);
+    // Every object has it.
+    assert.deepEqual(await use(was, form(other('toString')), reads('toString()')), []);
+    // One of two forms is left, and a function in a field is called in the same way.
+    for (const his of [members.toSpliced(1, 1), [...members.toSpliced(1, 2), 'total: () => number;'], [...members.toSpliced(1, 2), 'total?(): number;']]) assert.deepEqual(await use(was, form(his), reads('total()')), [], his.join(' '));
+    const plain = form(members.toSpliced(1, 2));
+    for (const more of ['[key: string]: unknown;', '(vat: number): number;', 'new (): Cart;', '"total"(): number;', '[TOTAL](): number;', 'isOrder(): this is Order;', 'check(): asserts this is Order;']) {
+      assert.deepEqual(await use(was, form([...members.toSpliced(1, 2), more]), reads('total()')), [], more);
+      assert.deepEqual(await use(form([...members, more]), plain, reads('total()')), [], `before: ${more}`);
+    }
+    // An object written by hand gives it in any form, and has to give what is asked for now.
+    const [asks, sums] = [['id: string;', 'total(): number;'], ['id: string;', 'sum(): number;']].map(form);
+    for (const total of ['total() { return 1; }', 'total: () => 1', 'get total() { return () => 1; }', 'total']) assert.deepEqual(await use(asks, sums, `const cart: Cart = { id: 'a', ${total} };`), ['Cart.total', 'Cart without sum'], total);
+    assert.deepEqual(await use(form(['id: string;']), asks, "const cart: Cart = { id: 'a' };"), ['Cart without total']);
+    for (const his of [['id: string;', 'total?(): number;'], ['id: string;', 'toString(): string;']]) assert.deepEqual(await use(form(['id: string;']), form(his), "const cart: Cart = { id: 'a' };"), [], his.join(' '));
+    for (const cart of ["{ id: 'a', total() {} }", "{ ...rest, id: 'a' }", "{ id: 'a' } as Cart"]) assert.deepEqual(await use(form(['id: string;']), asks, `const cart${cart.endsWith('Cart') ? '' : ': Cart'} = ${cart};`), [], cart);
+    // So does a component, with its props in a type of its own or in place.
+    for (const row of [(list) => `${form(list)}export function Row({ id }: Cart) { return id; }\n`, (list) => `export const Row = ({ id }: { ${list.join(' ')} }) => id;\n`]) {
+      const [had, has] = [row(['id: string;', 'onOpen(): void;']), row(['id: string;', 'onOpen(): void;', 'onClose(): void;'])];
+      const drawn = '<Row id="a" onOpen={open} />';
+      assert.deepEqual(await use(had, has, `const a = ${drawn};`), ['Row without onClose'], has);
+      assert.deepEqual(await use(had, has.replace('onClose()', 'onClose?()'), `const a = ${drawn};`), []);
+      assert.deepEqual(await use(had, has, `const a = ${drawn.replace('/>', 'onClose={close} />')};`), []);
+    }
+  }
+  const [was, his] = [members, other('total')].map(forms[0]);
+  for (const more of ['export interface Cart { total(): number }\n', 'export class Cart { total() {} }\n']) assert.deepEqual(await use(was, `${his}${more}`, reads('total()')), [], more);
+  assert.deepEqual(await use(was, his.replace('Cart {', 'Cart extends Priced {'), reads('total()')), []);
+  // A check may have any name, and only what runs on its answer is under it.
+  const checks = ["supportsVat(cart) && cart.total()", "!store.takes(cart, 1) || cart.total()", "(check(cart)) ? cart.total() : 0", "'vat' in cart && cart.total()", "{ if (!(valid(cart))) return; cart.total(); }", "{ while (more(cart)) cart.total(); }", "{ const ok = hasVat(cart); if (ok) cart.total(); }"];
+  for (const check of checks) assert.deepEqual(await use(was, his, `const f = (cart: Cart) => ${check};`), [], check);
+  for (const check of ["{ save(cart); cart.total(); }", "{ const sent = send(cart); if (sent) cart.total(); }", "async () => { if (await save(cart)) cart.total(); }", "cart.total() + (open ? add(cart) : 1)", "key in names && cart.total()"]) assert.deepEqual(await use(was, his, `const f = (cart: Cart) => ${check};`), ['Cart.total'], check);
+  // `in` says something of the values of a type, and of a module only that it has that name.
+  for (const [code, names] of [["'vat' in api && api.total()", ['total']], ["'total' in api && api.total()", []]]) assert.deepEqual(await told(t, { 'cart.ts': 'export function total() {}\n' }, { 'cart.ts': 'export function sum() {}\n' }, 'use.ts', `import * as api from './cart';\nexport const f = () => ${code};\n`), names, code);
+  // A method keeps its name where a variable called `using` comes into the file, its type's or the object's (#881).
+  const named = (mark) => `export interface Cart { using${mark}<T>(a: T): void }\n`;
+  assert.deepEqual(await use(named(''), `${named('')}function f(using: number) {}\n`, 'const f = (cart: Cart) => cart.using(1);'), []);
+  assert.deepEqual(await use(named('?'), named(''), 'const cart: Cart = { using<T,>(a: T) {} };\nfunction f(using: number) {}'), []);
+  assert.deepEqual(await use(named('?'), named(''), 'const cart: Cart = {};\nfunction f(using: number) {}'), ['Cart without using']);
+  // Through a list (#948).
+  assert.deepEqual(await use(was, his, 'const f = (carts: Cart[]) => carts.filter((cart) => cart.id).map((cart) => cart.total());'), ['Cart.total']);
+  assert.deepEqual(await use(was, his, "const f = (carts: Cart[]) => carts.slice(1).map((cart) => supportsVat(cart) && cart.total());"), []);
+  // A type with a method leads to those inside it.
+  const lines = { 'quote.ts': "import type { Line } from './line';\nexport interface Quote { lines: Line[]; total(): number }\n", 'line.ts': 'export interface Line { sku: string; count: number }\n' };
+  assert.deepEqual(await told(t, lines, { 'line.ts': lines['line.ts'].replace('count', 'quantity') }, 'use.ts', "import type { Quote } from './quote';\nconst quote: Quote = { lines: [{ sku: 'a', count: 1 }], total: () => 1 };\n"), ['Line.count', 'Line without quantity']);
+});
+
+test('TypeScript: a member read on a field of the class that the code is in is told, and never where `this` or the field may be another (#946)', async (t) => {
+  const cart = (kind) => `export ${kind} Cart { total(): number${kind === 'class' ? ' { return 1; }' : ';'} items: string[]; }\n`;
+  const use = (code, kind = 'class') => told(t, { 'cart.ts': cart(kind) }, { 'cart.ts': cart(kind).replace('total', 'sum') }, 'use.ts', `import { Cart } from './cart';\n${code}\n`);
+  const reads = 'f() { return this.cart.total(); }';
+  for (const code of [
+    `class S { constructor(private readonly cart: Cart) {} ${reads} }`,
+    `class S { constructor(@Inject() protected cart: Cart) { this.cart.total(); } }`,
+    `class S { cart: Cart; ${reads} }`,
+    `class S { ${reads} private cart?: Cart | null; }`,
+    `export default class extends Base { declare cart: Cart; get size() { return this.cart.total(); } }`,
+    `const S = class { #cart: Cart; f = async () => { if (a) return [1].map(() => this.#cart?.total()); }; }`,
+    `class S { carts: Cart[]; f() { for (const cart of this.carts) cart.total(); } }`,
+    `class S { carts: Cart[]; f() { return this.carts.map((cart) => cart.total()); } }`,
+    `class S { carts: Cart[]; f() { return this.carts.filter((c) => c.items).map((cart) => cart.total()); } }`,
+    `class S { carts: Cart[]; f() { return this.carts.filter((c) => c.total()).length; } }`,
+    `class S { constructor(private readonly carts: Cart[]) {} f() { return this.carts.toSorted((a, b) => a.items.length - b.total()).slice(1); } }`,
+    `class S { carts: Cart[]; f() { const open = this.carts.filter((using) => using.items); return open.reduce((sum, using) => sum + using.total(), 0); } }`,
+    `class S { cart: Cart; f() { const { cart } = this; return cart.total(); } }`,
+    `class S { cart: Cart; f() { const self = this; return function () { return self.cart.total(); }; } }`,
+    `class S { cart: Cart; f() { class T { cart: Order; } return this.cart.total(); } }`,
+    `class S { cart: Cart; static cart: Order; g() { return this.cart instanceof Order; } ${reads} }`,
+    'function f(this: Cart) { return this.total(); }',
+  ]) for (const kind of ['class', 'interface']) assert.deepEqual(await use(code, kind), ['Cart.total'], `${kind} ${code}`);
+  assert.deepEqual(await use(`class S { cart = new Cart(); ${reads} }`), ['Cart.total']);
+  for (const code of [
+    // `this` is another.
+    `class S { cart: Cart; f() { return function () { return this.cart.total(); }; } }`,
+    `class S { cart: Cart; f() { return { cart: order, ${reads} }; } }`,
+    `class S { cart: Cart; static ${reads} static { this.cart.total(); } static g = () => this.cart.total(); }`,
+    `class S { cart: Cart; f() { return class T { cart: Order; ${reads} }; } }`,
+    `class S { cart: Cart; f() { return class T extends Base { ${reads} }; } }`,
+    `class S { cart: Cart; f() { return class T { static { this.cart.total(); } }; } }`,
+    `class S { cart: Cart; f() { function g(this: Order) { return this.cart.total(); } } }`,
+    `class S { cart: Cart; }\nthis.cart.total();\nfunction f() { return this.cart.total(); }`,
+    // The field is, or may be.
+    `class S { static cart: Cart; ${reads} }`,
+    `class S { cart; constructor(cart: Cart) { this.cart = cart; } ${reads} }`,
+    `class S { constructor(cart: Cart) { super(cart); } ${reads} }`,
+    `class S { cart: Cart | Order; ${reads} }`,
+    `class S { cart = new Cart() as Order; ${reads} }`,
+    `class S<Cart> { cart: Cart; ${reads} }`,
+    `class S { cart: Cart; f() { return this.cart instanceof Order && this.cart.total(); } }`,
+    `class S { cart: Cart; f() { if (!isOrder(this.cart)) return; this.cart.total(); } }`,
+    `class S { cart: Cart; f() { return supportsVat(this) && this.cart.total(); } }`,
+    `class S { carts: Cart; f() { return this.carts.filter((c) => c.total()).length; } }`,
+    `class S { carts: Cart[]; f() { return this.carts.filter((c) => c.items).map((c) => isOrder(c) && c.total()); } }`,
+    `class S { carts: Cart[]; f() { return this.carts.map((c) => c.items).filter((c) => c.total()); } }`,
+    `class S { cart: Cart; f() { return this.cart.items; } }`,
+  ]) assert.deepEqual(await use(code), [], code);
+});
+
 test('TypeScript: what a default export now requires is told, by the name the file that imports it gives it (#790)', async (t) => {
   const [was, his] = ['title: string', 'title: string; onDelete: () => void'].map((props) => (form) => `interface Props { ${props} }\n${form}\n`);
   const list = "import Row from './Row';\nexport const List = () => <Row title=\"a\" />;\n";
@@ -2929,6 +3156,20 @@ test('TypeScript, JavaScript: a variable, parameter or property called using doe
   assert.equal(extract('half.ts', 'using.push("a");\nexport function broken(', 'imports'), null);
 });
 
+test('TypeScript: a prop called using is there under its own name, also in a file with a variable of that name (#876)', async (t) => {
+  const row = (props) => ({ 'Row.tsx': `export function Row({ title, using }: { title: string; ${props} }) { return title + using; }\n` });
+  for (const variable of ['', 'export const f = (using: string[]) => using.length;\n']) {
+    const use = (his, tag) => told(t, row('using?: string'), row(his), 'List.tsx', `import { Row } from './Row';\n${variable}export const list = (b: string, a: {}) => ${tag};\n`);
+    for (const given of ['using="b"', 'using={b}', 'using = {b}', 'using', 'id="1" using={b} key={b}']) {
+      assert.deepEqual(await use('using: string', `<Row title="a" ${given} />`), [], variable + given);
+      assert.deepEqual(await use('using: string', `<Row title="a" ${given}>b</Row>`), [], variable + given);
+      assert.deepEqual(await use('using?: string; size: number', `<Row title="a" ${given} />`), ['Row without size'], variable + given);
+    }
+    assert.deepEqual(await use('using: string', '<Row title="a" />'), ['Row without using'], variable);
+    assert.deepEqual(await use('using: string', '<Row title="a" {...a} />'), [], variable);
+  }
+});
+
 test('TypeScript: a line that starts with <T>, after one without a semicolon, does not hide the file (#867)', async (t) => {
   /** An interface and a type with these two lines, and what comes after them. */
   const get = (first, second, between = '\n  ') => `import type { Row } from './row'\n\nexport interface Get {\n  ${first}${between}${second}\n}\n\nexport type Load = Row & {\n  of: {\n    ${first}${between}  ${second}\n  }\n}\n\nexport const timeout = 1000\n`;
@@ -3340,6 +3581,8 @@ test('a file eight times as large takes about eight times as long to read, whate
     'elements in elements': ['a.tsx', 'imports', 800, inside(`${Q}let a = `, '<Q a="1">', '', '</Q>')],
     'calls in calls': ['a.ts', 'names', 250, inside(`${Q}let a = `, 'q(', '1', ')')],
     'a TypeScript pattern with many names': ['a.ts', 'exports', 250, lines('export const { ', (i) => `a${i} = b${i}, `, '} = q;')],
+    'a TypeScript class with many members': ['a.ts', 'exports', 250, lines('export class A {', (i) => ` private a${i}() {}\n`, '}')],
+    'a TypeScript class that reads its many fields': ['a.ts', 'imports', 250, (n) => `${Q}class A { ${lines('', (i) => `a${i}: Q;\n`)(n)} f() { ${lines('', (i) => `this.a${i}.b;\n`)(n)} } }`],
     'a require in a require': ['a.ts', undefined, 400, inside('let a = ', "f(require('./a'), ", '1', ')')],
     'CommonJS exports set to one another': ['a.js', 'exports', 60, inside('', 'module.exports = exports = ', '{ a }', '')],
     'CommonJS exports in functions in functions': ['a.js', 'exports', 400, inside('', 'function f() { exports.a = 1; ', '', '}')],

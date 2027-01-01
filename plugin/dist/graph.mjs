@@ -4024,6 +4024,11 @@ var Query = class {
 };
 
 // packages/graph/src/fields.ts
+var SAYS_MORE = /^:\s*(asserts\s+)?this\s+is\b/;
+function plainKey(member) {
+  const key = member.childForFieldName("name");
+  return /^(property|method)_signature$/.test(member.type) && key?.type === "property_identifier" && !SAYS_MORE.test(member.childForFieldName("return_type")?.text ?? "") ? memberName(key) : null;
+}
 function declaredFields(root) {
   const shapes = /* @__PURE__ */ new Map();
   for (const statement of root.namedChildren) {
@@ -4041,12 +4046,12 @@ function declaredFields(root) {
     shapes.set(name2, fields);
     for (const member of body2.namedChildren) {
       if (!member || member.type === "comment") continue;
-      const key = member.childForFieldName("name");
-      if (member.type !== "property_signature" || key?.type !== "property_identifier") {
+      const key = plainKey(member);
+      if (key === null) {
         shapes.set(name2, null);
         break;
       }
-      fields.add(key.text);
+      fields.add(key in Object.prototype ? `${key}()` : key);
     }
   }
   return shapes;
@@ -4061,6 +4066,44 @@ function enumMembers(root) {
     const members2 = (node.childForFieldName("body")?.namedChildren ?? []).filter((member) => member?.type !== "comment").map((member) => member?.childForFieldName("name") ?? member);
     const sure = node === outer && node.type === "enum_declaration" && !found.has(name2) && members2.every((member) => /^(property_identifier|string)$/.test(member?.type ?? ""));
     found.set(name2, sure ? new Set(members2.map((member) => member.text.replace(/^(["'])(.*)\1$/, "$2"))) : null);
+  }
+  return found;
+}
+var memberName = (name2) => name2.text.replace(/^(["'])(.*)\1$/, "$2").replace(/^usin_$/, "using");
+var fieldModifier = (param) => param?.children.find((child) => /^(accessibility_modifier|override_modifier|readonly)$/.test(child?.type ?? "")) ?? null;
+var isStaticMember = (member) => member.children.some((child) => child?.type === "static");
+function membersOf(node) {
+  if (node.namedChildren.some((part) => part?.type === "class_heritage" && part.firstNamedChild?.type !== "implements_clause")) return null;
+  const members2 = { fields: /* @__PURE__ */ new Set(), statics: /* @__PURE__ */ new Set() };
+  const isHidden = (modifier) => modifier?.type === "accessibility_modifier" && modifier.text !== "public";
+  for (const member of node.childForFieldName("body")?.namedChildren ?? []) {
+    if (!member || /^(comment|decorator|class_static_block)$/.test(member.type)) continue;
+    const key = member.childForFieldName("name");
+    if (key?.type === "computed_property_name" && /^\[\s*Symbol\./.test(key.text)) continue;
+    if (!/^((private_)?property_identifier|string|number)$/.test(key?.type ?? "") || SAYS_MORE.test(member.childForFieldName("return_type")?.text ?? "")) return null;
+    const name2 = memberName(key);
+    const isStatic = isStaticMember(member);
+    members2[isStatic ? "statics" : "fields"].add(name2 in (isStatic ? Function : Object).prototype || member.namedChildren.some(isHidden) ? `${name2}()` : name2);
+    for (const param of name2 === "constructor" ? member.childForFieldName("parameters")?.namedChildren ?? [] : []) {
+      const modifier = fieldModifier(param);
+      if (modifier) members2.fields.add(`${memberName(param.childForFieldName("pattern"))}${isHidden(modifier) ? "()" : ""}`);
+    }
+  }
+  return members2;
+}
+function classMembers(root) {
+  const found = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  const given = new Set([...root.text.matchAll(/\bObject\.(?:assign|define\w+)\(\s*([\w$]+)|(?<![\w$]|\bObject\.create\()([\w$]+)\.prototype\b/g)].map(([, whole, values]) => whole ?? values));
+  for (const statement of root.namedChildren) {
+    const outer = statement?.type === "export_statement" ? statement.childForFieldName("declaration") : statement?.type === "expression_statement" ? statement.firstNamedChild : statement;
+    const node = outer?.type === "ambient_declaration" ? outer.firstNamedChild : outer;
+    const name2 = node?.childForFieldName("name")?.text;
+    if (!node || !name2) continue;
+    const isClass = /^(abstract_)?class_declaration$/.test(node.type);
+    const isWhole = isClass && node === outer && !seen.has(name2) && !given.has(name2);
+    if (isClass || found.has(name2)) found.set(name2, isWhole ? membersOf(node) : null);
+    seen.add(name2);
   }
   return found;
 }
@@ -4141,9 +4184,9 @@ function requiredFields(body2) {
   const fields = /* @__PURE__ */ new Set();
   for (const member of body2.namedChildren) {
     if (!member || member.type === "comment") continue;
-    const key = member.childForFieldName("name");
-    if (member.type !== "property_signature" || key?.type !== "property_identifier") return null;
-    if (!member.children.some((child) => child?.type === "?")) fields.add(key.text);
+    const key = plainKey(member);
+    if (key === null) return null;
+    if (!member.children.some((child) => child?.type === "?") && !(key in Object.prototype)) fields.add(key);
   }
   return fields;
 }
@@ -4217,7 +4260,7 @@ function importedFields(root, imports) {
         bind(inner2, id.type === "object_pattern" && inner2 && !isSpared ? fieldOf(binding, inner2.childForFieldName("key") ?? inner2.childForFieldName("left") ?? inner2) : null);
       }
     }
-    if (id?.type !== "identifier" && id?.type !== "shorthand_property_identifier_pattern") return;
+    if (id?.type !== "identifier" && id?.type !== "shorthand_property_identifier_pattern" && id?.type !== "this") return;
     bound.add(id.text);
     const scope = scopes.at(-1);
     if (!scope.has(id.text)) {
@@ -4234,7 +4277,11 @@ function importedFields(root, imports) {
   };
   const values = /* @__PURE__ */ new Map();
   const valueOf = (node) => {
-    if (node?.type === "identifier") return bindings.get(node.text) ?? null;
+    if (node?.type === "identifier" || node?.type === "this") return bindings.get(node.text) ?? null;
+    if (node?.type === "new_expression") {
+      const item = byName.get(node.childForFieldName("constructor")?.text ?? "");
+      return item && item.imported !== "*" ? { item, array: false } : null;
+    }
     if (!node || !/^(await|non_null|member|call)_expression$/.test(node.type)) return null;
     const known2 = values.get(node.id);
     if (known2 !== void 0) return known2;
@@ -4253,6 +4300,13 @@ function importedFields(root, imports) {
     values.set(node.id, value);
     return value;
   };
+  const narrow = (node) => {
+    const of = valueOf(node);
+    if (!of || of.item?.imported === "*") return;
+    while (node?.type === "member_expression") node = node.childForFieldName("object");
+    bind(node ?? null, null);
+  };
+  const selves = /* @__PURE__ */ new Map();
   const elements = /* @__PURE__ */ new Map();
   const own = /* @__PURE__ */ new Map();
   for (const statement of root.namedChildren) {
@@ -4303,7 +4357,7 @@ function importedFields(root, imports) {
       for (const member of value.namedChildren) {
         if (!member || member.type === "comment") continue;
         const key = member.type === "shorthand_property_identifier" ? member : member.childForFieldName("key") ?? (member.type === "method_definition" ? member.childForFieldName("name") : null);
-        const name2 = key && /^(shorthand_property_identifier|property_identifier|string)$/.test(key.type) ? key.text.replace(/^(["'])(.*)\1$/, "$2") : null;
+        const name2 = key && /^(shorthand_property_identifier|property_identifier|string)$/.test(key.type) ? memberName(key) : null;
         if (name2 === null) whole = false;
         else gives.push(name2), written(member.childForFieldName("value"), item, [...at, name2]);
       }
@@ -4323,7 +4377,7 @@ function importedFields(root, imports) {
   let filled = false;
   const cursor = root.walk();
   let depth = 0;
-  const scoped = /* @__PURE__ */ new Set(["program", "statement_block", "catch_clause", "function_declaration", "function_expression", "generator_function_declaration", "generator_function", "arrow_function", "method_definition", "for_in_statement", "function_type", "constructor_type", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature"]);
+  const scoped = /* @__PURE__ */ new Set(["program", "statement_block", "catch_clause", "function_declaration", "function_expression", "generator_function_declaration", "generator_function", "arrow_function", "method_definition", "public_field_definition", "class_static_block", "for_in_statement", "function_type", "constructor_type", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature"]);
   walk: for (; ; ) {
     const kind = cursor.nodeType;
     if (depth && !maybe && !ALWAYS.test(kind)) maybe = depth;
@@ -4332,6 +4386,10 @@ function importedFields(root, imports) {
     if (scoped.has(kind)) {
       scopes.push(/* @__PURE__ */ new Map());
       returns.push(/^(function|arrow|method|generator)_/.test(kind) ? typeOf(cursor.currentNode.childForFieldName("return_type")) : returns.at(-1) ?? null);
+      if (OWN_THIS.test(kind)) {
+        scopes.at(-1).set("this", bindings.get("this") ?? null);
+        bindings.set("this", selves.get(cursor.currentNode.id) ?? null);
+      }
     }
     if (kind === "required_parameter" || kind === "optional_parameter" || kind === "variable_declarator") {
       const node = cursor.currentNode;
@@ -4353,6 +4411,17 @@ function importedFields(root, imports) {
     } else if (kind === "statement_block") {
       for (const child of cursor.currentNode.namedChildren) {
         for (const item of child?.type === "lexical_declaration" ? child.namedChildren : child?.type.endsWith("function_declaration") ? [child] : []) bind(item?.childForFieldName("name") ?? null, null);
+      }
+    } else if (kind === "class_body") {
+      const fields = /* @__PURE__ */ new Map();
+      for (const member of cursor.currentNode.namedChildren) {
+        if (!member || isStaticMember(member)) continue;
+        selves.set(member.id, { fields, array: false });
+        const params = member.childForFieldName("name")?.text === "constructor" ? member.childForFieldName("parameters")?.namedChildren.filter(fieldModifier) : null;
+        for (const field2 of params ?? (member.type === "public_field_definition" ? [member] : [])) {
+          const [type, value] = [field2?.childForFieldName("type"), field2?.childForFieldName("value")];
+          fields.set((field2?.childForFieldName("name") ?? field2?.childForFieldName("pattern"))?.text ?? "", type ? typeOf(type) : value?.type === "new_expression" ? valueOf(value) : null);
+        }
       }
     } else if (kind === "catch_clause") {
       bind(cursor.currentNode.childForFieldName("parameter"), null);
@@ -4389,9 +4458,10 @@ function importedFields(root, imports) {
       const whole = object?.type === "identifier" ? byName.get(object.text) : void 0;
       if (whole && property) (whole.imported === "*" ? whole.fields ??= [] : whole.members ??= []).push(property.text);
     } else if (kind === "binary_expression") {
-      const [left, operator, right] = cursor.currentNode.children;
+      const [left, operator, right] = ["left", "operator", "right"].map((field2) => cursor.currentNode.childForFieldName(field2));
       const item = operator?.type === "in" && left?.type === "string" && right?.type === "identifier" ? bindings.get(right.text)?.item ?? byName.get(right.text) : null;
       if (item) unsure.add(`${item.local}.${left.text.slice(1, -1)}`), (item.spared ??= []).push(left.text.slice(1, -1));
+      if (operator?.type === "instanceof" || operator?.type === "in") narrow(operator.type === "in" ? right : left);
     } else if (kind === "assignment_expression") {
       const left = cursor.currentNode.childForFieldName("left");
       const item = left?.type === "identifier" ? bindings.get(left.text)?.item : null;
@@ -4418,10 +4488,13 @@ function importedFields(root, imports) {
           } else if (slots.includes(0)) elements.set(arrow.id, element);
         }
       }
+      const known2 = args2?.namedChildren.filter(valueOf);
+      const check = (callee?.childForFieldName("property") ?? callee)?.text ?? "";
+      if (known2?.length && check !== "isArray" && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known2.forEach(narrow);
       const given = (kind === "call_expression" ? args2?.type === "arguments" ? args2.namedChildren : null : node.childrenForFieldName("attribute"))?.filter((child) => child?.type !== "comment");
       if (item && given && !given.some((child) => child?.type === "jsx_expression" || child?.type === "spread_element")) {
         if (kind === "call_expression") (item.calls ??= []).push(given.length);
-        else (item.jsx ??= []).push([...given.map((child) => child?.firstNamedChild?.text ?? ""), ...filled && kind === "jsx_opening_element" ? ["children"] : []]);
+        else (item.jsx ??= []).push([...given.map((child) => child?.firstNamedChild ? memberName(child.firstNamedChild) : ""), ...filled && kind === "jsx_opening_element" ? ["children"] : []]);
       }
     }
     if (cursor.gotoFirstChild()) {
@@ -4445,7 +4518,11 @@ function importedFields(root, imports) {
     }
   }
   cursor.delete();
-  for (const item of imports) if (bound.has(item.local)) delete item.members;
+  for (const item of imports) {
+    if (!bound.has(item.local)) continue;
+    delete item.members;
+    if (item.imported !== "*") delete item.fields;
+  }
   for (const { local } of stars) if (bound.has(local)) unsure.add(local);
   const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
   for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), item.spared = item.members;
@@ -4465,6 +4542,11 @@ function spared(node) {
 }
 var isChained = (node) => node.children.some((child) => child?.type === "?." || child?.type === "optional_chain");
 var SPARES = /* @__PURE__ */ new Set(["call_expression", "member_expression", "subscript_expression", "binary_expression", "ternary_expression", "unary_expression", "parenthesized_expression", "assignment_expression"]);
+var decides = (node) => {
+  const up = node.parent;
+  return !!up && (up.childForFieldName("condition")?.id === node.id || /^(&&|\|\|)$/.test(up.childForFieldName("operator")?.text ?? "") || /^(parenthesized|unary)_expression$/.test(up.type) && decides(up));
+};
+var OWN_THIS = /^((generator_)?function(_declaration|_expression)?|(method|public_field)_definition|class_static_block)$/;
 var NAMED = /* @__PURE__ */ new Set(["class_declaration", "abstract_class_declaration", "class", "enum_declaration", "internal_module", "module", "function_expression", "generator_function", "import_alias", "type_alias_declaration", "interface_declaration", "type_parameter", "infer_type"]);
 var ALWAYS = /^((member|call|new|assignment)_expression|arguments|object|pair|array|variable_declarator|(lexical|variable)_declaration|expression_statement)$/;
 function isOnlyCalled(root, value) {
@@ -5493,7 +5575,7 @@ function extractRust(root, check) {
 }
 var PLAIN = /^(derive|doc|allow|expect|warn|deny|cfg|repr|non_exhaustive|must_use|serde|error|default|Debug|Clone|Copy|PartialEq|Eq|PartialOrd|Ord|Hash|Default|Serialize|Deserialize|Error|thiserror)$/;
 var paramsOf = (list) => named(list).flatMap((param) => param.type === "self_parameter" ? ["self"] : param.type === "parameter" ? [param.childForFieldName("pattern")?.text.replace(/,\s*/g, " ") ?? "_"] : []);
-function membersOf(node) {
+function membersOf2(node) {
   const items = named(node.childForFieldName("body"));
   if (items.some((item) => item.type === "macro_invocation")) return null;
   return items.flatMap((item) => {
@@ -5538,7 +5620,7 @@ function exportsOf(root, info2, locals) {
     attributes = [];
     if (node.type === "foreign_mod_item") for (const item of named(node.childForFieldName("body"))) names.set(item.childForFieldName("name")?.text ?? "", null);
     if (name2 && (ITEMS[node.type] || node.type === "mod_item") && node.type !== "macro_definition") callable(node, name2);
-    const members2 = name2 && node.type === "trait_item" ? membersOf(node) : null;
+    const members2 = name2 && node.type === "trait_item" ? membersOf2(node) : null;
     if (name2 && members2) {
       for (const { node: item, label } of members2) callable(item, `${name2}.${label.replace(/\(.*/s, "")}`);
       const always = members2.filter(({ node: item }) => /^(function_signature_item|associated_type|const_item)$/.test(item.type) && !item.childForFieldName("value") && item.previousNamedSibling?.type !== "attribute_item");
@@ -5694,7 +5776,7 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
     if (node.type === "impl_item") {
       self = /^\w+/.exec(node.childForFieldName("type")?.text ?? "")?.[0] ?? "";
       const trait = typePath(node.childForFieldName("trait")?.text);
-      const members2 = trait && trait.length > 1 && !/^(std|core|alloc)$/.test(trait[0]) ? membersOf(node) : null;
+      const members2 = trait && trait.length > 1 && !/^(std|core|alloc)$/.test(trait[0]) ? membersOf2(node) : null;
       const heir = { members: (members2 ?? []).map(({ label }) => shapeOf(label)), bases: [] };
       const [name2, from] = [trait?.at(-1), trait?.slice(0, -1).join("::") ?? ""];
       if (members2) heirs.push({ local: "", imported: name2, from, heir });
@@ -5893,7 +5975,7 @@ function givenBy(node, java) {
   const struct = type || node.type === "struct_declaration" || node.children.some((child) => child?.type === "struct");
   return ["System.Object", ...type ? ["System.Enum"] : [], ...struct ? ["System.Nullable"] : [], ...node.type === "record_declaration" ? ["record"] : []];
 }
-function membersOf2(type, java) {
+function membersOf3(type, java) {
   const inner = (at) => named(at).flatMap((child) => AROUND.has(child.type) ? inner(child) : [child]);
   const found = inner(type.childForFieldName("body") ?? named(type).find((child) => child.type === "class_body")).flatMap((node) => {
     const name2 = node.childForFieldName("name")?.text;
@@ -5956,7 +6038,7 @@ function formsOf(root, java, needs) {
         if (child.type !== "constructor_declaration" || !/\bstatic\b/.test(modifiersOf(child))) add2(name2, { params, min, max });
       }
       if (type) {
-        const direct = membersOf2(child, java).filter(({ node: node2 }) => node2.parent?.type.startsWith("preproc_") !== true && isNeeded(node2, child.type === "interface_declaration", java));
+        const direct = membersOf3(child, java).filter(({ node: node2 }) => node2.parent?.type.startsWith("preproc_") !== true && isNeeded(node2, child.type === "interface_declaration", java));
         needs.set(`${owner}${own}`, needs.has(`${owner}${own}`) ? null : direct.map(({ label }) => label));
         visit(child.childForFieldName("body") ?? child, `${owner}${own}.`);
         if (java && child.type === "record_declaration") {
@@ -6152,7 +6234,7 @@ function usesOf2(root, java, info2) {
   };
   const inherit = (node, bases, given) => {
     if (bases.includes("?") || bases.length > 100) return;
-    const members2 = membersOf2(node, java);
+    const members2 = membersOf3(node, java);
     const whole = node.type !== "interface_declaration" && !/\babstract\b/.test(modifiersOf(node)) && !(java && node.descendantsOfType("enum_constant").some((item) => item?.childForFieldName("body")));
     for (const base of bases) {
       if (!new RegExp("^\\p{Lu}[\\w$]*(\\.\\p{Lu}[\\w$]*)*$", "u").test(base) || own.has(rootSymbol(base))) continue;
@@ -6877,13 +6959,14 @@ function extract(root, check) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);
     const enums = enumMembers(root);
+    const classes = classMembers(root);
     info2.signatures = /* @__PURE__ */ new Map();
     info2.enums = /* @__PURE__ */ new Map();
     for (const name2 of info2.namedExports.keys()) {
       const local = Object.hasOwn(info2.exportAliases, name2) ? info2.exportAliases[name2] : name2;
-      const members2 = enums.get(local);
+      const members2 = enums.get(local) ?? classes.get(local)?.statics;
       if (members2) info2.enums.set(name2, members2);
-      info2.namedExports.set(name2, shapes.get(local) ?? null);
+      info2.namedExports.set(name2, (classes.has(local) ? classes.get(local)?.fields : shapes.get(local)) ?? null);
       const signature = asked.get(local);
       if (signature) info2.signatures.set(name2, signature);
     }

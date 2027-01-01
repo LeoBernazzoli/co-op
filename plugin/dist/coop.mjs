@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+5ec36bcf24" : "dev";
+var BUILD = true ? "2.0.9+317fc79834" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3210,12 +3210,13 @@ var LocalGraph = class _LocalGraph {
       if (imported === "default" || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
-      } else {
+      } else if (!/\.[cm]?jsx?$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) {
           for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
         }
-        for (const name of members) if (was?.enums?.get(imported)?.has(name) && now?.enums?.get(imported)?.has(name) === false) missing.add(`${imported}.${name}`);
+        const [own, owns] = [was?.enums?.get(imported), now?.enums?.get(imported)];
+        for (const name of members) if (own?.has(name) && owns && !owns.has(name) && !owns.has(`${name}()`)) missing.add(`${imported}.${name}`);
         const [all, left] = [was?.classes?.get(imported), now?.classes?.get(imported)];
         for (const name of new Set(all && left ? reads : [])) {
           if (!all.has(name) || left.has(name) || left.has(`${name}?`)) continue;
