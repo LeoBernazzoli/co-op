@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+b6c4608fb1" : "dev";
+var BUILD = true ? "2.0.7+aaaaf62be7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1457,6 +1457,9 @@ function shownAddress(raw) {
   const address = raw.split("#")[0].trim();
   return !raw || /[.:/]/.test(address) && !/[\s\p{C}]/u.test(address) ? address : "(not shown: it does not look like an address)";
 }
+var NOT_IN_OWN_FILE = { server: "server_url", serverUrl: "server_url", teamToken: "team_token", displayName: "display_name", sharePrompt: "share_prompt", sharePlan: "share_plan", shareCode: "share_code" };
+var NOT_IN_REPOSITORY_FILE = { server_url: "server", serverUrl: "server", share_code: "shareCode" };
+var misnamed = (file, names, where) => Object.entries(names).flatMap(([wrong, right]) => file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []);
 function ownFile(server) {
   const file = readJson(join3(homedir(), ".coop", "config.json"));
   const read = (key2) => String(file?.[key2] ?? "").trim() || void 0;
@@ -1470,7 +1473,8 @@ function ownFile(server) {
   return {
     own,
     ignores: (key2) => read(key2) !== void 0 && own(key2) === void 0,
-    problem: !file ? FILE_NOT_VALID : read("team_token") && !named2 ? INVITE_NOT_WHOLE : null
+    problem: !file ? FILE_NOT_VALID : read("team_token") && !named2 ? INVITE_NOT_WHOLE : null,
+    unknown: misnamed(file, NOT_IN_OWN_FILE, "~/.coop/config.json")
   };
 }
 async function resolveConfig(repo) {
@@ -1478,7 +1482,7 @@ async function resolveConfig(repo) {
   const shared2 = file ?? {};
   const named2 = env("COOP_SERVER") ?? option("server_url");
   const given = env("COOP_TOKEN") ?? option("team_token");
-  const { own, ignores, problem } = ownFile(inviteOf(given)?.address ?? named2);
+  const { own, ignores, problem, unknown } = ownFile(inviteOf(given)?.address ?? named2);
   const setting = (key2) => option(key2) ?? own(key2);
   const token = given ?? own("team_token") ?? "";
   const invite = inviteOf(token);
@@ -1494,7 +1498,9 @@ async function resolveConfig(repo) {
     problem === FILE_NOT_VALID && serverProblem !== problem && `${FILE_NOT_VALID}. Until it is fixed, prompts, plans and code are not shared and coop adopt is off, unless the environment or a plugin option says otherwise`,
     !file && serverProblem !== REPOSITORY_FILE_NOT_VALID && REPOSITORY_FILE_NOT_VALID,
     teamAsks && !teamShares && '"shareCode": true in .coop.json counts only once it is on the main branch of the remote, and for who has set the relay in their own settings: your code is not shared',
-    (share === void 0 && ignores("share_code") || !env("COOP_USER") && !option("display_name") && ignores("display_name")) && "share_code and display_name in ~/.coop/config.json count only for the relay which that file names, and this checkout uses another or none"
+    (share === void 0 && ignores("share_code") || !env("COOP_USER") && !option("display_name") && ignores("display_name")) && "share_code and display_name in ~/.coop/config.json count only for the relay which that file names, and this checkout uses another or none",
+    ...unknown,
+    ...misnamed(file, NOT_IN_REPOSITORY_FILE, ".coop.json")
   ].filter(Boolean);
   return {
     server: shownAddress(address) || serverProblem && "your team's relay",
