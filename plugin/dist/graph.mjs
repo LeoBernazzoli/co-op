@@ -6013,8 +6013,6 @@ function withoutDefaults(source) {
     return token;
   });
 }
-function readable(source, grammar) {
-}
 var TYPE_PARTS = /\/\/.*|\/\*[^]*?\*\/|'[^'\n]*'|"[^"\n]*"|`[^`]*`|=>|[<>()[\]{};]/g;
 var MAX_TYPE_ARGUMENTS = 2e3;
 function typeArgumentsEnd(source, start2) {

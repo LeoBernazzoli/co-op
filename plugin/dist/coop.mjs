@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+76f6706494" : "dev";
+var BUILD = true ? "2.0.7+1f23e6d62b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2274,15 +2274,15 @@ function pathFrom(dir, configDir, path) {
   const slashed = path.replace(/\\/g, "/");
   return slashed.startsWith(CONFIG_DIR) ? posix2.join(configDir, slashed.slice(CONFIG_DIR.length)) : posix2.join(dir, slashed);
 }
-function readOptions(root, file, configDir = posix2.dirname(file), depth = 0) {
+function readOptions(root, file, shared2, configDir = posix2.dirname(file), depth = 0) {
   const config = parseLooseJson(readFileSync6(join5(root, file), "utf8"));
   const dir = posix2.dirname(file);
   const merged = {};
   for (const parent of [config.extends].flat()) {
-    if (typeof parent !== "string" || !/^\.\.?\//.test(parent) || depth >= 8) continue;
-    const path = posix2.join(dir, parent.endsWith(".json") ? parent : `${parent}.json`);
+    if (typeof parent !== "string" || depth >= 8) continue;
+    const path = /^\.\.?\//.test(parent) ? posix2.join(dir, parent.endsWith(".json") ? parent : `${parent}.json`) : shared2(parent);
     try {
-      if (!path.startsWith("../")) Object.assign(merged, readOptions(root, path, configDir, depth + 1));
+      if (path && !path.startsWith("../")) Object.assign(merged, readOptions(root, path, shared2, configDir, depth + 1));
     } catch {
     }
   }
@@ -2296,17 +2296,17 @@ function aliasOf(pattern, targets) {
   const star = pattern.indexOf("*");
   return { prefix: star < 0 ? pattern : pattern.slice(0, star), suffix: star < 0 ? "" : pattern.slice(star + 1), exact: star < 0, targets };
 }
-function aliasesIn(root, dir) {
+function aliasesIn(root, dir, shared2) {
   const says = (options) => options.paths !== void 0 || options.baseUrl !== void 0;
   for (const name of ["tsconfig.json", "jsconfig.json"]) {
     try {
-      let options = readOptions(root, posix2.join(dir, name));
+      let options = readOptions(root, posix2.join(dir, name), shared2);
       const dirName = posix2.normalize(dir);
       const nuxtDir = posix2.join(dir, ".nuxt");
       for (const file of says(options) ? [] : options.references ?? []) {
         const refDir = posix2.dirname(file);
         if (!file.endsWith(".json") || refDir !== dirName && refDir !== nuxtDir || !existsSync3(join5(root, file))) continue;
-        const beside = readOptions(root, file);
+        const beside = readOptions(root, file, shared2);
         if (!says(beside)) continue;
         options = beside;
         break;
@@ -2345,6 +2345,11 @@ function packages(root, files) {
     ];
   }
   return found;
+}
+function sharedConfigs(files, packages2) {
+  const configs = new Set(files.filter((file) => file.endsWith(".json") && !/(^|\/)node_modules\//.test(file)));
+  const find = (name) => resolveAmong("", name, configs, { baseUrl: null, paths: [], packages: packages2 }, configs);
+  return (name) => /^[./]/.test(name) ? null : find(name) ?? find(`${name}.json`) ?? find(`${name}/tsconfig.json`);
 }
 function ownImports(root, files) {
   const dirs = /* @__PURE__ */ new Set([".", ...files.filter((file) => /\/package\.json$/.test(file)).map((file) => posix2.dirname(file))]);
@@ -2412,13 +2417,15 @@ function crates(root, files) {
 function loadAliases(root, files = []) {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix2.dirname(file)));
   const nested = [];
+  const npm = packages(root, files);
+  const shared2 = sharedConfigs(files, npm);
   for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
-    const aliases = aliasesIn(root, dir);
+    const aliases = aliasesIn(root, dir, shared2);
     if (aliases) nested.push([dir, aliases]);
   }
   const rust = crates(root, files);
   const imports = ownImports(root, files);
-  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, packages: packages(root, files), modules: goModules(root, files), ...imports.length && { imports }, ...rust.length && { crates: rust } };
+  return { ...aliasesIn(root, ".", shared2) ?? { baseUrl: null, paths: [] }, nested, packages: npm, modules: goModules(root, files), ...imports.length && { imports }, ...rust.length && { crates: rust } };
 }
 var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
 var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
