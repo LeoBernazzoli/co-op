@@ -313,6 +313,22 @@ test('adopting one Python file brings the files of theirs it imports, new ones i
   }
 });
 
+test('adopting a Python file brings what it imports from another project of the repository, also from a new one (#701)', async (t) => {
+  const files = { 'a/pyproject.toml': '[project]\nname = "a"\n', 'a/tools/cart.py': 'x = 1\n', 'a/tools/rates.py': 'vat = 1\n', 'b/pyproject.toml': '[project]\nname = "b"\n', 'b/src/rates.py': 'vat = 2\n', 'b/src/core/price.py': 'def total(n): ...\n' };
+  const { alice, bob, put, sees } = await goSetup(t, {}, files);
+  const his = {
+    'a/tools/cart.py': 'from core.price import order_total\nfrom fresh.sizes import size\nfrom rates import vat\n',
+    'b/src/core/price.py': 'def order_total(n): ...\n',
+    'b/src/rates.py': 'vat = 3\n',
+    'c/pyproject.toml': '[project]\nname = "c"\n',
+    'c/src/fresh/sizes.py': 'size = 1\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  const taken = JSON.parse((await alice.coop('adopt', 'a/tools/cart.py', '--from', 'bob', '--json')).stdout);
+  assert.deepEqual(taken.files.map((file) => file.path).sort(), ['a/tools/cart.py', 'b/src/core/price.py', 'c/src/fresh/sizes.py'], "not b's rates.py: the one beside cart.py is meant");
+});
+
 test('imports are followed in the layouts of real repositories: a backend/ folder, workspaces, a tsconfig that references others (#217)', async (t) => {
   const files = {
     'backend/shop/__init__.py': '',

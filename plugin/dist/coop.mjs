@@ -255,9 +255,10 @@ function repoRelative(repo, file, real = realpathSync) {
   if (posix4 === ".git" || posix4.startsWith(".git/")) return null;
   return posix4;
 }
+var asGit = (path, platform = process.platform) => platform === "win32" ? path.replaceAll("\\", "/") : platform === "darwin" ? path.normalize("NFC") : path;
 function nameOnDisk(repo, file) {
   const path = repoRelative(repo, file, realpathSync.native);
-  return process.platform === "darwin" ? path?.normalize("NFC") ?? null : path;
+  return path && asGit(path);
 }
 var placeOf = (repo) => realpathSync.native(repo.root);
 var stateDir = (repo) => join(repo.gitDir, "coop");
@@ -1412,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+6e5de6eb1e" : "dev";
+var BUILD = true ? "2.0.7+ee2467b057" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1789,6 +1790,11 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
     if (dirs[0] === own) dirs.push(dirs.shift());
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
+    const name = specifier.split("/", 1)[0];
+    if (aliases.projects && Object.hasOwn(aliases.projects, name)) {
+      const near = dirs.flatMap((dir) => [posix.join(dir, name), posix.join(dir, "src", name)]);
+      if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(aliases.projects[name], specifier));
+    }
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
     const fits = (alias) => (alias.exact ? specifier === alias.prefix : specifier.length >= alias.prefix.length + alias.suffix.length) && specifier.startsWith(alias.prefix) && specifier.endsWith(alias.suffix);
@@ -2422,7 +2428,28 @@ function crates(root, files) {
     return name ? [[name.replaceAll("-", "_"), posix2.join(posix2.dirname(file), value("lib", "path") ?? "src/lib.rs")]] : [];
   });
 }
-function loadAliases(root, files = []) {
+function projects2(files) {
+  const dirs = new Set(files.filter((file) => /(^|\/)pyproject\.toml$/.test(file)).map((file) => posix2.dirname(file)));
+  const packaged = new Set(files.filter((file) => /(^|\/)__init__\.py$/.test(file)).map((file) => posix2.dirname(file)));
+  const tops = /* @__PURE__ */ new Map();
+  for (const file of dirs.size ? files : []) {
+    if (!file.endsWith(".py")) continue;
+    let dir = posix2.dirname(file);
+    while (dir !== "." && !dirs.has(dir)) dir = posix2.dirname(dir);
+    const src = posix2.join(dir, "src");
+    const top = file.startsWith(`${src}/`) && !packaged.has(src) ? src : dir;
+    if (packaged.has(top)) continue;
+    const name = (top === "." ? file : file.slice(top.length + 1)).split("/", 1)[0];
+    tops.set(top, (tops.get(top) ?? /* @__PURE__ */ new Set()).add(name.replace(/\.py$/, "")));
+  }
+  const found = /* @__PURE__ */ new Map();
+  for (const [top, names] of tops) {
+    if (tops.has(posix2.join(top, "src"))) continue;
+    for (const name of names) found.set(name, found.has(name) ? null : top);
+  }
+  return Object.fromEntries([...found].filter((item) => item[1] !== null && item[1] !== "."));
+}
+function loadAliases(root, files = [], theirs = []) {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix2.dirname(file)));
   const nested = [];
   const npm = packages(root, files);
@@ -2433,7 +2460,8 @@ function loadAliases(root, files = []) {
   }
   const rust = crates(root, files);
   const imports = ownImports(root, files);
-  return { ...aliasesIn(root, ".", shared2) ?? { baseUrl: null, paths: [] }, nested, packages: npm, modules: goModules(root, files), ...imports.length && { imports }, ...rust.length && { crates: rust } };
+  const python = projects2([...files, ...theirs]);
+  return { ...aliasesIn(root, ".", shared2) ?? { baseUrl: null, paths: [] }, nested, packages: npm, modules: goModules(root, files), ...imports.length && { imports }, ...rust.length && { crates: rust }, ...Object.keys(python).length && { projects: python } };
 }
 var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
 var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
@@ -8822,7 +8850,8 @@ ${toLf(theirs.text)}
       publish();
       const theirs = new Set(peer.lights.filter((light) => light.kind === "edit").map((light) => light.path));
       const known = await knownFiles(repo.root);
-      const aliases = loadAliases(repo.root, known);
+      const aliases = loadAliases(repo.root, known, theirs);
+      const everything = /* @__PURE__ */ new Set([...known, ...theirs]);
       const spelled = /* @__PURE__ */ new Map();
       for (const path of /* @__PURE__ */ new Set([...known, ...theirs])) spelled.set(path.toLowerCase(), [...spelled.get(path.toLowerCase()) ?? [], path]);
       const folders = /* @__PURE__ */ new Set();
@@ -8893,11 +8922,11 @@ ${toLf(theirs.text)}
           if (start && reply2.base && !await commonBase(repo.root, start, reply2.base)) return noCommonBase();
         }
         if (!deps || all) continue;
-        const byName = path.endsWith(".go") ? goNeeds(path, reply2.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply2.text, peer.lights) : path.endsWith(".rs") ? rustNeeds(path, reply2.text, /* @__PURE__ */ new Set([...known, ...theirs]), aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;
+        const byName = path.endsWith(".go") ? goNeeds(path, reply2.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply2.text, peer.lights) : path.endsWith(".rs") ? rustNeeds(path, reply2.text, everything, aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;
         if (byName) for (const needs of byName) add(needs, path);
         else for (const specifier of importSpecifiers(reply2.text, path.endsWith(".py"))) {
           const adds = (file, name) => theirs.has(file) && peer.lights.some((light) => light.path === file && light.symbols?.includes(name));
-          const needs = resolveAmong(path, specifier, theirs, aliases) ?? besideScript(path, specifier, (file) => theirs.has(file) || known.includes(file), adds);
+          const needs = resolveAmong(path, specifier, theirs, aliases, everything) ?? besideScript(path, specifier, (file) => theirs.has(file) || known.includes(file), adds);
           if (needs) add(needs, path);
         }
       }
@@ -10073,16 +10102,19 @@ function parseArgs(args, valued, plain2 = [], maxRest) {
 async function nodeHere(typed) {
   typed = typed.replace(/^\.\/(?=-)/, "");
   const hash = typed.indexOf("#");
-  const [path, symbol] = hash < 0 ? [typed, ""] : [typed.slice(0, hash), typed.slice(hash)];
+  const [given, symbol] = hash < 0 ? [typed, ""] : [typed.slice(0, hash), typed.slice(hash)];
   const repo = findRepo(process.cwd());
   if (!repo) return typed;
-  if (isAbsolute2(path)) {
-    const inside2 = repoRelative(repo, path);
-    if (!inside2) throw new Error(`${path} is not a file of this checkout (${repo.root})`);
-    return inside2 + symbol;
+  if (isAbsolute2(given)) {
+    const inside2 = repoRelative(repo, given);
+    if (!inside2) throw new Error(`${given} is not a file of this checkout (${repo.root})`);
+    return asGit(inside2) + symbol;
   }
-  if (!/[/.]/.test(path) || realPath(".") === repo.root) return typed;
-  const inside = repoRelative(repo, path);
+  const path = asGit(given);
+  if (!/[/.]/.test(path)) return typed;
+  typed = path + symbol;
+  if (realPath(".") === repo.root) return typed;
+  const inside = asGit(repoRelative(repo, path) ?? "");
   if (!inside) return typed;
   if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
   if (existsSync6(join11(repo.root, path))) return typed;

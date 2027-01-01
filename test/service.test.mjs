@@ -82,7 +82,8 @@ test('install starts the relay, says where everything is, keeps its options and 
   assert.equal(first.code, 0, first.stderr);
   for (const said of [`ws://127.0.0.1:${port}\n`, m.file, join(m.home, '.coop', 'coop-server.cjs'), join(m.home, '.coop', 'service.json'), join(m.home, db)]) assert.ok(first.stdout.includes(said), said);
   if (MAC) execFileSync('/usr/bin/plutil', ['-lint', m.file]);
-  assert.match(m.log(), /only people who were invited get in/, 'nobody invited yet, and it is not open');
+  // Written after the port answers, which is all that install waits for.
+  await waitFor(() => /only people who were invited get in/.test(m.log()), { what: 'nobody invited yet, and it is not open' });
   assert.equal(statSync(join(m.home, '.coop')).mode & 0o077, 0);
 
   // Its address and database are known from then on.
@@ -210,6 +211,35 @@ test('an update that fails leaves the relay that ran as it was, and says when it
   rmSync(join(m.home, 'bin', 'refuses'));
   assert.equal((await m.installed('install')).code, 0);
   await asBefore();
+});
+
+test('without a systemd that answers, install says what to start by hand, and changes nothing', { skip: process.platform !== 'linux' && 'systemd is on Linux' }, async (t) => {
+  const m = machine(t);
+  const systemctl = join(m.home, 'bin', 'systemctl');
+  const working = readFileSync(systemctl);
+  const silent = () => writeFileSync(systemctl, '#!/bin/sh\necho "Failed to connect to bus: No medium found" >&2\nexit 1\n');
+  const port = await freePort();
+  const refused = async (why) => {
+    const { code, stderr } = await m.server('install', '--host', '127.0.0.1', '--port', port);
+    assert.equal(code, 1);
+    assert.match(stderr, why);
+    assert.match(stderr, /--host 0\.0\.0\.0 --invited-only/);
+  };
+  silent();
+  await refused(/No medium found/);
+  rmSync(systemctl);
+  await refused(/ENOENT/);
+  assert.ok(!existsSync(m.file) && !existsSync(join(m.home, '.coop')));
+
+  // A relay that runs already is not stopped.
+  writeFileSync(systemctl, working, { mode: 0o755 });
+  assert.equal((await m.server('install', '--host', '127.0.0.1', '--port', port)).code, 0);
+  const pid = m.pid();
+  silent();
+  await refused(/No medium found/);
+  assert.equal(m.pid(), pid);
+  assert.ok((await fetch(`http://127.0.0.1:${port}/health`)).ok);
+  writeFileSync(systemctl, working);
 });
 
 test('a read-only copy of the program is replaced by the next install', { skip }, async (t) => {
