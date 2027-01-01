@@ -3,7 +3,7 @@
 // in fixed words why a checkout cannot reach a relay over TLS.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { connect as connectTcp } from 'node:net';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -20,16 +20,25 @@ let bob;
 let pki;
 
 /** A self-signed certificate for `names` (for example DNS:localhost), written to dir/<stem>.{cert,key}.pem. */
-function certificate(dir, stem, commonName, names) {
+function certificate(dir, stem, commonName, names, days = 2) {
   const cert = join(dir, `${stem}.cert.pem`);
   const key = join(dir, `${stem}.key.pem`);
   const made = spawnSync('openssl', [
-    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2',
+    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', String(days),
     '-subj', `/CN=${commonName}`, '-addext', `subjectAltName=${names}`, '-keyout', key, '-out', cert,
   ]);
   assert.equal(made.status, 0, String(made.stderr));
   return { cert, key };
 }
+
+/** A relay that starts today and finds its clock `days` ahead three seconds later; what runs once an hour or less often, twice a second. */
+const clockAhead = (days) =>
+  'data:text/javascript,' +
+  encodeURIComponent(
+    'const now = Date.now, start = now(), every = setInterval;' +
+      `Date.now = () => now() + (now() - start > 3000 ? ${days} * 864e5 : 0);` +
+      'globalThis.setInterval = (run, ms, ...rest) => every(run, ms >= 36e5 ? 500 : ms, ...rest);',
+  );
 
 /** The common name of the certificate a TLS server presents now. */
 function presented(port) {
@@ -215,6 +224,59 @@ test('#762: a TLS relay logs certificate validity at start and warns when expire
         () => /TLS certificate and key read again: warning: TLS certificate expired on/.test(output),
         { what: `expired SIGHUP warning: ${output}` },
       );
+    }
+  } finally {
+    await endProcess(child);
+  }
+});
+
+test('#830: a relay that runs for months warns once a day when its certificate ends soon or has expired', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+  const dir = join(world.dir, 'months');
+  mkdirSync(dir, { recursive: true });
+  const live = { cert: join(dir, 'live.cert.pem'), key: join(dir, 'live.key.pem') };
+  // A certificate of six days: its last quarter, a day and a half, is when a relay warns of it, not a fortnight before.
+  const six = certificate(world.dir, 'six-days', 'six-days', 'DNS:localhost,IP:127.0.0.1', 6);
+  const months = certificate(world.dir, 'months', 'months', 'DNS:localhost,IP:127.0.0.1', 90);
+  const day = certificate(world.dir, 'a-day', 'a-day', 'DNS:localhost,IP:127.0.0.1', 1);
+  copyFileSync(six.cert, live.cert);
+  copyFileSync(six.key, live.key);
+
+  // Five days on, that certificate has about a day left beside a slow clock.
+  const child = spawn(
+    process.execPath,
+    ['--import', clockAhead(5), SERVER, '--port', '0', '--token', TOKEN, '--db', join(dir, 'relay.db'), '--tls-cert', live.cert, '--tls-key', live.key],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  child.stderr.on('data', (chunk) => (output += chunk));
+  const said = (text) => output.split(text).length - 1;
+  try {
+    await waitFor(() => /TLS certificate valid until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, and it ends soon/.test(output), {
+      what: `the warning before the certificate ends: ${output}`,
+    });
+    assert.match(output, /renew the files, then tell the relay: kill -HUP <relay pid> \(on Windows, start it again\)/);
+
+    if (process.platform !== 'win32') {
+      // Renewed on disk and read on SIGHUP: the relay goes by the new certificate, good for 90 days, and says no more.
+      copyFileSync(months.cert, live.cert);
+      copyFileSync(months.key, live.key);
+      child.kill('SIGHUP');
+      await waitFor(() => /TLS certificate and key read again: TLS certificate valid until/.test(output), { what: `the renewed certificate to be read: ${output}` });
+      const warned = said('and it ends soon');
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.equal(said('and it ends soon'), warned, `no warning for the renewed certificate: ${output}`);
+
+      // A certificate that ran out meanwhile: the relay says so, and the next day again, with how to tell it about renewed files.
+      copyFileSync(day.cert, live.cert);
+      copyFileSync(day.key, live.key);
+      child.kill('SIGHUP');
+      await waitFor(() => /nobody can connect until it is renewed: renew the files, then tell the relay/.test(output), {
+        what: `the warning for a certificate that ran out: ${output}`,
+      });
+      const expiredOnDay = said('nobody can connect until it is renewed: renew the files');
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.ok(said('nobody can connect until it is renewed: renew the files') > expiredOnDay, `the warning again the next day: ${output}`);
     }
   } finally {
     await endProcess(child);

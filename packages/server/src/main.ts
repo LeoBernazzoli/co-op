@@ -83,6 +83,32 @@ function tlsValidity(cert: string | Buffer): string {
   return `TLS certificate valid until ${time(validTo)}`;
 }
 
+/** A day, the length of the relay's look at the certificate it uses while it runs. */
+const DAY_MS = 86_400_000;
+
+/** How long before its end a certificate is watched: a fortnight, or the last quarter of a short-lived one. */
+const RENEW_WATCH_MS = 14 * DAY_MS;
+
+/** Once the files are renewed, the relay has to be told: it goes on with the pair it read until then. */
+const TELL_THE_RELAY = 'renew the files, then tell the relay: kill -HUP <relay pid> (on Windows, start it again)';
+
+/**
+ * The line a running relay writes about the certificate it uses, when that one has expired or ends soon
+ * enough to act (a fortnight, or a quarter of the time of a certificate that lasts a few days); null while it is good.
+ * A relay runs for months and a certificate of Let's Encrypt lasts 90 days at most (#830).
+ */
+function tlsRenewal(cert: string | Buffer): string | null {
+  const leaf = new X509Certificate(cert);
+  const validTo = leaf.validToDate.getTime();
+  const left = validTo - Date.now();
+  if (left > 0) {
+    const lifetime = validTo - leaf.validFromDate.getTime();
+    if (left > Math.min(RENEW_WATCH_MS, lifetime / 4)) return null;
+    return `warning: TLS certificate valid until ${time(validTo)}, and it ends soon: ${TELL_THE_RELAY}`;
+  }
+  return `warning: TLS certificate expired on ${time(validTo)}; nobody can connect until it is renewed: ${TELL_THE_RELAY}`;
+}
+
 function databaseError(error: unknown, dbPath: string): unknown {
   if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== 'ERR_SQLITE_ERROR') return error;
   const detail = `database ${dbPath}: ${error.message}`;
@@ -263,16 +289,24 @@ async function main(): Promise<void> {
         'pass --tls-cert and --tls-key, or keep the relay inside a VPN or behind a TLS proxy.',
     );
   }
-  if (server.tls) {
+  if (server.tls && tls) {
+    // The pair in use: a renewal read on SIGHUP takes the place of the one the relay started with.
+    let current = tls;
     process.on('SIGHUP', () => {
       try {
         const reloaded = readTls(certPath, keyPath);
         server.reloadTls(reloaded);
+        current = reloaded;
         log(`TLS certificate and key read again: ${tlsValidity(reloaded.cert)}`);
       } catch (error) {
         log(`TLS certificate and key not reloaded, the old pair stays: ${error instanceof Error ? error.message : String(error)}`);
       }
     });
+    // Once a day, for as long as this relay runs, whether the certificate in use is still good.
+    setInterval(() => {
+      const warning = tlsRenewal(current.cert);
+      if (warning) log(warning);
+    }, DAY_MS).unref();
   }
   // Last: who reads this line may send a SIGHUP, which would end a relay that does not expect one yet.
   if (tls) log(tlsValidity(tls.cert));
