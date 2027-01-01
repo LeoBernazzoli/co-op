@@ -101,21 +101,42 @@ export function mentionedFiles(text: string, files: string[]): string[] {
   }
 
   const found = new Set<string>();
-  // The text and the target of a Markdown link are two tokens.
-  for (const raw of text.replaceAll('](', ' ').match(/[A-Za-z0-9_@.+\-/[\]()]+/g) ?? []) {
-    // Shed what prose and Markdown wrap around a path: `./x.ts`, `(x.ts)`, `x.ts:42`, `x.ts.`
-    const token = raw
-      .replace(/^[([]+/, '')
-      .replace(/^\.\//, '')
-      .replace(/:\d+(?::\d+)?$/, '')
-      .replace(/[.,:;)\]]+$/, '');
-    if (!token.includes('.') && !token.includes('/')) continue;
-    if (exact.has(token)) found.add(token);
-    else {
-      const candidates = bySuffix.get(token);
-      if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
+  const match = (candidate: string): boolean => {
+    if (!candidate.includes('.') && !candidate.includes('/')) return false;
+    if (exact.has(candidate)) {
+      found.add(candidate);
+      return true;
     }
+    const candidates = bySuffix.get(candidate);
+    if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
+    return candidates !== undefined;
+  };
+  const stripLineSuffix = (value: string): string =>
+    value.replace(/^\.\//, '').replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '');
+  /** Whether the repository has that name, also when two files share it. */
+  const tryToken = (raw: string): boolean => {
+    if (!raw.includes('.') && !raw.includes('/')) return false;
+    const plain = stripLineSuffix(raw);
+    if (match(plain)) return true;
+    // Shed outer Markdown emphasis, quotes and sentence punctuation before brackets, so `(shop)/cart.ts` and `[id]/page.tsx` stay intact.
+    const trimmed = stripLineSuffix(raw.replace(/^[*<"']+/, '').replace(/[*>"'.,:;!?]+$/, ''));
+    if (match(trimmed)) return true;
+    const unwrapped = stripLineSuffix(
+      trimmed
+        .replace(/^[([]+/, '')
+        .replace(/[.,:;!?)\]]+$/, ''),
+    );
+    return match(unwrapped);
+  };
+
+  // Backticked spans can name files with spaces, such as `my app/cart.ts`.
+  const rest = text.replace(/`([^`\n]+)`/g, (span, inner: string) => (found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? ' ' : span));
+
+  // The text and the target of a Markdown link are two tokens.
+  for (const raw of rest.replaceAll('](', ' ').match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
+    // More than a name: `src/pay.ts:42-50`, `src/a.ts,src/b.ts`, `("src/pay.ts")`.
+    if (!tryToken(raw)) for (const part of raw.match(/[\w@.+\-/[\]()$~&]+/g) ?? []) tryToken(part);
   }
   return [...found].sort();
 }

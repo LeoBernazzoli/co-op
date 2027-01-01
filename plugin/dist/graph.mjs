@@ -6217,6 +6217,18 @@ function readable(source, grammar, parser) {
   if (grammar !== "typescript" && grammar !== "tsx") return source;
   return withPlainTypeArguments(withPlainImportTypes(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"))), parser);
 }
+var COMMENT = { start: /\/\*/g, end: "*/" };
+var RAW_STRING = { start: /r#+(?=")/g, end: '"#' };
+var FEW_OPEN = 20;
+function withoutOpenComments(source, grammar) {
+  if (grammar === "python") return source;
+  return (grammar === "rust" ? [COMMENT, RAW_STRING] : [COMMENT]).reduce((text, { start: start2, end }) => {
+    const last = text.lastIndexOf(end);
+    const rest = text.slice(last < 0 ? 0 : last + end.length);
+    if ((rest.match(start2)?.length ?? 0) <= FEW_OPEN) return text;
+    return text.slice(0, text.length - rest.length) + rest.replace(start2, (open) => "".repeat(open.length));
+  }, source);
+}
 var MAX_BROKEN_MS = 300;
 var loading = null;
 var parsers = /* @__PURE__ */ new Map();
@@ -6245,13 +6257,19 @@ function loadExtractor() {
         if (!tree2) parser.reset();
         return tree2;
       };
-      let tree = parse(source);
-      if (!tree || tree.rootNode.hasError) {
-        const again = readable(source, grammar, parser);
-        if (again !== source) {
-          tree?.delete();
-          tree = parse(again);
-        }
+      const read = (text) => {
+        const tree2 = parse(text);
+        if (tree2 && !tree2.rootNode.hasError) return tree2;
+        const again = readable(text, grammar, parser);
+        if (again === text) return tree2;
+        tree2?.delete();
+        return parse(again);
+      };
+      const closed = withoutOpenComments(source, grammar);
+      let tree = read(closed);
+      if (closed !== source && tree && !tree.rootNode.hasError) {
+        tree.delete();
+        tree = read(source);
       }
       if (!tree) return null;
       try {

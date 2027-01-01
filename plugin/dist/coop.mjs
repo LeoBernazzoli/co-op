@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+dde665d292" : "dev";
+var BUILD = true ? "2.0.8+f9c6771511" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5144,15 +5144,32 @@ function mentionedFiles(text2, files) {
     }
   }
   const found = /* @__PURE__ */ new Set();
-  for (const raw of text2.replaceAll("](", " ").match(/[A-Za-z0-9_@.+\-/[\]()]+/g) ?? []) {
-    const token = raw.replace(/^[([]+/, "").replace(/^\.\//, "").replace(/:\d+(?::\d+)?$/, "").replace(/[.,:;)\]]+$/, "");
-    if (!token.includes(".") && !token.includes("/")) continue;
-    if (exact.has(token)) found.add(token);
-    else {
-      const candidates = bySuffix.get(token);
-      if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
+  const match = (candidate) => {
+    if (!candidate.includes(".") && !candidate.includes("/")) return false;
+    if (exact.has(candidate)) {
+      found.add(candidate);
+      return true;
     }
+    const candidates = bySuffix.get(candidate);
+    if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
+    return candidates !== void 0;
+  };
+  const stripLineSuffix = (value) => value.replace(/^\.\//, "").replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, "");
+  const tryToken = (raw) => {
+    if (!raw.includes(".") && !raw.includes("/")) return false;
+    const plain2 = stripLineSuffix(raw);
+    if (match(plain2)) return true;
+    const trimmed = stripLineSuffix(raw.replace(/^[*<"']+/, "").replace(/[*>"'.,:;!?]+$/, ""));
+    if (match(trimmed)) return true;
+    const unwrapped = stripLineSuffix(
+      trimmed.replace(/^[([]+/, "").replace(/[.,:;!?)\]]+$/, "")
+    );
+    return match(unwrapped);
+  };
+  const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? " " : span);
+  for (const raw of rest.replaceAll("](", " ").match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
+    if (!tryToken(raw)) for (const part of raw.match(/[\w@.+\-/[\]()$~&]+/g) ?? []) tryToken(part);
   }
   return [...found].sort();
 }
