@@ -634,12 +634,12 @@ const hasFieldAlias = (node: Node | null): boolean =>
  * The annotated attributes of a class whose shape its body tells in full; null for any other. What else it has
  * (methods, properties, plain attributes) is there as `name()`: a field may live on as one.
  */
-export function pythonFields(definition: Node, decorators: Node[], isEnum = false, isModel = false): Set<string> | null {
+export function pythonFields(definition: Node, decorators: Node[], isEnum = false, isModel = false, isPlain = false): Set<string> | null {
   const body = definition.childForFieldName('body');
   if (!body || (!isEnum && !isModel && children(definition.childForFieldName('superclasses')).length)) return null;
   if (!decorators.every((item) => /^@\s*(dataclasses\.)?dataclass\s*(\(|$)/.test(item.text))) return null;
   // Attributes made by hand: any name may exist.
-  if (/__(init|new|getattr|getattribute|setattr|dict)__|\bsetattr\(/.test(body.text)) return null;
+  if ((isPlain ? /__(new|getattr|getattribute|setattr|dict|slots)__|__class__\s*=[^=]|\b(setattr|vars|update_wrapper)\(/ : /__(init|new|getattr|getattribute|setattr|dict)__|\bsetattr\(/).test(body.text)) return null;
   const fields = new Set<string>();
   let annotated = false;
   for (const statement of children(body)) {
@@ -668,7 +668,7 @@ export function pythonFields(definition: Node, decorators: Node[], isEnum = fals
       }
     } else if (inner?.type !== 'string' && inner?.type !== 'pass_statement') return null;
   }
-  return annotated || isEnum ? fields : null;
+  return annotated || isEnum || isPlain ? fields : null;
 }
 
 /** What `str` and `int` have. shortcut: also left out of an enum that is made on neither, tell them apart when a member named `title` or `count` is missed. */
@@ -680,6 +680,12 @@ const PYTHON_VALUE = new Set(
 export function pythonEnum(definition: Node): Set<string> | null {
   const names = pythonFields(definition, [], true);
   return names && new Set([...names].map((name) => name.replace('()', '')).filter((name) => !name.startsWith('_') && !PYTHON_VALUE.has(name)));
+}
+
+/** Every name that a class made on no other has, itself or its values, and as `name?` each that it uses on `self`; null when its body does not tell. */
+export function pythonMembers(definition: Node): Set<string> | null {
+  const names = pythonFields(definition, [], false, false, true);
+  return names && new Set([...[...names].map((name) => name.replace('()', '')), ...[...definition.text.matchAll(/\bself\.([\p{L}\p{N}_]+)/gu)].map(([, name]) => `${name}?`)]);
 }
 
 /** The parameters of a function; null when `*args` or `**kwargs` take what is given, or part of them cannot be read. */
@@ -767,6 +773,8 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     return item && { item, is: many ? 'many' : 'one' };
   };
   const later: (() => void)[] = [];
+  /** Up to where an `AttributeError` is caught. */
+  let caught = 0;
   const cursor = root.walk();
   let depth = 0;
   walk: for (;;) {
@@ -814,8 +822,10 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
       const object = node.childForFieldName('object');
       const field = node.childForFieldName('attribute')?.text;
       if (object?.type === 'identifier' && field) {
+        const isNeeded = node.startIndex >= caught && !field.startsWith('_');
         later.push(() => {
           const value = lookup(object.text, here);
+          if (isNeeded && value && value.is !== 'many' && !lookup(`${object.text}?`, here) && !lookup(`${value.item.local}?`, here)) (value.item.reads ??= []).push(field);
           if (value?.is === 'one') (value.item.fields ??= []).push(field);
           else if (value?.is === 'name') {
             (value.item.members ??= []).push(field);
@@ -824,11 +834,16 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
           }
         });
       }
+    } else if (kind === 'try_statement' || kind === 'with_statement') {
+      const parts = children(cursor.currentNode);
+      if (parts.some((part) => /^(except|with)_clause$/.test(part.type) && /^[^:]*\bAttributeError\b/.test(part.text))) caught = Math.max(caught, parts.find((part) => part.type === 'block')?.endIndex ?? 0);
     } else if (kind === 'call') {
       const node = cursor.currentNode;
       const callee = node.childForFieldName('function')?.text ?? '';
       const list = node.childForFieldName('arguments');
       const args = list?.type === 'argument_list' ? children(list) : [];
+      // `loan?`: what it has is asked first, or made here.
+      if (/^(hasattr|getattr|setattr|isinstance)$/.test(callee) && args[0]) here.names.set(`${args[0].text}?`, () => ({ item: imports[0]!, is: 'name' }));
       // Code that asks whether a field is there works without it.
       if (callee === 'hasattr' && args[0]?.type === 'identifier') here.names.set(args[0].text, null);
       else if (list?.type === 'argument_list') {

@@ -13,7 +13,7 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
 import { Language, Parser, type Node, type Tree } from 'web-tree-sitter';
-import { commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, pythonEnum, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
+import { commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, pythonEnum, pythonFields, pythonMembers, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
@@ -934,13 +934,14 @@ function extractPython(root: Node, check?: Check): FileInfo {
     info.namedExports = new Map();
     info.signatures = new Map();
     info.enums = new Map();
+    info.classes = new Map();
   }
   const handled = new Set<ImportInfo>();
   const known = new Map<number, boolean>();
   /** What has its name from Python's `enum` or `pydantic` and from nowhere else: `enum.Enum`, `pydantic.BaseModel`, or `enum.*` for the module. */
   const standard = new Map<string, string>();
   // A name bound twice is one or the other: what is known of it no longer holds.
-  const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null, members: Set<string> | null = null): void => {
+  const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null, members: Set<string> | null = null, all: Set<string> | null = null): void => {
     // A module with `__getattr__` can supply any name.
     if (name === '__getattr__') bind('?'), (name = '*');
     const again = info.namedExports?.has(name);
@@ -949,6 +950,8 @@ function extractPython(root: Node, check?: Check): FileInfo {
     if (signature && !again) info.signatures?.set(name, signature);
     info.enums?.delete(name);
     if (members && !again) info.enums?.set(name, members);
+    info.classes?.delete(name);
+    if (all && !again) info.classes?.set(name, all);
     standard.delete(name);
   };
   /** Whether a class has no base but one of Python's own enums, with `str` or `int` beside it. */
@@ -996,7 +999,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
         if (owner) continue;
         const decorators = named(statement).filter((child) => child.type === 'decorator');
         if (!top || !check) bind(name);
-        else if (kind === 'class') bind(name, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null);
+        else if (kind === 'class') bind(name, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null, info.classes && !decorators.length ? pythonMembers(node) : null);
         else bind(name, null, decorators.length ? null : pythonSignature(node));
         const body = node.childForFieldName('body');
         if (top && kind === 'class' && body) visit(body, name, true);

@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+a871a23a01" : "dev";
+var BUILD = true ? "2.0.9+3ca4736a90" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3206,7 +3206,7 @@ var LocalGraph = class _LocalGraph {
         if (call.count > places(next) && !short.length) missing.add(`${item.imported}(${old.map((arg) => arg.name).join(", ")})`);
       }
     }
-    for (const { imported, fields = [], members = [], literals = [], indirect, index, spaces } of imports) {
+    for (const { imported, fields = [], members = [], reads = [], literals = [], indirect, index, spaces } of imports) {
       if (imported === "default" || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
@@ -3216,6 +3216,13 @@ var LocalGraph = class _LocalGraph {
           for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
         }
         for (const name of members) if (was?.enums?.get(imported)?.has(name) && now?.enums?.get(imported)?.has(name) === false) missing.add(`${imported}.${name}`);
+        const [all, left] = [was?.classes?.get(imported), now?.classes?.get(imported)];
+        for (const name of new Set(all && left ? reads : [])) {
+          if (!all.has(name) || left.has(name) || left.has(`${name}?`)) continue;
+          const beside = new RegExp(`((?<![.\\w])setattr|\\b__setattr__)\\((?!\\s*self\\b)|(?<!\\bself)\\.(__dict__|${name}\\s*([,:][^=\\n]*)?=(?!=))`);
+          const quotes = (text2) => text2.split(new RegExp(`(?:'${name}'|"${name}")`)).length;
+          if (!beside.test(there) && quotes(there) <= quotes(here)) missing.add(`${imported}.${name}`);
+        }
         const oldFields = before.get(imported);
         const newFields = after.get(imported);
         if (!oldFields || !newFields) continue;

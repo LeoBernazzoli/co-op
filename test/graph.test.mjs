@@ -2719,6 +2719,112 @@ test('Python: a renamed field of a pydantic model is told, and only where the mo
   assert.deepEqual(await ask('def line(order: Order): return order.total', order('BaseModel, Mixin'), renamed(order())), [], 'the version before');
 });
 
+test('Python: a renamed method of a class is told, and an attribute that it sets on self, and only where the class can no longer have it (#940)', async (t) => {
+  const body = `    LIMIT = 3
+
+    def __init__(self, due, note=''):
+        self.due = due
+        self.note = note
+
+    def renew(self):
+        return self.due
+
+    @property
+    def late(self):
+        return self.due > 1
+
+    @staticmethod
+    def parse(text):
+        return Loan(text)
+`;
+  const loan = (head = 'class Loan:', more = '') => `${head}\n${body}${more}`;
+  const renamed = (text) => text.replace('def renew', 'def extend').replaceAll('self.due', 'self.end').replace('def late', 'def overdue').replace('def parse', 'def read').replace('LIMIT', 'MOST');
+  const local = new LocalGraph({ root: tmpdir() }, graphModule, extract, () => {});
+  const ask = (code, was = loan(), now = renamed(was)) => local.removed('loan.py', was, now, extract('use.py', `${code.includes('import') ? '' : 'from .loan import Loan\n'}${code}\n`, 'imports').imports);
+  const renew = 'def f(loan: Loan):\n    loan.renew()';
+  const due = 'def f(loan: Loan):\n    return loan.due';
+
+  for (const [code, name] of [
+    [renew, 'renew'],
+    [due, 'due'],
+    ['def f(loan: "Loan | None"):\n    return loan.late', 'late'],
+    ['loan = Loan(1)\nloan.renew()', 'renew'],
+    ['def f(loans: list[Loan]):\n    for loan in loans:\n        loan.renew()', 'renew'],
+    ['def f(loans: list[Loan]):\n    return [loan.due for loan in loans]', 'due'],
+    ['Loan.parse("a")', 'parse'],
+    ['print(Loan.LIMIT)', 'LIMIT'],
+    ['from .loan import Loan as L\nL.parse("a")', 'parse'],
+    ['import shop.loan as lib\ndef f(loan: lib.Loan):\n    loan.renew()', 'renew'],
+    // What it asks there is about another value.
+    [`def g(loan):\n    return isinstance(loan, int)\n${renew}`, 'renew'],
+    ['def f(loan: Loan):\n    try:\n        loan.renew()\n    except ValueError:\n        pass', 'renew'],
+    ['def f(loan: Loan):\n    try:\n        g()\n    except AttributeError:\n        pass\n    loan.renew()', 'renew'],
+  ]) assert.deepEqual(ask(code), [`Loan.${name}`], code);
+  const files = { 'shop/__init__.py': 'from .loan import Loan\n', 'shop/loan.py': loan() };
+  assert.deepEqual(await told(t, files, { 'shop/loan.py': renamed(loan()) }, 'use.py', `from shop import Loan\n${renew}\nLoan.parse("a")\n`), ['Loan.renew', 'Loan.parse'], 'through an index');
+
+  for (const code of [
+    'def f(loan: Loan):\n    return loan.note, loan.other, loan.__class__',
+    'def f(loan):\n    loan.renew()',
+    // The parameter is still called so.
+    'Loan(due=1)',
+    'def f(loan: Loan):\n    if hasattr(loan, "renew"):\n        loan.renew()',
+    'if hasattr(Loan, "renew"):\n    loan = Loan(1)\n    loan.renew()',
+    'def f(loan: Loan):\n    if getattr(loan, "renew", None):\n        loan.renew()',
+    'def f(loan: Loan):\n    if isinstance(loan, LongLoan):\n        loan.renew()',
+    'def f(loan: Loan):\n    setattr(loan, "renew", g)\n    loan.renew()',
+    'setattr(Loan, "renew", g)\nloan = Loan(1)\nloan.renew()',
+    'def f(loan: Loan):\n    try:\n        loan.renew()\n    except (TypeError, AttributeError):\n        loan.extend()',
+    'def f(loan: Loan):\n    with suppress(AttributeError):\n        loan.renew()',
+  ]) assert.deepEqual(ask(code), [], code);
+  assert.deepEqual(ask('def f(loan: Loan):\n    loan._close()', loan('class Loan:', '    def _close(self): pass\n'), loan()), [], 'its own');
+
+  // The class may have it from elsewhere, in both versions.
+  for (const was of [
+    loan('class Loan(Base):'),
+    loan('class Loan(metaclass=Meta):'),
+    loan('@wrap\nclass Loan:'),
+    loan('class Loan:', '    def __getattr__(self, name): return 1\n'),
+    loan('class Loan:', '    __slots__ = ("due",)\n'),
+    loan('class Loan:', '    def load(self, data): self.__dict__.update(data)\n'),
+    loan('class Loan:', '    def load(self, data): vars(self).update(data)\n'),
+    loan('class Loan:', '    def load(self, data):\n        for key in data: setattr(self, key, 1)\n'),
+    loan('class Loan:', '    def turn(self): self.__class__ = LongLoan\n'),
+    loan('class Loan:', '    if NEW:\n        def more(self): pass\n'),
+    loan('class Loan:', '    for name in names: locals()[name] = 1\n'),
+    `${loan()}\nLoan = wrap(Loan)\n`,
+    `${loan()}\nfor name in names:\n    setattr(Loan, name, 1)\n`,
+    `${loan()}\ndef load(data):\n    loan = Loan(1)\n    loan.__dict__.update(data)\n    return loan\n`,
+    `if NEW:\n    from .next import Loan\nelse:\n${loan().replace(/^/gm, '    ')}`,
+  ]) for (const code of [renew, due]) assert.deepEqual(ask(code, was), [], was);
+  // Others in the file do that to themselves.
+  assert.deepEqual(ask(renew, `${loan()}\nclass Bag:\n    def load(self, key):\n        setattr(self, key, 1)\n        self.renew = 1\n`), ['Loan.renew']);
+
+  // It has it in another way now, or no longer says what it has.
+  const now = renamed(loan());
+  for (const text of [
+    `${now}\n    renew = extend\n    due = property(extend)\n`,
+    `${now}\n    def renew(self): pass\n    @functools.cached_property\n    def due(self): return 1\n`,
+    `${now}\n    def open(self):\n        self.renew, self.due = 1, 2\n`,
+    `${now}\n    def open(self):\n        with self.lock as self.due: self.renew()\n`,
+    `${now}\n    @classmethod\n    def patch(cls):\n        cls.renew = cls.due = cls.extend\n`,
+    `${now}\ndef patch():\n    Loan.renew = Loan.extend\n    Loan.due = None\n`,
+    `${now}\ndef make():\n    loan = Loan(1)\n    loan.renew = loan.due = None\n    return loan\n`,
+    `${now}\nalias(Loan, "renew", "extend")\nalias(Loan, 'due', 'end')\n`,
+    now.replace('Loan:', 'Loan(Base):'),
+    'from .loans import Loan\n',
+    'Loan = make()\n',
+  ]) for (const code of [renew, due]) assert.deepEqual(ask(code, loan(), text), [], text);
+  // Only used on self, as in a mixin: it never said that it has it.
+  const mixin = 'class Loan:\n    def at(self):\n        return self.clock\n';
+  assert.deepEqual(ask('def f(loan: Loan):\n    return loan.clock', mixin, mixin.replace('clock', 'time')), []);
+  // As before: of these only the fields and the members.
+  for (const head of ['@dataclass\nclass Loan:\n    day: int', 'from pydantic import BaseModel\nclass Loan(BaseModel):\n    day: int', 'from enum import Enum\nclass Loan(Enum):\n    DAY = 1']) {
+    const was = `${head}\n    def renew(self): pass\n`;
+    assert.deepEqual(ask(renew, was), [], head);
+  }
+});
+
 test('TypeScript, JavaScript: a lone & in the text of a component, or `export type *`, does not hide the file', async (t) => {
   const page = (jsx) => `import { Row } from './Row';\nimport type { A, B } from './Row';\ntype Both = A & B;\nexport function Page() {\n  return n > 0 && ${jsx};\n}\nexport const last = () => <Row />;\n`;
   const files = { 'Row.tsx': 'export const Row = () => <p>Terms & conditions</p>;\n' };

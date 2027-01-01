@@ -4549,11 +4549,11 @@ function hasModelConfigClass(definition) {
   return false;
 }
 var hasFieldAlias = (node) => node?.descendantsOfType("keyword_argument").some((arg) => /^(validation_|serialization_)?alias$/.test(arg?.childForFieldName("name")?.text ?? "")) ?? false;
-function pythonFields(definition, decorators, isEnum = false, isModel = false) {
+function pythonFields(definition, decorators, isEnum = false, isModel = false, isPlain = false) {
   const body2 = definition.childForFieldName("body");
   if (!body2 || !isEnum && !isModel && children(definition.childForFieldName("superclasses")).length) return null;
   if (!decorators.every((item) => /^@\s*(dataclasses\.)?dataclass\s*(\(|$)/.test(item.text))) return null;
-  if (/__(init|new|getattr|getattribute|setattr|dict)__|\bsetattr\(/.test(body2.text)) return null;
+  if ((isPlain ? /__(new|getattr|getattribute|setattr|dict|slots)__|__class__\s*=[^=]|\b(setattr|vars|update_wrapper)\(/ : /__(init|new|getattr|getattribute|setattr|dict)__|\bsetattr\(/).test(body2.text)) return null;
   const fields = /* @__PURE__ */ new Set();
   let annotated = false;
   for (const statement of children(body2)) {
@@ -4582,7 +4582,7 @@ function pythonFields(definition, decorators, isEnum = false, isModel = false) {
       }
     } else if (inner?.type !== "string" && inner?.type !== "pass_statement") return null;
   }
-  return annotated || isEnum ? fields : null;
+  return annotated || isEnum || isPlain ? fields : null;
 }
 var PYTHON_VALUE = new Set(
   "as_integer_ratio bit_count bit_length capitalize casefold center conjugate count denominator encode endswith expandtabs find format format_map from_bytes imag index is_integer isalnum isalpha isascii isdecimal isdigit isidentifier islower isnumeric isprintable isspace istitle isupper join ljust lower lstrip maketrans numerator partition real removeprefix removesuffix replace rfind rindex rjust rpartition rsplit rstrip split splitlines startswith strip swapcase title to_bytes translate upper zfill".split(" ")
@@ -4590,6 +4590,10 @@ var PYTHON_VALUE = new Set(
 function pythonEnum(definition) {
   const names = pythonFields(definition, [], true);
   return names && new Set([...names].map((name2) => name2.replace("()", "")).filter((name2) => !name2.startsWith("_") && !PYTHON_VALUE.has(name2)));
+}
+function pythonMembers(definition) {
+  const names = pythonFields(definition, [], false, false, true);
+  return names && /* @__PURE__ */ new Set([...[...names].map((name2) => name2.replace("()", "")), ...[...definition.text.matchAll(/\bself\.([\p{L}\p{N}_]+)/gu)].map(([, name2]) => `${name2}?`)]);
 }
 function pythonSignature(definition) {
   const args2 = [];
@@ -4653,6 +4657,7 @@ function importedPythonFields(root, imports) {
     return item && { item, is: many ? "many" : "one" };
   };
   const later = [];
+  let caught = 0;
   const cursor = root.walk();
   let depth = 0;
   walk: for (; ; ) {
@@ -4699,8 +4704,10 @@ function importedPythonFields(root, imports) {
       const object = node.childForFieldName("object");
       const field2 = node.childForFieldName("attribute")?.text;
       if (object?.type === "identifier" && field2) {
+        const isNeeded2 = node.startIndex >= caught && !field2.startsWith("_");
         later.push(() => {
           const value = lookup(object.text, here);
+          if (isNeeded2 && value && value.is !== "many" && !lookup(`${object.text}?`, here) && !lookup(`${value.item.local}?`, here)) (value.item.reads ??= []).push(field2);
           if (value?.is === "one") (value.item.fields ??= []).push(field2);
           else if (value?.is === "name") {
             (value.item.members ??= []).push(field2);
@@ -4708,11 +4715,15 @@ function importedPythonFields(root, imports) {
           }
         });
       }
+    } else if (kind === "try_statement" || kind === "with_statement") {
+      const parts2 = children(cursor.currentNode);
+      if (parts2.some((part) => /^(except|with)_clause$/.test(part.type) && /^[^:]*\bAttributeError\b/.test(part.text))) caught = Math.max(caught, parts2.find((part) => part.type === "block")?.endIndex ?? 0);
     } else if (kind === "call") {
       const node = cursor.currentNode;
       const callee = node.childForFieldName("function")?.text ?? "";
       const list = node.childForFieldName("arguments");
       const args2 = list?.type === "argument_list" ? children(list) : [];
+      if (/^(hasattr|getattr|setattr|isinstance)$/.test(callee) && args2[0]) here.names.set(`${args2[0].text}?`, () => ({ item: imports[0], is: "name" }));
       if (callee === "hasattr" && args2[0]?.type === "identifier") here.names.set(args2[0].text, null);
       else if (list?.type === "argument_list") {
         later.push(() => {
@@ -6930,11 +6941,12 @@ function extractPython(root, check) {
     info2.namedExports = /* @__PURE__ */ new Map();
     info2.signatures = /* @__PURE__ */ new Map();
     info2.enums = /* @__PURE__ */ new Map();
+    info2.classes = /* @__PURE__ */ new Map();
   }
   const handled = /* @__PURE__ */ new Set();
   const known = /* @__PURE__ */ new Map();
   const standard = /* @__PURE__ */ new Map();
-  const bind = (name2, fields = null, signature = null, members2 = null) => {
+  const bind = (name2, fields = null, signature = null, members2 = null, all = null) => {
     if (name2 === "__getattr__") bind("?"), name2 = "*";
     const again = info2.namedExports?.has(name2);
     info2.namedExports?.set(name2, again ? null : fields);
@@ -6942,6 +6954,8 @@ function extractPython(root, check) {
     if (signature && !again) info2.signatures?.set(name2, signature);
     info2.enums?.delete(name2);
     if (members2 && !again) info2.enums?.set(name2, members2);
+    info2.classes?.delete(name2);
+    if (all && !again) info2.classes?.set(name2, all);
     standard.delete(name2);
   };
   const isEnum = (definition) => {
@@ -6986,7 +7000,7 @@ function extractPython(root, check) {
         if (owner) continue;
         const decorators = named2(statement).filter((child) => child.type === "decorator");
         if (!top || !check) bind(name2);
-        else if (kind === "class") bind(name2, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null);
+        else if (kind === "class") bind(name2, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null, info2.classes && !decorators.length ? pythonMembers(node) : null);
         else bind(name2, null, decorators.length ? null : pythonSignature(node));
         const body2 = node.childForFieldName("body");
         if (top && kind === "class" && body2) visit(body2, name2, true);

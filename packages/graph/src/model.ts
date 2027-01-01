@@ -66,6 +66,8 @@ export interface ImportInfo {
   members?: string[];
   /** TypeScript, JavaScript: those of `members` that the code asks for first, or that the file itself supplies. */
   spared?: string[];
+  /** Python: what is read on the import itself or on a value of it, where the code neither asks first nor goes on without it. Only those of a class in `classes` are compared. */
+  reads?: string[];
   /** Only for an import check. The attribute names of each `<Name ... />`, with `children` when it has any, and the argument count of each `name(...)`; none for a use with a spread. */
   jsx?: string[][];
   calls?: number[];
@@ -159,6 +161,8 @@ export interface FileInfo {
   namedExports?: Map<string, Set<string> | null>;
   /** TypeScript, Python, only for an export check: the exported enums of which every member is known. */
   enums?: Map<string, Set<string>>;
+  /** Python, only for an export check: the classes of which every method and attribute is known. `name?`: a method of it uses `self.name`, so it may have it. */
+  classes?: Map<string, Set<string>>;
   /** TypeScript, Go, only for an export check: what the file declares, imports or exports twice, where the language takes it once. */
   repeated?: string[];
   /** TypeScript, Python, only for a `names` check: the names it uses and binds nowhere, its imports aside. */
