@@ -158,6 +158,13 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
   }
 }
 
+const timed = (line: string): string => `${new Date().toISOString()} ${line}`;
+const log = (line: string): void => console.log(timed(line));
+
+const COMMANDS = ['install', 'uninstall', 'invite', 'allow', 'people', 'remove'];
+/** Whether this is the relay, whose errors go to a log, or a command, whose errors a person reads at once. A guess until the options are read, which a mistyped one prevents. */
+let isRelay = !process.argv.slice(2).some((arg) => COMMANDS.includes(arg));
+
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -186,6 +193,7 @@ async function main(): Promise<void> {
   }
 
   const [command, ...names] = positionals;
+  isRelay = command === undefined;
   // The commands are about the installed relay, when there is one: what it was installed with stands until said otherwise.
   const kept = command === undefined ? {} : installedSettings();
   const dbPath = atHome(values.db ?? (process.env.COOP_DB || kept.db || join(homedir(), '.coop', 'server.db')));
@@ -240,7 +248,6 @@ async function main(): Promise<void> {
     });
   }
 
-  const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
   const inUse = `port ${port} is in use, perhaps by a relay that already runs: stop it, or choose another --port`;
   if (port !== 0 && (await answers(host, port))) throw new Error(inUse);
   const server = await startServer({
@@ -255,6 +262,16 @@ async function main(): Promise<void> {
   }).catch((error: unknown) => {
     throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new Error(inUse) : databaseError(error, dbPath);
   });
+  let stopping = false;
+  const stop = (signal: NodeJS.Signals) => {
+    if (stopping) return;
+    stopping = true;
+    log(`coop-server was told to stop (${signal})`);
+    void server.close().then(() => process.exit(0));
+  };
+  // Before the line that says it listens: who reads that line may stop the relay at once.
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
   const scheme = server.tls ? 'wss' : 'ws';
   log(`coop-server ${BUILD} listening on ${scheme}://${host}:${server.port}${isLoopback(host) ? ' (this machine only: for teammates on your network, start it with --host 0.0.0.0)' : ''}`);
   if (!server.tls && !isLoopback(host)) {
@@ -276,15 +293,10 @@ async function main(): Promise<void> {
   }
   // Last: who reads this line may send a SIGHUP, which would end a relay that does not expect one yet.
   if (tls) log(tlsValidity(tls.cert));
-
-  const stop = () => {
-    void server.close().then(() => process.exit(0));
-  };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
 }
 
 main().catch((error: unknown) => {
-  console.error(`coop-server: ${error instanceof Error ? error.message : String(error)}`);
+  const said = `coop-server: ${error instanceof Error ? error.message : String(error)}`;
+  console.error(isRelay ? timed(said) : said);
   process.exit(1);
 });
