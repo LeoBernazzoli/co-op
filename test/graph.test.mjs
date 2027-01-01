@@ -823,6 +823,42 @@ test('tsconfig: a relative extends is followed, the child wins, and a file takes
   assert.deepEqual(loadAliases(root), { ...aliases, nested: [] });
 });
 
+test('tsconfig: an extends by the name of a package of the repository is followed (#745)', (t) => {
+  const shared = 'packages/typescript-config';
+  const own = '{ "compilerOptions": { "paths": { "@/*": ["${configDir}/src/*"] } } }';
+  /** Where `@/lib/money` leads in an app whose config is `config`, with `files` beside it in the repository. */
+  const money = (config, files = {}, inGit = (path) => !path.startsWith('node_modules/')) => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const all = { 'apps/web/tsconfig.json': config, 'apps/web/src/lib/money.ts': '', [`${shared}/package.json`]: '{ "name": "@repo/typescript-config" }', [`${shared}/nextjs.json`]: own, ...files };
+    for (const [path, text] of Object.entries(all)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    // As git lists them: what an install wrote is on the disk only.
+    const known = Object.keys(all).filter(inGit);
+    return resolveAmong('apps/web/src/cart.ts', '@/lib/money', new Set(known), loadAliases(root, known));
+  };
+  const here = 'apps/web/src/lib/money.ts';
+  const exported = (exports) => ({ [`${shared}/package.json`]: JSON.stringify({ name: '@repo/typescript-config', exports }) });
+  assert.equal(money('{ "extends": "@repo/typescript-config/nextjs.json" }'), here);
+  assert.equal(money('{ "extends": "@repo/typescript-config/nextjs" }'), here, 'without .json');
+  assert.equal(money('{ "extends": ["@tsconfig/strictest", "@repo/typescript-config/nextjs.json"] }'), here, 'in a list');
+  assert.equal(money('{ "extends": "@repo/typescript-config" }', { [`${shared}/tsconfig.json`]: own }), here, 'the name alone is its tsconfig.json');
+  assert.equal(money('{ "extends": "@repo/typescript-config" }'), null, 'which it does not have');
+  assert.equal(money('{ "extends": "@repo/typescript-config/nextjs.json" }', exported({ './*': './*' })), here, 'with exports');
+  assert.equal(money('{ "extends": "@repo/typescript-config/app" }', exported({ './app': { default: './nextjs.json' } })), here, 'under the name that exports gives it');
+  assert.equal(money('{ "extends": "@repo/typescript-config" }', exported({ '.': './nextjs.json' })), here, 'exports of the name alone');
+  assert.equal(money('{ "extends": "@repo/typescript-config/next/app.json" }', { [`${shared}/next/app.json`]: '{ "extends": "../nextjs.json" }' }), here, 'from one shared config to another');
+  assert.equal(money('{ "extends": "@repo/typescript-config/a.json" }', { [`${shared}/a.json`]: '{ "extends": "@repo/typescript-config/a.json" }' }), null, 'a ring ends');
+  // Not in the repository: passed over, and what the config says itself counts.
+  const elsewhere = { 'node_modules/@tsconfig/node22/package.json': '{ "name": "@tsconfig/node22" }', 'node_modules/@tsconfig/node22/tsconfig.json': own };
+  assert.equal(money('{ "extends": "@tsconfig/node22/tsconfig.json" }', elsewhere), null);
+  assert.equal(money('{ "extends": "@tsconfig/node22/tsconfig.json" }', elsewhere, () => true), null, 'also when node_modules is in git');
+  assert.equal(money('{ "extends": "@tsconfig/node22/tsconfig.json", "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }', elsewhere), here);
+  assert.equal(money('{ "extends": "@repo/typescript-config/nextjs.json", "compilerOptions": { "paths": { "~/*": ["./src/*"] } } }'), null, 'the paths of the child replace those');
+});
+
 test('tsconfig: ${configDir} is the folder of the config that was asked for, not of the one it is written in (#677)', (t) => {
   const leads = (specifier, base, config = '{ "extends": "../../config/base.json" }') => {
     const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
@@ -1803,6 +1839,42 @@ test('TypeScript, JavaScript: a lone & in the text of a component, or `export ty
   assert.equal(extract('Page.tsx', page('<p>Terms & conditions'), 'imports'), null, 'half-written');
   const index = extract('index.ts', "export type * from './types';\nexport type * as ui from './ui';\nexport * from './lib';\n", 'exports');
   assert.deepEqual(index.reexports.map((item) => `${item.exported} ${item.from}`), ['* ./types', 'ui ./ui', '* ./lib']);
+});
+
+test('TypeScript: a type in front of a backtick, or that of a module in front of a call, does not hide the file', async (t) => {
+  const files = { 'theme.ts': 'export const space = (n: number) => n;\nexport interface User { id: number }\n' };
+  const his = { 'theme.ts': 'export const spacing = (n: number) => n;\nexport interface Person { id: number }\n' };
+  const tab = (type) => `import { space } from './theme';\n\nexport const Tab = styled.button<${type}>\`\n  padding: \${space(2)};\n  opacity: \${({ $active }) => ($active ? 1 : 0.6)};\n\`;\nexport const last = () => space(1);\n`;
+  /** What it declares; nothing when the file counts as half-written. */
+  const symbols = (path, code) => extract(path, code, 'imports') && extract(path, code).symbols;
+  for (const ext of ['ts', 'tsx']) {
+    for (const type of ['TabProps', '{ $active?: boolean }', '{\n  $active?: boolean; // it\'s "on" >\n  kind: \'>\' | "<";\n  on: (a: string[]) => void;\n}', 'Props & { a: 1 }', '{}', 'string[], [1, 2]']) {
+      const code = tab(type);
+      const line = code.split('\n').indexOf('export const last = () => space(1);') + 1;
+      assert.deepEqual(symbols(`Tab.${ext}`, code)?.map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]), [['Tab', 3, line - 1], ['last', line, line]], type);
+      assert.deepEqual(await told(t, files, his, `Tab.${ext}`, code), ['space'], type);
+    }
+    // What stands between `<` and `>` is used.
+    for (const type of ['User[]', '{ of: User[]; by: Map<string, User> }', "Pick<User, 'id'>[]", '[User, string]', '(user: User) => void']) {
+      const code = `import type { User } from './theme';\nexport const all = () => sql<${type}>\`select \${1}\`.execute();\n`;
+      assert.deepEqual(await told(t, files, his, `all.${ext}`, code), ['User'], type);
+      const all = symbols(`all.${ext}`, code.replace('{ User }', '* as theme').replaceAll('User', 'theme.User'));
+      assert(all?.[0].memberRefs.includes('theme.User'), `theme. ${type}`);
+    }
+    // Beside one: an arrow function that returns a text, a comparison, a component inside the text of another.
+    const beside = `import { space } from './theme';\nexport const a = (x) => \`a\${x}\`;\nexport const b = (x: number[]): Array<string> => \`b\`;\nexport const less = (n: number) => n < space(1) && n > 0;\nexport const B = styled.div<{ a: 1 }>\`\n  \${css<{ b: User[] }>\`x\`}\n\`;\nexport const last = 1;\n`;
+    assert.deepEqual(symbols(`beside.${ext}`, beside)?.map((symbol) => `${symbol.name} ${symbol.startLine}`), ['a 2', 'b 3', 'less 4', 'B 5', 'last 8'], ext);
+    assert(extract(`beside.${ext}`, beside).symbols.find((symbol) => symbol.name === 'B').refs.includes('User'));
+    for (const type of ["typeof import('./theme')", "import('./theme').User", "\n  typeof import('./theme'),\n  string\n"]) {
+      const mock = `vi.mock('./theme', async (importOriginal) => ({\n  ...(await importOriginal<${type}>()),\n  save: vi.fn(),\n}));\nexport const after = 1;\n`;
+      const read = extract(`a.test.${ext}`, mock, 'imports');
+      assert.equal(symbols(`a.test.${ext}`, mock)?.find((symbol) => symbol.name === 'after')?.startLine, mock.split('\n').length - 1, type);
+      assert(read.modules.some((item) => item.from === './theme'), type);
+    }
+    for (const half of ['styled.div<{ a: }>`x`', 'styled.div<{ a: 1 }>`x', 'styled.div<{ a: 1 >`x`', 'styled.div<>`x`', 'sql<User[]>`x`; const', "f<typeof import('./theme')>("]) assert.equal(extract(`half.${ext}`, `export const a = ${half}`, 'imports'), null, half);
+  }
+  const page = 'export const Page = () => <p title="a">`code` is <b>`b`</b> or<i className="c">`d`</i></p>;\nexport const T = styled.p<{ a: 1 }>`x`;\n';
+  assert.deepEqual(symbols('Page.tsx', page)?.map((symbol) => symbol.name), ['Page', 'T']);
 });
 
 test('the graph keeps the names of a file in memory, not its text', async (t) => {

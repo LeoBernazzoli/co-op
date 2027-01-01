@@ -412,6 +412,21 @@ test('a git too old to be told the algorithm is asked again without, once per pr
   }
 });
 
+test('git 2.41 and 2.42, which crash when told where the attributes are, merge two branches too (#772)', { skip: process.platform === 'win32' && 'the stand-in is a shell script' }, async (t) => {
+  const text = ['1', '2', '3', '4', '5', '6'].join('\n');
+  const world = await makeWorld({ 'a.txt': text }, ['alice']);
+  t.after(world.cleanup);
+  writeFileSync(join(world.dir, 'git'), `#!/bin/sh\ncase " $* " in *' version '*) echo git version 2.42.4; exit;; *' merge-tree '*) [ -z "$GIT_ATTR_SOURCE" ] || kill -SEGV $$;; esac\nPATH="$REAL_PATH" exec git "$@"\n`, { mode: 0o755 });
+  const moved = await inProcess(
+    `import { mergeBranches } from ${JSON.stringify(MERGE)};
+    const side = (files) => ({ parents: [${JSON.stringify((await git(world.clones.alice, 'rev-parse', 'HEAD')).trim())}], files: new Map(files) });
+    const all = await mergeBranches(${JSON.stringify(world.clones.alice)}, side([['a.txt', ${JSON.stringify(text.replace('1', 'one'))}]]), side([['a.txt', null], ['b.txt', ${JSON.stringify(text)}]]));
+    console.log(JSON.stringify([...(all?.moved ?? [])]));`,
+    { ...process.env, REAL_PATH: process.env.PATH, PATH: world.dir + delimiter + process.env.PATH },
+  );
+  assert.deepEqual(moved, [['a.txt', 'b.txt']]);
+});
+
 test("a conflict is placed whatever merge.conflictStyle the user's git has (#214)", async () => {
   const file = (line) => ['a', 'b', 'c', 'd'].map((name) => `function ${name}() {\n  start();\n  ${name === 'd' && line ? line : 'work();'}\n  end();\n}\n\n`).join('');
   const env = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'merge.conflictStyle', GIT_CONFIG_VALUE_0: 'zdiff3' };
