@@ -445,8 +445,8 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
       return;
     }
     if ((node.type === 'identifier' && !names.has(node.text)) || node.type === 'type_identifier') {
-      // The name in `open!()` and the `Item` in `Iterator<Item = u32>` are none of the file's.
-      const other = (parent.type === 'macro_invocation' ? parent.childForFieldName('macro') : parent.type === 'type_binding' ? parent.childForFieldName('name') : null)?.id === node.id;
+      // The name in `open!()`, the `Item` in `Iterator<Item = u32>`, a parameter and a variant are none of the file's.
+      const other = (parent.type === 'macro_invocation' ? parent.childForFieldName('macro') : parent.type === 'parameter' ? parent.childForFieldName('pattern') : /^(type_binding|enum_variant)$/.test(parent.type) ? parent.childForFieldName('name') : null)?.id === node.id;
       const path = other ? undefined : brought(node.text);
       // One that is brought by its name is told of anyway: here only how it is called.
       if (path && (args !== undefined || !locals.has(node.text))) use(path, undefined, args);

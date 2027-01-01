@@ -35,7 +35,7 @@ import {
 } from './daemon.ts';
 import { fetchMain, forkNote, gitUserName, knownFiles } from './git.ts';
 import { isPlanFile } from './plan.ts';
-import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
+import { MERGE_RULE, ago, buildsOn, codeLines, isLockFile, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import type { RestackResult } from './restack.ts';
 import { asGit, findRepo, logPath, makeStateDir, realPath, repoRelative, stoppedPath, type Repo } from './repo.ts';
@@ -774,6 +774,8 @@ async function mergeCheck(args: string[]): Promise<void> {
   }
   const lines: string[] = [];
   let conflicting = false;
+  const deletions = new Set<string>();
+  let lockConflict = false;
   let mains = false;
   let taken = false;
   for (const file of r.files) {
@@ -781,11 +783,14 @@ async function mergeCheck(args: string[]): Promise<void> {
     if (file.error) lines.push(`${head}: not tried (${file.error})`);
     else if (file.split) lines.push(`${head}: conflict, ${saidSplit(file.path, file.user, file.split)}`);
     else if (file.whole) {
-      conflicting = true;
+      deletions.add(file.user);
+      lockConflict ||= isLockFile(file.path);
       lines.push(`${head}: conflict, ${file.whole === 'deleted-here' ? `you deleted the file and ${file.user} changed it` : `${file.user} deleted the file and you changed it`}`);
     } else if (file.conflicts.length === 0) lines.push(`${head}: merges cleanly${file.once ? ` once ${file.once}` : ''}`);
     else {
-      conflicting ||= file.conflicts.some((one) => !one.main && !one.taken);
+      const lock = isLockFile(file.path);
+      lockConflict ||= lock;
+      conflicting ||= !lock && file.conflicts.some((one) => !one.main && !one.taken);
       mains ||= file.conflicts.some(({ main }) => main);
       taken ||= file.conflicts.some((one) => one.taken);
       lines.push(`${head}: ${file.conflicts.length} conflict${file.conflicts.length === 1 ? '' : 's'}`);
@@ -803,7 +808,9 @@ async function mergeCheck(args: string[]): Promise<void> {
   lines.push(...new Set(r.files.flatMap(({ first }) => (first ? ['', first] : []))));
   const ways = new Set(r.files.flatMap(({ way }) => way ?? []));
   if (ways.size) lines.push('', ...ways);
-  if (conflicting) lines.push('', `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
+  if (deletions.size) lines.push('', `For a file deleted on one side, run ${[...deletions].map((user) => `coop adopt --all --from ${shellName(user)}`).join(' or ')} for that teammate, then make the change where that code lives now.`);
+  if (lockConflict) lines.push('', "For a lock file: Do not edit it by hand. Whoever merges second runs the package manager's install again, which writes it.");
+  if (conflicting) lines.push('', `${deletions.size || lockConflict ? 'For files with conflicts in your lines: ' : ''}${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   if (mains) lines.push('', "Where it says main's, the conflict is not with your change: it is between main and their version, and theirs to solve when they merge main. Leave main's lines as they are, since copying theirs would undo that work.");
   if (taken) lines.push('', 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
   console.log(lines.join('\n'));

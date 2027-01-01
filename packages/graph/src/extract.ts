@@ -309,6 +309,108 @@ function withoutLazy(source: string): string {
   return source.replace(PYTHON_LAZY_IMPORT, (_, indent: string, gap: string, keyword: string) => indent + keyword + ' '.repeat(4 + gap.length));
 }
 
+/** The same code, as long, with a variable called `using` under another name: the grammar takes each of them for the declaration. */
+function withPlainUsing(source: string): string {
+  if (!/\busing\b/.test(source)) return source;
+  // Those that are open, with a backtick for the `${` of a template. After a comma a name stands between braces, and a variable between the others.
+  const brackets: string[] = [];
+  let out = '';
+  let i = 0;
+
+  const scanTemplate = (): void => {
+    const start = i;
+    while (i < source.length) {
+      const ch = source[i];
+      if (ch === '\\') {
+        i += i + 1 < source.length ? 2 : 1;
+      } else if (ch === '`') {
+        i += 1;
+        out += source.slice(start, i);
+        return;
+      } else if (ch === '$' && source[i + 1] === '{') {
+        i += 2;
+        brackets.push('`');
+        out += source.slice(start, i);
+        return;
+      } else {
+        i += 1;
+      }
+    }
+    out += source.slice(start);
+  };
+
+  const token =
+    /\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)|'(?:\\[^]|[^'\\\n])*'|"(?:\\[^]|[^"\\\n])*"|`|[{}()[\]]|\bfor\s*\(\s*(?:await\s+)?using(?=\s+[\p{L}_$][\p{L}\p{N}_$]*\s+(?:of|in)\b)|\busing\b/gu;
+
+  while (i < source.length) {
+    token.lastIndex = i;
+    const match = token.exec(source);
+    if (!match) {
+      out += source.slice(i);
+      break;
+    }
+    if (match.index > i) out += source.slice(i, match.index);
+    const part = match[0];
+    i = match.index + part.length;
+
+    if (part === '`') {
+      out += part;
+      scanTemplate();
+      continue;
+    }
+    if (part === '{' || part === '(' || part === '[') {
+      brackets.push(part);
+      out += part;
+      continue;
+    }
+    if (part === ')' || part === ']') {
+      if (brackets.at(-1) === (part === ')' ? '(' : '[')) brackets.pop();
+      out += part;
+      continue;
+    }
+    if (part === '}') {
+      out += part;
+      // What a regular expression or a text left open is closed with the braces around it.
+      while (brackets.length && !'{`'.includes(brackets.at(-1)!)) brackets.pop();
+      if (brackets.pop() === '`') scanTemplate();
+      continue;
+    }
+    if (part !== 'using' && !part.startsWith('for')) {
+      out += part;
+      continue;
+    }
+    if (part.startsWith('for')) {
+      out += part.replace(/\bawait\b/, '     ').replace(/\busing$/, 'const');
+      continue;
+    }
+
+    const before = source.slice(Math.max(0, match.index - 200), match.index);
+    const after = source.slice(i, i + 200);
+    const isUsingDecl =
+      /(?:^|[;{}\n)]|=>)\s*(?:await\s+)?$/u.test(before) &&
+      /^\s+[\p{L}_$][\p{L}\p{N}_$]*\s*(?::[^=\n;{}()]*)?=/u.test(after);
+    if (isUsingDecl) {
+      const typed = /^\s+[\p{L}_$][\p{L}\p{N}_$]*\s*:/u.test(after);
+      if (typed) {
+        if (/\bawait\s+$/.test(before)) out = out.replace(/\bawait(\s+)$/, '     $1');
+        out += 'const';
+      } else {
+        out += part;
+      }
+      continue;
+    }
+
+    const isPreservedName =
+      /(?<!\.)\.\s*$/u.test(before) ||
+      /(?:^|[^\p{L}\p{N}_$.])(?:function\s*\*?|class|interface|type|enum|namespace|const|let|var|import|export|as)\s+$/u.test(before) ||
+      (brackets.at(-1) === '{' &&
+        /(?:^|[,{;])\s*(?:(?:readonly|public|private|protected|static|abstract|override|async|get|set)\s+|\*\s*)?$/u.test(before) &&
+        /^\s*(?:[?!]?\s*(?::(?!=)|\((?:[^()]|\([^()]*\))*\)\s*[:{])|[,}]|\bas\b)/u.test(after));
+    out += isPreservedName ? part : 'usin_';
+  }
+  return out;
+}
+
 /** The same code, as long, without what a grammar takes for an error although the language does not. */
 function readable(source: string, grammar: Grammar, parser: Parser): string {
   // `len` takes any value, and is no name of the package either.
@@ -318,7 +420,7 @@ function readable(source: string, grammar: Grammar, parser: Parser): string {
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
-  return withPlainTypeArguments(withPlainImportTypes(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'))), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *')))), parser);
 }
 
 /** What starts a comment, or a raw string of Rust, and what ends it. */

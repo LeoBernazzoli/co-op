@@ -1554,6 +1554,39 @@ test('Java: what a file uses, by the types it declares; silent where the text do
   assert.deepEqual(extract('A.java', 'enum A { B }').bases, { A: ['java.lang.Object', 'java.lang.Enum'] });
 });
 
+test('Java and C#: var in a loop takes the element type, not the collection type (#951)', async (t) => {
+  const files = {
+    'Line.cs': 'namespace Shop; public class Line { public int Count { get; } }',
+    'Order.cs': 'namespace Shop; public class Order { public List<Line>? Lines { get; } public Task<Line[]> Load() => null; }',
+    'shop/Line.java': 'package shop; public class Line { public int count() { return 1; } }',
+    'shop/Order.java': 'package shop; public class Order { public List<Line> lines() { return null; } }',
+  };
+  const renamed = {
+    'Line.cs': files['Line.cs'].replace('Count', 'Quantity'),
+    'shop/Line.java': files['shop/Line.java'].replace('count', 'quantity'),
+  };
+  const cs = (body, changes = renamed) => told(t, files, changes, 'Report.cs', `namespace Shop; class Report { ${body} }`);
+  const java = (body) => told(t, files, renamed, 'shop/Report.java', `package shop; class Report { ${body} }`);
+  for (const source of ['order.Lines', 'await order.Load()', 'lines', 'this.Lines', 'array']) {
+    assert.deepEqual(await cs(`List<Line>? Lines { get; } async void Print(Order order, IReadOnlyList<Line> lines) {
+      Line[] array = null; foreach (var line in ${source}) { var n = line.Count; } }`), ['Line.Count'], source);
+  }
+  for (const source of ['order.lines()', 'lines', 'this.lines', 'array']) {
+    assert.deepEqual(await java(`List<Line> lines; void print(Order order, Line[] array) {
+      for (var line : ${source}) { int n = line.count(); } }`), ['Line.count'], source);
+  }
+  assert.deepEqual(await cs('void F(Order o) { var a = o.Lines; foreach (var line in a) { var n = line.Count; } }'), ['Line.Count']);
+  assert.deepEqual(await cs('void F(List<Line> lines) { var n = lines.Count; }'), []);
+  assert.deepEqual(await cs('void F(Dictionary<string, Line> map) { foreach (var line in map) { var n = line.Count; } }'), []);
+  assert.deepEqual(await java('void f(Map<String, Line> map) { for (var line : map.entrySet()) line.count(); }'), []);
+  assert.deepEqual(await cs('void F(Line[] a, Other[] b) { foreach (var line in a) { var n = line.Count; } foreach (var line in b) {} }'), []);
+  assert.deepEqual(await cs('void F(Order o) { foreach (var line in o.Lines) { var n = line.Count; } }', {
+    ...renamed, 'Order.cs': files['Order.cs'].replace('List<Line>', 'List<Other>'),
+  }), []);
+  assert.deepEqual(await java('void f(Order order) { for (Line line : order.lines()) line.count(); }'), ['Line.count']);
+});
+
+
 test('Java: unqualified enum constants in switch labels follow the selector type (#923)', async (t) => {
   const base = {
     'shop/Kind.java': 'package shop;\npublic enum Kind { IN, OUT }\n',
@@ -2735,6 +2768,61 @@ test('TypeScript: a type in front of a backtick, or that of a module in front of
   assert.deepEqual(symbols('Page.tsx', page)?.map((symbol) => symbol.name), ['Page', 'T']);
 });
 
+test('TypeScript, JavaScript: a variable, parameter or property called using does not hide the file (#876)', async (t) => {
+  const files = { 'theme.ts': 'export const space = (n: number) => n;\n' };
+  const his = { 'theme.ts': 'export const spacing = (n: number) => n;\n' };
+  const forms = [
+    'const using: string[] = [];',
+    "using.push('a');",
+    '[...using];',
+    'f(using);',
+    'using = [];',
+    'const x = using.length;',
+    'function g() { return using; }',
+    'if (using) f();',
+    'function h(using) { return using; }',
+    'using file = open();',
+    'await using file = open();',
+    'for (using x of y) {}',
+    'for (await using x of y) {}',
+    'const o = { using: 1 }; a.using; const usingCache = 1;',
+    '// using\n/* using */\nconst s = "using"; const tpl = `using ${using.length}`;',
+  ];
+  for (const ext of ['ts', 'tsx', 'js', 'mjs']) {
+    for (const line of forms) {
+      if (ext === 'js' || ext === 'mjs') {
+        if (line.includes(': string[]')) continue;
+      }
+      const code = `import { space } from './theme';\n${line}\nexport const after = () => space(1);\n`;
+      const read = extract(`file.${ext}`, code, 'imports');
+      assert(read, `${ext}: ${line}`);
+    }
+    const both = `import { space } from './theme';\nconst using = [];\nusing.push('a');\nusing file = open();\nawait using handle = open();\nfor (using item of items) {}\nexport const after = () => space(1);\n`;
+    assert.deepEqual(await told(t, files, his, `both.${ext}`, both), ['space'], ext);
+  }
+  // After a comma it is the variable between `(` and `[`, and a name between braces.
+  for (const line of [
+    'f(a, using, b);',
+    '[a, using, b];',
+    'function g(a, using, b) {}',
+    'const h = (a: string, using: string) => 1;',
+    'using(1);',
+    'function k() { f(); using(1); }',
+    'const s = `${f(a, using)} using`; f({ using, b });',
+    'const { b, using } = x;',
+    'class A { a = 1; using(n: number) {} }',
+    'const open = /[(]/; f({ using, b });',
+  ]) {
+    assert(extract('list.ts', `import { space } from './theme';\n${line}\nexport const after = () => space(1);\n`, 'imports'), line);
+  }
+  const names = extract('names.ts', "import { using } from './a';\nexport { using };\nexport interface Row { id: number; using?: string }\n", 'exports');
+  assert(names?.namedExports?.has('using') && names.namedExports.get('Row')?.has('using'), 'the names stay');
+  const exported = extract('fn.ts', 'export function using() {}\n', 'exports');
+  assert(exported?.namedExports?.has('using'));
+  assert(exported?.symbols.some((symbol) => symbol.name === 'using' && symbol.exported));
+  assert.equal(extract('half.ts', 'using.push("a");\nexport function broken(', 'imports'), null);
+});
+
 test('TypeScript: a line that starts with <T>, after one without a semicolon, does not hide the file (#867)', async (t) => {
   /** An interface and a type with these two lines, and what comes after them. */
   const get = (first, second, between = '\n  ') => `import type { Row } from './row'\n\nexport interface Get {\n  ${first}${between}${second}\n}\n\nexport type Load = Row & {\n  of: {\n    ${first}${between}  ${second}\n  }\n}\n\nexport const timeout = 1000\n`;
@@ -3160,5 +3248,8 @@ test('Rust: what `use crate::stock::*` brings is told as if it were brought by i
     [`${all}thread_local! { static MAX: u32 = 1; }\nfn f() { g(MAX); }`, 'MAX', 'MOST'],
     [`${all}fn f(n: u32) { match n { open => g(open) } }`],
     [`${all}fn f() { assert_eq!(open(1).free(), 1); }`],
+    [`${all}trait Door { fn swing(&self, open: bool); }`],
+    [`${all}struct Door { swing: fn(open: bool) }`],
+    [`${all}enum Part { Level, Other }`, 'Level', 'Tier'],
   ]) assert.deepEqual(await use(code, from, to), [], code);
 });

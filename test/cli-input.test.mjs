@@ -324,3 +324,97 @@ test('a file is found with the line and column written after it', async () => {
   assert.equal((await bob.coop('msg', 'send', 'alice', 'about the line', '--about', 'src/a.ts:2')).code, 0);
   await waitFor(async () => /about src\/a\.ts.*about the line/.test((await alice.coop('msg', 'inbox')).stdout), { what: 'the note about the file line' });
 });
+
+test('merge-check gives advice for deleted files, lock files and line conflicts', async (t) => {
+  const files = {
+    'src/left.ts': 'export const left = 1;\n',
+    'src/right.ts': 'export const right = 1;\n',
+    'src/removed-here.ts': 'export const here = 1;\n',
+    'src/removed-there.ts': 'export const there = 1;\n',
+    'package-lock.json': '{ "version": "1.0.0" }\n',
+    'nested/pnpm-lock.yaml': 'lockfileVersion: "1"\n',
+    'src/same.ts': 'export const same = 1;\n',
+  };
+  const mixed = await makeWorld(files, ['ann', 'ben']);
+  const ann = developer('ann smith', mixed.clones.ann, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
+  const ben = developer('ben', mixed.clones.ben, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
+  t.after(async () => {
+    for (const dev of [ann, ben]) await dev.stop();
+    mixed.cleanup();
+  });
+
+  for (const file of ['src/left.ts', 'src/right.ts', 'package-lock.json', 'nested/pnpm-lock.yaml']) {
+    write(ann, file, files[file].replace('1', '2'));
+    write(ben, file, files[file].replace('1', '3'));
+  }
+  write(ann, 'src/removed-here.ts', 'export const here = 2;\n');
+  rmSync(join(ben.clone, 'src/removed-here.ts'));
+  rmSync(join(ann.clone, 'src/removed-there.ts'));
+  write(ben, 'src/removed-there.ts', 'export const there = 2;\n');
+  for (const dev of [ann, ben]) {
+    write(dev, 'src/same.ts', 'export const same = 2;\n');
+    await dev.hook('SessionStart');
+  }
+  await ann.who();
+  await waitFor(async () => (await ben.who()).peers.some((peer) => peer.user === ann.name && Object.keys(files).every((file) => peer.lights.some((light) => light.path === file))), { what: "ann's seven changes on the board" });
+
+  const adopt = 'coop adopt --all --from ' + (process.platform === 'win32' ? '"ann smith"' : "'ann smith'");
+  const lines = /off their lines|copy theirs/;
+  const lock = /Do not edit it by hand/;
+  const check = async (...args) => {
+    const { code, stdout, stderr } = await ben.coop('merge-check', ...args);
+    assert.deepEqual([code, stderr], [0, '']);
+    return stdout;
+  };
+
+  await t.test('deleted here and deleted there name the way forward', async () => {
+    for (const [file, description] of [
+      ['src/removed-here.ts', /you deleted the file and ann smith changed it/],
+      ['src/removed-there.ts', /ann smith deleted the file and you changed it/],
+    ]) {
+      const stdout = await check(file);
+      assert.match(stdout, description);
+      assert.ok(stdout.includes(adopt), stdout);
+      assert.match(stdout, /make the change where that code lives now/i);
+      assert.doesNotMatch(stdout, lines);
+      assert.doesNotMatch(stdout, lock);
+    }
+  });
+
+  await t.test('lock files are regenerated rather than edited by hand', async () => {
+    for (const file of ['package-lock.json', 'nested/pnpm-lock.yaml']) {
+      const stdout = await check(file);
+      assert.match(stdout, /conflict/);
+      assert.match(stdout, lock);
+      assert.match(stdout, /whoever merges second.*package manager.*install again/i);
+      assert.doesNotMatch(stdout, lines);
+      assert.ok(!stdout.includes(adopt));
+    }
+  });
+
+  await t.test('line conflicts and clean merges keep their advice', async () => {
+    const conflict = await check('src/left.ts');
+    assert.match(conflict, /1 conflict/);
+    assert.match(conflict, lines);
+    assert.doesNotMatch(conflict, lock);
+    assert.ok(!conflict.includes(adopt));
+    const clean = await check('src/same.ts');
+    assert.match(clean, /merges cleanly/);
+    assert.doesNotMatch(clean, lines);
+    assert.doesNotMatch(clean, lock);
+    assert.ok(!clean.includes(adopt));
+  });
+
+  await t.test('all three ways appear once in a mixed answer', async () => {
+    const stdout = await check('--from', ann.name);
+    for (const file of Object.keys(files)) assert.ok(stdout.includes(file), file);
+    assert.equal(stdout.split(adopt).length - 1, 1, stdout);
+    assert.equal((stdout.match(/Do not edit it by hand/g) ?? []).length, 1, stdout);
+    assert.equal((stdout.match(/Move your change off their lines/g) ?? []).length, 1, stdout);
+    const raw = JSON.parse(await check('--from', ann.name, '--json'));
+    assert.equal(raw.files.find((file) => file.path === 'src/removed-here.ts').whole, 'deleted-here');
+    assert.equal(raw.files.find((file) => file.path === 'src/removed-there.ts').whole, 'deleted-there');
+    assert.ok(raw.files.find((file) => file.path === 'package-lock.json').conflicts.length > 0);
+    assert.equal(raw.files.find((file) => file.path === 'src/same.ts').conflicts.length, 0);
+  });
+});
