@@ -165,13 +165,43 @@ function withPlainTypeArguments(source: string, parser: Parser): string {
   return out + source.slice(done);
 }
 
-/** What `withoutModuleImports` goes over as a whole, comments and strings; an import of a module, as from Java 25; and where a type begins. Not `import module.Cart;`, where `module` is a package. */
-const JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|\{/gu;
+/** What `withoutUnsupportedJava` goes over as a whole, comments and strings; an import of a module, as from Java 25; a type-use annotation just before varargs `...`, which the grammar takes for an error; and where a type begins. Not `import module.Cart;`, where `module` is a package. */
+const JAVA_TOKEN =
+  /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
+const JAVA_ANNOTATION = /@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?/yu;
+const JAVA_SPACE = /\s*/y;
 
-/** The same code with spaces for `import module java.base;`. Imports come before the first type: nothing is taken out after that. */
-function withoutModuleImports(source: string): string {
+/** The same code with spaces for `import module java.base;` and annotations before a varargs `...`. Imports come before the first type: nothing is taken out after that. */
+function withoutUnsupportedJava(source: string): string {
   let inType = false;
-  return source.replace(JAVA_TOKEN, (token) => {
+  const beforeVarargs = new Map<number, boolean>();
+  const scanVarargs = (start: number): boolean => {
+    let pos = start;
+    const seen: number[] = [];
+    let result = false;
+    for (;;) {
+      if (beforeVarargs.has(pos)) {
+        result = beforeVarargs.get(pos)!;
+        break;
+      }
+      seen.push(pos);
+      JAVA_SPACE.lastIndex = pos;
+      pos += JAVA_SPACE.exec(source)![0].length;
+      if (source.startsWith('...', pos)) {
+        result = true;
+        break;
+      }
+      JAVA_ANNOTATION.lastIndex = pos;
+      if (!JAVA_ANNOTATION.test(source)) break;
+      pos = JAVA_ANNOTATION.lastIndex;
+    }
+    for (const at of seen) beforeVarargs.set(at, result);
+    return result;
+  };
+  return source.replace(JAVA_TOKEN, (token: string, offset: number) => {
+    if (token.startsWith('@')) {
+      return (beforeVarargs.has(offset) ? beforeVarargs.get(offset)! : scanVarargs(offset)) ? token.replace(/./g, ' ') : token;
+    }
     inType ||= token === '{';
     return token.startsWith('import') && !inType ? token.replace(/./g, ' ') : token;
   });
@@ -195,7 +225,7 @@ function readable(source: string, grammar: Grammar, parser: Parser): string {
   // `len` takes any value, and is no name of the package either.
   if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
   if (grammar === 'python') return withoutDefaults(source);
-  if (grammar === 'java') return withoutModuleImports(source);
+  if (grammar === 'java') return withoutUnsupportedJava(source);
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
