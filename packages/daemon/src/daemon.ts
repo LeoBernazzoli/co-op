@@ -882,9 +882,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let code: LocalGraph | null = null;
   let graphLoading = true;
   let graphLoad: Promise<void> | null = null;
+  /** Until when an edit waits for the code to be read: what it uses is not known before. 0 until that began. */
+  let graphUntil = 0;
   /** Reads the whole code, so only once a board or a command needs it. Until it is there, and if it cannot load, lights are per file. */
   const loadGraph = (): void => {
-    graphLoad ??= LocalGraph.load(repo, log).then((loaded) => {
+    graphUntil ||= Date.now() + TRIAL_WAIT_MS;
+    graphLoad ??= LocalGraph.load(repo, log).then(async (loaded) => {
+      // Not left to the look at the files, which an edit would wait for too.
+      await loaded?.sync().catch((error) => log(`could not list the code: ${String(error)}`));
       code = loaded;
       graphLoading = false;
       if (loaded) void rescan();
@@ -2252,6 +2257,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     while (Date.now() < until && opening()) await sleep(10);
   };
 
+  /**
+   * What an edit uses is known once that code is read. Soon after the daemon started the edit waits for it, where there is
+   * a change of a teammate or a decision to tell. Later only the files that count are read for it, before the rest.
+   */
+  const readFirst = async (paths: string[], until: number): Promise<void> => {
+    const changed = [...peers.values()].flatMap((peer) => peer.lights.flatMap((light) => (light.kind === 'edit' ? light.path : [])));
+    const others = [...changed, ...[...decisions.values()].map((decision) => splitNodeId(decision.node).path)];
+    if (!others.length || code?.complete) return;
+    const soon = Math.min(until, graphUntil);
+    while (graphLoading && Date.now() < soon) await sleep(10);
+    await code?.readFirst(paths, others, until);
+    // In these a name can be in any file.
+    while (code && !code.complete && paths.some((path) => /\.(java|cs|rs)$/.test(path)) && Date.now() < soon) await sleep(10);
+  };
+
   /** Adds, once per session, what Claude Code shows to the person and not to the agent: without it, co-op not connected looks like co-op with nothing to say, and a setting that does not count like one that does. */
   const tellPerson = (s: LocalSession, output: object | null): object | null => {
     const problem = relayProblem();
@@ -2525,7 +2545,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           return decision.deny ? deny(decision.deny) : null;
         }
         // The hook allows for two waits of this length in one call: the other is for the trial merges.
-        if (edits.length) await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
+        if (edits.length) {
+          const until = Date.now() + TRIAL_WAIT_MS;
+          await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
+          if (relay?.connected) await readFirst(edits.map((edit) => edit.path), until);
+        }
         if (!relay?.connected) return null;
         const now = serverNow();
         if (tool === 'Read' && path) {

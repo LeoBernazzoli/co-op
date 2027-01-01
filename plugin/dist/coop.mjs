@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+a8d2f82ec3" : "dev";
+var BUILD = true ? "2.0.8+457fce089a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2524,6 +2524,8 @@ var goPlatform = (path) => /((_(aix|android|darwin|dragonfly|freebsd|illumos|ios
 var LocalGraph = class _LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   known = [];
+  /** Whether every file was read once. Until then, what is not in the graph may only be unread. */
+  complete = false;
   stats = /* @__PURE__ */ new Map();
   queue = [];
   pumping = false;
@@ -2935,6 +2937,7 @@ var LocalGraph = class _LocalGraph {
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf(".") + 1)];
     const has = (one, name2) => one.symbols.some((symbol) => symbol.name === name2);
     if (type === name) return uses.some((item) => item.imported === name && !stands(item));
+    if (!this.complete) return false;
     if (versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "type"))) return false;
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
     if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === "interface" && has(one, `${owner.name}.${last}`)))) return false;
@@ -2946,6 +2949,7 @@ var LocalGraph = class _LocalGraph {
   }
   /** Java, C#: the same for one name. A type may be declared by another file by now, or a member come from a type it extends, from code a tool writes, or in C# from an extension method. */
   typeSettled(name, path, info, source, uses, theirs, versionsOf, asks) {
+    if (!this.complete) return false;
     const java = source.endsWith(".java");
     const spaces = new Set(uses.flatMap((item) => item.spaces ?? []));
     const dot = name.lastIndexOf(".");
@@ -3259,10 +3263,27 @@ var LocalGraph = class _LocalGraph {
     const slice = () => {
       const until = Date.now() + SLICE_MS;
       while (this.queue.length > 0 && Date.now() < until) this.refresh(this.queue.pop());
-      if (this.queue.length > 0) setImmediate(slice);
-      else this.pumping = false;
+      if (this.queue.length > 0) return void setImmediate(slice);
+      this.pumping = false;
+      this.complete = true;
     };
     setImmediate(slice);
+  }
+  /** Reads what an edit of `paths` is told about before the rest, until `until`: these files, those they import, then `others`. */
+  async readFirst(paths, others, until) {
+    if (this.complete) return;
+    const known = new Set(this.known.filter(this.supported));
+    for (const path of paths) if (known.has(path)) this.refresh(path);
+    const imported = paths.flatMap((path) => (this.graph.file(path)?.imports ?? []).map((item) => this.graph.resolveImport(path, item) ?? ""));
+    let pause = Date.now() + SLICE_MS;
+    for (const path of /* @__PURE__ */ new Set([...imported, ...others])) {
+      if (Date.now() >= until) return;
+      if (Date.now() >= pause) {
+        await new Promise((resolve5) => setImmediate(resolve5));
+        pause = Date.now() + SLICE_MS;
+      }
+      if (known.has(path)) this.refresh(path);
+    }
   }
   /** Re-read one file if it changed on disk since it was last parsed. */
   refresh(path) {
@@ -3400,7 +3421,7 @@ var LocalGraph = class _LocalGraph {
   /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */
   relations(path, targets) {
     const info = this.graph.file(path);
-    if (!info) return [];
+    if (!info || byNamespace(path) && !this.complete) return [];
     const names = (targets ?? outermost(info)).filter((name) => name !== TOP_LEVEL);
     return names.slice(0, MAX_RELATED_SYMBOLS).map((symbol) => {
       const id = nodeId(path, symbol);
@@ -5975,8 +5996,11 @@ async function runDaemon(repo, origin) {
   let code = null;
   let graphLoading = true;
   let graphLoad = null;
+  let graphUntil = 0;
   const loadGraph = () => {
-    graphLoad ??= LocalGraph.load(repo, log).then((loaded) => {
+    graphUntil ||= Date.now() + TRIAL_WAIT_MS;
+    graphLoad ??= LocalGraph.load(repo, log).then(async (loaded) => {
+      await loaded?.sync().catch((error) => log(`could not list the code: ${String(error)}`));
       code = loaded;
       graphLoading = false;
       if (loaded) void rescan();
@@ -7028,6 +7052,15 @@ ${state2}`;
     const opening = () => !joinedAt || Date.now() < joinedAt + forMs && config?.server && !relay?.connected && !relayProblem();
     while (Date.now() < until && opening()) await sleep2(10);
   };
+  const readFirst = async (paths, until) => {
+    const changed = [...peers.values()].flatMap((peer) => peer.lights.flatMap((light) => light.kind === "edit" ? light.path : []));
+    const others = [...changed, ...[...decisions.values()].map((decision) => splitNodeId(decision.node).path)];
+    if (!others.length || code?.complete) return;
+    const soon = Math.min(until, graphUntil);
+    while (graphLoading && Date.now() < soon) await sleep2(10);
+    await code?.readFirst(paths, others, until);
+    while (code && !code.complete && paths.some((path) => /\.(java|cs|rs)$/.test(path)) && Date.now() < soon) await sleep2(10);
+  };
   const tellPerson = (s, output) => {
     const problem = relayProblem();
     const said = [];
@@ -7234,7 +7267,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const decision = gatePlan(s, planOverlaps(now2, s), now2);
           return decision.deny ? deny(decision.deny) : null;
         }
-        if (edits.length) await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
+        if (edits.length) {
+          const until = Date.now() + TRIAL_WAIT_MS;
+          await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
+          if (relay?.connected) await readFirst(edits.map((edit) => edit.path), until);
+        }
         if (!relay?.connected) return null;
         const now = serverNow();
         if (tool === "Read" && path) {

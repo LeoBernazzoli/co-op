@@ -2411,6 +2411,55 @@ test('the graph keeps the names of a file in memory, not its text', async (t) =>
   assert(grown < 5, `${grown.toFixed(1)} MB for 40 names`);
 });
 
+test('while files are still to be read, no name is called gone that one of them may have, and no type is taken for one of the same name', async (t) => {
+  const price = 'namespace Shop;\npublic class Price {\n  public int N;\n  public int Doubled() { return N * 2; }\n}\n';
+  const order = 'using Far;\nnamespace Shop;\nclass Order {\n  int Total(Price p) { return p.Doubled(); }\n  int Vat() { return Tax.Of(); }\n}\n';
+  const tax = (space) => `namespace ${space};\npublic class Tax {\n  public static int Of() { return 1; }\n}\n`;
+  const stock = 'pub struct Stock;\nimpl Stock {\n    pub fn total(&self) -> i32 { 1 }\n}\n';
+  const shop = 'use crate::stock::Stock;\npub fn all(stock: &Stock) -> i32 { Stock::total(stock) }\n';
+  const files = {
+    'Order.cs': order, 'Price.cs': price, 'Far.cs': tax('Far'), 'Near.cs': tax('Shop'),
+    'Extra.cs': 'namespace Shop;\npublic static class Extra {\n  public static int Doubled(this Price p) { return p.N * 2; }\n}\n',
+    'src/lib.rs': 'pub mod stock;\npub mod shop;\npub mod extra;\n', 'src/stock.rs': stock, 'src/shop.rs': shop,
+    'src/extra.rs': 'use crate::stock::Stock;\nimpl Stock {\n    pub fn total(&self) -> i32 { 2 }\n}\n',
+  };
+  const gone = (graph) => [['Order.cs', order, 'Price.cs', 'Price.Doubled', /  public int Doubled.*\n/], ['src/shop.rs', shop, 'src/stock.rs', 'Stock.total', /    pub fn total.*\n/]].flatMap(([path, text, source, name, line]) =>
+    graph.settled(path, text, source, [name], graph.imports(path, text).get(source) ?? [], new Map([[source, files[source].replace(line, '')]]), new Set()));
+  const uses = (graph) => graph.relations('Order.cs', ['Order.Vat']).flatMap((relation) => [...relation.uses].map((id) => id.split('#')[0]));
+  for (const without of [[], ['Extra.cs', 'src/extra.rs']]) {
+    const root = mkdtempSync(join(tmpdir(), 'coop-part-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'src'));
+    for (const [file, text] of Object.entries(files)) if (!without.includes(file)) writeFileSync(join(root, file), text);
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+    await graph.sync();
+    // The rest is read from the next turn of the event loop on.
+    for (const path of ['Order.cs', 'Price.cs', 'Far.cs', 'src/shop.rs', 'src/stock.rs']) graph.refresh(path);
+    assert.deepEqual([gone(graph), uses(graph)], [[], []]);
+    assert.ok(graph.progress.indexing && graph.progress.indexed < graph.progress.total, 'coop status and coop graph say that it is still reading');
+    while (!graph.complete) await new Promise((done) => setTimeout(done, 5));
+    assert.deepEqual([gone(graph), uses(graph)], [without.length ? ['Price.Doubled', 'Stock.total'] : [], ['Near.cs']]);
+  }
+});
+
+test('what an edit is about is read before the rest: its file, those it imports, then the others, for no longer than it may take', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-first-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = { 'order.ts': "import { price } from './index';\nexport const total = () => price;\n", 'index.ts': "export * from './price';\n", 'price.ts': 'export const price = 1;\n', 'z.ts': 'export const z = 1;\n' };
+  for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  for (const [until, first] of [[Date.now() + 60_000, ['order.ts', 'index.ts', 'price.ts']], [0, ['order.ts']]]) {
+    const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+    await graph.sync();
+    const read = [];
+    graph.refresh = (path) => (read.push(path), LocalGraph.prototype.refresh.call(graph, path));
+    await graph.readFirst(['order.ts'], ['price.ts', '../elsewhere.ts', 'README.md'], until);
+    assert.deepEqual(read, first);
+    assert.deepEqual([...graph.relations('order.ts', ['total'])[0].uses], until ? ['price.ts#price'] : ['index.ts']);
+  }
+});
+
 test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
   const given = async (files, name = 'total') => {
     const root = mkdtempSync(join(tmpdir(), 'coop-index-'));

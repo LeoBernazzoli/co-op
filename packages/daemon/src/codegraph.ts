@@ -386,6 +386,8 @@ const goPlatform = (path: string): string =>
 export class LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   private known: string[] = [];
+  /** Whether every file was read once. Until then, what is not in the graph may only be unread. */
+  complete = false;
   private stats = new Map<string, string>();
   private queue: string[] = [];
   private pumping = false;
@@ -843,6 +845,7 @@ export class LocalGraph {
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf('.') + 1)];
     const has = (one: FileInfo, name: string) => one.symbols.some((symbol) => symbol.name === name);
     if (type === name) return uses.some((item) => item.imported === name && !stands(item));
+    if (!this.complete) return false;
     // `type Level = Stock<u32>`: its members are those of the other.
     if (versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === 'type'))) return false;
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
@@ -857,6 +860,7 @@ export class LocalGraph {
 
   /** Java, C#: the same for one name. A type may be declared by another file by now, or a member come from a type it extends, from code a tool writes, or in C# from an extension method. */
   private typeSettled(name: string, path: string, info: FileInfo, source: string, uses: ImportInfo[], theirs: string[], versionsOf: (file: string) => (FileInfo | null)[], asks?: Map<string, string[]>): boolean {
+    if (!this.complete) return false;
     const java = source.endsWith('.java');
     const spaces = new Set(uses.flatMap((item) => item.spaces ?? []));
     const dot = name.lastIndexOf('.');
@@ -1209,10 +1213,28 @@ export class LocalGraph {
     const slice = () => {
       const until = Date.now() + SLICE_MS;
       while (this.queue.length > 0 && Date.now() < until) this.refresh(this.queue.pop() as string);
-      if (this.queue.length > 0) setImmediate(slice);
-      else this.pumping = false;
+      if (this.queue.length > 0) return void setImmediate(slice);
+      this.pumping = false;
+      this.complete = true;
     };
     setImmediate(slice);
+  }
+
+  /** Reads what an edit of `paths` is told about before the rest, until `until`: these files, those they import, then `others`. */
+  async readFirst(paths: string[], others: Iterable<string>, until: number): Promise<void> {
+    if (this.complete) return;
+    const known = new Set(this.known.filter(this.supported));
+    for (const path of paths) if (known.has(path)) this.refresh(path);
+    const imported = paths.flatMap((path) => (this.graph.file(path)?.imports ?? []).map((item) => this.graph.resolveImport(path, item) ?? ''));
+    let pause = Date.now() + SLICE_MS;
+    for (const path of new Set([...imported, ...others])) {
+      if (Date.now() >= until) return;
+      if (Date.now() >= pause) {
+        await new Promise((resolve) => setImmediate(resolve));
+        pause = Date.now() + SLICE_MS;
+      }
+      if (known.has(path)) this.refresh(path);
+    }
   }
 
   /** Re-read one file if it changed on disk since it was last parsed. */
@@ -1372,7 +1394,8 @@ export class LocalGraph {
   /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */
   relations(path: string, targets: string[] | null): Relations[] {
     const info = this.graph.file(path);
-    if (!info) return [];
+    // Java, C#: of two types with one name the nearer is meant, and that one may be unread.
+    if (!info || (byNamespace(path) && !this.complete)) return [];
     const names = (targets ?? outermost(info)).filter((name) => name !== TOP_LEVEL);
     return names.slice(0, MAX_RELATED_SYMBOLS).map((symbol) => {
       const id = nodeId(path, symbol);
