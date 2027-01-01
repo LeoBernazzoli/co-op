@@ -145,6 +145,8 @@ function applyChunks(text: string, chunks: Chunk[]): { content: string; lines: [
  * Undefined for a call that needs no translation.
  */
 export function translate(input: HookInput, cwd: string): ToolCall[] | undefined {
+  // Codex runs its hooks here for a file it changes on another machine: it is not in this checkout.
+  if (input.tool_target_is_remote === true) return undefined;
   if (input.tool_name !== 'apply_patch') return undefined;
   const patch = input.tool_input?.command;
   const hunks = typeof patch === 'string' ? parsePatch(patch) : null;

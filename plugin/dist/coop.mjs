@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+378362d51f" : "dev";
+var BUILD = true ? "2.0.8+3aa6d46ae2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -9767,6 +9767,7 @@ function applyChunks(text2, chunks) {
   };
 }
 function translate(input, cwd) {
+  if (input.tool_target_is_remote === true) return void 0;
   if (input.tool_name !== "apply_patch") return void 0;
   const patch = input.tool_input?.command;
   const hunks = typeof patch === "string" ? parsePatch(patch) : null;

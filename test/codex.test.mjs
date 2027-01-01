@@ -10,7 +10,7 @@ import { COOP, developer, makeWorld, run, startRelay, waitFor } from './helpers.
 
 const TOKEN = 'codex-token';
 const lines = (name) => Array.from({ length: 12 }, (_, i) => `export const ${name}${i} = ${i};\n`).join('');
-const FILES = Object.fromEntries(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'quiet'].map((name) => [`src/${name}.ts`, lines(name)]));
+const FILES = Object.fromEntries(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'quiet', 'remote'].map((name) => [`src/${name}.ts`, lines(name)]));
 
 let world;
 let relay;
@@ -19,11 +19,11 @@ let codex;
 
 /** What Codex adds to the fields it shares with Claude Code. */
 const CODEX = { turn_id: 'turn-1', transcript_path: null, model: 'a-model', permission_mode: 'default' };
-const codexHook = (event, patch, session = 'codex-session') =>
+const codexHook = (event, patch, session = 'codex-session', remote = false) =>
   codex.hook(event, {
     session,
     ...(patch ? { tool: 'apply_patch', toolInput: { command: patch } } : {}),
-    extra: { ...CODEX, ...(patch ? { tool_use_id: 'call-1', tool_target_is_remote: false } : {}), ...(event === 'Stop' ? { stop_hook_active: false, last_assistant_message: 'done' } : {}) },
+    extra: { ...CODEX, ...(patch ? { tool_use_id: 'call-1', tool_target_is_remote: remote } : {}), ...(event === 'Stop' ? { stop_hook_active: false, last_assistant_message: 'done' } : {}) },
   });
 const patchOf = (...hunks) => ['*** Begin Patch', ...hunks, '*** End Patch'].join('\n');
 /** An update of one line, with its neighbours as context. */
@@ -141,6 +141,19 @@ test('a note after an edit, and the end of the turn held once', async () => {
   assert.equal((await codexHook('Stop')).stdout, '');
 });
 
+test('a patch for another machine is not stopped, is not an edit here, and still brings notes', async () => {
+  await edit(claude, 'src/remote.ts', 'remote5 = 5;', 'remote5 = 500;');
+  await seen('src/remote.ts');
+  const patch = patchOf(update('remote', 5, 55));
+  assert.equal((await claude.coop('msg', 'send', 'codex', 'the remote change is safe')).code, 0);
+  await waitFor(async () => (await codex.who()).notes.some((note) => /remote change is safe/.test(note.text)), { what: 'the note' });
+  assert.equal((await codexHook('PreToolUse', patch, 'codex-session', true)).stdout, '', 'a remote patch is not stopped');
+  assert.match(answer(await codexHook('PostToolUse', patch, 'codex-session', true)).additionalContext ?? '', /the remote change is safe/, 'notes still arrive after a remote call');
+  assert.ok(!(await codex.who()).own.some((light) => light.path === 'src/remote.ts'), 'the remote patch is not an edit here');
+  assert.equal(answer(await codexHook('PreToolUse', patch)).permissionDecision, 'deny', 'the same patch on this machine is still stopped');
+  assert.notEqual(answer(await codexHook('PreToolUse', patch)).permissionDecision, 'deny', 'and goes through once, as before');
+});
+
 test('a call without arguments, which Codex can send as null, brings the notes that wait', async () => {
   assert.equal((await claude.coop('msg', 'send', 'codex', 'mind the gap')).code, 0);
   await waitFor(async () => (await codex.who()).notes.length > 0, { what: 'the note' });
@@ -189,6 +202,11 @@ test("a patch is applied as Codex applies it: loose spaces, the end of the file,
   assert.equal(after('x\ny\nx\n', '@@', '-x', '+z', '*** End of File').content, 'x\ny\nz\n');
   assert.equal(after('a\n', '@@', '+b').content, 'a\nb\n');
   assert.equal(after('say “hi”\n', '-say "hi"', '+bye').content, 'bye\n');
+  writeFileSync(join(dir, 'f.txt'), 'a\n');
+  const input = { hook_event_name: 'PreToolUse', tool_name: 'apply_patch', tool_input: { command: patchOf('*** Update File: f.txt', '@@', '-a', '+b') } };
+  assert.equal(translate({ ...input, tool_target_is_remote: true }, dir), undefined);
+  assert.equal(translate({ ...input, tool_target_is_remote: false }, dir).length, 1);
+  assert.equal(translate(input, dir).length, 1, 'a patch without the field still changes this checkout');
 });
 
 test("the user's own settings file stands in for the plugin options, for the relay it names and no other", async () => {
