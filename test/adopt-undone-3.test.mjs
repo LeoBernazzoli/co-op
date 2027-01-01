@@ -474,3 +474,37 @@ test('a deletion that was taken, and that she took back: restack says that this 
   await git(carol.clone, 'commit', '-qm', 'keep');
   assert.equal(await git(carol.clone, 'diff', 'origin/main', 'HEAD'), '');
 });
+
+for (const again of ['a newer version', 'the same version']) test(`${again} taken after a revert, and undone by git reset --hard: coop diff shows the same as before it, and no line of hers as deleted here (#911)`, async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  const HERS = FILES[LIST].replace('  third,\n', '  third,\n  hers,\n  alsoHers,\n');
+  await w.write(alice, LIST, HERS);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  const taken = (await g('rev-parse', 'HEAD')).trim();
+  await g('revert', '--no-edit', 'HEAD');
+  assert.deepEqual(await w.stack(bob), {}, 'reverted');
+  const his = FILES[LIST].replace('  fifth,\n', '');
+  await w.write(bob, LIST, his);
+  await w.commit(bob);
+  assert.deepEqual(await w.own(bob), ['-  fifth,']);
+
+  if (again === 'a newer version') await w.write(alice, LIST, HERS.replace('  first,\n', '  first,\n  newer,\n'));
+  await w.adopt(bob, LIST, '--from', 'alice');
+  assert.deepEqual(await w.own(bob), ['-  fifth,'], 'taken');
+  await g('reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), ['-  fifth,'], 'undone');
+  assert.deepEqual(await w.stack(bob), {});
+  // Also once he goes on from there, and with a new daemon.
+  await w.write(bob, LIST, his.replace('  first,\n', ''));
+  await bob.stop();
+  assert.deepEqual(await w.own(bob), ['-  first,', '-  fifth,']);
+
+  // Her first version comes back, and this time he takes her lines out himself.
+  await g('checkout', '-q', taken, '--', LIST);
+  assert.deepEqual(await w.stack(bob), { alice: [LIST] }, 'back');
+  await w.write(bob, LIST, FILES[LIST].replace('  second,\n', ''));
+  assert.deepEqual(await w.own(bob), ['-  second,', '-  hers,', '-  alsoHers,']);
+});

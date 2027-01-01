@@ -92,6 +92,8 @@ On a machine everyone can reach:
 git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/co-op-relay && cd ~/co-op-relay && npm install && npm run build
 ```
 
+On Windows, use Git Bash: the PowerShell that comes with Windows does not know `&&`, and Command Prompt makes a folder that is called `~`.
+
 Make it a service of yours, then let each person in, with the repositories they work on:
 
 ```bash
@@ -214,7 +216,7 @@ What is the same for all of them but Claude Code:
 
 - **Settings** go in [`~/.coop/config.json`](#the-file-coopconfigjson), which the setup prompt makes. They are read when a session starts.
 - **A stop comes before the edit**, but for what its section names. Where the table says "after the call", anything else there is to know about a file is told right after the agent read or changed it.
-- **Your current prompt is on the board**, the agent's plan is not, and its task list only where the table says so. A file changed by a shell command is seen after the fact, as in Claude Code.
+- **Your current prompt is on the board**, the agent's plan is not, and its task list only where the table says so. A file changed by a shell command is seen after the fact, as in Claude Code: see [Trials after the edit](#trials-after-the-edit).
 - **A message for you alone**, such as that co-op is not connected, goes through the agent, which is asked to tell you. Only Codex has a line for you, as Claude Code does.
 - **The hooks need `node`** on the `PATH` the agent starts with. Without it, in OpenCode, Antigravity, Amp and Cline, co-op says nothing and every call goes through. For the others see the last row of [When it does not connect](#when-it-does-not-connect).
 - **The rule that lets it run `coop` without asking** counts for `coop adopt` and `coop restack` too. Each section says how to approve those two yourself, where the agent has a way.
@@ -621,6 +623,8 @@ co-op tries the merge again after every change, on either side, made by any mean
 
 - **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict, and marks the lines that are not your change but `main`'s (`main's`) or of a version you took (`carol's, as you took it`). Of a file that one of you deleted or moved it waits longer than a note does for git to tell whether the change is carried over, and says "not tried" when git still has not.
 - **Part of your branch is on `main` already, squashed or rebased, you went on on the same branch, and she changed that part since.** The two changes fit, but git conflicts once her branch is on `main` and yours has not merged `main` before that. No edit is stopped for it. The note at the edit and `coop merge-check` say that the file merges "once you have merged main", with the command. Your agent is told of it once, also when she makes her change later. On her side they say "once they have merged main": there is nothing for her to do.
+- **A shell command wrote, moved or deleted the file** (`cat > file`, `sed -i`, a script). Nothing stops it before. If the file then conflicts with hers, the answer to that same command says so, as after an edit. When that takes longer than 1.2 seconds, or the command changed more than twelve files that teammates change too, it is told after a later call.
+- **Both wrote the same lines, and both are still at work.** One of the two is told to build on the other's version. The other one is told to leave its change as it is and go on, and to build on hers only if the conflict is still there when the rest of its task is done. Which of two checkouts goes on is always the same. Someone who changed no file for a minute does not count as at work.
 - **Many files stop merging, or merge again, at once**, for example after two formatters ran over the repository. The agent is told of a few one by one, and of the others how many there are, by teammate, with the names of the first four that stop merging.
 
 #### The trial at the end of a turn
@@ -798,7 +802,7 @@ A new file of his can be missing from `main` altogether. The restack keeps it in
 
 #### When a teammate built on your branch
 
-If alice built on your branch, yours is merged first and waits for nobody: a plain `git merge` takes `main` in. `coop restack` then only says so, and names the files in which that merge conflicts. You need it in two cases:
+If alice built on your branch, yours is merged first and waits for nobody: a plain `git merge` takes `main` in. `coop restack` then only says so, and names the files in which that merge conflicts, or leaves lines twice without a conflict. You need it in two cases:
 
 - **Her branch is merged first after all.** Run the same commands in your checkout. A file that she deleted stays deleted. The command that shows what you had changed in it is printed: check that it was moved along.
 - **An earlier pull request of yours is merged, squashed or not, before the rest.** The restack starts from your version that is on `main`. What you wrote after it stays on your branch, also when someone else has changed the file on `main` since. If your later lines and that other change need the same place, it stops at a conflict and changes nothing.
@@ -964,7 +968,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **Python**
 
-- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `extra`, or `alias_generator` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` in a `for`, or a value made by it (`loan = Loan(...)`). Or they are given to it by name (`Loan(due=...)`).
+- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `alias_generator`, or an `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` in a `for`, or a value made by it (`loan = Loan(...)`). Or they are given to it by name (`Loan(due=...)`).
 - Members and methods of an imported enum, read on the enum itself: `Status.ACTIVE`. Its only base is `Enum`, `IntEnum`, `StrEnum`, `Flag` or `IntFlag` of the standard library, alone or with `str` or `int` beside it.
 - The parameters a function now requires or no longer has, against what each call gives by position and by name.
 
@@ -984,6 +988,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 - What a path names in another file: `use crate::store::open`, `store::open(1)`.
 - The functions, variants and fields of its types: `Loan::new`, `Loan { due }`. Also `loan.due`, where a parameter, a variable or a field of `self` is declared `Loan`, `&Loan` or `Box<Loan>`.
+- Members of a name bound directly by `Some(x)` or `Ok(x)` in `if let`, `while let`, `let ... else` or `match`, where the type of the value can be followed and the constructor is not shadowed by another import.
 - A module that is deleted or moved takes its names with it.
 
 **Java, C# and Rust**
@@ -1041,7 +1046,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **Python**
 
-- A class with a base class, or whose attributes are made by code. The exceptions are an enum as described above, when it has no decorator and its file calls no `setattr()` on it, and a pydantic `BaseModel` as described above, when it has no decorator, aliases, `extra`, or `alias_generator`.
+- A class with a base class, or whose attributes are made by code. The exceptions are an enum as described above, when it has no decorator and its file calls no `setattr()` on it, and a pydantic `BaseModel` as described above, when it has no decorator, aliases, `alias_generator`, or `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore`.
 - A function with a decorator, `*args` or `**kwargs`, and a call with `*` or `**`.
 - A name that is assigned twice.
 - A field that a dataclass now requires, in a call that makes one without it.
@@ -2208,7 +2213,7 @@ Without a model in the loop:
 - **clocks** 10 minutes off, either way, changed nothing: every time is translated to the relay's clock;
 - **Windows**: the whole test suite, on GitHub's Windows runners, with Node.js 22 and 24. A Claude Code session on Windows: not yet ([#14](https://github.com/LeoBernazzoli/co-op/issues/14)).
 
-To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line.
+To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line. When co-op could not answer a call, `unanswered` says why: outside a git repository, for example, or after `coop stop`.
 
 ## Benchmark
 

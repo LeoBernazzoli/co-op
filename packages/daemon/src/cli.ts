@@ -191,15 +191,16 @@ async function nodeHere(typed: string, use: 'node' | 'file' | 'show' = 'node'): 
 
 /**
  * Debugging aid: with COOP_TRACE=<file>, append every hook call exactly as
- * Claude Code sent it, and what coop answered. Names of CLAUDE_* environment
+ * Claude Code sent it, and what coop answered. A call that coop could not answer
+ * has the reason in `unanswered`. Names of CLAUDE_* environment
  * variables are recorded, never their values (one of them is the team token).
  */
-function trace(input: unknown, output: unknown): void {
+function trace(input: unknown, output: unknown, unanswered?: string): void {
   const file = process.env.COOP_TRACE;
   if (!file) return;
   try {
     const env = Object.keys(process.env).filter((name) => name.startsWith('CLAUDE')).sort();
-    appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), input, output, env })}\n`);
+    appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), input, output, env, unanswered })}\n`);
   } catch {
     // Tracing must never break a hook.
   }
@@ -222,9 +223,16 @@ function commandForDroid(): void {
 async function hook(eventFromArgv: string | undefined): Promise<void> {
   let repo: Repo | null = null;
   let output: object | null = null;
+  /** For the trace: the call as it came, and why it has no answer, until it has one. */
+  let received: unknown = '';
+  let unanswered: string | null = 'the input is not JSON';
   try {
+    const typed = await readStdin();
+    received = typed;
     // Cursor through Windows PowerShell 5 puts a byte order mark before the JSON, sometimes as three other characters.
-    const sent = JSON.parse((await readStdin()).replace(/^[^{]+/, '')) as HookInput;
+    const sent = JSON.parse(typed.replace(/^[^{]+/, '')) as HookInput;
+    received = sent;
+    unanswered = 'grok runs the plugin of Claude Code without its options';
     // The program `grok` runs Claude Code's plugins without their options: its session would replace the daemon with one that has no relay.
     if (process.env.GROK_HOOK_EVENT && !('cursor_version' in sent)) return;
     sent.hook_event_name ??= eventFromArgv;
@@ -237,6 +245,7 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const junie = kiro ? undefined : fromJunie(sent);
     const devin = kiro || junie ? undefined : fromDevin(sent);
     const input = antigravity ? fromAntigravity(sent) : kiro ?? junie ?? devin ?? fromCursor(fromCopilot(fromOpenCode(fromAmp(fromCline(fromDroid(sent))))));
+    unanswered = 'co-op does nothing on this event';
     if (!input) return;
     const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -249,6 +258,7 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     // any project, and other events carry no file: those belong to the session's directory.
     const home = findRepo(cwd);
     repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
+    unanswered = 'not in a git repository';
     if (!repo) return;
     // Reading a file of another checkout starts nothing there: it may be a folder from anywhere, with git settings of its own.
     const start = repo.root === home?.root || EDIT_TOOLS.has(tool);
@@ -265,7 +275,9 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     // Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
     const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
     // `coop stop` holds until a session starts here, which one that is open and cleared does not. One that ends needs no daemon to hear it.
-    const starts = start && input.hook_event_name !== 'SessionEnd' && ((starting && input.source !== 'clear') || !existsSync(stoppedPath(repo)));
+    const stopped = (!starting || input.source === 'clear') && existsSync(stoppedPath(repo));
+    const starts = start && input.hook_event_name !== 'SessionEnd' && !stopped;
+    unanswered = stopped ? 'stopped with `coop stop`' : starts ? 'the daemon did not start' : 'no daemon runs in this checkout';
     const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
     if (!daemon) return;
     // A prompt its session keeps home is not sent, whatever the daemon was started with: that one only hears that the user spoke, which begins a new turn.
@@ -282,6 +294,7 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     else if (kiro) {
       const { stdout, stderr } = answer ? toKiro(answer) : {};
       trace(sent, answer);
+      unanswered = null;
       if (stdout) process.stdout.write(stdout);
       if (stderr) {
         process.stderr.write(stderr);
@@ -291,7 +304,9 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     } else if (junie || devin) output = answer && (junie ? toJunie(answer) : toDevin(answer));
     else output = answer && (process.env.DROID_PLUGIN_ROOT ? toDroid(answer) : input.agent === 'cursor' ? toCursor(answer) : input.agent === 'copilot' ? toCopilot(answer) : answer);
     trace(sent, output);
+    unanswered = null;
   } catch (error) {
+    if (unanswered && received && typeof received === 'object') unanswered = `failed: ${String(error)}`;
     if (repo && process.env.COOP_DEBUG) {
       try {
         appendFileSync(logPath(repo), `${new Date().toISOString()} hook failed: ${String(error)}\n`);
@@ -300,6 +315,7 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
       }
     }
   } finally {
+    if (unanswered) trace(received, output, unanswered);
     if (output) process.stdout.write(JSON.stringify(output));
   }
 }
@@ -1067,10 +1083,10 @@ async function restack(args: string[]): Promise<void> {
     const several = new Set(r.files.map((file) => file.user)).size > 1 ? ' <user>' : '';
     const above = r.files.every((file) => file.role === 'given');
     lines.push(above ? `Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.` : `The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`);
-    if (r.conflicts.length) {
-      const named = r.conflicts.map(({ path, deleted }) => `${safeName(path)}${deleted === 'there' ? ` (deleted on ${r.onto}: make your change where that code lives now, and delete the old file)` : ''}`);
-      lines.push(`That merge conflicts in ${named.join(', ')}. Nobody else will solve it: do it in that merge, on your branch.`);
-    }
+    const named = r.conflicts.filter(({ count }) => count).map(({ path, deleted }) => `${safeName(path)}${deleted === 'there' ? ` (deleted on ${r.onto}: make your change where that code lives now, and delete the old file)` : ''}`);
+    if (named.length) lines.push(`That merge conflicts in ${named.join(', ')}. Nobody else will solve it: do it in that merge, on your branch.`);
+    const twice = r.conflicts.filter(({ count }) => !count).map(({ path }) => safeName(path));
+    if (twice.length) lines.push(`In ${twice.join(', ')} that merge leaves lines twice that your branch and ${r.onto} both have, without a conflict. Make it with git merge --no-commit ${r.onto}, and where that is the same code twice, take one copy out before you commit.`);
     lines.push(`If ${above ? 'their' : 'that'} work is on ${r.onto} in another shape, say so: ${landed}${several}.`);
     if (flags.has('--landed')) lines.push(...nowhere);
     lines.push(...deletes);

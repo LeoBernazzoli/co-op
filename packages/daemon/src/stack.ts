@@ -65,6 +65,8 @@ export interface Adopted {
   before: Adopted[];
   /** The hash of the file as it was before this was taken, with this checkout's changes: git may bring that back. Empty when nothing was written, or unknown. */
   was: string;
+  /** Git had taken out what was taken of the file before, and nothing of it was there when this was written. */
+  anew: boolean;
   /** HEAD's newest reflog entry when it was taken (see `headMark`); null when unknown. */
   mark: string | null;
   /** The `baseHash` of the version in `before` that a scan has seen git put back; empty when none was seen. */
@@ -185,6 +187,7 @@ export class Stack {
               branch: branchName(typeof r.branch === 'string' ? r.branch : ''),
               before: read(r.before),
               was: isSnapshotHash(r.was) ? r.was : '',
+              anew: r.anew === true,
               mark: typeof r.mark === 'string' ? r.mark : null,
               seen: isSnapshotHash(r.seen) ? r.seen : '',
               own: isSnapshotHash(r.own) ? r.own : '',
@@ -458,7 +461,7 @@ export class Stack {
       const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
       // Taken once more while the file is away: the first time took it from the disk.
       const was = original === null && since?.baseHash === baseHash ? since.was : original == null || !written || (yours && (snapshot === GONE || old.at(-1)?.baseHash === baseHash)) ? '' : textHash(original);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was, mark: written ? mark : (since?.mark ?? mark), seen: '', own: own ? this.keep(own, changes) : '', without: without === undefined ? '' : this.keep(without, changes), left: '' };
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was, anew: was !== '' && original !== null && this.undone.get(branch)?.has(path) === true && !this.isGuess(branch, path), mark: written ? mark : (since?.mark ?? mark), seen: '', own: own ? this.keep(own, changes) : '', without: without === undefined ? '' : this.keep(without, changes), left: '' };
     });
     const adopted = [...taken, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);

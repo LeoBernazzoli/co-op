@@ -4475,16 +4475,30 @@ function commonNames(root) {
   return names;
 }
 var children = (node) => (node?.namedChildren ?? []).filter((child) => child !== null && child.type !== "comment" && child.type !== "line_continuation");
+var isClosedExtra = (value) => {
+  if (!value) return false;
+  if (value.type === "string") return /^(["'])(forbid|ignore)\1$/.test(value.text);
+  if (value.type === "attribute") return /^(?:[A-Za-z_]\w*\.)*Extra\.(forbid|ignore)$/.test(value.text);
+  return false;
+};
 function hasModelConfig(value) {
   if (!value) return true;
   if (value.type === "call") {
     const callee = value.childForFieldName("function")?.text ?? "";
     const args2 = value.childForFieldName("arguments");
     if (!/(^|\.)ConfigDict$|^dict$/.test(callee) || args2?.type !== "argument_list") return true;
-    return children(args2).some((arg) => arg.type !== "keyword_argument" || /^(extra|alias_generator)$/.test(arg.childForFieldName("name")?.text ?? ""));
+    return children(args2).some((arg) => {
+      if (arg.type !== "keyword_argument") return true;
+      const name2 = arg.childForFieldName("name")?.text ?? "";
+      return name2 === "alias_generator" || name2 === "extra" && !isClosedExtra(arg.childForFieldName("value"));
+    });
   }
   if (value.type === "dictionary") {
-    return children(value).some((entry) => entry.type !== "pair" || entry.childForFieldName("key")?.type !== "string" || /^(extra|alias_generator)$/.test(entry.childForFieldName("key").text.replace(/^(["'])(.*)\1$/, "$2")));
+    return children(value).some((entry) => {
+      if (entry.type !== "pair" || entry.childForFieldName("key")?.type !== "string") return true;
+      const key = entry.childForFieldName("key").text.replace(/^(["'])(.*)\1$/, "$2");
+      return key === "alias_generator" || key === "extra" && !isClosedExtra(entry.childForFieldName("value"));
+    });
   }
   return true;
 }
@@ -4495,7 +4509,8 @@ function hasModelConfigClass(definition) {
     const inner = statement.type === "expression_statement" ? children(statement)[0] : statement;
     if (inner?.type === "assignment") {
       const left = inner.childForFieldName("left");
-      if (left?.type !== "identifier" || /^(extra|alias_generator|fields)$/.test(left.text)) return true;
+      if (left?.type !== "identifier" || /^(alias_generator|fields)$/.test(left.text)) return true;
+      if (left.text === "extra" && !isClosedExtra(inner.childForFieldName("right"))) return true;
     } else if (inner?.type !== "string" && inner?.type !== "pass_statement") return true;
   }
   return false;
@@ -5285,6 +5300,7 @@ function extractRust(root, check) {
   if (root.hasError) info2.broken = true;
   const locals = /* @__PURE__ */ new Map();
   const unclear = /* @__PURE__ */ new Set();
+  let repoGlob = false;
   const seen = /* @__PURE__ */ new Set();
   const bring = (path, local) => {
     const type = path.findIndex(capital);
@@ -5317,6 +5333,7 @@ function extractRust(root, check) {
     const isPublic = !depth && named(node).some((child) => child.type === "visibility_modifier");
     for (const { path, local } of usePaths(node.childForFieldName("argument"), [])) {
       const whole = bring(fromFile(path, depth), local);
+      if (!depth && local === "*" && !/^(std|core|alloc)$/.test(whole[0] ?? "")) repoGlob = true;
       if (local !== "*" && (whole.length > 1 || whole[0] !== local) && !(depth && check === "imports")) {
         if (locals.has(local) && locals.get(local)?.join() !== whole.join()) unclear.add(local);
         locals.set(local, whole);
@@ -5404,7 +5421,7 @@ function extractRust(root, check) {
   };
   items(root, "", 0, false);
   if (check === "exports") exportsOf(root, info2, locals);
-  if (check === "imports") usesOf(root, info2, locals, unclear);
+  if (check === "imports") usesOf(root, info2, locals, unclear, repoGlob);
   return info2;
 }
 var PLAIN = /^(derive|doc|allow|expect|warn|deny|cfg|repr|non_exhaustive|must_use|serde|error|default|Debug|Clone|Copy|PartialEq|Eq|PartialOrd|Ord|Hash|Default|Serialize|Deserialize|Error|thiserror)$/;
@@ -5469,7 +5486,7 @@ function exportsOf(root, info2, locals) {
     }
   }
 }
-function usesOf(root, info2, locals, unclear) {
+function usesOf(root, info2, locals, unclear, repoGlob) {
   const found = /* @__PURE__ */ new Map();
   const heirs = [];
   const own = /* @__PURE__ */ new Set([...unclear, ...info2.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf(".") + 1))]);
@@ -5496,9 +5513,28 @@ function usesOf(root, info2, locals, unclear) {
     const path = /^[\w:\s]+(<.*>)?$/s.test(boxed) ? pathOf(boxed.replace(/<.*/s, "")) : null;
     return path && path.findIndex(capital) === path.length - 1 ? path : null;
   };
+  const step = (from, name2) => from && name2 ? [...from, ...from.includes(">") ? [] : [">"], name2] : null;
   const bind = (names2, name2, type) => {
     const before = names2.get(name2);
     names2.set(name2, before === void 0 || before?.join() === type?.join() ? type : null);
+  };
+  const unknown = (names2, pattern) => {
+    for (const id of pattern?.descendantsOfType(["identifier", "shorthand_field_identifier"]) ?? []) bind(names2, id?.text ?? "", null);
+  };
+  const bindWrapped = (names2, pattern, value) => {
+    if (repoGlob || pattern?.type !== "tuple_struct_pattern") return false;
+    const parts2 = named(pattern);
+    const variant = parts2[0];
+    if (parts2.length !== 2 || variant?.type !== "identifier" || !/^(Some|Ok)$/.test(variant.text) || own.has(variant.text) || locals.has(variant.text)) return false;
+    let variable = parts2[1];
+    while (variable && /^(mut_pattern|ref_pattern)$/.test(variable.type)) {
+      const inner = named(variable).filter((child) => child.type !== "mutable_specifier");
+      if (inner.length !== 1) return false;
+      variable = inner[0];
+    }
+    if (variable?.type !== "identifier") return false;
+    bind(names2, variable.text, step(valueOf(value), "?"));
+    return true;
   };
   const collect = (node, names2) => {
     if (node.type === "mod_item") return;
@@ -5507,10 +5543,16 @@ function usesOf(root, info2, locals, unclear) {
       const value = node.childForFieldName("value");
       const type = node.childForFieldName("type");
       if (pattern?.type === "identifier") bind(names2, pattern.text, type ? typePath(type.text) : valueOf(value));
-      else for (const id of pattern?.descendantsOfType(["identifier", "shorthand_field_identifier"]) ?? []) bind(names2, id?.text ?? "", null);
-    } else if (/^(closure_parameters|match_pattern|let_condition|for_expression|function_item)$/.test(node.type)) {
-      const part = node.type === "function_item" ? node.childForFieldName("name") : node.childForFieldName("pattern") ?? (/^(closure_parameters|match_pattern)$/.test(node.type) ? node : null);
-      for (const id of part?.descendantsOfType(["identifier", "shorthand_field_identifier"]) ?? []) bind(names2, id?.text ?? "", null);
+      else if (!bindWrapped(names2, pattern, value)) unknown(names2, pattern);
+    } else if (node.type === "let_condition") {
+      const pattern = node.childForFieldName("pattern");
+      if (!bindWrapped(names2, pattern, node.childForFieldName("value"))) unknown(names2, pattern);
+    } else if (node.type === "match_pattern") {
+      const match = node.parent?.parent?.parent;
+      if (match?.type !== "match_expression" || !bindWrapped(names2, named(node)[0], match.childForFieldName("value"))) unknown(names2, node);
+    } else if (/^(closure_parameters|for_expression|function_item)$/.test(node.type)) {
+      const part = node.type === "function_item" ? node.childForFieldName("name") : node.childForFieldName("pattern") ?? (node.type === "closure_parameters" ? node : null);
+      unknown(names2, part);
     }
     for (const child of named(node)) collect(child, names2);
   };
@@ -5537,7 +5579,6 @@ function usesOf(root, info2, locals, unclear) {
   let self = "";
   const valueOf = (node) => {
     if (node?.type === "identifier") return names.get(node.text) ?? null;
-    const step = (from, name2) => from && name2 ? [...from, ...from.includes(">") ? [] : [">"], name2] : null;
     switch (node?.type) {
       case "field_expression": {
         const [value, name2] = [node.childForFieldName("value"), node.childForFieldName("field")?.text ?? ""];

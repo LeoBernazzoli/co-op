@@ -1,6 +1,6 @@
 // The call that starts the daemon comes before the relay's board (#201): an edit or `coop adopt` waits for it, for a moment and only then.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -39,11 +39,13 @@ async function start(t, port, delay, slow = 0, more = {}) {
   // As on a slow machine: each git takes that much longer.
   const bin = join(world.dir, 'bin');
   mkdirSync(bin);
-  /** A git that does `first` before what it is asked, where that has `only` in it. */
-  const gitWith = (first, only = '') => writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *"${only}"*) ${first};; esac\nPATH="\${PATH#*:}" exec git "$@"\n`);
+  /** A git that does `first` before what it is asked, where that has `only` in it. Put in place whole: Linux writes into no program that runs. */
+  const gitWith = (first, only = '') => {
+    writeFileSync(join(bin, 'next'), `#!/bin/sh\ncase " $* " in *"${only}"*) ${first};; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+    renameSync(join(bin, 'next'), join(bin, 'git'));
+  };
   const slowGit = (seconds, only) => gitWith(`sleep ${seconds}`, only);
   slowGit(slow);
-  chmodSync(join(bin, 'git'), 0o755);
   const alice = developer('alice', world.clones.alice, await proxy(t, port ?? relay.port, delay), 'tok', { ...env, ...(slow ? { PATH: `${bin}:${process.env.PATH}` } : {}), ...more });
   t.after(async () => {
     await alice.stop();

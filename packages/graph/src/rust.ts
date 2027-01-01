@@ -50,6 +50,7 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
   const locals = new Map<string, string[]>();
   /** Two functions have a `use` of their own for it. */
   const unclear = new Set<string>();
+  let repoGlob = false;
   const seen = new Set<string>();
   /** What a path names: up to the first type in it, whose variants and functions answer for it. */
   const bring = (path: string[], local: string): string[] => {
@@ -84,6 +85,7 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
     const isPublic = !depth && named(node).some((child) => child.type === 'visibility_modifier');
     for (const { path, local } of usePaths(node.childForFieldName('argument'), [])) {
       const whole = bring(fromFile(path, depth), local);
+      if (!depth && local === '*' && !/^(std|core|alloc)$/.test(whole[0] ?? '')) repoGlob = true;
       // What a module inside brings is not for the code around it, which alone is followed.
       if (local !== '*' && (whole.length > 1 || whole[0] !== local) && !(depth && check === 'imports')) {
         if (locals.has(local) && locals.get(local)?.join() !== whole.join()) unclear.add(local);
@@ -180,7 +182,7 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
   };
   items(root, '', 0, false);
   if (check === 'exports') exportsOf(root, info, locals);
-  if (check === 'imports') usesOf(root, info, locals, unclear);
+  if (check === 'imports') usesOf(root, info, locals, unclear, repoGlob);
   return info;
 }
 
@@ -260,7 +262,7 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
 }
 
 /** What the paths of a file name in a type (`Loan::new`, `Kind::Open`), the calls of what it imports, and the members of values whose type is written in the same function, or in the struct of `self`. */
-function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, unclear: Set<string>): void {
+function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, unclear: Set<string>, repoGlob: boolean): void {
   const found = new Map<string, ImportInfo>();
   const heirs: ImportInfo[] = [];
   /** Declared here: no import, whatever its name. Nor is one that `unclear` says is two. */
@@ -293,9 +295,28 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
 
   /** The path of the type a name has, and after a `>` the steps that lead from it to the value. */
   type Names = Map<string, string[] | null>;
+  const step = (from: string[] | null, name: string | undefined) => from && name ? [...from, ...(from.includes('>') ? [] : ['>']), name] : null;
   const bind = (names: Names, name: string, type: string[] | null): void => {
     const before = names.get(name);
     names.set(name, before === undefined || before?.join() === type?.join() ? type : null);
+  };
+  const unknown = (names: Names, pattern: Node | null | undefined): void => {
+    for (const id of pattern?.descendantsOfType(['identifier', 'shorthand_field_identifier']) ?? []) bind(names, id?.text ?? '', null);
+  };
+  const bindWrapped = (names: Names, pattern: Node | null | undefined, value: Node | null | undefined): boolean => {
+    if (repoGlob || pattern?.type !== 'tuple_struct_pattern') return false;
+    const parts = named(pattern);
+    const variant = parts[0];
+    if (parts.length !== 2 || variant?.type !== 'identifier' || !/^(Some|Ok)$/.test(variant.text) || own.has(variant.text) || locals.has(variant.text)) return false;
+    let variable = parts[1];
+    while (variable && /^(mut_pattern|ref_pattern)$/.test(variable.type)) {
+      const inner = named(variable).filter((child) => child.type !== 'mutable_specifier');
+      if (inner.length !== 1) return false;
+      variable = inner[0];
+    }
+    if (variable?.type !== 'identifier') return false;
+    bind(names, variable.text, step(valueOf(value), '?'));
+    return true;
   };
   const collect = (node: Node, names: Names): void => {
     if (node.type === 'mod_item') return;
@@ -304,10 +325,16 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
       const value = node.childForFieldName('value');
       const type = node.childForFieldName('type');
       if (pattern?.type === 'identifier') bind(names, pattern.text, type ? typePath(type.text) : valueOf(value));
-      else for (const id of pattern?.descendantsOfType(['identifier', 'shorthand_field_identifier']) ?? []) bind(names, id?.text ?? '', null);
-    } else if (/^(closure_parameters|match_pattern|let_condition|for_expression|function_item)$/.test(node.type)) {
-      const part = node.type === 'function_item' ? node.childForFieldName('name') : (node.childForFieldName('pattern') ?? (/^(closure_parameters|match_pattern)$/.test(node.type) ? node : null));
-      for (const id of part?.descendantsOfType(['identifier', 'shorthand_field_identifier']) ?? []) bind(names, id?.text ?? '', null);
+      else if (!bindWrapped(names, pattern, value)) unknown(names, pattern);
+    } else if (node.type === 'let_condition') {
+      const pattern = node.childForFieldName('pattern');
+      if (!bindWrapped(names, pattern, node.childForFieldName('value'))) unknown(names, pattern);
+    } else if (node.type === 'match_pattern') {
+      const match = node.parent?.parent?.parent;
+      if (match?.type !== 'match_expression' || !bindWrapped(names, named(node)[0], match.childForFieldName('value'))) unknown(names, node);
+    } else if (/^(closure_parameters|for_expression|function_item)$/.test(node.type)) {
+      const part = node.type === 'function_item' ? node.childForFieldName('name') : (node.childForFieldName('pattern') ?? (node.type === 'closure_parameters' ? node : null));
+      unknown(names, part);
     }
     for (const child of named(node)) collect(child, names);
   };
@@ -339,7 +366,6 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
   let self = '';
   const valueOf = (node: Node | null | undefined): string[] | null => {
     if (node?.type === 'identifier') return names.get(node.text) ?? null;
-    const step = (from: string[] | null, name: string | undefined) => from && name ? [...from, ...(from.includes('>') ? [] : ['>']), name] : null;
     switch (node?.type) {
       case 'field_expression': {
         const [value, name] = [node.childForFieldName('value'), node.childForFieldName('field')?.text ?? ''];
