@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+e1786a876d" : "dev";
+var BUILD = true ? "2.0.7+5f4dc244c3" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -10352,10 +10352,13 @@ async function view(args) {
   }
 }
 var GRAPH_WAIT_MS = 15e3;
+var GRAPH_LIST_LIMIT = 40;
 var MAX_IDS_SHOWN = 12;
 function idList(ids) {
   if (ids.length === 0) return "nothing in this repository";
-  return ids.slice(0, MAX_IDS_SHOWN).join(", ") + (ids.length > MAX_IDS_SHOWN ? ` and ${ids.length - MAX_IDS_SHOWN} more` : "");
+  const shown = ids.slice(0, MAX_IDS_SHOWN).join(", ");
+  if (ids.length >= GRAPH_LIST_LIMIT) return `${shown} and more (list capped at ${GRAPH_LIST_LIMIT})`;
+  return shown + (ids.length > MAX_IDS_SHOWN ? ` and ${ids.length - MAX_IDS_SHOWN} more` : "");
 }
 function activityLabel(a, now) {
   const who3 = a.own ? "you" : a.user;
@@ -10366,14 +10369,15 @@ function activityLabel(a, now) {
 function graphLines(r) {
   const node = r.node;
   if (!node) {
-    if (r.matches.length > 1) return [`coop: "${r.query}" names ${r.matches.length}${r.matches.length >= 40 ? "+" : ""} declarations; ask for one of:`, ...r.matches.map((id) => `  ${id}`)];
+    if (r.matches.length > 1) return [`coop: "${r.query}" names ${r.matches.length}${r.matches.length >= GRAPH_LIST_LIMIT ? "+" : ""} declarations; ask for one of:`, ...r.matches.map((id) => `  ${id}`)];
     return [`coop: nothing called "${r.query}" in the code graph (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
   }
   const lines = [];
   const range = (l) => l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]}-${l[1]}`;
   if (node.symbol) lines.push(`${node.id}  ${node.kind}, ${node.lines ? range(node.lines) : "unknown lines"}${node.exported ? ", exported" : ""}`);
   else {
-    lines.push(`${node.id}  file, ${node.declares.length} declaration(s)`);
+    const moreDeclarations = node.declares.length >= GRAPH_LIST_LIMIT ? "+" : "";
+    lines.push(`${node.id}  file, ${node.declares.length}${moreDeclarations} declaration(s)`);
     const width = Math.min(40, Math.max(0, ...node.declares.map((d) => d.name.length)));
     for (const d of node.declares) {
       const by = d.changing.length ? `  <- ${d.changing.map((a) => activityLabel(a, r.now)).join("; ")}` : "";

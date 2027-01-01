@@ -14,6 +14,10 @@ const UTIL = 'src/util.ts';
 const MANY = 'src/many.ts';
 const LONG = 'src/long.ts';
 const CONSTS = 'src/consts.ts';
+const READER = 'src/reader.ts';
+const SHARED = 'src/shared.ts';
+const MANY_COUNT = 41;
+const MANY_NAMES = Array.from({ length: MANY_COUNT }, (_, i) => `f${i}`);
 
 const FILES = {
   [BUTTON]: 'export function Button({ label, onClick }: { label: string; onClick: () => void }) {\n  return <button onClick={onClick}>{label}</button>;\n}\n',
@@ -34,7 +38,13 @@ const FILES = {
     '',
   ].join('\n'),
   [APP]: "import { Toolbar } from './Toolbar';\n\nexport function App() {\n  return <Toolbar onNew={() => {}} />;\n}\n",
-  [MANY]: Array.from({ length: 40 }, (_, i) => `export function f${i}(a: number) {\n  const b = a + ${i};\n  return b;\n}\n`).join(''),
+  [MANY]: Array.from({ length: MANY_COUNT }, (_, i) => `export function f${i}(a: number) {\n  const b = a + ${i};\n  return b;\n}\n`).join(''),
+  [READER]: `import { ${MANY_NAMES.join(', ')} } from './many';\nexport function readAll(): number {\n  return ${MANY_NAMES.map((name) => `${name}(1)`).join(' + ')};\n}\n`,
+  [SHARED]: 'export function shared(n: number): number {\n  return n + 1;\n}\n',
+  ...Object.fromEntries(Array.from({ length: MANY_COUNT }, (_, i) => [
+    `src/use${i}.ts`,
+    `import { shared } from './shared';\nexport const value${i} = shared(${i});\n`,
+  ])),
   [CONSTS]: 'export const A = 1;\nexport const B = 2;\nexport const C = 3;\n\nexport const D = 4;\n\nexport const E = 5;\n',
   [LONG]: `export function first() {\n  return 1;\n}\n${'// more\n'.repeat(5200)}export function last() {\n  return 2;\n}\n`,
   [UTIL]: 'export function formatDate(d: Date): string {\n  return d.toISOString();\n}\n\nexport function other(n: number): number {\n  return n + 1;\n}\n',
@@ -229,6 +239,22 @@ test('coop graph shows a declaration, its neighbours and who is on them', async 
 
   assert.match((await bob.coop('graph', 'nothingHere')).stdout, /nothing called "nothingHere" in the code graph/);
   assert.notEqual((await bob.coop('graph')).code, 0);
+});
+
+test('coop graph marks declaration, uses and used-by lists that reached the 40-entry cap', async () => {
+  const file = (await bob.coop('graph', MANY)).stdout;
+  assert.match(file, /^src\/many\.ts {2}file, 40\+ declaration\(s\)$/m);
+
+  const reader = (await bob.coop('graph', `${READER}#readAll`)).stdout;
+  assert.match(reader, /^  uses: +.+ and more \(list capped at 40\)$/m);
+
+  const shared = (await bob.coop('graph', `${SHARED}#shared`)).stdout;
+  assert.match(shared, /^  used by: +.+ and more \(list capped at 40\)$/m);
+
+  const toolbar = (await bob.coop('graph', `${TOOLBAR}#Toolbar`)).stdout;
+  assert.match(toolbar, /^  uses: +src\/Button\.tsx#Button$/m);
+  assert.match(toolbar, /^  used by: +src\/App\.tsx#App$/m);
+  assert.doesNotMatch(toolbar, /capped/);
 });
 
 test('a plan that names a declaration lights its file, with the name', async () => {

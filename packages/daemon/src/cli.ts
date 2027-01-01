@@ -574,11 +574,14 @@ async function view(args: string[]): Promise<void> {
 }
 
 const GRAPH_WAIT_MS = 15_000;
+const GRAPH_LIST_LIMIT = 40;
 const MAX_IDS_SHOWN = 12;
 
 function idList(ids: string[]): string {
   if (ids.length === 0) return 'nothing in this repository';
-  return ids.slice(0, MAX_IDS_SHOWN).join(', ') + (ids.length > MAX_IDS_SHOWN ? ` and ${ids.length - MAX_IDS_SHOWN} more` : '');
+  const shown = ids.slice(0, MAX_IDS_SHOWN).join(', ');
+  if (ids.length >= GRAPH_LIST_LIMIT) return `${shown} and more (list capped at ${GRAPH_LIST_LIMIT})`;
+  return shown + (ids.length > MAX_IDS_SHOWN ? ` and ${ids.length - MAX_IDS_SHOWN} more` : '');
 }
 
 function activityLabel(a: GraphActivity, now: number): string {
@@ -591,14 +594,15 @@ function activityLabel(a: GraphActivity, now: number): string {
 function graphLines(r: GraphReport): string[] {
   const node = r.node;
   if (!node) {
-    if (r.matches.length > 1) return [`coop: "${r.query}" names ${r.matches.length}${r.matches.length >= 40 ? '+' : ''} declarations; ask for one of:`, ...r.matches.map((id) => `  ${id}`)];
+    if (r.matches.length > 1) return [`coop: "${r.query}" names ${r.matches.length}${r.matches.length >= GRAPH_LIST_LIMIT ? '+' : ''} declarations; ask for one of:`, ...r.matches.map((id) => `  ${id}`)];
     return [`coop: nothing called "${r.query}" in the code graph (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
   }
   const lines: string[] = [];
   const range = (l: [number, number]) => (l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]}-${l[1]}`);
   if (node.symbol) lines.push(`${node.id}  ${node.kind}, ${node.lines ? range(node.lines) : 'unknown lines'}${node.exported ? ', exported' : ''}`);
   else {
-    lines.push(`${node.id}  file, ${node.declares.length} declaration(s)`);
+    const moreDeclarations = node.declares.length >= GRAPH_LIST_LIMIT ? '+' : '';
+    lines.push(`${node.id}  file, ${node.declares.length}${moreDeclarations} declaration(s)`);
     const width = Math.min(40, Math.max(0, ...node.declares.map((d) => d.name.length)));
     for (const d of node.declares) {
       const by = d.changing.length ? `  <- ${d.changing.map((a) => activityLabel(a, r.now)).join('; ')}` : '';

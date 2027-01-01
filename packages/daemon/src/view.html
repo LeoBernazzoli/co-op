@@ -241,6 +241,7 @@ let state = null;
 let shape = '';
 let selected = null;        // node id
 let detail = null;          // the daemon's fuller report on the selected node
+const GRAPH_LIST_LIMIT = 40;
 let hovered = null;         // node index
 let personFilter = null;    // person id
 let focus = [];             // node ids asked into the picture by hand
@@ -664,9 +665,13 @@ function renderSide() {
     else if (full) {
       for (const [title, ids] of [['Uses', full.uses], ['Used by', full.usedBy]]) {
         if (!ids.length) continue;
-        box.append(h('div', { class: 'sub' }, `${title} (${ids.length})`), h('ul', { class: 'list' }, ids.map((id) => h('li', {}, nodeLink(id)))));
+        const capped = ids.length >= GRAPH_LIST_LIMIT ? '+' : '';
+        box.append(h('div', { class: 'sub' }, `${title} (${ids.length}${capped})`), h('ul', { class: 'list' }, ids.map((id) => h('li', {}, nodeLink(id)))));
       }
-      if (full.declares?.length) box.append(h('div', { class: 'sub' }, 'Declares'), h('ul', { class: 'list' }, full.declares.map((d) => h('li', {}, nodeLink(`${full.path}#${d.name}`)))));
+      if (full.declares?.length) {
+        const capped = full.declares.length >= GRAPH_LIST_LIMIT ? ' (40+)' : '';
+        box.append(h('div', { class: 'sub' }, `Declares${capped}`), h('ul', { class: 'list' }, full.declares.map((d) => h('li', {}, nodeLink(`${full.path}#${d.name}`)))));
+      }
       if (full.plans.length) box.append(h('div', { class: 'sub' }, 'Named in the plan of'), h('div', {}, full.plans.join(', ')));
     } else if (state.graph.available) box.append(h('div', { class: 'meta' }, 'Reading what it uses…'));
     sections.push(box);
