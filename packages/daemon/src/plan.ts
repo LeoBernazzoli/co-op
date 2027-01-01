@@ -115,11 +115,12 @@ export function mentionedFiles(text: string, files: string[]): string[] {
     value.replace(/^\.\//, '').replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '');
   /** Whether the repository has that name, also when two files share it. */
   const tryToken = (raw: string): boolean => {
-    if (!raw.includes('.') && !raw.includes('/')) return false;
-    const plain = stripLineSuffix(raw);
+    const norm = raw.replaceAll('\\', '/');
+    if (!norm.includes('.') && !norm.includes('/')) return false;
+    const plain = stripLineSuffix(norm);
     if (match(plain)) return true;
     // Shed outer Markdown emphasis, quotes and sentence punctuation before brackets, so `(shop)/cart.ts` and `[id]/page.tsx` stay intact.
-    const trimmed = stripLineSuffix(raw.replace(/^[*<"']+/, '').replace(/[*>"'.,:;!?]+$/, ''));
+    const trimmed = stripLineSuffix(norm.replace(/^[*<"']+/, '').replace(/[*>"'.,:;!?]+$/, ''));
     if (match(trimmed)) return true;
     const unwrapped = stripLineSuffix(
       trimmed
@@ -136,7 +137,11 @@ export function mentionedFiles(text: string, files: string[]): string[] {
   for (const raw of rest.replaceAll('](', ' ').match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
     // More than a name: `src/pay.ts:42-50`, `src/a.ts,src/b.ts`, `("src/pay.ts")`.
-    if (!tryToken(raw)) for (const part of raw.match(/[\w@.+\-/[\]()$~&]+/g) ?? []) tryToken(part);
+    if (!tryToken(raw)) {
+      for (const part of raw.match(/[\w@.+\-/[\]()$~&\\]+/g) ?? []) {
+        if (!tryToken(part) && part.includes('\\')) for (const piece of part.split('\\')) tryToken(piece);
+      }
+    }
   }
   return [...found].sort();
 }

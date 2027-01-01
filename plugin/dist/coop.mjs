@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+17d2506874" : "dev";
+var BUILD = true ? "2.0.8+e5b95087e9" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5164,10 +5164,11 @@ function mentionedFiles(text2, files) {
   };
   const stripLineSuffix = (value) => value.replace(/^\.\//, "").replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, "");
   const tryToken = (raw) => {
-    if (!raw.includes(".") && !raw.includes("/")) return false;
-    const plain2 = stripLineSuffix(raw);
+    const norm = raw.replaceAll("\\", "/");
+    if (!norm.includes(".") && !norm.includes("/")) return false;
+    const plain2 = stripLineSuffix(norm);
     if (match(plain2)) return true;
-    const trimmed = stripLineSuffix(raw.replace(/^[*<"']+/, "").replace(/[*>"'.,:;!?]+$/, ""));
+    const trimmed = stripLineSuffix(norm.replace(/^[*<"']+/, "").replace(/[*>"'.,:;!?]+$/, ""));
     if (match(trimmed)) return true;
     const unwrapped = stripLineSuffix(
       trimmed.replace(/^[([]+/, "").replace(/[.,:;!?)\]]+$/, "")
@@ -5177,7 +5178,11 @@ function mentionedFiles(text2, files) {
   const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? " " : span);
   for (const raw of rest.replaceAll("](", " ").match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
-    if (!tryToken(raw)) for (const part of raw.match(/[\w@.+\-/[\]()$~&]+/g) ?? []) tryToken(part);
+    if (!tryToken(raw)) {
+      for (const part of raw.match(/[\w@.+\-/[\]()$~&\\]+/g) ?? []) {
+        if (!tryToken(part) && part.includes("\\")) for (const piece of part.split("\\")) tryToken(piece);
+      }
+    }
   }
   return [...found].sort();
 }

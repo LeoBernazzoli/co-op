@@ -425,6 +425,27 @@ test('a file is found in a plan also where its name ends at another sign than a 
   assert.deepEqual(mentionedFiles('Change src/pay.ts,src/cart.ts first', ['src/pay.ts', 'src/cart.ts']), ['src/cart.ts', 'src/pay.ts']);
 });
 
+test('a plan that writes its paths as Windows does names the same files (#952)', () => {
+  const files = ['index.ts', 'src/index.ts', 'src/app/page.tsx', 'src/app/login/page.tsx', 'src/pay.ts'];
+  for (const [written, ...named] of [
+    // As today.
+    ['src/app/page.tsx', 'src/app/page.tsx'],
+    ['src\\pay.ts', 'src/pay.ts'],
+    ['C:\\shop\\src\\pay.ts', 'src/pay.ts'],
+    ['page.tsx'],
+    // Today these name nothing.
+    ['src\\app\\page.tsx', 'src/app/page.tsx'],
+    ['`src\\app\\page.tsx`', 'src/app/page.tsx'],
+    ['.\\src\\app\\page.tsx:42', 'src/app/page.tsx'],
+    ['[the page](src\\app\\page.tsx)', 'src/app/page.tsx'],
+    ['login\\page.tsx', 'src/app/login/page.tsx'],
+    ['src\\app\\page.tsx,src\\pay.ts', 'src/app/page.tsx', 'src/pay.ts'],
+    // Today this is index.ts.
+    ['src\\index.ts', 'src/index.ts'],
+  ]) assert.deepEqual(mentionedFiles(`Change ${written} first.`, files), named, written);
+  assert.deepEqual(mentionedFiles('Change C:\\shop\\src\\app\\page.tsx first.', files), []);
+});
+
 test('a task list is rebuilt from calls that change one task at a time', () => {
   const tasks = new Map();
   assert.equal(applyTaskCall(tasks, 'TaskCreate', { subject: 'One' }, { task: { id: '7', subject: 'One' } }), true);
