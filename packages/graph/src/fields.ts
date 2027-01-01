@@ -236,7 +236,11 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
     if (id?.type.endsWith('_pattern') && id.type !== 'shorthand_property_identifier_pattern') {
       const part = id.childForFieldName('left') ?? id.childForFieldName('value');
       if (part) bind(part, binding);
-      else for (const inner of id.namedChildren) bind(inner, id.type === 'object_pattern' && inner ? fieldOf(binding, inner.childForFieldName('key') ?? inner.childForFieldName('left') ?? inner) : null);
+      else for (const inner of id.namedChildren) {
+        // `const { load = other } = api`: it works without that name of the module.
+        const isSpared = binding?.item?.imported === '*' && /assignment_pattern$/.test((inner?.childForFieldName('value') ?? inner)?.type ?? '');
+        bind(inner, id.type === 'object_pattern' && inner && !isSpared ? fieldOf(binding, inner.childForFieldName('key') ?? inner.childForFieldName('left') ?? inner) : null);
+      }
     }
     if (id?.type !== 'identifier' && id?.type !== 'shorthand_property_identifier_pattern') return;
     bound.add(id.text);
@@ -348,6 +352,8 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   const returns: (Binding | null)[] = [];
   /** Of `const api = require('./api')`: `api` when it is given another value, `api.name` when the code works without it. */
   const unsure = new Set<string>();
+  /** What `import * as api` brings: followed as `const api = require('./api')` is, where nothing else in the file has the name. */
+  const stars = new Set<ImportInfo>();
   /** What `spared` gave, by its node: the expression around it comes first. */
   const without = new Set<number>();
   /** How deep the outermost node around is that may not run. */
@@ -384,6 +390,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
         const whole = byName.get(name?.text ?? '');
         if (whole?.imported === '*') bind(name, { item: whole, array: false });
       }
+      for (const item of imports) if (item.imported === '*' && !bindings.has(item.local)) stars.add(item), bindings.set(item.local, { item, array: false });
     } else if (kind === 'statement_block') {
       // Known in the whole block, before it too.
       for (const child of cursor.currentNode.namedChildren) {
@@ -411,15 +418,23 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const of = valueOf(object);
       fieldOf(of, property);
       const whole = !of && object?.type === 'identifier' ? byName.get(object.text) : undefined;
-      if (whole && property) (whole.members ??= []).push(property.text);
       const needed = () => !without.has(node.id) && !isChained(node);
+      if (whole && property) {
+        (whole.members ??= []).push(property.text);
+        if (!needed()) (whole.spared ??= []).push(property.text);
+      }
       if (of?.item?.imported === '*' && !needed()) unsure.add(`${of.item.local}.${property?.text}`);
       if (!maybe && object?.type === 'call_expression' && property && needed()) direct.set(object.id, property.text);
-    } else if (kind === 'nested_type_identifier') {
+    } else if (kind === 'nested_type_identifier' || kind === 'nested_identifier') {
+      // `api.Options`, and the `api.ui` of `api.ui.Props`.
       const node = cursor.currentNode;
-      const [object, property] = [node.childForFieldName('module'), node.childForFieldName('name')];
+      const [object, property] = [node.childForFieldName('module') ?? node.childForFieldName('object'), node.childForFieldName('name') ?? node.childForFieldName('property')];
       const whole = object?.type === 'identifier' ? byName.get(object.text) : undefined;
-      if (whole && whole.imported !== '*' && property) (whole.members ??= []).push(property.text);
+      if (whole && property) (whole.imported === '*' ? (whole.fields ??= []) : (whole.members ??= [])).push(property.text);
+    } else if (kind === 'binary_expression') {
+      const [left, operator, right] = cursor.currentNode.children;
+      const item = operator?.type === 'in' && left?.type === 'string' && right?.type === 'identifier' ? (bindings.get(right.text)?.item ?? byName.get(right.text)) : null;
+      if (item) unsure.add(`${item.local}.${left!.text.slice(1, -1)}`), (item.spared ??= []).push(left!.text.slice(1, -1));
     } else if (kind === 'assignment_expression') {
       const left = cursor.currentNode.childForFieldName('left');
       const item = left?.type === 'identifier' ? bindings.get(left.text)?.item : null;
@@ -477,19 +492,25 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   }
   cursor.delete();
   for (const item of imports) if (bound.has(item.local)) delete item.members;
+  for (const { local } of stars) if (bound.has(local)) unsure.add(local);
+  const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
+  for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), (item.spared = item.members);
   for (const { local, from, fields } of imports.filter((item) => item.imported === '*' && !unsure.has(item.local))) {
     for (const name of new Set(fields)) if (!unsure.has(`${local}.${name}`)) imports.push({ local, imported: name, from });
   }
   return direct;
 }
 
-/** The part of an expression that the code works without: it asks if that is there (`if (api.f)`, `api.f && ...`, `typeof api.f`, `api.f?.()`), or sets it. */
+/** A module that the file itself gives names: `vi.mock('./api', () => ({ load }))`, `declare module './api' { ... }`. */
+const SUPPLIED = /\b(?:declare\s+module|(?:vi|jest)\.(?:doMock|mock|unstable_mockModule)\((?:\s*import\()?)\s*['"]([^'"\n]+)['"]\)?\s*[,{]/g;
+
+/** The part of an expression that the code works without: it asks if that is there (`if (api.f)`, `api.f && ...`, `typeof api.f`, `api.f !== undefined`, `api.f?.()`), or sets it. */
 function spared(node: Node): Node | null {
   if (/^(call|member|subscript)_expression$/.test(node.type)) {
     const on = node.childForFieldName('function') ?? node.childForFieldName('object');
     return on?.type === 'member_expression' && isChained(node) ? on : null;
   }
-  if (node.type === 'binary_expression' && !/^(&&|\|\||\?\?)$/.test(node.childForFieldName('operator')?.text ?? '')) return null;
+  if (node.type === 'binary_expression' && !/^(&&|\|\||\?\?)$/.test(node.childForFieldName('operator')?.text ?? '') && !/^(undefined|null)$/.test(node.childForFieldName('right')?.type ?? '')) return null;
   return node.childForFieldName('left') ?? node.childForFieldName('condition') ?? node.childForFieldName('argument') ?? node.firstNamedChild;
 }
 const isChained = (node: Node): boolean => node.children.some((child) => child?.type === '?.' || child?.type === 'optional_chain');

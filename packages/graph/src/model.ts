@@ -62,8 +62,10 @@ export interface ImportInfo {
   from: string;
   /** Only for an import check. Fields used on values explicitly typed with this import; in Python also those given by keyword to `Name(...)`. */
   fields?: string[];
-  /** TypeScript, Python: what is read on the import itself, `Status.Active`. Only those of an enum are compared. */
+  /** TypeScript, Python: what is read on the import itself, `Status.Active`. Only those of an enum are compared, and of `export * as ui` in an index. */
   members?: string[];
+  /** TypeScript, JavaScript: those of `members` that the code asks for first, or that the file itself supplies. */
+  spared?: string[];
   /** Only for an import check. The attribute names of each `<Name ... />`, with `children` when it has any, and the argument count of each `name(...)`; none for a use with a spread. */
   jsx?: string[][];
   calls?: number[];
@@ -72,7 +74,7 @@ export interface ImportInfo {
   literals?: Literal[];
   /** Only its fields and calls are compared: that the name is not there says nothing, it may come from elsewhere. */
   indirect?: true;
-  /** The file it was imported from, and its name there, when that has it by an `export *`: gone when `LocalGraph.gives` finds it nowhere. */
+  /** The file it was imported from, and its name there, `ui.Button` for one behind its `export * as ui`, when that has it by an `export *`: gone when `LocalGraph.gives` finds it nowhere. */
   index?: { path: string; name: string };
   /** Java, C#: the namespaces it can be in for this file. */
   spaces?: string[];

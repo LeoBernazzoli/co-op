@@ -4212,7 +4212,10 @@ function importedFields(root, imports) {
     if (id?.type.endsWith("_pattern") && id.type !== "shorthand_property_identifier_pattern") {
       const part = id.childForFieldName("left") ?? id.childForFieldName("value");
       if (part) bind(part, binding);
-      else for (const inner2 of id.namedChildren) bind(inner2, id.type === "object_pattern" && inner2 ? fieldOf(binding, inner2.childForFieldName("key") ?? inner2.childForFieldName("left") ?? inner2) : null);
+      else for (const inner2 of id.namedChildren) {
+        const isSpared = binding?.item?.imported === "*" && /assignment_pattern$/.test((inner2?.childForFieldName("value") ?? inner2)?.type ?? "");
+        bind(inner2, id.type === "object_pattern" && inner2 && !isSpared ? fieldOf(binding, inner2.childForFieldName("key") ?? inner2.childForFieldName("left") ?? inner2) : null);
+      }
     }
     if (id?.type !== "identifier" && id?.type !== "shorthand_property_identifier_pattern") return;
     bound.add(id.text);
@@ -4314,6 +4317,7 @@ function importedFields(root, imports) {
   };
   const returns = [];
   const unsure = /* @__PURE__ */ new Set();
+  const stars = /* @__PURE__ */ new Set();
   const without = /* @__PURE__ */ new Set();
   let maybe = 0;
   let filled = false;
@@ -4345,6 +4349,7 @@ function importedFields(root, imports) {
         const whole = byName.get(name2?.text ?? "");
         if (whole?.imported === "*") bind(name2, { item: whole, array: false });
       }
+      for (const item of imports) if (item.imported === "*" && !bindings.has(item.local)) stars.add(item), bindings.set(item.local, { item, array: false });
     } else if (kind === "statement_block") {
       for (const child of cursor.currentNode.namedChildren) {
         for (const item of child?.type === "lexical_declaration" ? child.namedChildren : child?.type.endsWith("function_declaration") ? [child] : []) bind(item?.childForFieldName("name") ?? null, null);
@@ -4371,15 +4376,22 @@ function importedFields(root, imports) {
       const of = valueOf(object);
       fieldOf(of, property);
       const whole = !of && object?.type === "identifier" ? byName.get(object.text) : void 0;
-      if (whole && property) (whole.members ??= []).push(property.text);
       const needed = () => !without.has(node.id) && !isChained(node);
+      if (whole && property) {
+        (whole.members ??= []).push(property.text);
+        if (!needed()) (whole.spared ??= []).push(property.text);
+      }
       if (of?.item?.imported === "*" && !needed()) unsure.add(`${of.item.local}.${property?.text}`);
       if (!maybe && object?.type === "call_expression" && property && needed()) direct.set(object.id, property.text);
-    } else if (kind === "nested_type_identifier") {
+    } else if (kind === "nested_type_identifier" || kind === "nested_identifier") {
       const node = cursor.currentNode;
-      const [object, property] = [node.childForFieldName("module"), node.childForFieldName("name")];
+      const [object, property] = [node.childForFieldName("module") ?? node.childForFieldName("object"), node.childForFieldName("name") ?? node.childForFieldName("property")];
       const whole = object?.type === "identifier" ? byName.get(object.text) : void 0;
-      if (whole && whole.imported !== "*" && property) (whole.members ??= []).push(property.text);
+      if (whole && property) (whole.imported === "*" ? whole.fields ??= [] : whole.members ??= []).push(property.text);
+    } else if (kind === "binary_expression") {
+      const [left, operator, right] = cursor.currentNode.children;
+      const item = operator?.type === "in" && left?.type === "string" && right?.type === "identifier" ? bindings.get(right.text)?.item ?? byName.get(right.text) : null;
+      if (item) unsure.add(`${item.local}.${left.text.slice(1, -1)}`), (item.spared ??= []).push(left.text.slice(1, -1));
     } else if (kind === "assignment_expression") {
       const left = cursor.currentNode.childForFieldName("left");
       const item = left?.type === "identifier" ? bindings.get(left.text)?.item : null;
@@ -4434,17 +4446,21 @@ function importedFields(root, imports) {
   }
   cursor.delete();
   for (const item of imports) if (bound.has(item.local)) delete item.members;
+  for (const { local } of stars) if (bound.has(local)) unsure.add(local);
+  const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
+  for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), item.spared = item.members;
   for (const { local, from, fields } of imports.filter((item) => item.imported === "*" && !unsure.has(item.local))) {
     for (const name2 of new Set(fields)) if (!unsure.has(`${local}.${name2}`)) imports.push({ local, imported: name2, from });
   }
   return direct;
 }
+var SUPPLIED = /\b(?:declare\s+module|(?:vi|jest)\.(?:doMock|mock|unstable_mockModule)\((?:\s*import\()?)\s*['"]([^'"\n]+)['"]\)?\s*[,{]/g;
 function spared(node) {
   if (/^(call|member|subscript)_expression$/.test(node.type)) {
     const on = node.childForFieldName("function") ?? node.childForFieldName("object");
     return on?.type === "member_expression" && isChained(node) ? on : null;
   }
-  if (node.type === "binary_expression" && !/^(&&|\|\||\?\?)$/.test(node.childForFieldName("operator")?.text ?? "")) return null;
+  if (node.type === "binary_expression" && !/^(&&|\|\||\?\?)$/.test(node.childForFieldName("operator")?.text ?? "") && !/^(undefined|null)$/.test(node.childForFieldName("right")?.type ?? "")) return null;
   return node.childForFieldName("left") ?? node.childForFieldName("condition") ?? node.childForFieldName("argument") ?? node.firstNamedChild;
 }
 var isChained = (node) => node.children.some((child) => child?.type === "?." || child?.type === "optional_chain");

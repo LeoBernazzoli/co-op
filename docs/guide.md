@@ -957,9 +957,10 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **TypeScript, JavaScript and Python**
 
-- Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`. In Python also a name used through its module: `views.index` after `from . import views`.
+- Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`. Also a name used through its module: `api.load`, `api.Options` or `<api.Row />` after `import * as api from './api'`, `views.index` after `from . import views`.
 - In CommonJS the names in `const { load } = require('./api')`, and those read on the module: `require('./api').load`, or `api.load` after `const api = require('./api')`. co-op looks for them in `module.exports = { load }` and `exports.load = ...`. The export can also be a function with names added to it (`module.exports = read`, `module.exports.stream = ...`), if its file only calls that function otherwise.
 - The same names when they come through an index with `export * from './format'` or `from .format import *`. co-op then asks whether another file behind that index gives the name in the merge, his new ones included. It says nothing when it cannot read one of them: a package that is not in the repository, a file that uses `module.exports`.
+- In TypeScript and JavaScript also `ui.Button`, where an index has `export * as ui from './ui'` and the file takes `ui` from that index.
 - A file they import that he deleted or moved, when nothing else is at that path after the merge.
 - An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
 
@@ -1044,7 +1045,14 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name of the file's own, when both of you moved the file to the same place.
 - An import that he took out of a file and your lines there still use, when the file it comes from has not changed. Only `coop restack` looks for it.
 - A name that is gone from a file that became a folder's index (`cart.ts` is now `cart/index.ts`).
-- What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`, or `require('./api')` of a file whose export is one function or class. co-op tells only when the whole file is gone, at the end of the turn, and when a default export that the file calls or draws now asks for more: a prop or a parameter.
+- What is used through a default import: `import Toolbar from './Toolbar'`, or `require('./api')` of a file whose export is one function or class. co-op tells only when the whole file is gone, at the end of the turn, and when a default export that the file calls or draws now asks for more: a prop or a parameter.
+- A name used through its module (`api.load` after `import * as api`), when:
+  - The code asks for it first: `if (api.load)`, `'load' in api`, `api.load?.()`.
+  - Something else in the file is called `api` too, wherever it is.
+  - The file gives the module its names itself: `vi.mock('./api', () => ({ load }))`, `declare module './api'`.
+  - The name is only in a text, or not there at all: `jest.spyOn(api, 'load')`, `api['load']`, `{ ...api }`.
+  - It is a name further down (`api.Status.Active`), or comes from an index that has `import * as ui` and `export { ui }` apart.
+- What else changed about such a name: a parameter or a prop it now requires, a field of an `api.Options`. co-op tells only that the name is gone.
 - In CommonJS, a name of a file that may give more than its text says: `module.exports = { ...rest }`, `module.exports = make()`, `Object.assign(exports, more)`, `exports[name] = ...`, or a class with names added to it. Also a `require()` inside a function or an `if`, and a name that the code asks for first (`if (api.load)`, `api.load?.()`).
 - An import by a package's name (`@acme/ui/button`) whose source was moved or deleted, when the file that `package.json` names is built and not in git. Only the build says where the sources are.
 
@@ -1171,7 +1179,7 @@ What is not told:
 - Any other new file whose names and parameters still fit.
 - A test he moved without changing much of it.
 - A test that only uses what you did not change.
-- A test that reaches your change through another function or a module as a whole (`import * as api`, `from shed.cli import parser`).
+- A test that reaches your change through another function or a module as a whole (`jest.spyOn(api, 'load')`, `from shed.cli import parser`).
 - A file of `main` that he changed.
 
 ### More than two branches

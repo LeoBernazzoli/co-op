@@ -473,10 +473,11 @@ export class LocalGraph {
     };
     const others = new Set(also);
     const objects = new Set<string>();
-    for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
+    const items = [...(this.inspect(path, text, 'imports')?.imports ?? [])];
+    for (const item of items) {
       // Of a default import only what its signature asks is compared: nobody is asked about one that is not called or drawn.
       if (item.imported === '*' || (item.imported === 'default' && !item.jsx && !item.calls) || (!item.local && !passed)) continue;
-      const source = this.graph.resolveImport(path, item);
+      const source = item.index ? this.graph.origin(item.index.path, rootSymbol(item.index.name)).path : this.graph.resolveImport(path, item);
       // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
       const module = `${item.from}/${item.imported}`;
       if (path.endsWith('.py') && this.graph.resolve(path, module)) {
@@ -488,12 +489,15 @@ export class LocalGraph {
       add(source, item);
       // `from models import Loan`, where models/__init__.py has it from models/loan.py: its fields are declared there.
       const origin = this.graph.origin(source, item.imported);
-      const passes = item.indirect ? [] : (this.graph.file(source)?.reexports ?? []);
+      const passes = item.indirect && !item.index ? [] : (this.graph.file(source)?.reexports ?? []);
+      // `ui.Button`, where the index has `export * as ui from './ui'`.
+      const isSpace = origin.path !== source && passes.some((one) => one.imported === '*' && one.exported === item.imported);
+      for (const name of isSpace ? new Set(item.members) : []) if (!item.spared?.includes(name)) items.push({ local: item.local, imported: name, from: item.from, indirect: true, index: { path: source, name: `${item.imported}.${name}` } });
       const stars = passes.some((one) => one.exported === item.imported) ? [] : passes.filter((one) => one.exported === '*');
       // One that is gone here already: any of `also` that the index leads to may have had it.
       const behind = origin.symbol ? [origin] : stars.map((one) => ({ path: this.graph.resolve(source, one.from, others) ?? source, symbol: item.imported }));
       for (const { path: at, symbol } of behind) {
-        if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...(stars[0] && { index: { path: source, name: item.imported } }) });
+        if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...(stars[0] && { index: item.index ?? { path: source, name: item.imported } }) });
       }
       for (const { at, gives } of item.literals ?? []) {
         const type = at.length ? this.typeAt(origin, at) : null;
@@ -1084,12 +1088,27 @@ export class LocalGraph {
       const info = this.inspect(path, text, 'exports');
       // What a file gives through CommonJS is not read.
       if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has('?') || /\bexports\b|\bexport =/.test(text)) return true;
+      // `ui.Button`: what the file behind `export * as ui from './ui'` gives.
+      const [space, member] = name.split('.');
+      if (member) {
+        const from = info.reexports.find((one) => one.imported === '*' && one.exported === space)?.from;
+        const next = from ? await this.leadsTo(path, from, versions, among) : null;
+        if (!next || (await this.gives({ path: next, name: member }, versions, also, among))) return true;
+        continue;
+      }
       for (const { exported, from } of info.reexports) {
-        const next = exported === '*' ? this.graph.resolve(path, from, among, true) : undefined;
+        const next = exported === '*' ? await this.leadsTo(path, from, versions, among) : undefined;
         if (next === null || (next && (await this.gives({ path: next, name }, versions, also, among, seen)))) return true;
       }
     }
     return false;
+  }
+
+  /** The file that an index has names `from` in the merge: of one that is gone another may have the place (`ui.ts`, now `ui/index.ts`). */
+  private async leadsTo(path: string, from: string, versions: (path: string) => Promise<string[] | null>, among: Set<string>): Promise<string | null> {
+    const next = this.graph.resolve(path, from, among, true);
+    if (!next || (await versions(next))?.join('') !== '') return next;
+    return this.graph.resolve(path, from, new Set([...among].filter((file) => file !== next)), true) ?? next;
   }
 
   /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name. */

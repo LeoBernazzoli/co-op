@@ -3049,6 +3049,10 @@ test('CommonJS: a name that no file gives any more is told, and never when one c
     'api.load && api.load();\n',
     'const l = api.load ? api.load() : 1;\n',
     'if (typeof api.load === "function") api.load();\n',
+    'if (api.load !== undefined) api.load();\n',
+    'if ("load" in api) api.load();\n',
+    'const { load = 1 } = api;\n',
+    'jest.mock("./api", () => ({ load: jest.fn() }));\napi.load();\n',
     'api.load = () => 1;\napi.load();\n',
   ]) assert.deepEqual(await says('api.js', 'exports.save = 1;\n', `const api = require('./api');\n${use}`), [], use);
   assert.deepEqual(await says('api.js', 'exports.save = 1;\n', "const f = (api) => api.load;\nif (api.load) f(api);\nconst api = require('./api');\n"), []);
@@ -3074,6 +3078,106 @@ test('CommonJS: a name that no file gives any more is told, and never when one c
   assert.deepEqual(await told(t, { 'own.js': 'exports.save = 1;\nexports.hasOwnProperty(1);\n' }, { 'own.js': 'exports.save = 1;\n' }, 'use.js', "const api = require('./own');\napi.hasOwnProperty(2);\n"), [], 'every object has it');
   assert.deepEqual(await says('api.js', 'exports.save = 1;\n', "let api = require('./api');\nif (x) api = { load };\napi.load();\n"), []);
   assert.deepEqual(await says('api.js', 'exports.save = 1;\n', "function f() {\n  const api = require('./api');\n  return api.load();\n}\n"), [], 'in a function: only when it runs');
+});
+
+test('TypeScript, JavaScript: a name used through `import * as api` is told when a teammate removed it, and never when it may be there or the code does without (#939)', async (t) => {
+  const files = {
+    'api.ts': 'export function load() {}\nexport const save = 1;\nexport interface Options { id: string }\nexport namespace sub { export type Props = 1 }\n',
+    'index.ts': "export * from './api';\n",
+    'ui.tsx': 'export const Button = () => <b />;\nexport const Card = () => <b />;\n',
+    'parts.ts': "export * as ui from './ui';\n",
+    'kit/index.ts': "export * from '../ui';\n",
+    'all.ts': "export * as kit from './kit';\n",
+  };
+  const without = (file, name) => ({ [file]: files[file].replace(name, 'other') });
+  const says = (code, his = without('api.ts', 'load'), from = "import * as api from './api';", path = 'use.tsx') => told(t, files, his, path, `${from}\n${code}\n`);
+  for (const code of [
+    'api.load();',
+    'run(api.load);',
+    'function f() { return () => api.load(); }',
+    'type F = ReturnType<typeof api.load>;',
+    'const { load, save } = api;',
+    'const a = api;\na.load();',
+    'log(api[name], { ...api }, api);\napi.load();',
+    'export const now = () => api.load!();',
+  ]) assert.deepEqual(await says(code), ['load'], code);
+  for (const code of ['let o: api.Options;', 'class A implements api.Options {}', 'interface B extends api.Options {}', 'const f = (o: Partial<api.Options>[]) => o;']) {
+    for (const from of ["import * as api from './api';", "import type * as api from './api';"]) assert.deepEqual(await says(code, without('api.ts', 'Options'), from), ['Options'], code);
+  }
+  assert.deepEqual(await says('let p: api.sub.Props;', without('api.ts', 'sub')), ['sub']);
+  assert.deepEqual(await says('const a = <ui.Button />;\nconst b = <ui.Card>a</ui.Card>;', without('ui.tsx', 'Button'), "import * as ui from './ui';"), ['Button']);
+  assert.deepEqual(await says('api.load();', without('api.ts', 'load'), "import * as api from './index';"), ['load'], 'through an index');
+
+  for (const code of [
+    'log(api[name], { ...api }, api, typeof api);\nexport { api };',
+    "jest.spyOn(api, 'load');",
+    'function f(api: Other) { return api.load; }\napi.save;',
+    'const f = (list) => list.map((api) => api.load());',
+    'const f = ({ api }) => api.load();',
+    'for (let api = make(); ; ) api.load();',
+    'try {} catch (api) { api.load(); }',
+    'class A { b = class api { static load() {} }; c = api.load; }',
+    'if (api.load) api.load();',
+    'api.load?.();\napi?.load();',
+    'api.load && api.load();',
+    'if (typeof api.load === "function") api.load();',
+    'if (api.load !== undefined) api.load();',
+    "if ('load' in api) api.load();",
+    'const { load = other, ...rest } = api;\nconst { load: l = other } = api;',
+    'row.api.load();\nthis.api.load();\napi.save.load();',
+    "vi.mock('./api', () => ({ load: vi.fn() }));\napi.load();",
+    "jest.mock('./api', () => ({ load: jest.fn() }));\napi.load();",
+    "vi.mock(import('./api'), async (original) => ({ ...(await original()), load: vi.fn() }));\napi.load();",
+    "declare module './api' { export function load(): void }\napi.load();",
+    'api.missing();\napi.default();',
+  ]) assert.deepEqual(await says(code), [], code);
+  for (const his of [
+    "export * from 'some-package';\n",
+    "export * from './new';\n",
+    "export { load } from './new';\n",
+    'const read = 1;\nexport { read as load };\n',
+    'export const { load } = make();\n',
+    'export const load = ;\n',
+    'module.exports = { ...rest };\n',
+    'module.exports = { load() {} };\n',
+    'export namespace load { export const a = 1; }\n',
+  ]) assert.deepEqual(await says('api.load();', { 'api.ts': his }), [], his);
+  const merged = { 'api.ts': 'export interface Options { a: 1 }\nexport interface Options { b: 1 }\nexport const Options = 1;\n' };
+  assert.deepEqual(await told(t, merged, { 'api.ts': merged['api.ts'].replace('Options', 'Other') }, 'use.ts', "import * as api from './api';\nlet o: api.Options;\n"), []);
+  assert.deepEqual(await says('api.load();', undefined, "import * as api from 'api';"), [], 'a package');
+
+  // `export * as ui` of an index, by what the index leads to.
+  const [button, card] = ['const a = <ui.Button />;', "import { ui } from './parts';"];
+  assert.deepEqual(await says(button, without('ui.tsx', 'Button'), card), ['Button']);
+  assert.deepEqual(await says(button.replace('ui', 'View'), without('ui.tsx', 'Button'), card.replace('ui', 'ui as View')), ['Button']);
+  assert.deepEqual(await says(button.replace('ui', 'kit'), without('ui.tsx', 'Button'), "import { kit } from './all';"), ['Button']);
+  for (const code of ['const f = (ui) => ui.Button;', 'ui.Button && log(ui.Button);', "'Button' in ui && ui.Button();", 'log(ui, ui[name]);', "vi.mock('./parts', () => ({ ui: { Button } }));\nui.Button;"]) assert.deepEqual(await says(code, without('ui.tsx', 'Button'), card), [], code);
+});
+
+test('a name of `export * as ui` is gone when the file it stands for gives it no more, and never when that cannot be told (#939)', async (t) => {
+  const gives = async (files) => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-space-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'ui'));
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+    await graph.sync();
+    return graph.gives({ path: 'index.ts', name: 'ui.Button' }, async (path) => (files[path] === undefined ? null : [files[path]]), []);
+  };
+  const index = "export * as ui from './ui';\n";
+  assert.equal(await gives({ 'index.ts': index, 'ui.ts': 'export const Card = 1;\n' }), false);
+  assert.equal(await gives({ 'index.ts': index, 'ui.ts': "export * from './card';\n", 'card.ts': 'export const Card = 1;\n' }), false);
+  for (const files of [
+    { 'index.ts': index, 'ui.ts': 'export const Button = 1;\n' },
+    { 'index.ts': index, 'ui.ts': "export * from './button';\n", 'button.ts': 'export const Button = 1;\n' },
+    { 'index.ts': `${index}export * from './b';\n`, 'ui.ts': "export * from './index';\n", 'b.ts': 'export const Button = 1;\n' },
+    { 'index.ts': index, 'ui.ts': '', 'ui/index.ts': 'export const Button = 1;\n' },
+    { 'index.ts': index },
+    { 'index.ts': index.replace('./ui', 'ui-package'), 'ui.ts': '' },
+    { 'index.ts': "import * as ui from './ui';\nexport { ui };\n", 'ui.ts': '' },
+    { 'index.ts': 'export const ui = {};\n', 'ui.ts': '' },
+  ]) assert.equal(await gives(files), true, JSON.stringify(files));
 });
 
 test('comments that are never closed do not hold the reading of a file (#900)', async (t) => {

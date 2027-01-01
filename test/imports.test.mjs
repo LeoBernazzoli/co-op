@@ -403,6 +403,28 @@ test('a name that comes through an index with `export *` is told when a teammate
   for (const said of [hers, his]) for (const name of ['formatDate', 'formatTime']) assert.match(said, new RegExp(`\`${name}\`.* packages/utils/src/date\\.ts no longer has`), said);
 });
 
+test('TypeScript: a name used through `import * as api` or `export * as ui` is told when a teammate renamed it, and not when its file became a folder (#939)', async (t) => {
+  const files = {
+    'lib/index.ts': "export * as ui from './ui';\nexport * from './old';\n",
+    'lib/api.ts': 'export const load = () => 1;\nexport const save = () => 2;\n',
+    'lib/ui.ts': 'export const Button = () => 1;\nexport const Card = () => 2;\n',
+    'lib/old.ts': 'export const Old = () => 1;\nexport const older = () => 2;\n',
+  };
+  const { alice, bob, put, sees } = await goSetup(t, {}, files);
+  const mine = { 'use.ts': "import * as api from './lib/api';\nimport { ui, Old } from './lib';\napi.load(ui.Button(), Old);\n" };
+  await put(alice, mine, 90);
+  const step = async (his) => {
+    await put(bob, his, 80);
+    await Promise.all([sees(alice, his), sees(bob, mine)]);
+    return Promise.all([alice, bob].map(async (dev) => (await dev.hook('Stop')).json?.reason ?? ''));
+  };
+  assert.deepEqual(await step({ 'lib/ui.ts': null, 'lib/ui/index.ts': files['lib/ui.ts'], 'lib/old.ts': null, 'lib/old/index.ts': files['lib/old.ts'] }), ['', '']);
+  const [hers, his] = await step({ 'lib/api.ts': files['lib/api.ts'].replace('load', 'read'), 'lib/ui/index.ts': files['lib/ui.ts'].replace('Button', 'Btn') });
+  for (const said of [hers, his]) assert.match(said, /use\.ts uses `load`, which .* lib\/api\.ts no longer has/);
+  assert.match(hers, /use\.ts uses `Button`, which .* lib\/ui\.ts no longer has/);
+  assert.doesNotMatch(hers + his, /`Old`/);
+});
+
 test('CommonJS: whoever finishes last hears of a name that is gone, taken by name or read on the module', async (t) => {
   const api = 'const load = () => 1;\nconst save = () => 2;\nmodule.exports = { load, save };\n';
   const { alice, bob, put, sees } = await goSetup(t, {}, { 'lib/api.js': api, 'lib/old.js': 'exports.open = () => 1;\n' });
