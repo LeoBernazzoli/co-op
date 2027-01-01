@@ -179,6 +179,49 @@ test('#732: --repo takes one repository, and on github.com an owner and a name',
   assert.equal((await command('invite', 'fay', '--repo', 'gitlab.com/acme/web', '--address', ADDRESS)).code, 0);
 });
 
+test('#917: a page of GitLab, Bitbucket or Codeberg is refused with the address to write, and so is an owner alone', async (t) => {
+  const { command } = folder(t);
+  const invited = await command('invite', 'maya', '--repo', 'github.com/acme/shop', '--address', ADDRESS);
+  assert.equal(invited.code, 0, invited.stderr);
+  const before = (await command('people')).stdout;
+  // A page: the message gives the repository to write, on a GitLab of a company's own too.
+  for (const [repo, write] of [
+    ['https://gitlab.com/acme/shop/-/merge_requests/3', 'gitlab.com/acme/shop'],
+    ['https://gitlab.com/acme/shop/-/tree/main', 'gitlab.com/acme/shop'],
+    ['https://gitlab.example.com/acme/shop/-/issues', 'gitlab.example.com/acme/shop'],
+    ['https://gitlab.com/acme/web/apps/shop/-/merge_requests/3', 'gitlab.com/acme/web/apps/shop'],
+    ['https://bitbucket.org/acme/shop/src/main/', 'bitbucket.org/acme/shop'],
+    ['https://codeberg.org/acme/shop/issues', 'codeberg.org/acme/shop'],
+  ]) {
+    for (const cmd of [['invite', 'bob', '--repo', repo, '--address', ADDRESS], ['allow', 'maya', '--repo', repo]]) {
+      const refused = await command(...cmd);
+      assert.equal(refused.code, 1, `${cmd[0]}: ${repo}`);
+      assert.ok(refused.stderr.includes(`write ${write}`), `${cmd[0]}: ${repo}: ${refused.stderr}`);
+    }
+  }
+  // An owner without a repository.
+  for (const repo of ['gitlab.com/acme', 'bitbucket.org/acme', 'codeberg.org/acme']) {
+    for (const cmd of [['invite', 'bob', '--repo', repo, '--address', ADDRESS], ['allow', 'maya', '--repo', repo]]) {
+      const refused = await command(...cmd);
+      assert.equal(refused.code, 1, repo);
+      assert.match(refused.stderr, /not the address of a repository/);
+    }
+  }
+  assert.equal((await command('people')).stdout, before, 'nobody was added, and maya has no more repositories');
+  // These are addresses of repositories, and still work.
+  for (const [name, repo, board] of [
+    ['gl-group', 'gitlab.com/acme/web/apps/shop', 'gitlab.com/acme/web/apps/shop'],
+    ['gl-dotgit', 'https://gitlab.com/acme/shop.git', 'gitlab.com/acme/shop'],
+    ['bb-ssh', 'git@bitbucket.org:acme/shop.git', 'bitbucket.org/acme/shop'],
+    ['bb-server', 'https://bitbucket.example.com/scm/acme/shop.git', 'bitbucket.example.com/acme/shop'],
+    ['local', '/srv/-/shop.git', '/srv/-/shop'],
+  ]) {
+    const ok = await command('invite', name, '--repo', repo, '--address', ADDRESS);
+    assert.equal(ok.code, 0, `${repo}: ${ok.stderr}`);
+    assert.ok(ok.stderr.includes(`  ${board}\n`), `${repo}: ${ok.stderr}`);
+  }
+});
+
 test('a port in use, an old Node.js and the warning about SQLite do not get in the way of who sets up a relay', async (t) => {
   const { dir, db, command, relay } = folder(t);
   const running = await relay();
