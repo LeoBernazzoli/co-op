@@ -113,6 +113,14 @@ test('install starts the relay, says where everything is, keeps its options and 
   assert.match(m.calls(), MAC ? /launchctl bootstrap gui\/\d+ / : /systemctl --user enable --now coop-server/);
 });
 
+test('#813: install keeps the whole path of a database given with ~/', { skip }, async (t) => {
+  const m = machine(t);
+  const made = await m.server('install', '--host', '127.0.0.1', '--port', await freePort(), '--db=~/board.db');
+  assert.equal(made.code, 0, made.stderr);
+  assert.equal(JSON.parse(readFileSync(join(m.home, '.coop', 'service.json'), 'utf8')).db, join(m.home, 'board.db'));
+  assert.ok(!existsSync(join(m.home, '~')));
+});
+
 test('install refuses what would not work, and leaves nothing behind', { skip }, async (t) => {
   const m = machine(t);
   const busy = createServer();

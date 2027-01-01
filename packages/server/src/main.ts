@@ -69,6 +69,9 @@ function relayAddress(raw: string): string {
   return raw;
 }
 
+/** A shell leaves the `~` of `--db=~/board.db` as it is, and so does a file of variables: it is the home folder here too. */
+const atHome = (path: string): string => ((process.platform === 'win32' ? /^~[\\/]/ : /^~\//).test(path) ? join(homedir(), path.slice(2)) : path);
+
 const time = (at: number): string => (at ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'never');
 
 /** One-line validity summary for the leaf TLS certificate, using Date.now() so tests can shift the clock. */
@@ -185,7 +188,7 @@ async function main(): Promise<void> {
   const [command, ...names] = positionals;
   // The commands are about the installed relay, when there is one: what it was installed with stands until said otherwise.
   const kept = command === undefined ? {} : installedSettings();
-  const dbPath = values.db ?? (process.env.COOP_DB || kept.db || join(homedir(), '.coop', 'server.db'));
+  const dbPath = atHome(values.db ?? (process.env.COOP_DB || kept.db || join(homedir(), '.coop', 'server.db')));
   const address = values.address ?? (process.env.COOP_ADDRESS || undefined);
   const installing = command === 'install';
   if (values.repo && command !== 'invite' && command !== 'allow') throw new Error('--repo goes with invite and allow: see --help');
@@ -210,8 +213,8 @@ async function main(): Promise<void> {
   const host = values.host ?? (process.env.COOP_HOST || kept.host || (installing ? '0.0.0.0' : '127.0.0.1'));
   const token = values.token ?? process.env.COOP_TOKEN ?? '';
   const ttlHours = Number(values['offline-ttl-hours'] ?? kept['offline-ttl-hours'] ?? 12);
-  const certPath = values['tls-cert'] ?? (process.env.COOP_TLS_CERT || kept['tls-cert'] || '');
-  const keyPath = values['tls-key'] ?? (process.env.COOP_TLS_KEY || kept['tls-key'] || '');
+  const certPath = atHome(values['tls-cert'] ?? (process.env.COOP_TLS_CERT || kept['tls-cert'] || ''));
+  const keyPath = atHome(values['tls-key'] ?? (process.env.COOP_TLS_KEY || kept['tls-key'] || ''));
 
   if (!/^\d+$/.test(portRaw.trim()) || !Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`bad ${portFrom}: ${portRaw}`);
