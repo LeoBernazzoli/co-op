@@ -418,3 +418,23 @@ test('merge-check gives advice for deleted files, lock files and line conflicts'
     assert.equal(raw.files.find((file) => file.path === 'src/same.ts').conflicts.length, 0);
   });
 });
+
+test('merge-check refuses a name that is no file (#967)', async () => {
+  for (const name of ['src/a.ts#a', 'a', 'src', 'src/aa.ts']) {
+    const { code, stdout, stderr } = await bob.coop('merge-check', name);
+    assert.equal(code, 1, `${name}: ${stdout}${stderr}`);
+    assert.match(`${stdout}${stderr}`, /file/i, name);
+    const json = await bob.coop('merge-check', name, '--json');
+    assert.equal(json.code, 1, `${name} --json: ${json.stdout}`);
+    const parsed = JSON.parse(json.stdout);
+    assert.match(parsed.error, /file/i, name);
+    assert.deepEqual(parsed.files, [], name);
+  }
+  mkdirSync(join(bob.clone, 'C#'), { recursive: true });
+  write(bob, 'C#/notes.txt', 'mine\n');
+  write(alice, 'src/hers.css', 'd {}\n');
+  await alice.who();
+  await waitFor(async () => (await bob.coop('show', 'src/hers.css')).code === 0, { what: 'a file only alice has' });
+  for (const name of ['b.ts', 'C#/notes.txt', 'src/hers.css']) assert.equal((await bob.coop('merge-check', name)).code, 0, name);
+  assert.equal((await bob.coop('merge-check')).code, 0);
+});
