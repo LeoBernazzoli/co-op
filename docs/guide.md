@@ -1530,6 +1530,7 @@ Later:
 - **Someone lost their secret, or you want to take a repository away.** `remove` and `invite` again under the same name. The person's checkouts and the notes waiting for them stay theirs.
 - **A new person comes.** Give them a name of their own, not the one of somebody you removed: the notes that wait under a name go to whoever has it. Upper and lower case do not tell two names apart.
 - **You removed someone.** What they left stays as for anyone who disconnects. Their plan and their lights (what they were changing) stay for 12 hours (`--offline-ttl-hours`), their notes for 7 days, their decisions for 180.
+- **A name was wrong, and you correct it.** There is no rename: `remove` the old name, then `invite` the right one, with every `--repo` again, and hand over the new line. After pasting it, the person does this in each clone that was used under the old name: `rm "$(git rev-parse --git-path coop/client-id)"`, then `coop stop`, then start a new session. Without that, each such checkout is refused (`client`, [below](#when-the-relay-refuses-someone)) and gets in by itself only once the old name is off the board, 12 hours after it last connected, or what `--offline-ttl-hours` says. What the person was changing, their notes and their decisions stay under the old name for the times above, and notes waiting under the old name do not reach them under the new one.
 - **A checkout connects for the first time, or after more than 7 days off the board.** It gets the notes to everyone of the last day only. Notes to its user wait the whole 7 days.
 
 #### Other ways to run the relay
@@ -1647,6 +1648,10 @@ The log says who was refused, and why (also [in a container](#the-relay-in-a-con
 - `refused maya: auth (removed)`: you took that access back.
 - `refused maya: repository`: her access does not open that repository.
 - `refused someone unknown: auth (unknown)`: the relay does not know the secret.
+- `refused maya: client`: that checkout was first used with another person's invite, as after a name is corrected ([above](#inviting-and-removing-people)). Nothing to change on the relay: she does what that point says in that clone, or waits until the old name is off the board.
+- `refused maya: version`: her plugin and the relay speak different protocol versions. Update the older of the two.
+- `refused maya: checkouts`: she has as many checkouts on that board as one person can. She runs `coop stop` in the ones not in use; each leaves the board some hours after it disconnects (`--offline-ttl-hours`).
+- `refused maya: message`: the relay could not handle a message from her, something on its side, for example a full disk. Look in the relay's log at that time.
 
 A checkout that is refused tries again every half minute. So each of these is written once an hour at most, with how many more came since the last time.
 
