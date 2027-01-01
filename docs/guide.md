@@ -1245,7 +1245,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 
 **TypeScript and JavaScript**
 
-- co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path.
+- co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path, and the names in `const { load } = await import('./a')` inside a function or block.
 - It follows the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path or by the name of a package of the repository (`@repo/typescript-config/nextjs.json`), not of one in `node_modules`. A path there that starts with `${configDir}` begins at the folder of that nearest config. When it has neither, those of the first config beside it or in `.nuxt/` that it `references` (`./tsconfig.app.json`, `./.nuxt/tsconfig.app.json`).
 - After those, it looks for a package of the repository by its name (`@acme/ui`, from any `package.json` below the root). The import leads to the file its `exports`, `types` or `main` name. When that file is built and not in git, it leads to the package's `src/index` or `index`.
 - `@acme/ui/button` leads also to `button` in the package's folder or in its `src/`.
@@ -1617,7 +1617,7 @@ Run `install` again to change an option, or from a newer `coop-server.cjs` to up
 - **To change the port** when you had given an `--address`, give that again too, with the new port.
 - **The Node.js it was installed with is gone**, as after an update with nvm or fnm. Run `install` again.
 - **The new port is in use or needs an administrator, `--host` is not an address of this machine, the certificate and key do not load as a pair, a file cannot be written (a full disk), or the new relay does not start.** `install` says so, and the relay that ran goes on as it was.
-- **To remove the service**, `coop-server uninstall` stops the relay and removes the three files above. The database and the log stay.
+- **To remove the service**, `coop-server uninstall` stops the relay and removes the three files above. The database and the log stay. When the relay cannot be stopped, it says so and removes nothing: run it again once that is solved.
 
 #### On each system
 
