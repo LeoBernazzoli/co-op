@@ -736,6 +736,38 @@ test('Python: a default of a type parameter, as from Python 3.13, does not hide 
   for (const half of ['class A[T = int:\n    data: T', 'class A[T = ]:\n    data: T', 'class A[T = int = str]:\n    data: T', 'class A[T = int]\n    data: T']) assert.equal(read(half, 'exports'), null, half);
 });
 
+test('Python: an absolute import leads to another project of the repository, by its pyproject.toml (#701)', async (t) => {
+  const resolve = (from, specifier, files, among = files) => resolveAmong(from, specifier, new Set(among), loadAliases('.', files), new Set(files));
+  const core = 'packages/core/src/core/price.py';
+  const workspace = ['pyproject.toml', 'packages/core/pyproject.toml', 'packages/core/src/core/__init__.py', core, 'packages/core/tests/util.py', 'packages/core/scripts/release.py', 'packages/api/pyproject.toml', 'packages/api/src/api/cart.py', 'packages/api/tests/util.py'];
+  const cart = 'packages/api/src/api/cart.py';
+  assert.equal(resolve(cart, 'core/price', workspace), core);
+  assert.equal(resolve(cart, 'core', workspace), 'packages/core/src/core/__init__.py');
+  assert.equal(resolve('tools/run.py', 'core/price', workspace), core, 'from a file of no project');
+  const flat = ['packages/core/pyproject.toml', 'packages/core/core/price.py', 'packages/core/rates.py', cart];
+  assert.equal(resolve(cart, 'core/price', flat), 'packages/core/core/price.py', 'without src/');
+  assert.equal(resolve(cart, 'rates', flat), 'packages/core/rates.py', 'a module that is one file');
+  // The folders above the file come first, and what two projects have is of neither.
+  for (const name of ['core', 'api']) assert.equal(resolve(`packages/${name}/tests/test_a.py`, 'tests/util', workspace), `packages/${name}/tests/util.py`);
+  assert.equal(resolve(cart, 'core/price', [...workspace, 'packages/api/src/core/price.py']), 'packages/api/src/core/price.py');
+  const services = ['a/pyproject.toml', 'a/app/main.py', 'a/app/models.py', 'b/pyproject.toml', 'b/app/models.py'];
+  assert.equal(resolve('a/app/main.py', 'app/models', services, ['b/app/models.py']), null, 'asked among the files of a teammate only');
+  assert.equal(resolve('main.py', 'app/models', services), null);
+  assert.equal(resolve(cart, 'scripts/release', workspace), null, 'beside the src/ of another project');
+  const rooted = ['pyproject.toml', 'src/app/main.py', 'scripts/release.py', 'b/pyproject.toml', 'b/src/scripts/helper.py', cart];
+  assert.equal(resolve(cart, 'scripts/helper', rooted), 'b/src/scripts/helper.py', 'what is beside the src/ of the root hides nothing');
+  // A file nearer by is meant also when it is none of those asked among.
+  const near = ['a/pyproject.toml', 'a/tools/cart.py', 'a/tools/rates.py', 'b/pyproject.toml', 'b/src/rates.py'];
+  assert.equal(resolve('a/tools/cart.py', 'rates', near), 'a/tools/rates.py');
+  assert.equal(resolve('a/tools/cart.py', 'rates', near, ['b/src/rates.py']), null);
+  const shadowed = ['a/pyproject.toml', 'a/tools/cart.py', 'a/tools/rates/__init__.py', 'b/pyproject.toml', 'b/src/rates/vat.py'];
+  assert.equal(resolve('a/tools/cart.py', 'rates/vat', shadowed), null, 'a package nearer by has the name');
+  assert.equal(resolve(cart, 'core/price', workspace.filter((file) => file !== 'packages/core/pyproject.toml')), null, 'no project');
+  assert.equal(resolve(cart, 'json', [...workspace, 'packages/core/src/json/__init__.py']), null, "Python's own");
+  const files = { 'pyproject.toml': '[tool.uv.workspace]\nmembers = ["packages/*"]\n', 'packages/core/pyproject.toml': '[project]\nname = "core"\n', [core]: 'def total(n): ...\n', 'packages/api/pyproject.toml': '[project]\nname = "api"\ndependencies = ["core"]\n' };
+  assert.deepEqual(await told(t, files, { [core]: 'def order_total(n): ...\n' }, cart, 'from core.price import total\n\ntotal(1)\n'), ['total']);
+});
+
 test('Python: every way a module binds a name counts as having it (#217)', () => {
   const api = (text) => [...extract('m.py', text, 'exports').namedExports.keys()];
   assert.deepEqual(api('type Config = dict[str, Any]\ntype Rows[T] = list[T]\n'), ['Config', 'Rows']);

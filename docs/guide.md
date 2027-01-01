@@ -1244,6 +1244,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 **Python**
 
 - Imports are followed inside the repository, relative and absolute ones. For an absolute one, co-op looks in the folders above the importing file and in the `src/` of each, the nearest first, up to the root. The file's own folder comes last.
+- After those, it looks in the other Python projects of the repository, as in a uv workspace: in the `src/` of each folder with a `pyproject.toml`, or in that folder itself when it has no `src/`. A name that two projects have at their top leads nowhere.
 - A folder with an `__init__.py` does not count: in a package `import typing` is never the `typing.py` next to the file.
 
 **Go**

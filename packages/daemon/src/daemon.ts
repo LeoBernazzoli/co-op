@@ -4667,7 +4667,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       publish();
       const theirs = new Set(peer.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
       const known = await knownFiles(repo.root);
-      const aliases = loadAliases(repo.root, known);
+      const aliases = loadAliases(repo.root, known, theirs);
+      const everything = new Set([...known, ...theirs]);
       const spelled = new Map<string, string[]>();
       for (const path of new Set([...known, ...theirs])) spelled.set(path.toLowerCase(), [...(spelled.get(path.toLowerCase()) ?? []), path]);
       const folders = new Set<string>();
@@ -4757,11 +4758,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (start && reply.base && !(await commonBase(repo.root, start, reply.base))) return noCommonBase();
         }
         if (!deps || all) continue;
-        const byName = path.endsWith('.go') ? goNeeds(path, reply.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply.text, peer.lights) : path.endsWith('.rs') ? rustNeeds(path, reply.text, new Set([...known, ...theirs]), aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;
+        const byName = path.endsWith('.go') ? goNeeds(path, reply.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply.text, peer.lights) : path.endsWith('.rs') ? rustNeeds(path, reply.text, everything, aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;
         if (byName) for (const needs of byName) add(needs, path);
         else for (const specifier of importSpecifiers(reply.text, path.endsWith('.py'))) {
           const adds = (file: string, name: string) => theirs.has(file) && peer.lights.some((light) => light.path === file && light.symbols?.includes(name));
-          const needs = resolveAmong(path, specifier, theirs, aliases) ?? besideScript(path, specifier, (file) => theirs.has(file) || known.includes(file), adds);
+          const needs = resolveAmong(path, specifier, theirs, aliases, everything) ?? besideScript(path, specifier, (file) => theirs.has(file) || known.includes(file), adds);
           if (needs) add(needs, path);
         }
       }
