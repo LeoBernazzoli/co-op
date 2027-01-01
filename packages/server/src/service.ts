@@ -116,11 +116,16 @@ const attempt = (...command: [string, ...string[]]): boolean => {
 };
 
 /** Asked before anything is stopped or written. `show-environment` changes nothing, and only the user's own systemd can answer it. */
-function requireSystemd(): void {
+function requireSystemd(command: 'install' | 'uninstall'): void {
   try {
     run('systemctl', '--user', 'show-environment');
   } catch (error) {
-    throw new Error(`install needs systemd on Linux, and here it does not answer this user (${(error as Error).message}). Start the relay with --host 0.0.0.0 --invited-only from a service of your own`);
+    throw new Error(
+      `${command} needs systemd on Linux, and here it does not answer this user (${(error as Error).message}). ` +
+        (command === 'install'
+          ? 'Start the relay with --host 0.0.0.0 --invited-only from a service of your own'
+          : 'Nothing was removed: a relay that runs goes on. Stop it the way it was started, then run uninstall again'),
+    );
   }
 }
 
@@ -155,9 +160,20 @@ async function obstacle(host: string, port: number, own = false): Promise<string
 
 const domain = () => `gui/${userInfo().uid}`;
 
+/** What stops the service, and what the message says to run when it does not. */
+const stopCommand = (): [string, ...string[]] =>
+  process.platform === 'darwin' ? ['launchctl', 'bootout', `${domain()}/${LABEL}`] : ['systemctl', '--user', 'disable', '--now', NAME];
+
+/**
+ * Whether the service runs now, as the platform itself says: it is the service that counts, not what answers on its port,
+ * which another program may hold. launchd says no when there was nothing to stop, so this is asked after, not before.
+ */
+function running(): boolean {
+  return process.platform === 'darwin' ? attempt('launchctl', 'print', `${domain()}/${LABEL}`) : attempt('systemctl', '--user', 'is-active', NAME);
+}
+
 function stop(): void {
-  if (process.platform === 'darwin') attempt('launchctl', 'bootout', `${domain()}/${LABEL}`);
-  else attempt('systemctl', '--user', 'disable', '--now', NAME);
+  attempt(...stopCommand());
 }
 
 async function start(file: string): Promise<void> {
@@ -183,7 +199,7 @@ function nodePath(): string {
 /** Makes the relay a service of this user, or replaces the one there is. `settings` are complete, their paths absolute. */
 export async function install(settings: ServiceSettings & { host: string; port: string; db: string }): Promise<void> {
   const file = servicePath();
-  if (process.platform === 'linux') requireSystemd();
+  if (process.platform === 'linux') requireSystemd('install');
   const address = addressOf(settings);
   if (!address) throw new Error(`say where teammates reach the relay: --address ${settings['tls-cert'] ? 'wss' : 'ws'}://<this machine>:${settings.port}`);
   const command = [nodePath(), programPath(), '--invited-only'];
@@ -271,7 +287,16 @@ export async function install(settings: ServiceSettings & { host: string; port: 
 export function uninstall(db: string): void {
   const file = servicePath();
   if (!existsSync(file) && !existsSync(settingsPath())) throw new Error(`nothing to uninstall: there is no ${file}`);
+  // Before anything is removed: where systemd does not answer this user the relay cannot be stopped, and that is not the same as its being gone.
+  if (process.platform === 'linux') requireSystemd('uninstall');
   stop();
+  // It goes on when the platform would not stop it: then nothing is removed, and this runs again as it did the first time.
+  if (running()) {
+    throw new Error(
+      `the relay still runs: \`${stopCommand().join(' ')}\` did not stop it, and nothing was removed. ` +
+        'Stop it by hand with that command, or end it as it was started, then run uninstall again',
+    );
+  }
   const gone = [file, settingsPath(), programPath()].filter((path) => existsSync(path));
   for (const path of gone) rmSync(path);
   if (process.platform === 'linux') attempt('systemctl', '--user', 'daemon-reload');

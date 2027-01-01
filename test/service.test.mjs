@@ -22,6 +22,8 @@ appendFileSync(dir + '/calls', [program, ...args].join(' ') + '\n');
 const pid = dir + '/pid';
 const starts = args.includes('bootstrap') || (program === 'systemctl' && args.includes('enable'));
 if (starts && existsSync(dir + '/refuses')) process.exit(1);
+// Asked whether the service runs: it does while the relay the last start began is alive.
+if (args.includes('print') || args.includes('is-active')) process.exit(existsSync(pid) ? 0 : 3);
 const inPlist = (file) => JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8' })).ProgramArguments;
 const inUnit = (file) =>
   [.../^ExecStart=(.*)$/m.exec(readFileSync(file, 'utf8'))[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/([$%])\1/g, '$1').replace(/\\(.)/g, '$1'));
@@ -313,4 +315,34 @@ test("each platform's file says what to run, whatever the paths hold", () => {
     assert.equal(read.status, 0, read.stderr);
     assert.deepEqual(JSON.parse(read.stdout).ProgramArguments, command);
   } else assert.match(plist, /<string>\/home\/a"b\\c\/%h\/\$HOME\/&lt;&amp;&gt;\.cjs<\/string>/);
+});
+
+test('uninstall does not say that a relay was stopped which goes on', { skip }, async (t) => {
+  const m = machine(t);
+  const port = await freePort();
+  assert.equal((await m.server('install', '--host', '127.0.0.1', '--port', port)).code, 0);
+  // On Linux systemd does not answer this user at all, on macOS launchd refuses to stop the relay.
+  const refuses = MAC ? 'case "$1" in bootout) exit 5;; esac' : 'echo "Failed to connect to bus: No medium found" >&2; exit 1';
+  for (const program of ['launchctl', 'systemctl']) writeFileSync(join(m.env.PATH, program), `#!/bin/sh\n${refuses}\n`);
+  const { code, stdout } = await m.installed('uninstall');
+  assert.ok((await fetch(`http://127.0.0.1:${port}/health`)).ok, 'the relay goes on');
+  assert.equal(code, 1, stdout);
+  assert.ok(existsSync(m.file) && existsSync(join(m.home, '.coop', 'service.json')), 'nothing was removed');
+});
+
+test('a service that does not run is uninstalled as before, also when another program has its port', { skip }, async (t) => {
+  const m = machine(t);
+  const port = await freePort();
+  assert.equal((await m.server('install', '--host', '127.0.0.1', '--port', port)).code, 0);
+  // The relay is gone, and what answers on its port is something else.
+  process.kill(m.pid());
+  rmSync(join(m.env.PATH, 'pid'));
+  await waitFor(() => fetch(`http://127.0.0.1:${port}/health`).then(() => false, () => true), { what: 'the relay to stop' });
+  const busy = createServer();
+  await new Promise((resolve) => busy.listen(Number(port), '127.0.0.1', resolve));
+  t.after(() => busy.close());
+  const undone = await m.installed('uninstall');
+  assert.equal(undone.code, 0, undone.stderr);
+  assert.match(undone.stdout, /^The relay was stopped/);
+  assert.ok(!existsSync(m.file) && !existsSync(join(m.home, '.coop', 'service.json')) && !existsSync(join(m.home, '.coop', 'coop-server.cjs')));
 });
