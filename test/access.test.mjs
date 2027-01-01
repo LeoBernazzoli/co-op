@@ -4,13 +4,13 @@ import { spawn } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { WebSocket as WebSocketClient } from 'ws';
 import { roomFor } from '../packages/daemon/src/git.ts';
 import { openDatabase, People, secretHash } from '../packages/server/src/access.ts';
 import { startServer } from '../packages/server/src/server.ts';
-import { SERVER, developer, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
+import { SERVER, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const ADDRESS = 'wss://relay.example.com:7667';
 const SHOP = 'github.com/acme/shop';
@@ -102,6 +102,37 @@ test('invite prints one line, people shows no secret, and the database keeps onl
   assert.equal((await command('remove', 'mAYA')).code, 0);
   assert.equal((await command('people')).stdout, '');
   assert.match((await command('invte', 'bob')).stderr, /unknown command/);
+});
+
+test('#732: --repo takes one repository, and on github.com an owner and a name', async (t) => {
+  const { command } = folder(t);
+  // Two addresses in one, with a comma, a space or both between them.
+  for (const repo of ['github.com/acme/shop,github.com/acme/web', 'github.com/acme/shop github.com/acme/web', 'github.com/acme/shop, github.com/acme/web']) {
+    const refused = await command('invite', 'maya', '--repo', repo, '--address', ADDRESS);
+    assert.equal(refused.code, 1, repo);
+    assert.match(refused.stderr, /write --repo again for each/, repo);
+  }
+  // A page of a repository: the message gives the address to use. An owner alone is refused too.
+  const page = await command('invite', 'maya', '--repo', 'https://github.com/acme/shop/tree/main', '--address', ADDRESS);
+  assert.equal(page.code, 1);
+  assert.match(page.stderr, /github\.com\/acme\/shop\b/);
+  assert.equal((await command('invite', 'maya', '--repo', 'github.com/acme', '--address', ADDRESS)).code, 1);
+  assert.equal((await command('people')).stdout, '', 'nobody was added');
+  assert.equal((await command('allow', 'maya', '--repo', 'github.com/acme/shop,github.com/acme/web')).code, 1);
+
+  // These are addresses of repositories, and still work.
+  for (const [name, repo, board] of [
+    ['ana', 'gitlab.com/acme/web/apps/shop', 'gitlab.com/acme/web/apps/shop'],
+    ['ben', 'https://dev.azure.com/acme/My Shop/_git/web', 'dev.azure.com/acme/my shop/web'],
+    ['cy', '/srv/git/my shop, old.git', '/srv/git/my shop, old'],
+    ['di', 'https://github.com/acme/shop.git', 'github.com/acme/shop'],
+    ['ed', 'git@github.com:acme/shop.git', 'github.com/acme/shop'],
+  ]) {
+    const ok = await command('invite', name, '--repo', repo, '--address', ADDRESS);
+    assert.equal(ok.code, 0, `${repo}: ${ok.stderr}`);
+    assert.ok(ok.stderr.includes(`  ${board}\n`), `${repo}: ${ok.stderr}`);
+  }
+  assert.equal((await command('invite', 'fay', '--repo', 'gitlab.com/acme/web', '--address', ADDRESS)).code, 0);
 });
 
 test('a port in use, an old Node.js and the warning about SQLite do not get in the way of who sets up a relay', async (t) => {
@@ -510,26 +541,31 @@ test('a real checkout gets in with an address and a secret given apart, and coop
   await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);
 });
 
-test('#434: two people swapped their invites: the way out that coop status gives works, with a tool call between its steps', async (t) => {
+test('#434: two people swapped their invites: the way out that coop status gives works in a worktree too (#734), with a tool call between its steps', async (t) => {
   const { invite, relay: start } = folder(t);
   const world = await makeWorld({ 'a.txt': 'a\n' }, ['carol']);
   const secret = async (name) => (await invite(name, join(world.dir, 'origin.git'))).split('#')[1];
   const [theirs, own] = [await secret('Alice'), await secret('Carol')];
   const relay = await start();
-  const swapped = developer('carol', world.clones.carol, relay, theirs);
-  const carol = developer('carol', world.clones.carol, relay, own);
+  // Its .git is a file, and its client-id is in the clone that it belongs to.
+  const tree = join(world.dir, 'tree');
+  await git(world.clones.carol, 'worktree', 'add', '-q', '-b', 'feat/tree', tree, 'main');
+  const swapped = developer('carol', tree, relay, theirs);
+  const carol = developer('carol', tree, relay, own);
   t.after(async () => {
-    await carol.stop();
+    await carol.coop('stop');
     world.cleanup();
   });
   const says = (dev, pattern) => waitFor(async () => pattern.test((await dev.coop('status')).stdout), { what: `${pattern}` });
   await swapped.hook('SessionStart');
   await says(swapped, /^relay: +connected/m);
   await carol.hook('SessionStart', { session: 'carol-2' });
-  await says(carol, /first used with another person's invite \(to use it with yours: delete \.git\/coop\/client-id, then run coop stop, then start a new session\)/);
+  const wayOut = /first used with another person's invite \(to use it with yours: run rm "\$\(git (rev-parse --git-path coop\/client-id)\)", then run coop stop, then start a new session\)/;
+  await says(carol, wayOut);
+  const [, whereItIs] = wayOut.exec((await carol.coop('status')).stdout);
   const step = () => carol.hook('PreToolUse', { session: 'carol-2', tool: 'Bash', toolInput: { command: 'true' } });
   await step();
-  rmSync(join(world.clones.carol, '.git', 'coop', 'client-id'));
+  rmSync(resolve(tree, (await git(tree, ...whereItIs.split(' '))).trim()));
   await step();
   await carol.coop('stop');
   await step();

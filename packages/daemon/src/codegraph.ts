@@ -146,13 +146,13 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
  * What an import by the name of a package of this repository (npm, pnpm, Yarn or Bun workspaces) leads to: what its `exports`,
  * `types` or `main` say, and where that is built and not in git, the sources by a guess: `src/index` or `index`, for `name/a` `a` or `src/a`.
  */
-function packages(root: string, files: readonly string[]): NonNullable<Aliases['packages']> {
+function packages(root: string, files: readonly string[], tree?: ReadonlyMap<string, string | null>): NonNullable<Aliases['packages']> {
   const found: NonNullable<Aliases['packages']> = {};
   // Of two with one name (an example, a fixture) the one nearest to the root.
   for (const file of files.filter((file) => /\/package\.json$/.test(file)).sort((a, b) => a.split('/').length - b.split('/').length)) {
     let config: { name?: unknown; exports?: unknown; types?: unknown; main?: unknown } | null = null;
     try {
-      config = JSON.parse(readFileSync(join(root, file), 'utf8').replace(/^\uFEFF/, ''));
+      config = JSON.parse((tree?.get(file) ?? readFileSync(join(root, file), 'utf8')).replace(/^\uFEFF/, ''));
     } catch {
       // Gone since it was listed, or a template.
     }
@@ -763,7 +763,7 @@ export class LocalGraph {
       }
       const dir = join(this.repo.root, folder);
       const there = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.go')).map((file) => posix.join(folder, file)) : [];
-      const files = [...new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
+      const files = [...new Set([...there, ...[...theirs.keys()].filter((file) => file.endsWith('.go') && packageFolder(file) === folder)])].filter((file) => file !== path);
       return names.filter((name) => {
         const items = uses.filter((item) => item.imported === name || (item.literals && item.imported === rootSymbol(name)));
         const own = items.some((item) => !item.local);
@@ -931,6 +931,19 @@ export class LocalGraph {
     // Each file of such a folder is a program of its own.
     if (mine.package === 'main' && has(mine, 'main') && has(other, 'main')) return [];
     return alone(names.filter((name) => has(other, name) && !has(had, name)));
+  }
+
+  /** `source` as it is in `tree` for a file that imports its package by name: of a package that moved, package.json and all, the name leads to the new folder. */
+  inMovedPackage(path: string, source: string, uses: ImportInfo[], tree: ReadonlyMap<string, string | null>): string | null {
+    const files = [...tree.keys()].filter((file) => tree.get(file) !== null);
+    const aliases = { baseUrl: null, paths: [], packages: packages(this.repo.root, files, tree) };
+    const found = new Set(uses.map(({ from, index }) => {
+      const at = from.startsWith('.') ? null : resolveAmong(path, from, new Set(files), aliases);
+      // What an index passes on is as far from it as it was.
+      return at && posix.join(at, posix.relative(index?.path ?? source, source));
+    }));
+    const [at] = found;
+    return (found.size === 1 && at && tree.get(at)) || null;
   }
 
   /**

@@ -1172,15 +1172,15 @@ export function waySplit({ user, as }: { user: string; as?: string }, [here, the
 /** How many conflicts a report stands for. */
 export const trialCount = (report: TrialReport): number => (report.whole ? 1 : report.conflicts.length);
 
-/** Files a package manager writes, and the manifest it writes each from. Their lines are not placed by hand: they are written again. */
-const LOCK_FILES = new Map([
+/** Files a package manager writes, and the manifests it writes each from. Their lines are not placed by hand: they are written again. */
+const LOCK_FILES = new Map<string, string | string[]>([
   ['package-lock.json', 'package.json'],
   ['npm-shrinkwrap.json', 'package.json'],
   ['yarn.lock', 'package.json'],
-  ['pnpm-lock.yaml', 'package.json'],
+  ['pnpm-lock.yaml', ['package.json', 'pnpm-workspace.yaml']],
   ['bun.lock', 'package.json'],
   ['bun.lockb', 'package.json'],
-  ['deno.lock', 'deno.json'],
+  ['deno.lock', ['deno.json', 'deno.jsonc']],
   ['poetry.lock', 'pyproject.toml'],
   ['uv.lock', 'pyproject.toml'],
   ['pdm.lock', 'pyproject.toml'],
@@ -1205,7 +1205,9 @@ export const isLockFile = (path: string): boolean => LOCK_FILES.has(baseName(pat
 /** Of the files a teammate changed, the manifests the lock file `path` is written from: its own, and those of the workspaces below it. */
 export const manifestsOf = (path: string, theirs: string[]): string[] => {
   const folder = path.slice(0, path.lastIndexOf('/') + 1);
-  return theirs.filter((other) => other.startsWith(folder) && baseName(other) === LOCK_FILES.get(baseName(path))).sort();
+  const configured = LOCK_FILES.get(baseName(path));
+  const manifests = Array.isArray(configured) ? configured : [configured];
+  return theirs.filter((other) => other.startsWith(folder) && manifests.includes(baseName(other))).sort();
 };
 
 /**

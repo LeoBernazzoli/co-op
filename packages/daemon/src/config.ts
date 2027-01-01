@@ -107,12 +107,20 @@ function shownAddress(raw: string): string {
   return !raw || (/[.:/]/.test(address) && !/[\s\p{C}]/u.test(address)) ? address : '(not shown: it does not look like an address)';
 }
 
+/** The settings of each file under the names that do not count there: those of the other file, and their twins. */
+const NOT_IN_OWN_FILE = { server: 'server_url', serverUrl: 'server_url', teamToken: 'team_token', displayName: 'display_name', sharePrompt: 'share_prompt', sharePlan: 'share_plan', shareCode: 'share_code' };
+const NOT_IN_REPOSITORY_FILE = { server_url: 'server', serverUrl: 'server', share_code: 'shareCode' };
+
+/** What is said of them, in these words only: anyone can write a `.coop.json` in a repository they get others to clone. */
+const misnamed = (file: Record<string, unknown> | null, names: Record<string, string>, where: string): string[] =>
+  Object.entries(names).flatMap(([wrong, right]) => (file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []));
+
 /**
  * `~/.coop/config.json`, which a user of an agent without plugin options (Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie, Kiro) makes: the same
  * keys. It counts for the relay it names, in its invite or else its `server_url`, and no other, so that its token never reaches the address
  * a repository's `.coop.json` gives. A setting switched off in it counts for every relay, and a file that cannot be read may hold one.
  */
-function ownFile(server: string | undefined): { own: (key: string) => string | undefined; ignores: (key: string) => boolean; problem: string | null } {
+function ownFile(server: string | undefined): { own: (key: string) => string | undefined; ignores: (key: string) => boolean; problem: string | null; unknown: string[] } {
   const file = readJson(join(homedir(), '.coop', 'config.json'));
   const read = (key: string) => String(file?.[key] ?? '').trim() || undefined;
   const named = inviteOf(read('team_token'))?.address ?? read('server_url');
@@ -126,6 +134,7 @@ function ownFile(server: string | undefined): { own: (key: string) => string | u
     own,
     ignores: (key) => read(key) !== undefined && own(key) === undefined,
     problem: !file ? FILE_NOT_VALID : read('team_token') && !named ? INVITE_NOT_WHOLE : null,
+    unknown: misnamed(file, NOT_IN_OWN_FILE, '~/.coop/config.json'),
   };
 }
 
@@ -142,7 +151,7 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
   const shared = file ?? {};
   const named = env('COOP_SERVER') ?? option('server_url');
   const given = env('COOP_TOKEN') ?? option('team_token');
-  const { own, ignores, problem } = ownFile(inviteOf(given)?.address ?? named);
+  const { own, ignores, problem, unknown } = ownFile(inviteOf(given)?.address ?? named);
   const setting = (key: string) => option(key) ?? own(key);
   const token = given ?? own('team_token') ?? '';
   const invite = inviteOf(token);
@@ -164,6 +173,8 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
     teamAsks && !teamShares && '"shareCode": true in .coop.json counts only once it is on the main branch of the remote, and for who has set the relay in their own settings: your code is not shared',
     ((share === undefined && ignores('share_code')) || (!env('COOP_USER') && !option('display_name') && ignores('display_name'))) &&
       'share_code and display_name in ~/.coop/config.json count only for the relay which that file names, and this checkout uses another or none',
+    ...unknown,
+    ...misnamed(file, NOT_IN_REPOSITORY_FILE, '.coop.json'),
   ].filter(Boolean);
   return {
     server: shownAddress(address) || (serverProblem && "your team's relay"),

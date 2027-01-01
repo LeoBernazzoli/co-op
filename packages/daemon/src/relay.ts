@@ -43,8 +43,8 @@ const REFUSALS: Record<string, string> = {
   repository: 'your invite does not open this repository',
   version: 'it speaks another protocol version (update the plugin, or the relay)',
   room: 'it did not accept the room id',
-  // In this order: a daemon started between the two would read the old id (#434).
-  client: "this checkout was first used with another person's invite (to use it with yours: delete .git/coop/client-id, then run coop stop, then start a new session)",
+  // In this order: a daemon started between the two would read the old id (#434). git says where the file is: in a worktree or a submodule .git is not a folder (#734).
+  client: `this checkout was first used with another person's invite (to use it with yours: run rm "$(git rev-parse --git-path coop/client-id)", then run coop stop, then start a new session)`,
   user: 'it did not accept the user name',
   message: 'something fails on its side, for example a full disk. Whoever runs it finds in its log what it is',
   checkouts: 'you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)',
@@ -257,7 +257,7 @@ export class Relay {
           this.problem =
             message.code === 'auth' && !token
               ? 'no invite or team token is set'
-              : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? 'for a reason of its own (in .git/coop/daemon.log)'}`;
+              : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? 'for a reason of its own (in the log: git rev-parse --git-path coop/daemon.log says where it is)'}`;
         }
         this.handlers.log(`relay: refused (${message.code}): ${message.message}`);
       }

@@ -540,7 +540,7 @@ Code sharing is the one thing in co-op that sends source code, so it is off unti
 
 #### What a sharing checkout gives
 
-It gives files only on request, to a checkout on the same [board](#how-it-works). They go through the relay, which passes the text on and stores none of it. Every file it gives is written to that checkout's own log (`.git/coop/daemon.log`), with the name of who got it.
+It gives files only on request, to a checkout on the same [board](#how-it-works). They go through the relay, which passes the text on and stores none of it. Every file it gives is written to that checkout's own log (`git rev-parse --git-path coop/daemon.log` says where it is), with the name of who got it.
 
 It gives only files it has changed against `main`, as they are on disk at that moment. It never gives:
 
@@ -1364,7 +1364,7 @@ What limits them:
 
 - **By the hour:** notes, decisions and code requests are counted per checkout, and one person can connect several. So these limits stop a confused agent, not someone who means harm.
 - **By the second:** the relay protects itself, and everyone else, from a checkout gone wrong. It reads at most ten board updates a second from one, and the next ones wait. It drops a connection that has left 16 MB unread. In either case the checkout can go on, or come back, by itself.
-- **By person:** 500 checkouts or 8 MB on a board, those that left and have not expired yet included. Past that the relay refuses their connection, and `.git/coop/daemon.log` says what to do. With a team token, or on a relay without invites, this counts per name, and nobody checks names.
+- **By person:** 500 checkouts or 8 MB on a board, those that left and have not expired yet included. Past that the relay refuses their connection, and the checkout's log says what to do (`git rev-parse --git-path coop/daemon.log` says where it is). With a team token, or on a relay without invites, this counts per name, and nobody checks names.
 
 #### What a repository's settings can do
 
