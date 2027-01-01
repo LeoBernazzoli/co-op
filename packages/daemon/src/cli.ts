@@ -159,10 +159,19 @@ function parseArgs(args: string[], valued: string[], plain: string[] = [], maxRe
 async function nodeHere(typed: string, use: 'node' | 'file' | 'show' = 'node'): Promise<string> {
   typed = typed.replace(/^\.\/(?=-)/, '');
   // Not `asGit`, which on a Mac can change the length.
-  const given = typed.slice(0, splitNodeId(typed.replaceAll('\\', '/')).path.length);
-  const symbol = typed.slice(given.length);
+  const rawGiven = typed.slice(0, splitNodeId(typed.replaceAll('\\', '/')).path.length);
+  const symbol = typed.slice(rawGiven.length);
   const repo = findRepo(process.cwd());
   if (!repo) return typed;
+  // A compiler or editor writes a place as `path:line` or `path:line:column`. A file that really has
+  // that name in this checkout wins; otherwise the location is not part of the path.
+  const isEntry = (path: string) => existsSync(path) || (!isAbsolute(path) && existsSync(join(repo.root, path)));
+  let given = rawGiven;
+  if (!isEntry(given)) {
+    const withoutLocation = given.replace(/:\d+(?::\d+)?$/, '');
+    if (withoutLocation && withoutLocation !== given) given = withoutLocation;
+  }
+  typed = given + symbol;
   if (isAbsolute(given)) {
     const inside = repoRelative(repo, given);
     if (!inside) throw new Error(`${given} is not a file of this checkout (${repo.root})`);

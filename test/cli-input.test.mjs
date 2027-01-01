@@ -8,7 +8,7 @@ import { asGit } from '../packages/daemon/src/repo.ts';
 import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'cli-token';
-const FILES = { 'build/keep.txt': 'root directory', 'src/inner': 'plain text', 'src/a.ts': 'export const a = 1;\n', 'src/a.css': 'a {}\n', 'src/gone.css': 'b {}\n', 'b.ts': 'export const b = 1;\n', 'src/b.ts': 'export const inner = 1;\n', '-n.css': 'n {}\n', 'b.css': 'root {}\n', 'src/b.css': 'src {}\n' };
+const FILES = { 'build/keep.txt': 'root directory', 'src/inner': 'plain text', 'src/a.ts': 'export const a = 1;\n', 'src/a.css': 'a {}\n', 'src/gone.css': 'b {}\n', 'b.ts': 'export const b = 1;\n', 'src/b.ts': 'export const inner = 1;\n', '-n.css': 'n {}\n', 'b.css': 'root {}\n', 'src/b.css': 'src {}\n', ...(process.platform === 'win32' ? {} : { 'src/notes:12': 'export const note = 1;\n' }) };
 
 let world;
 let relay;
@@ -298,4 +298,29 @@ test('a hook call that co-op cannot answer is in the trace too, once and with th
     assert.match(entry.unanswered, why);
     assert.deepEqual(Object.keys(entry), [...Object.keys(answered), 'unanswered']);
   }
+});
+
+test('a file is found with the line and column written after it', async () => {
+  for (const [args, said] of [
+    [['graph', 'src/a.ts:1'], /^src\/a\.ts  file/],
+    [['show', 'src/a.css:1:5', '--from', 'alice'], /color: red/],
+    [['merge-check', 'src/a.ts:1'], /1 conflict/],
+  ]) {
+    const { stdout, stderr } = await bob.coop(...args);
+    assert.match(stdout + stderr, said, args.join(' '));
+  }
+  assert.match((await inSrc('show', 'theirs.css:1:5')).stdout, /c \{\}/);
+  assert.match((await bob.coop('show', `${join(bob.clone, 'src/a.ts')}:12:5`, '--from', 'alice')).stdout, /a = 2/);
+  const adopted = await bob.coop('adopt', 'src/b.css:1:5', '--from', 'alice');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  assert.match(readFileSync(join(bob.clone, 'src/b.css'), 'utf8'), /color: red/);
+  if (process.platform !== 'win32') {
+    write(alice, 'src/notes:12', 'export const note = 2;\n');
+    await alice.who();
+    await waitFor(async () => /note = 2/.test((await bob.coop('show', 'src/notes:12')).stdout), { what: 'the file whose name ends in :12' });
+  }
+  assert.match((await bob.coop('decide', 'src/a.ts:2', 'The line number is ignored.')).stdout, /recorded for src\/a\.ts\./);
+  assert.match((await bob.coop('decisions', 'src/a.ts:2')).stdout, /The line number is ignored/);
+  assert.equal((await bob.coop('msg', 'send', 'alice', 'about the line', '--about', 'src/a.ts:2')).code, 0);
+  await waitFor(async () => /about src\/a\.ts.*about the line/.test((await alice.coop('msg', 'inbox')).stdout), { what: 'the note about the file line' });
 });

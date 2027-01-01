@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+14faa2fbe6" : "dev";
+var BUILD = true ? "2.0.8+eb41c7401b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -10350,10 +10350,17 @@ function parseArgs(args, valued, plain2 = [], maxRest) {
 }
 async function nodeHere(typed2, use = "node") {
   typed2 = typed2.replace(/^\.\/(?=-)/, "");
-  const given = typed2.slice(0, splitNodeId(typed2.replaceAll("\\", "/")).path.length);
-  const symbol = typed2.slice(given.length);
+  const rawGiven = typed2.slice(0, splitNodeId(typed2.replaceAll("\\", "/")).path.length);
+  const symbol = typed2.slice(rawGiven.length);
   const repo = findRepo(process.cwd());
   if (!repo) return typed2;
+  const isEntry = (path2) => existsSync7(path2) || !isAbsolute2(path2) && existsSync7(join11(repo.root, path2));
+  let given = rawGiven;
+  if (!isEntry(given)) {
+    const withoutLocation = given.replace(/:\d+(?::\d+)?$/, "");
+    if (withoutLocation && withoutLocation !== given) given = withoutLocation;
+  }
+  typed2 = given + symbol;
   if (isAbsolute2(given)) {
     const inside2 = repoRelative(repo, given);
     if (!inside2) throw new Error(`${given} is not a file of this checkout (${repo.root})`);

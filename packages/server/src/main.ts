@@ -1,6 +1,7 @@
 import './node.ts';
 import { X509Certificate } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createSecureContext } from 'node:tls';
@@ -71,6 +72,22 @@ function relayAddress(raw: string): string {
 
 /** A shell leaves the `~` of `--db=~/board.db` as it is, and so does a file of variables: it is the home folder here too. */
 const atHome = (path: string): string => ((process.platform === 'win32' ? /^~[\\/]/ : /^~\//).test(path) ? join(homedir(), path.slice(2)) : path);
+
+/** An address kept from an earlier install may no longer fit the certificate or port given now (#851). Returns a note on the port. */
+function checkAddress(raw: string, port: number, tls: TlsFiles | undefined): string {
+  const url = new URL(raw);
+  if (tls) {
+    if (url.protocol === 'ws:') throw new Error(`with a certificate the relay speaks wss://, and the address is ${raw}: give --address ${raw.replace(/^ws:/i, 'wss:')}`);
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const cert = new X509Certificate(tls.cert);
+    if (!(isIP(host) ? cert.checkIP(host) : cert.checkHost(host))) {
+      throw new Error(`the TLS certificate is for ${cert.subjectAltName ?? cert.subject.replace(/\n/g, ', ')}, not ${host}: give --address wss://<one of those>:${port}`);
+    }
+  }
+  const named = url.port ? Number(url.port) : url.protocol === 'wss:' ? 443 : 80;
+  // A router or a proxy may pass one port on to the other, so this is a note and not a refusal.
+  return named === port ? '' : `The address ${raw} has port ${named}, and the relay listens on port ${port}. Unless something passes ${named} on to ${port}, run install again with --address and port ${port} in it.`;
+}
 
 const time = (at: number): string => (at ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'never');
 
@@ -262,16 +279,19 @@ async function main(): Promise<void> {
   if (installing) {
     if (port === 0) throw new Error('install needs a --port that stays the same');
     const known = address ?? kept.address;
+    const note = known ? checkAddress(relayAddress(known), port, tls) : '';
     const absolute = (path: string) => (path ? resolve(path) : '');
-    return install({
+    await install({
       host,
       port: String(port),
       db: resolve(dbPath),
       'tls-cert': absolute(certPath),
       'tls-key': absolute(keyPath),
       'offline-ttl-hours': String(ttlHours),
-      ...(known ? { address: relayAddress(known) } : {}),
+      ...(known ? { address: known } : {}),
     });
+    if (note) console.log(note);
+    return;
   }
 
   const inUse = `port ${port} is in use, perhaps by a relay that already runs: stop it, or choose another --port`;
