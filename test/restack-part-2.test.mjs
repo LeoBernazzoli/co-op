@@ -84,6 +84,36 @@ test('less than most of it is on main, where git would have his function twice: 
   assert.equal(w.read(alice, A), all(THEIRS, THIRD, OTHER, ABOVE)(MAIN));
 });
 
+test('he reworked his function after she took it, and somebody lands that one file before him: the restack that only waits says too that git would have the rest of it twice (#907)', async (t) => {
+  const w = await start(t);
+  const { alice, bob } = w;
+  await w.change(bob, A, THEIRS);
+  await w.change(bob, R, LATER);
+  await w.commit(bob);
+  await w.adopt(alice, '--all', '--from', 'bob');
+  const mine = swap('m15()', 'm15(alice)');
+  await w.change(alice, A, mine);
+  await w.commit(alice);
+  const reworked = all(WITHOUT, swap(`\n\n${FN}`, 'audited(items)\nitems.remove()\nreturn_items()\n'));
+  await w.change(bob, A, reworked);
+  await onMain(w, A, () => w.read(bob, A));
+  const hers = w.read(alice, A);
+  const refused = await alice.coop('restack');
+  assert.equal(refused.code, 1, refused.stdout);
+  assert.match(refused.stderr, /^(coop: )?git would put lines that this branch and origin\/main both have there twice, without a conflict: src\/adds\.ts\.\n[^]*Nothing was changed\.\n.*coop restack --landed bob\.\n/);
+  assert.equal(w.read(alice, A), hers);
+  // It says so because it is so.
+  const plain = (await git(alice.clone, 'merge-tree', '--write-tree', 'HEAD', 'origin/main')).trim();
+  assert.equal((await git(alice.clone, 'show', `${plain}:${A}`)).split('items.remove()').length, 3);
+
+  await w.commit(bob);
+  await w.land(bob);
+  assert.equal((await w.restack(alice)).status, 'conflicts');
+  const result = await w.restack(alice, '--landed', 'bob');
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(alice, A), all(THEIRS, reworked, mine)(MAIN));
+});
+
 test('two lines of his that he moved before a first part of his work was merged: git would have them twice, and nothing is written (#417)', async (t) => {
   const w = await start(t);
   const { alice, bob } = w;

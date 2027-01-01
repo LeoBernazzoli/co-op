@@ -711,7 +711,7 @@ export class LocalGraph {
   /** Go: the member that `steps` lead to (see `Use`), by the types this checkout's declarations are written with; nothing when one does not tell. */
   private followGo(folder: string, name: string, held: boolean, steps: string[], found: (folder: string, member: string, via: ImportInfo['via']) => void): void {
     const via: NonNullable<ImportInfo['via']> = [];
-    let type: { folder: string; name: string; many: boolean } | null = held ? null : { folder, name, many: false };
+    let type: { folder: string; name: string; many: boolean; channel?: true } | null = held ? null : { folder, name, many: false };
     /** A function named and not called yet. */
     let returns: typeof type = null;
     const enter = (at: string, declaration: string): boolean => {
@@ -722,14 +722,14 @@ export class LocalGraph {
       const to = next?.of ? this.graph.qualified(path, this.graph.file(path)?.imports ?? [], next.of) : at;
       if (!symbol?.result || !next || !to) return false;
       via.push({ path, name: declaration, result: symbol.result });
-      const value = { folder: to, name: next.name, many: next.many };
+      const value = { folder: to, name: next.name, many: next.many, channel: next.channel };
       [type, returns] = symbol.kind === 'function' || symbol.kind === 'method' ? [null, value] : [value, null];
       return true;
     };
     if (held && !enter(folder, name)) return;
     for (const step of steps.slice(0, -1)) {
       if (step === '()') [type, returns] = [returns, null];
-      else if (step === '[]') type = type?.many ? { ...type, many: false } : null;
+      else if (step === '[]' || step === '<-') type = type?.many && (step === '<-' ? type.channel : !type.channel) ? { folder: type.folder, name: type.name, many: false } : null;
       else if (!type || type.many || !enter(type.folder, `${type.name}.${step}`)) return;
       if (!type && !returns) return;
     }

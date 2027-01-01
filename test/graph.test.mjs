@@ -1349,6 +1349,60 @@ test('Go: what a file uses, by scope and by type; silent where the syntax does n
   assert.deepEqual(extract('a.go', 'package a\ntype A struct { io.Reader }\ntype B = C\ntype D C\ntype E interface { F; G() }\ntype H int\ntype I []C\n').open, ['A', 'B', 'D', 'E']);
 });
 
+test('Go: members of values received from channels (#898)', async (t) => {
+  const job = 'package shop\n\ntype Job struct { ID int }\nfunc (j Job) Run() {}\n';
+  const files = {
+    'go.mod': 'module shop\n\ngo 1.24\n',
+    'job.go': job,
+    'queue.go': 'package shop\n\nvar queue = make(chan Job, 4)\nvar pending <-chan *Job\nvar items = make([]Job, 4)\nvar index = make(map[string]Job)\n',
+    'worker.go': 'package shop\n\ntype Worker struct { jobs <-chan *Job; all []Job; byID map[string]Job }\nfunc (w Worker) Jobs() <-chan Job { return nil }\nfunc (w Worker) All() []Job { return nil }\nfunc (w Worker) ByID() map[string]Job { return nil }\nfunc Jobs() chan Job { return nil }\ntype Other struct {}\nfunc (o Other) Run() {}\n',
+    'stock/job.go': job.replace('package shop', 'package stock'),
+  };
+  const run = (body, changed = job.replace('Run', 'Start'), imports = '', path = 'job.go') =>
+    told(t, files, { [path]: path === 'job.go' ? changed : changed.replace('package shop', 'package stock') }, 'work.go', `package shop\n${imports}\n${body}`);
+  for (const body of [
+    'func work(jobs <-chan Job) { for job := range jobs { job.Run() } }',
+    'func work(jobs chan Job) { job := <-jobs; job.Run() }',
+    'func work(jobs chan Job) { job, ok := <-jobs; if ok { job.Run() } }',
+    'func work(jobs chan Job) { select { case job := <-jobs: job.Run() } }',
+    'func work(jobs chan Job) { select { case job, ok := <-jobs: if ok { job.Run() } } }',
+    'func work(jobs chan *Job) { (<-jobs).Run() }',
+    'func work() { var jobs chan Job; job := <-jobs; job.Run() }',
+    'func work() { jobs := make(chan Job); for job := range jobs { job.Run() } }',
+    'func work() { for job := range queue { job.Run() } }',
+    'func work() { (<-pending).Run() }',
+    'func work(w Worker) { for job := range w.jobs { job.Run() } }',
+    'func work(w Worker) { job := <-w.jobs; job.Run() }',
+    'func work(w Worker) { for job := range w.Jobs() { job.Run() } }',
+    'func work(w Worker) { select { case job := <-w.Jobs(): job.Run() } }',
+    'func work() { (<-Jobs()).Run() }',
+    'func work() { for job := range Jobs() { job.Run() } }',
+    'func work(jobs []Job) { for _, job := range jobs { job.Run() } }',
+    'func work(jobs map[string]Job) { for _, job := range jobs { job.Run() } }',
+  ]) {
+    assert.deepEqual(await run(body), ['Job.Run'], body);
+    assert.deepEqual(await run(body, job.replace('func (j Job) Run() {}', '')), ['Job.Run'], `${body}: removed`);
+  }
+  assert.deepEqual(await run('func work(jobs chan stock.Job) { for job := range jobs { job.Run() } }', undefined, 'import "shop/stock"', 'stock/job.go'), ['Job.Run']);
+  const field = 'func work(w Worker) { job := <-w.Jobs(); _ = job.ID }';
+  assert.deepEqual(await run(field, job.replace('ID int', 'Key int')), ['Job.ID']);
+  assert.deepEqual(await run(field, job.replace('ID int', '')), ['Job.ID']);
+  for (const body of [
+    'func work(jobs []Job) { for job := range jobs { job.Run() } }',
+    'func work(jobs map[string]Job) { for job := range jobs { job.Run() } }',
+    'func work() { for job := range items { job.Run() } }',
+    'func work() { for job := range index { job.Run() } }',
+    'func work(jobs chan Job) { _, ok := <-jobs; ok.Run() }',
+    'func work(w Worker) { _, ok := <-w.Jobs(); ok.Run() }',
+    'func work(w Worker) { for job := range w.all { job.Run() } }',
+    'func work(w Worker) { for job := range w.byID { job.Run() } }',
+    'func work(w Worker) { for job := range w.All() { job.Run() } }',
+    'func work(w Worker) { for job := range w.ByID() { job.Run() } }',
+    'func work(jobs chan Job) { { jobs := make(chan Other); job := <-jobs; job.Run() } }',
+    'func work(jobs chan<- Job) { jobs <- Job{} }',
+  ]) assert.deepEqual(await run(body), [], body);
+});
+
 /** A graph of these files, with `kind name lines` of each declaration. */
 const graphOf = (files, aliases = { baseUrl: null, paths: [] }) => {
   const code = new CodeGraph();

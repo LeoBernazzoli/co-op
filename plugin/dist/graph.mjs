@@ -4703,10 +4703,11 @@ var SCOPES = /* @__PURE__ */ new Set(["block", "if_statement", "for_statement", 
 var NAME = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
 var ONE = new RegExp(String.raw`^\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, "su");
 var MANY = new RegExp(String.raw`^(?:\[[^\]]*\]|map\[[^[\]]*\])\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, "su");
+var CHANNEL = new RegExp(String.raw`^(?:<-\s*)?chan(?=\s|\*)\s*\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, "su");
 function goType(text) {
-  const [one, many] = [ONE.exec(text), MANY.exec(text)];
-  const found = one ?? many;
-  return found && { of: found[1] ?? "", name: found[2], many: !one };
+  const [one, many, channel] = [ONE.exec(text), MANY.exec(text), CHANNEL.exec(text)];
+  const found = one ?? many ?? channel;
+  return found && { of: found[1] ?? "", name: found[2], many: !one, ...channel && { channel: true } };
 }
 var MAX_STEPS = 6;
 function extractGo(root, check) {
@@ -4758,7 +4759,8 @@ function extractGo(root, check) {
     return type && free(type.of || type.name) ? { ...type, steps: [] } : null;
   };
   const step = (value, to) => value && !value.many && value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
-  const elementOf = (value) => value?.many ? { ...value, many: false } : value?.held || value?.steps.length ? step(value, "[]") : null;
+  const elementOf = (value) => value?.channel ? null : value?.many ? { ...value, many: false } : value?.held || value?.steps.length ? step(value, "[]") : null;
+  const received = (value) => value?.channel ? { ...value, many: false, channel: void 0 } : value?.held || value?.steps.length ? step(value, "<-") : null;
   const valueOf = (node) => {
     if (!info2.uses || !node) return null;
     switch (node.type) {
@@ -4769,7 +4771,7 @@ function extractGo(root, check) {
       case "parenthesized_expression":
         return valueOf(named(node)[0]);
       case "unary_expression":
-        return /^[&*]/.test(node.text) ? valueOf(node.childForFieldName("operand")) : null;
+        return node.childForFieldName("operator")?.text === "<-" ? received(valueOf(node.childForFieldName("operand"))) : /^[&*]/.test(node.text) ? valueOf(node.childForFieldName("operand")) : null;
       case "composite_literal":
       case "type_assertion_expression":
         return typed(node.childForFieldName("type")?.text);
@@ -4881,9 +4883,11 @@ function extractGo(root, check) {
         if (right) visit(right);
         if (!node.children.some((child) => child?.type === ":=")) return each(left);
         const list = right?.type === "expression_list" ? named(right) : right ? [right] : [];
-        if (node.type === "short_var_declaration") return bindAll(named(left), list);
-        const element = node.type === "range_clause" ? elementOf(valueOf(list[0])) : null;
-        return named(left).forEach((name2, i2) => bind(name2.text, i2 === 1 ? element : null));
+        const names = named(left);
+        if (node.type !== "range_clause") return bindAll(names, list);
+        const value = valueOf(list[0]);
+        const element = names.length === 1 ? received(value) : elementOf(value);
+        return names.forEach((name2, i2) => bind(name2.text, i2 === (names.length === 1 ? 0 : 1) ? element : null));
       }
       case "var_spec":
       case "const_spec": {
@@ -5020,7 +5024,18 @@ function extractGo(root, check) {
       for (const spec of direct) {
         const range = direct.length === 1 ? statement : spec;
         if (spec.type.startsWith("type")) declareType(spec, range);
-        else addAll(field(spec, "name").map((name2) => name2.text), "variable", range, () => visit(spec), spec.childForFieldName("type")?.text);
+        else {
+          const names = field(spec, "name").map((name2) => name2.text);
+          let type = spec.childForFieldName("type")?.text;
+          if (!type && names.length === 1 && spec.type === "var_spec") {
+            const call = named(spec.childForFieldName("value"))[0];
+            if (call?.type === "call_expression" && call.childForFieldName("function")?.text === "make") {
+              const arg = named(call.childForFieldName("arguments"))[0];
+              if (arg?.type === "channel_type") type = arg.text;
+            }
+          }
+          addAll(names, "variable", range, () => visit(spec), type);
+        }
       }
     }
   }
