@@ -238,3 +238,29 @@ test("a line of bob's taken through alice, that he took out before his merge, wh
   assert.equal(w.read(carol, A), WITHOUT(before));
   assert.deepEqual(await w.own(carol), ['-m10()', '+m10(200)']);
 });
+
+test('she built on his function, and somebody lands it reworked before him: he waits for nobody, and is told that the plain merge leaves the rest of it twice (#912)', async (t) => {
+  const w = await start(t);
+  const { alice, bob } = w;
+  await w.change(bob, A, THEIRS);
+  await w.commit(bob);
+  await w.adopt(alice, '--all', '--from', 'bob');
+  await w.change(alice, A, swap('m20()', 'm20(alice)'));
+  await w.commit(alice);
+  const says = async () => {
+    const { code, stderr } = await bob.coop('restack');
+    assert.equal(code, 1);
+    assert.match(stderr, /^(coop: )?this branch waits for nobody: alice built on it.*\n[^]*Your branch goes first/);
+    return stderr;
+  };
+  // Where that merge is clean, it is all he needs.
+  await onMain(w, A, ABOVE);
+  const clean = await says();
+  assert.doesNotMatch(clean, /twice|conflict/);
+
+  await onMain(w, A, all(THEIRS, WITHOUT, swap(`\n\n${FN}`, 'audited(items)\nitems.remove()\nreturn_items()\n')));
+  assert.match(await says(), /\nIn src\/adds\.ts that merge leaves lines twice that your branch and origin\/main both have, without a conflict\. Make it with git merge --no-commit origin\/main, and where that is the same code twice, take one copy out before you commit\.\n/);
+  // It says so because it is so; and the way out, as it is printed.
+  await git(bob.clone, 'merge', '-q', '--no-commit', 'origin/main');
+  assert.equal(w.read(bob, A).split('items.remove()').length, 3);
+});

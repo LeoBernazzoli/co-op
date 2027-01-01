@@ -92,6 +92,8 @@ On a machine everyone can reach:
 git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/co-op-relay && cd ~/co-op-relay && npm install && npm run build
 ```
 
+On Windows, use Git Bash: the PowerShell that comes with Windows does not know `&&`, and Command Prompt makes a folder that is called `~`.
+
 Make it a service of yours, then let each person in, with the repositories they work on:
 
 ```bash
@@ -800,7 +802,7 @@ A new file of his can be missing from `main` altogether. The restack keeps it in
 
 #### When a teammate built on your branch
 
-If alice built on your branch, yours is merged first and waits for nobody: a plain `git merge` takes `main` in. `coop restack` then only says so, and names the files in which that merge conflicts. You need it in two cases:
+If alice built on your branch, yours is merged first and waits for nobody: a plain `git merge` takes `main` in. `coop restack` then only says so, and names the files in which that merge conflicts, or leaves lines twice without a conflict. You need it in two cases:
 
 - **Her branch is merged first after all.** Run the same commands in your checkout. A file that she deleted stays deleted. The command that shows what you had changed in it is printed: check that it was moved along.
 - **An earlier pull request of yours is merged, squashed or not, before the rest.** The restack starts from your version that is on `main`. What you wrote after it stays on your branch, also when someone else has changed the file on `main` since. If your later lines and that other change need the same place, it stops at a conflict and changes nothing.
@@ -2210,7 +2212,7 @@ Without a model in the loop:
 - **clocks** 10 minutes off, either way, changed nothing: every time is translated to the relay's clock;
 - **Windows**: the whole test suite, on GitHub's Windows runners, with Node.js 22 and 24. A Claude Code session on Windows: not yet ([#14](https://github.com/LeoBernazzoli/co-op/issues/14)).
 
-To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line.
+To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line. When co-op could not answer a call, `unanswered` says why: outside a git repository, for example, or after `coop stop`.
 
 ## Benchmark
 

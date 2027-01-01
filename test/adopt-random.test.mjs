@@ -300,9 +300,11 @@ async function story(w, seed, round, rand, seen, name) {
       // Or went on by hand right beside the place that was undone, or in it: a line of their own there looks like that one rewritten.
       const inPlace = (next, by, mine = before.get(path) ?? []) => mine.includes(next) && mine[mine.indexOf(next) - by]?.startsWith(`${p.who}_`);
       const beside = (one, main = onMain.get(path)) => takenBack.has(one) && [-1, 1].some((by) => meant[p.who].get(path).has(main[main.indexOf(one) + by]) || inPlace(main[main.indexOf(one) + by], by));
+      // Whose version this branch has: they may have built on somebody else's, and rewritten a line of it.
+      const built = result.files.find((file) => file.path === path && file.role === 'taken')?.user;
       for (const one of onMain.get(path) ?? []) {
-        // Of a line that was always on main and that this branch does not have, a teammate's version of the file took it out.
-        if (one.startsWith('main_') && !(before.get(path) ?? []).includes(one)) continue;
+        // Of a line that was always on main, or that they rewrote, and that this branch does not have, a teammate's version of the file took it out.
+        if (!(before.get(path) ?? []).includes(one) && (one.startsWith('main_') || (built && !one.startsWith(`${built}_`) && meant[built].get(path).has(one)))) continue;
         if (!lines.includes(one) && !meant[p.who].get(path).has(one) && !deleted && !both && !beside(one) && !told[p.who].has(one)) assert.ok(notes.some((note) => !note.kept) && told[p.who].add(one), `lost in silence, ${one} in ${path}: ${dump}`);
       }
       // Named, or said to wait, which says as much of a file that is there in the smaller part.

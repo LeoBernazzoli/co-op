@@ -1,6 +1,6 @@
-// What is typed after `coop`: options it does not have, --help, and files named from a subfolder (#215).
+// What is typed after `coop`: options it does not have, --help, and files named from a subfolder (#215). What a hook sends (#698).
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { shellPath } from '../packages/daemon/src/policy.ts';
@@ -262,4 +262,40 @@ test('a folder can have a # in its name', async (t) => {
   // A plan that names the declaration is a plan to change that file.
   await ben.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: 'Round `Price.Of` down.' } });
   await waitFor(async () => (await ann.who()).peers.some((peer) => peer.lights.some((light) => light.kind === 'intent' && light.path === 'C#/Price.cs' && light.symbols?.includes('Price.Of'))), { what: "ben's plan" });
+});
+
+test('a hook call that co-op cannot answer is in the trace too, once and with the reason', async () => {
+  const file = join(world.dir, 'trace.jsonl');
+  const outside = join(world.dir, 'outside');
+  const broken = join(world.dir, 'broken');
+  for (const dir of [outside, broken]) mkdirSync(dir);
+  await git(broken, 'init', '-q');
+  // A file where the daemon's folder would be: it cannot start.
+  writeFileSync(join(broken, '.git', 'coop'), '');
+  const edit = (cwd) => ({ cwd, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(cwd, 'b.ts') } });
+  const hook = async (cwd, input) => {
+    rmSync(file, { force: true });
+    const { code, stdout, stderr } = await run(process.execPath, [COOP, 'hook'], { cwd, env: { ...env(), COOP_TRACE: file }, input: typeof input === 'string' ? input : JSON.stringify(input) });
+    assert.deepEqual([code, stderr], [0, '']);
+    const lines = readFileSync(file, 'utf8').trimEnd().split('\n');
+    assert.equal(lines.length, 1);
+    const entry = JSON.parse(lines[0]);
+    assert.equal(stdout, entry.output ? JSON.stringify(entry.output) : '');
+    return entry;
+  };
+
+  const answered = await hook(bob.clone, edit(bob.clone));
+  assert.deepEqual([answered.input.tool_input, 'unanswered' in answered], [edit(bob.clone).tool_input, false]);
+  await bob.coop('stop');
+  for (const [cwd, input, why] of [
+    [outside, edit(outside), /^not in a git repository$/],
+    [bob.clone, edit(bob.clone), /^stopped with `coop stop`$/],
+    [bob.clone, 'not { JSON', /^the input is not JSON$/],
+    [broken, edit(broken), /^failed: Error: E/],
+  ]) {
+    const entry = await hook(cwd, input);
+    assert.deepEqual([entry.input.tool_input ?? entry.input, entry.output], [input.tool_input ?? input, null]);
+    assert.match(entry.unanswered, why);
+    assert.deepEqual(Object.keys(entry), [...Object.keys(answered), 'unanswered']);
+  }
 });

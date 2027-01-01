@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+75af158935" : "dev";
+var BUILD = true ? "2.0.8+1774bef112" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4416,6 +4416,7 @@ var Stack = class {
             branch: branchName(typeof r.branch === "string" ? r.branch : ""),
             before: read(r.before),
             was: isSnapshotHash(r.was) ? r.was : "",
+            anew: r.anew === true,
             mark: typeof r.mark === "string" ? r.mark : null,
             seen: isSnapshotHash(r.seen) ? r.seen : "",
             own: isSnapshotHash(r.own) ? r.own : "",
@@ -4656,7 +4657,7 @@ var Stack = class {
       const since = old.findLast((item) => item.from === from);
       const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
       const was = original === null && since?.baseHash === baseHash ? since.was : original == null || !written || yours && (snapshot === GONE || old.at(-1)?.baseHash === baseHash) ? "" : textHash(original);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version2) => this.keep(version2, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => i || before.length <= MAX_REPLACED ? item : { ...item, was: "" }), was, mark: written ? mark : since?.mark ?? mark, seen: "", own: own ? this.keep(own, changes) : "", without: without === void 0 ? "" : this.keep(without, changes), left: "" };
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version2) => this.keep(version2, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => i || before.length <= MAX_REPLACED ? item : { ...item, was: "" }), was, anew: was !== "" && original !== null && this.undone.get(branch)?.has(path) === true && !this.isGuess(branch, path), mark: written ? mark : since?.mark ?? mark, seen: "", own: own ? this.keep(own, changes) : "", without: without === void 0 ? "" : this.keep(without, changes), left: "" };
     });
     const adopted = [...taken2, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
@@ -5572,14 +5573,18 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
     const whole = commit2 && (await gitResult(repo.root, ["rev-parse", `${commit2}^{tree}`])).stdout.trim();
     return whole ? { tree: whole, joined: joined3 } : null;
   };
-  const stopTwice = async (ours2, tree2, base2, conflicts = []) => {
+  const twiceIn = async (ours2, tree2, among, conflicts = []) => {
     const twice = [];
-    const silent = [...waits].flatMap(([path, { user }]) => conflicts.some((conflict) => conflict.path === path) ? [] : [{ path, user }]);
+    const silent = [...among].flatMap(([path, { user }]) => conflicts.some((conflict) => conflict.path === path) ? [] : [{ path, user }]);
     for await (const file of readTogether(repo.root, [ours2, theirs, tree2, fork], silent)) {
       const [mine, main2, now, atFork] = await Promise.all([ours2, theirs, tree2, fork].map((commit2) => fileAt(repo.root, commit2, file.path)));
       if (mine == null || main2 == null || now == null) continue;
       if (putTwice(atFork ?? null, main2, now, (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "--histogram", "-U0", ours2, tree2, "--", file.path])).stdout)) twice.push(file);
     }
+    return twice;
+  };
+  const stopTwice = async (ours2, tree2, base2, conflicts = []) => {
+    const twice = await twiceIn(ours2, tree2, waits, conflicts);
     const names = twice.map(({ path }) => path);
     return twice.length ? result({ status: "conflicts", files, conflicts: names.map((path) => ({ path, count: 0 })), missing: twice, fork: base2, error: `git would put lines that this branch and ${name} both have there twice, without a conflict: ${names.join(", ")}` }) : null;
   };
@@ -5589,7 +5594,8 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
     const tree2 = plain2.stdout.split("\n")[0]?.trim() ?? "";
     const conflicts = plain2.code === 1 ? await conflictsIn(plain2.stdout, tree2) : [];
     if (taken2.length) return tree2 && await stopTwice(head, tree2, fork, conflicts) || result({ status: "waiting", files, error: `none of the work this branch shares with ${others2} is on ${name} yet` });
-    return result({ status: "waiting", files, conflicts, error: `this branch waits for nobody: ${others2} built on it, and none of that is on ${name} yet` });
+    const twice = tree2 ? await twiceIn(head, tree2, new Map(given.map((item) => [item.path, item])), conflicts) : [];
+    return result({ status: "waiting", files, conflicts: [...conflicts, ...twice.map(({ path }) => ({ path, count: 0 }))], error: `this branch waits for nobody: ${others2} built on it, and none of that is on ${name} yet` });
   }
   const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join9(stateDir(repo), "restack.index"));
   const ours = mended.size ? await commitWithFiles(repo.root, head, mended, `coop: ${branch}, with what it had undone`, join9(stateDir(repo), "restack.index")) : head;
@@ -8878,7 +8884,7 @@ ${toLf(theirs.text)}
           if (await wentBack(asFile(version3), taken2, chain[i + 1], old.baseHash)) [taken2, at] = [version3, old];
         }
         if (!guess) stack.saw(item, at === item ? "" : at.baseHash);
-        if (text2 !== null && text2 === start && item.baseHash !== GONE_HASH && !item.left && !rebasing) stack.leave(item, known?.text ?? stack.snapshot(item.baseHash));
+        if (text2 !== null && (text2 === start || item.anew && is === item.was) && item.baseHash !== GONE_HASH && !item.left && !rebasing) stack.leave(item, known?.text ?? stack.snapshot(item.baseHash));
         const away = item.left !== "" && ![item.left, item.baseHash, at.baseHash].some((hash) => carries(start, stack.snapshot(hash), text2));
         if (item.left && !away) stack.leave(item, null);
         if (away) guess = false;
@@ -10352,12 +10358,12 @@ async function nodeHere(typed2, use = "node") {
   }
   return hasFile(path) || changed(inside) ? inside + symbol : typed2;
 }
-function trace(input, output) {
+function trace(input, output, unanswered) {
   const file = process.env.COOP_TRACE;
   if (!file) return;
   try {
     const env2 = Object.keys(process.env).filter((name) => name.startsWith("CLAUDE")).sort();
-    appendFileSync2(file, `${JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), input, output, env: env2 })}
+    appendFileSync2(file, `${JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), input, output, env: env2, unanswered })}
 `);
   } catch {
   }
@@ -10372,8 +10378,14 @@ export PATH="$PATH":'${join11(root, "bin").replaceAll("'", "'\\''")}'
 async function hook(eventFromArgv) {
   let repo = null;
   let output = null;
+  let received = "";
+  let unanswered = "the input is not JSON";
   try {
-    const sent = JSON.parse((await readStdin()).replace(/^[^{]+/, ""));
+    const typed2 = await readStdin();
+    received = typed2;
+    const sent = JSON.parse(typed2.replace(/^[^{]+/, ""));
+    received = sent;
+    unanswered = "grok runs the plugin of Claude Code without its options";
     if (process.env.GROK_HOOK_EVENT && !("cursor_version" in sent)) return;
     sent.hook_event_name ??= eventFromArgv;
     if (sent.tool_input === null) delete sent.tool_input;
@@ -10383,6 +10395,7 @@ async function hook(eventFromArgv) {
     const junie = kiro ? void 0 : fromJunie(sent);
     const devin = kiro || junie ? void 0 : fromDevin(sent);
     const input = antigravity ? fromAntigravity(sent) : kiro ?? junie ?? devin ?? fromCursor(fromCopilot(fromOpenCode(fromAmp(fromCline(fromDroid(sent))))));
+    unanswered = "co-op does nothing on this event";
     if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -10392,6 +10405,7 @@ async function hook(eventFromArgv) {
     if (file && call?.file_path !== void 0) call.file_path = file;
     const home = findRepo(cwd);
     repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
+    unanswered = "not in a git repository";
     if (!repo) return;
     const start = repo.root === home?.root || EDIT_TOOLS.has(tool);
     input.visiting = home !== null && !start;
@@ -10399,7 +10413,9 @@ async function hook(eventFromArgv) {
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
     const config = starting ? await resolveConfig(repo) : null;
     const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
-    const starts = start && input.hook_event_name !== "SessionEnd" && (starting && input.source !== "clear" || !existsSync6(stoppedPath(repo)));
+    const stopped = (!starting || input.source === "clear") && existsSync6(stoppedPath(repo));
+    const starts = start && input.hook_event_name !== "SessionEnd" && !stopped;
+    unanswered = stopped ? "stopped with `coop stop`" : starts ? "the daemon did not start" : "no daemon runs in this checkout";
     const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
     if (!daemon) return;
     const { prompt } = input;
@@ -10415,6 +10431,7 @@ ${said[first]}`;
     else if (kiro) {
       const { stdout, stderr } = answer ? toKiro(answer) : {};
       trace(sent, answer);
+      unanswered = null;
       if (stdout) process.stdout.write(stdout);
       if (stderr) {
         process.stderr.write(stderr);
@@ -10424,7 +10441,9 @@ ${said[first]}`;
     } else if (junie || devin) output = answer && (junie ? toJunie(answer) : toDevin(answer));
     else output = answer && (process.env.DROID_PLUGIN_ROOT ? toDroid(answer) : input.agent === "cursor" ? toCursor(answer) : input.agent === "copilot" ? toCopilot(answer) : answer);
     trace(sent, output);
+    unanswered = null;
   } catch (error) {
+    if (unanswered && received && typeof received === "object") unanswered = `failed: ${String(error)}`;
     if (repo && process.env.COOP_DEBUG) {
       try {
         appendFileSync2(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} hook failed: ${String(error)}
@@ -10433,6 +10452,7 @@ ${said[first]}`;
       }
     }
   } finally {
+    if (unanswered) trace(received, output, unanswered);
     if (output) process.stdout.write(JSON.stringify(output));
   }
 }
@@ -11080,10 +11100,10 @@ async function restack2(args) {
     const several = new Set(r.files.map((file) => file.user)).size > 1 ? " <user>" : "";
     const above = r.files.every((file) => file.role === "given");
     lines.push(above ? `Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.` : `The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`);
-    if (r.conflicts.length) {
-      const named2 = r.conflicts.map(({ path, deleted }) => `${safeName(path)}${deleted === "there" ? ` (deleted on ${r.onto}: make your change where that code lives now, and delete the old file)` : ""}`);
-      lines.push(`That merge conflicts in ${named2.join(", ")}. Nobody else will solve it: do it in that merge, on your branch.`);
-    }
+    const named2 = r.conflicts.filter(({ count: count2 }) => count2).map(({ path, deleted }) => `${safeName(path)}${deleted === "there" ? ` (deleted on ${r.onto}: make your change where that code lives now, and delete the old file)` : ""}`);
+    if (named2.length) lines.push(`That merge conflicts in ${named2.join(", ")}. Nobody else will solve it: do it in that merge, on your branch.`);
+    const twice = r.conflicts.filter(({ count: count2 }) => !count2).map(({ path }) => safeName(path));
+    if (twice.length) lines.push(`In ${twice.join(", ")} that merge leaves lines twice that your branch and ${r.onto} both have, without a conflict. Make it with git merge --no-commit ${r.onto}, and where that is the same code twice, take one copy out before you commit.`);
     lines.push(`If ${above ? "their" : "that"} work is on ${r.onto} in another shape, say so: ${landed}${several}.`);
     if (flags.has("--landed")) lines.push(...nowhere);
     lines.push(...deletes);
