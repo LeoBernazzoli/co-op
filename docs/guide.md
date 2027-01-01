@@ -305,10 +305,12 @@ The commands that start Claude Code use the plugin of the clone you ran the scri
 
 #### To try it without installing anything
 
+If you have a team token, export `COOP_SERVER='ws://<relay-host>:7667'` and `COOP_USER='<your-name>'` first.
+
 Start Claude Code with the plugin for one session (it replaces an installed copy for that session):
 
 ```bash
-export COOP_TOKEN='<your invite>'   # with a team token, also COOP_SERVER=ws://<relay-host>:7667 COOP_USER=<your-name>
+export COOP_TOKEN='<your invite>'
 claude --plugin-dir /path/to/co-op/plugin
 ```
 
@@ -728,10 +730,9 @@ co-op remembers the exact text it took. From then on:
 
 ### Merging the two branches
 
-Your branch now contains bob's work, so his branch is merged first. Once it is on `main`, run:
+Your branch now contains bob's work, so his branch is merged first. Once it is on `main`, commit your work as usual, then run:
 
 ```
-git commit ...        # your work, as usual
 git fetch
 coop restack
 ```
@@ -1777,8 +1778,21 @@ Stop the relay and put the copy in place of the database, without the `-wal` and
 
 **An old copy brings back the people you removed since**: their secret opens the relay again. So look at what `people` lists before you run the last command, which starts the relay. `remove` them again: that works on a relay that is stopped too.
 
+On **Linux**, stop the relay with:
+
 ```bash
-systemctl --user stop coop-server   # on macOS: launchctl bootout gui/$(id -u)/io.github.leobernazzoli.coop-server
+systemctl --user stop coop-server
+```
+
+On **macOS**, stop it with:
+
+```bash
+launchctl bootout gui/$(id -u)/io.github.leobernazzoli.coop-server
+```
+
+On either system, continue only after the relay has stopped:
+
+```bash
 rm -f ~/.coop/server.db-wal ~/.coop/server.db-shm
 cp ~/coop-2026-01-31.db ~/.coop/server.db
 node ~/.coop/coop-server.cjs people
