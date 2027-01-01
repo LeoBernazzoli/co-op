@@ -37,7 +37,7 @@ import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import type { RestackResult } from './restack.ts';
-import { findRepo, logPath, makeStateDir, realPath, repoRelative, stoppedPath, type Repo } from './repo.ts';
+import { asGit, findRepo, logPath, makeStateDir, realPath, repoRelative, stoppedPath, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate } from './translate.ts';
 
 // Git gives its hooks variables that name one repository and index, for that command only: an agent, and a daemon, started from there go on after it.
@@ -158,16 +158,20 @@ function parseArgs(args: string[], valued: string[], plain: string[] = [], maxRe
 async function nodeHere(typed: string): Promise<string> {
   typed = typed.replace(/^\.\/(?=-)/, '');
   const hash = typed.indexOf('#');
-  const [path, symbol] = hash < 0 ? [typed, ''] : [typed.slice(0, hash), typed.slice(hash)];
+  const [given, symbol] = hash < 0 ? [typed, ''] : [typed.slice(0, hash), typed.slice(hash)];
   const repo = findRepo(process.cwd());
   if (!repo) return typed;
-  if (isAbsolute(path)) {
-    const inside = repoRelative(repo, path);
-    if (!inside) throw new Error(`${path} is not a file of this checkout (${repo.root})`);
-    return inside + symbol;
+  if (isAbsolute(given)) {
+    const inside = repoRelative(repo, given);
+    if (!inside) throw new Error(`${given} is not a file of this checkout (${repo.root})`);
+    return asGit(inside) + symbol;
   }
-  if (!/[/.]/.test(path) || realPath('.') === repo.root) return typed;
-  const inside = repoRelative(repo, path);
+  const path = asGit(given);
+  if (!/[/.]/.test(path)) return typed;
+  // Not the name on disk: co-op prints a teammate's file in the case they have it in, and a link by its own name.
+  typed = path + symbol;
+  if (realPath('.') === repo.root) return typed;
+  const inside = asGit(repoRelative(repo, path) ?? '');
   if (!inside) return typed;
   if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
   if (existsSync(join(repo.root, path))) return typed;

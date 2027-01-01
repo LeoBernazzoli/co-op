@@ -255,9 +255,10 @@ function repoRelative(repo, file, real = realpathSync) {
   if (posix4 === ".git" || posix4.startsWith(".git/")) return null;
   return posix4;
 }
+var asGit = (path, platform = process.platform) => platform === "win32" ? path.replaceAll("\\", "/") : platform === "darwin" ? path.normalize("NFC") : path;
 function nameOnDisk(repo, file) {
   const path = repoRelative(repo, file, realpathSync.native);
-  return process.platform === "darwin" ? path?.normalize("NFC") ?? null : path;
+  return path && asGit(path);
 }
 var placeOf = (repo) => realpathSync.native(repo.root);
 var stateDir = (repo) => join(repo.gitDir, "coop");
@@ -1412,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+e8420c6020" : "dev";
+var BUILD = true ? "2.0.7+31697c3f30" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -10071,16 +10072,19 @@ function parseArgs(args, valued, plain2 = [], maxRest) {
 async function nodeHere(typed) {
   typed = typed.replace(/^\.\/(?=-)/, "");
   const hash = typed.indexOf("#");
-  const [path, symbol] = hash < 0 ? [typed, ""] : [typed.slice(0, hash), typed.slice(hash)];
+  const [given, symbol] = hash < 0 ? [typed, ""] : [typed.slice(0, hash), typed.slice(hash)];
   const repo = findRepo(process.cwd());
   if (!repo) return typed;
-  if (isAbsolute2(path)) {
-    const inside2 = repoRelative(repo, path);
-    if (!inside2) throw new Error(`${path} is not a file of this checkout (${repo.root})`);
-    return inside2 + symbol;
+  if (isAbsolute2(given)) {
+    const inside2 = repoRelative(repo, given);
+    if (!inside2) throw new Error(`${given} is not a file of this checkout (${repo.root})`);
+    return asGit(inside2) + symbol;
   }
-  if (!/[/.]/.test(path) || realPath(".") === repo.root) return typed;
-  const inside = repoRelative(repo, path);
+  const path = asGit(given);
+  if (!/[/.]/.test(path)) return typed;
+  typed = path + symbol;
+  if (realPath(".") === repo.root) return typed;
+  const inside = asGit(repoRelative(repo, path) ?? "");
   if (!inside) return typed;
   if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
   if (existsSync6(join11(repo.root, path))) return typed;
