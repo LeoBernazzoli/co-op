@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { homedir, networkInterfaces, userInfo } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -88,12 +88,12 @@ export function addressOf(settings: ServiceSettings): string | undefined {
   return host && `ws://${host.includes(':') ? `[${host}]` : host}:${settings.port}`;
 }
 
+const said = (error: unknown): string => String((error as { stderr?: unknown }).stderr ?? '').trim() || (error instanceof Error ? error.message : String(error));
 function run(program: string, ...args: string[]): void {
   try {
     execFileSync(program, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   } catch (error) {
-    const said = String((error as { stderr?: unknown }).stderr ?? '').trim() || (error instanceof Error ? error.message : String(error));
-    throw new Error(`${program} ${args.join(' ')} failed: ${said}`);
+    throw new Error(`${program} ${args.join(' ')} failed: ${said(error)}`);
   }
 }
 const attempt = (...command: [string, ...string[]]): boolean => {
@@ -166,33 +166,57 @@ export async function install(settings: ServiceSettings & { host: string; port: 
   if (command.some((part) => /[\u0000-\u001f]/.test(part))) throw new Error('a path with a line break or a control character cannot be put in a service');
 
   const installed = existsSync(file);
+  const before = { ...settings, ...installedSettings() };
   const free = () => isFree(settings.host, Number(settings.port));
   const inUse = new Error(`port ${settings.port} is in use, perhaps by a relay started by hand: stop that first, or choose another --port, then run install again`);
   // On the port it has now, the service itself is what answers.
-  if (installed && installedSettings().port !== settings.port && !(await free())) throw inUse;
-  if (installed) stop();
-  if (!(await until(free, 5_000))) {
-    // Nothing was written yet: the service goes on as it was.
-    if (installed) await start(file);
-    throw inUse;
-  }
+  if (!(installed && before.port === settings.port) && !(await free())) throw inUse;
   mkdirSync(folder(), { recursive: true, mode: 0o700 });
-  const program = realpathSync(process.argv[1]!);
-  if (!existsSync(programPath()) || realpathSync(programPath()) !== program) {
-    // A copy has the mode of its original, and a read-only one cannot be written over.
-    rmSync(programPath(), { force: true });
-    copyFileSync(program, programPath());
-  }
-  writeFileSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+  mkdirSync(dirname(file), { recursive: true });
   if (process.platform === 'darwin') {
     closeSync(openSync(logPath(), 'a', 0o600));
     chmodSync(logPath(), 0o600);
   }
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, process.platform === 'darwin' ? launchdPlist(command, logPath()) : systemdUnit(command));
-  await start(file);
   const log = process.platform === 'darwin' ? logPath() : `journalctl --user -u ${NAME}`;
-  if (!(await until(() => answers(settings.host, Number(settings.port)), 10_000))) throw new Error(`the service is installed (${file}) but the relay does not answer on port ${settings.port}: its log says why (${log})`);
+  const unit = process.platform === 'darwin' ? launchdPlist(command, logPath()) : systemdUnit(command);
+  const files = [programPath(), settingsPath()];
+  // Most updates leave it as it is, and on a Mac its folder can have become root's.
+  if (!installed || readFileSync(file, 'utf8') !== unit) files.push(file);
+  const old = installed ? files.filter((path) => existsSync(path)) : [];
+  const drop = (end: string) => files.forEach((path) => rmSync(path + end, { force: true }));
+  try {
+    // Written in full before the service is stopped: on a full disk it goes on as it was. Dropped first: a read-only copy cannot be written over.
+    for (const end of ['.new', '.old']) drop(end);
+    copyFileSync(realpathSync(process.argv[1]!), `${programPath()}.new`);
+    writeFileSync(`${settingsPath()}.new`, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+    if (files.includes(file)) writeFileSync(`${file}.new`, unit);
+  } catch (error) {
+    drop('.new');
+    throw error;
+  }
+  if (installed) stop();
+  try {
+    if (!(await until(free, 5_000))) throw inUse;
+    for (const path of old) renameSync(path, `${path}.old`);
+    for (const path of files) renameSync(`${path}.new`, path);
+    await start(file);
+    if (!(await until(() => answers(settings.host, Number(settings.port)), 10_000))) throw new Error(`${installed ? 'the new relay' : `the service is installed (${file}) but the relay`} does not answer on port ${settings.port}: its log says why (${log})`);
+  } catch (error) {
+    if (!installed) throw error;
+    try {
+      stop();
+      for (const path of old) if (existsSync(`${path}.old`)) renameSync(`${path}.old`, path);
+      await start(file);
+      if (!(await until(() => answers(before.host, Number(before.port)), 10_000))) throw new Error(`it does not answer on port ${before.port}: its log says why (${log})`);
+    } catch (again) {
+      const left = old.filter((path) => existsSync(`${path}.old`)).map((path) => `mv ${path}.old ${path} && `);
+      throw new Error(`${said(error)}\nThe relay that ran before did not come back, and your team has none now: ${said(again)}\nOnce that is solved, start it again: ${left.join('')}node ${programPath()} install`);
+    }
+    throw new Error(`${said(error)}\nNothing was changed: the relay that ran before runs again.`);
+  } finally {
+    drop('.new');
+  }
+  drop('.old');
 
   // Without this a user's services on Linux stop at logout, and start at login only.
   const user = userInfo().username;
