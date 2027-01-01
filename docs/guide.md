@@ -264,7 +264,7 @@ Two things come first. A branch that is [built on a teammate's work](#once-your-
   ```
 
 - **The repository**, when the whole team stops: `.coop.json`, if you made one.
-- **The relay's machine:** run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`, which holds your own `config.json` too. On Linux, `loginctl disable-linger` if no other service of yours needs it.
+- **The relay's machine:** run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`, which holds your own `config.json` too. On Linux, `loginctl disable-linger` if no other service of yours needs it. On Windows, [remove the task](#on-each-system) instead of `uninstall`.
 
 ### Versions that work together
 
@@ -1615,6 +1615,8 @@ It prints each file it writes:
 
 #### Changing, updating or removing it
 
+On Windows, [the task](#on-each-system) takes the place of `install` and `uninstall`.
+
 Run `install` again to change an option, or from a newer `coop-server.cjs` to update the relay. The options you do not give stay as they were, and the database is kept. To see which version a relay is, run `node ~/.coop/coop-server.cjs --version`, or read the line `coop-server <version> listening on` in its log, which also has the time it started.
 
 - **To take a certificate away**, give `--tls-cert "" --tls-key ""` and the new address, `--address ws://<relay-host>:7667`. Without it, new invites still say `wss://`.
@@ -1637,12 +1639,33 @@ Run `install` again to change an option, or from a newer `coop-server.cjs` to up
 - The relay starts when you log in, not before, and does not answer while the Mac sleeps.
 - After a certificate renewal, run `launchctl kill HUP gui/$(id -u)/io.github.leobernazzoli.coop-server`.
 
-**Windows** has no `install`. In Task Scheduler, make a task of your own that starts `node coop-server.cjs --host 0.0.0.0 --invited-only`, triggered at startup or at log on. Then:
+**Windows** has no `install`. Make a task in Task Scheduler instead, in PowerShell and as the person who will run `invite`: the relay keeps its database in that person's `.coop` folder. An administrator is not needed. In the folder that has `coop-server.cjs` (`packages\server\dist` in a clone):
 
-- In the task's settings, clear "Stop the task if it runs longer than", or Windows stops the relay after three days.
-- Let it restart if it fails.
-- Under Conditions, clear "Start the task only if the computer is on AC power".
-- [Invite people](#inviting-and-removing-people) with the same `coop-server.cjs`, and with `--address`.
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.coop"
+Copy-Item coop-server.cjs "$HOME\.coop"
+
+$options = '--host 0.0.0.0 --invited-only'
+$action = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c node `"$HOME\.coop\coop-server.cjs`" $options >> `"$HOME\.coop\relay.log`" 2>&1"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask coop-server -Action $action -Trigger $trigger -Settings $settings -Force
+Start-ScheduledTask coop-server
+```
+
+The relay then starts when you log on, not before, in a window of its own. Leave that window open. `http://127.0.0.1:7667/health` says `ok` while it runs. [Invite people](#inviting-and-removing-people) with `node "$HOME\.coop\coop-server.cjs"`, and with `--address`.
+
+- **The log** is `.coop\relay.log` in your home folder: `Get-Content "$HOME\.coop\relay.log" -Tail 20`.
+- **To stop the relay**, end its process. Ending the task is not enough: the relay goes on without it.
+
+  ```powershell
+  Stop-Process -Id (Get-NetTCPConnection -LocalPort 7667 -State Listen).OwningProcess
+  ```
+
+- **To start it again**, also after it ended by itself, run `Start-ScheduledTask coop-server`. Windows does that only when you log on.
+- **To update it**, stop it, copy the newer `coop-server.cjs` over the one in `.coop`, and start it.
+- **To change an option**, or to add [a certificate](#tls), stop it and run the commands above again with other `$options`.
+- **To remove it**, stop it and run `Unregister-ScheduledTask coop-server -Confirm:$false`. The database and the log stay, in `.coop`.
 
 #### When the relay refuses someone
 
@@ -1688,7 +1711,11 @@ node -e 'process.umask(0o077); new (require("node:sqlite").DatabaseSync)(process
 Run it as the user the relay runs as. The first path is the database (`--db`, if you gave one), the second the copy. It does not write over a file that is there.
 
 - **A plain copy of `server.db`** can miss what was written last while the relay runs: SQLite keeps that in a file next to it.
-- **On Windows**, where those permissions do not apply, the copy is as private as its folder.
+- **On Windows**, where those permissions do not apply, the copy is as private as its folder. The command above is for Git Bash. In PowerShell:
+
+  ```powershell
+  node -e 'new (require(`node:sqlite`).DatabaseSync)(process.argv[1], { readOnly: true }).prepare(`VACUUM INTO ?`).run(process.argv[2])' "$HOME\.coop\server.db" "$HOME\coop-$(Get-Date -Format yyyy-MM-dd).db"
+  ```
 
 For the relay [in a container](#the-relay-in-a-container):
 
@@ -1717,6 +1744,15 @@ node ~/.coop/coop-server.cjs people
 node ~/.coop/coop-server.cjs install
 ```
 
+On Windows, in PowerShell, after you [stopped the relay](#on-each-system):
+
+```powershell
+Remove-Item "$HOME\.coop\server.db-wal", "$HOME\.coop\server.db-shm" -ErrorAction SilentlyContinue
+Copy-Item "$HOME\coop-2026-01-31.db" "$HOME\.coop\server.db"
+node "$HOME\.coop\coop-server.cjs" people
+Start-ScheduledTask coop-server
+```
+
 In a container:
 
 ```bash
@@ -1740,7 +1776,8 @@ node packages/server/dist/coop-server.cjs --host 0.0.0.0 \
 
 - **The two files** are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
 - **Each plugin's address** then starts with `wss://` and names a host the certificate is for: `wss://relay.example.com:7667`.
-- **The relay is [a service](#the-relay-as-a-service).** Give `install` the same two options, and `--address`.
+- **The relay is [a service](#the-relay-as-a-service).** Give `install` the same two options, and `--address`. On Windows they go into the `$options` of [the task](#on-each-system).
+- **In PowerShell**, write the command on one line, without the `\`.
 - **After a renewal**, run `kill -HUP <relay pid>`, or [the command for a service](#on-each-system). The relay reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why. Windows has no such signal: restart the relay there.
 - **Certificate expiry** of the TLS certificate is written to the relay's log at start and after each `SIGHUP`, with a warning if the certificate has expired. A relay runs for months, so it looks at the certificate it uses once a day: from a fortnight before its end (or its last quarter, for a certificate that lasts a few days) the log says until when it is valid and that the relay has to be told once the files are renewed, with `SIGHUP` or by starting it again on Windows.
 - **A TLS-terminating proxy** in front of a plain relay works too. Invite someone before you start the relay, or start it with `--invited-only`. To a relay on loopback, whoever comes through a proxy on its machine is somebody on that machine, and with nobody invited it lets them in.
