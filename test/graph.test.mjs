@@ -2619,6 +2619,47 @@ test('CommonJS: a name that no file gives any more is told, and never when one c
   assert.deepEqual(await says('api.js', 'exports.save = 1;\n', "function f() {\n  const api = require('./api');\n  return api.load();\n}\n"), [], 'in a function: only when it runs');
 });
 
+test('comments that are never closed do not hold the reading of a file (#900)', async (t) => {
+  const before = { 'a.ts': 'export const a = 1;\n', 'a.tsx': 'export const a = <b>/*</b>;\n', 'a.go': 'package a\nfunc a() {}\n', 'a.cs': 'class a { }\n', 'a.java': 'class a { }\n', 'a.rs': 'fn a() { }\n' };
+  const open = { '/* ': Object.keys(before), '/* x\n': Object.keys(before), 'r#" ': ['a.rs'], 'r##"\n': ['a.rs'] };
+  for (const [start, paths] of Object.entries(open)) {
+    for (const path of paths) {
+      await t.test(`${path} ${JSON.stringify(start)}`, () => {
+        // The parser looks for the end of each of them: 12 kB of Go took 12 seconds.
+        const text = before[path] + start.repeat(12_000 / start.length);
+        const from = process.cpuUsage();
+        assert.equal(extract(path, text, 'imports'), null, 'it has an error');
+        assert.deepEqual(extract(path, text).symbols.map((symbol) => symbol.name), ['a']);
+        assert(process.cpuUsage(from).user < 5e5, `${process.cpuUsage(from).user / 1000} ms`);
+      });
+    }
+  }
+});
+
+test('a file with many /* in its texts is read as it is written (#900)', () => {
+  const many = (line) => Array.from({ length: 50 }, (_, i) => line(i)).join('');
+  const files = {
+    'a.ts': `import b from './b';\nexport const a = [${many((i) => `'src/*${i}', \`lib/*\`, /[/*]${i}/, `)}];\n`,
+    'a.tsx': `import b from './b';\nexport const a = <p title="/*">${many(() => 'src/* ')}</p>;\n`,
+    'a.go': `package a\n\nimport "b"\n\nvar a = []string{${many((i) => `"src/*${i}", \`lib/*\`, `)}}\n`,
+    'a.java': `import b.B;\nclass a { String[] s = { ${many((i) => `"src/*${i}", `)} }; }\n`,
+    'a.cs': `using B;\nclass a { string[] s = { ${many((i) => `"src/*${i}", @"lib/*", `)} }; }\n`,
+    'a.rs': `use b::B;\nconst a: [&str; 100] = [${many((i) => `"src/*${i}", "r#", `)}];\n`,
+  };
+  for (const [path, text] of Object.entries(files)) {
+    // The same file with a comment after them, so that each of them has an end.
+    const closed = `${text}/* "# */\n`;
+    for (const check of [undefined, 'imports', 'exports']) {
+      const info = extract(path, text, check);
+      assert(info, `${path} ${check}`);
+      assert.deepEqual(info, extract(path, closed, check), `${path} ${check}`);
+    }
+  }
+  // What the texts say counts: a path with such signs in it stays one.
+  const paths = extract('a.ts', many((i) => `import a${i} from './*${i}';\n`)).imports.map((one) => one.from ?? one.source ?? one.path);
+  assert.deepEqual(paths, Array.from({ length: 50 }, (_, i) => `./*${i}`));
+});
+
 test('a file eight times as large takes about eight times as long to read, whatever is written in it', async (t) => {
   const inside = (before, open, middle, close, after = '') => (n) => before + open.repeat(n) + middle + close.repeat(n) + after;
   const lines = (before, line, after = '') => (n) => before + Array.from({ length: n }, (_, i) => line(i)).join('') + after;
