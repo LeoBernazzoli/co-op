@@ -358,8 +358,32 @@ test('whether a branch has all of the one that teammates built on is asked once 
   await commitAndAnswer(FILES[LIST].replace('third,', 'thirdOfThem,'));
   const asked = readFileSync(trace, 'utf8').slice(from).split('\n').flatMap((line) => / start .*?( (?:--literal-pathspecs )?(?:log .*(?:--first-parent| -g )|merge-tree |diff .*\.\.\.).*)/.exec(line)?.[1] ?? []);
   assert.ok(paths.every((path) => asked.some((line) => / log /.test(line) && line.endsWith(` ${path}`))), asked.join('\n'));
-  // A teammate may ask while the scan reads the new commit: then both look which commits were made here, with one `log -g` each.
-  assert.deepEqual(asked.filter((line, i) => asked.indexOf(line) !== i && !(/ -g /.test(line) && asked.filter((other) => other === line).length === 2)), []);
+  assert.deepEqual(asked.filter((line, i) => asked.indexOf(line) !== i), []);
+});
+
+test('a teammate who asks while the scan reads a new commit waits for the same answer of git (#143)', { skip: process.platform === 'win32' && 'the git of this test is a shell script' }, async (t) => {
+  const bin = mkdtempSync(join(tmpdir(), 'coop-held-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const [held, looks] = [join(bin, 'held'), join(bin, 'looks')];
+  writeFileSync(looks, '');
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *"log -n 500 -g"*) echo >> '${looks}'; while [ -e '${held}' ]; do sleep 0.05; done;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  const w = await setup(t, ['alice', 'bob'], undefined, { alice: { PATH: `${bin}${delimiter}${process.env.PATH}` } });
+  const { alice, bob } = w;
+  writeFileSync(join(alice.clone, LIST), TWO);
+  await waitFor(async () => (await alice.who()) && (await bob.who()).peers[0]?.lights.length, { what: 'her change on the board' });
+  const count = () => readFileSync(looks, 'utf8').length;
+  const before = count();
+  writeFileSync(held, '');
+  await w.commit(alice);
+  const scan = alice.who();
+  await waitFor(() => count() > before, { what: 'the scan to read the commit' });
+  const shown = bob.coop('show', LIST, '--from', 'alice');
+  // A look of its own would start within this second.
+  await waitFor(() => count() > before + 1, { timeoutMs: 1_000 }).catch(() => {});
+  rmSync(held);
+  assert.match((await shown).stdout, /OfAll/);
+  await scan;
+  assert.equal(count() - before, 1);
 });
 
 test('git is asked once which files are in conflict for all who ask before it is, and again for who asks later (#327)', async (t) => {

@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+457fce089a" : "dev";
+var BUILD = true ? "2.0.8+d71bea0e5c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6189,15 +6189,23 @@ async function runDaemon(repo, origin) {
   let looks = 0;
   const lookAtHead = () => ({ nr: ++looks, on: headStamp() });
   let looked2 = { nr: 0, on: "" };
+  let beingRead = null;
   const readCommits = async (fork, at, look2) => {
     const range = `${fork}..${at}`;
     const branch = branchOnDisk(repo.gitDir);
     const tip = `${rebasedBranch(repo.gitDir)}|${branch}@${at}`;
-    const read2 = await Promise.all([
-      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((found) => ({ range, ...found })) : { range, commits: [], last: /* @__PURE__ */ new Map() },
-      tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits })),
-      fork === mainCommits.fork ? mainCommits : { fork, commits: fork ? await commitsUpTo(repo.root, fork) : /* @__PURE__ */ new Set() }
-    ]);
+    const key3 = `${range}|${tip}`;
+    if (beingRead?.key !== key3) {
+      const found = Promise.all([
+        range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((found2) => ({ range, ...found2 })) : { range, commits: [], last: /* @__PURE__ */ new Map() },
+        tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits })),
+        fork === mainCommits.fork ? mainCommits : fork ? commitsUpTo(repo.root, fork).then((commits) => ({ fork, commits })) : { fork, commits: /* @__PURE__ */ new Set() }
+      ]).finally(() => {
+        if (beingRead?.found === found) beingRead = null;
+      });
+      beingRead = { key: key3, found };
+    }
+    const read2 = await beingRead.found;
     if (look2.nr < looked2.nr) return;
     looked2 = look2;
     [ownCommits, made, mainCommits] = read2;

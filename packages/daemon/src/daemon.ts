@@ -1157,18 +1157,27 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const lookAtHead = (): { nr: number; on: string } => ({ nr: ++looks, on: headStamp() });
   /** The look that `ownCommits` is of. */
   let looked = { nr: 0, on: '' };
+  let beingRead: { key: string; found: Promise<[typeof ownCommits, typeof made, typeof mainCommits]> } | null = null;
   /** `look`: the one that gave `at`. What an earlier one gave does not replace what a later one did. */
   const readCommits = async (fork: string | null, at: string | null, look: typeof looked): Promise<void> => {
     const range = `${fork}..${at}`;
     const branch = branchOnDisk(repo.gitDir);
     // The end of a rebase moves the branch, and leaves HEAD at the same commit.
     const tip = `${rebasedBranch(repo.gitDir)}|${branch}@${at}`;
-    // Both or neither: beside this branch's commits, one made on the branch that was left would pass for one that was replaced.
-    const read = await Promise.all([
-      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((found) => ({ range, ...found })) : { range, commits: [], last: new Map() },
-      tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits })),
-      fork === mainCommits.fork ? mainCommits : { fork, commits: fork ? await commitsUpTo(repo.root, fork) : new Set<string>() },
-    ]);
+    const key = `${range}|${tip}`;
+    // The scan and the teammates who ask meanwhile wait for the same answer.
+    if (beingRead?.key !== key) {
+      // Both or neither: beside this branch's commits, one made on the branch that was left would pass for one that was replaced.
+      const found = Promise.all([
+        range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((found) => ({ range, ...found })) : { range, commits: [], last: new Map() },
+        tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits })),
+        fork === mainCommits.fork ? mainCommits : fork ? commitsUpTo(repo.root, fork).then((commits) => ({ fork, commits })) : { fork, commits: new Set<string>() },
+      ]).finally(() => {
+        if (beingRead?.found === found) beingRead = null;
+      });
+      beingRead = { key, found };
+    }
+    const read = await beingRead.found;
     if (look.nr < looked.nr) return;
     looked = look;
     [ownCommits, made, mainCommits] = read;
