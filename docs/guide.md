@@ -1616,7 +1616,7 @@ Run `install` again to change an option, or from a newer `coop-server.cjs` to up
 - **To take a certificate away**, give `--tls-cert "" --tls-key ""` and the new address, `--address ws://<relay-host>:7667`. Without it, new invites still say `wss://`.
 - **To change the port** when you had given an `--address`, give that again too, with the new port.
 - **The Node.js it was installed with is gone**, as after an update with nvm or fnm. Run `install` again.
-- **The new port is in use, the certificate and key do not load as a pair, a file cannot be written (a full disk), or the new relay does not start.** `install` says so, and the relay that ran goes on as it was.
+- **The new port is in use or needs an administrator, `--host` is not an address of this machine, the certificate and key do not load as a pair, a file cannot be written (a full disk), or the new relay does not start.** `install` says so, and the relay that ran goes on as it was.
 - **To remove the service**, `coop-server uninstall` stops the relay and removes the three files above. The database and the log stay.
 
 #### On each system

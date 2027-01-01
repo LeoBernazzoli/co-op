@@ -140,13 +140,18 @@ export const answers = (host: string, port: number) =>
     };
   });
 
-/** Asked both ways: macOS lets one program listen on every address and another on 127.0.0.1, on the same port. */
-const isFree = async (host: string, port: number) =>
-  !(await answers(host, port)) &&
-  new Promise<boolean>((resolve) => {
-    const server = createServer().once('error', () => resolve(false));
-    server.listen(port, host, () => server.close(() => resolve(true)));
+/**
+ * Why a relay could not listen there, as Node's error code; undefined when it could. Asked both ways: macOS lets one
+ * program listen on every address and another on 127.0.0.1, on the same port. `own`: who answers there is the service itself.
+ */
+async function obstacle(host: string, port: number, own = false): Promise<string | undefined> {
+  const code = await new Promise<string | undefined>((resolve) => {
+    const server = createServer().once('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
+    server.listen(port, host, () => server.close(() => resolve(undefined)));
   });
+  // A port that one may not have can be in use as well, and then that is what to say.
+  return (code === undefined || code === 'EACCES') && !own && (await answers(host, port)) ? 'EADDRINUSE' : code;
+}
 
 const domain = () => `gui/${userInfo().uid}`;
 
@@ -187,10 +192,18 @@ export async function install(settings: ServiceSettings & { host: string; port: 
 
   const installed = existsSync(file);
   const before = { ...settings, ...installedSettings() };
-  const free = () => isFree(settings.host, Number(settings.port));
-  const inUse = new Error(`port ${settings.port} is in use, perhaps by a relay started by hand: stop that first, or choose another --port, then run install again`);
-  // On the port it has now, the service itself is what answers.
-  if (!(installed && before.port === settings.port) && !(await free())) throw inUse;
+  const refused = (code: string) => {
+    if (code === 'EADDRINUSE') return new Error(`port ${settings.port} is in use, perhaps by a relay started by hand: stop that first, or choose another --port, then run install again`);
+    if (code === 'EACCES') return new Error(`this user may not listen on port ${settings.port}: the system keeps ports below 1024 for its administrator. Choose another --port, 1024 or above, then run install again`);
+    if (code === 'EADDRNOTAVAIL' || code === 'ENOTFOUND') {
+      return new Error(`--host ${settings.host} is not an address of this machine, so the relay cannot listen there. Run install again with --host 0.0.0.0, and with the address that teammates use as --address ${address}`);
+    }
+    return new Error(`the relay cannot listen on ${settings.host}, port ${settings.port} (${code}): choose another --host or --port, then run install again`);
+  };
+  // On the port it has now, the service itself is what answers: whether another program is there too shows once it is stopped.
+  const own = installed && before.port === settings.port;
+  const first = await obstacle(settings.host, Number(settings.port), own);
+  if (first && !(own && first === 'EADDRINUSE')) throw refused(first);
   mkdirSync(folder(), { recursive: true, mode: 0o700 });
   mkdirSync(dirname(file), { recursive: true });
   if (process.platform === 'darwin') {
@@ -216,7 +229,10 @@ export async function install(settings: ServiceSettings & { host: string; port: 
   }
   if (installed) stop();
   try {
-    if (!(await until(free, 5_000))) throw inUse;
+    let code: string | undefined;
+    // Only a port in use can come free.
+    await until(async () => (code = await obstacle(settings.host, Number(settings.port))) !== 'EADDRINUSE', 5_000);
+    if (code) throw refused(code);
     for (const path of old) renameSync(path, `${path}.old`);
     for (const path of files) renameSync(`${path}.new`, path);
     await start(file);
