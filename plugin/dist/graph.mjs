@@ -5128,12 +5128,15 @@ function symbolsAt(info2, ranges, limit = 24) {
   for (const [start2, end] of ranges) {
     const last = Math.min(end, start2 + MAX_LINES_PER_RANGE);
     for (let line = start2; line <= last; line++) {
-      let best = null;
+      let best = [];
       for (const symbol of info2.symbols) {
         if (symbol.startLine > line || line > symbol.endLine) continue;
-        if (!best || symbol.endLine - symbol.startLine < best.endLine - best.startLine) best = symbol;
+        const wider = best[0] ? symbol.endLine - symbol.startLine - (best[0].endLine - best[0].startLine) : -1;
+        if (wider < 0) best = [symbol];
+        else if (wider === 0 && !symbol.name.includes(".")) best.push(symbol);
       }
-      found.add(best ? best.name : TOP_LEVEL);
+      if (!best.length) found.add(TOP_LEVEL);
+      for (const symbol of best) found.add(symbol.name);
     }
   }
   const names = [...found].filter((name2) => name2 !== TOP_LEVEL);
@@ -6133,17 +6136,25 @@ function members(owner, body2, info2, exported) {
     add(info2, `${owner}.${name2.text}`, kind, member, exported, member, name2.text);
   }
 }
+function boundNames(node) {
+  if (!node) return [];
+  if (node.type === "identifier" || node.type === "shorthand_property_identifier_pattern") return [node.text];
+  if (!node.type.endsWith("_pattern")) return [];
+  const part = node.childForFieldName("left") ?? node.childForFieldName("value");
+  return part ? boundNames(part) : named2(node).flatMap(boundNames);
+}
 function declare(node, outer, info2, exported) {
   if (node.type === "lexical_declaration" || node.type === "variable_declaration") {
     const declarators = named2(node).filter((child) => child.type === "variable_declarator");
     const names = [];
     for (const declarator of declarators) {
       if (!exported && requireInto(declarator, info2)) continue;
-      const name3 = declarator.childForFieldName("name");
-      if (name3?.type !== "identifier") continue;
+      const bound = boundNames(declarator.childForFieldName("name"));
+      if (!bound.length) continue;
       const value = declarator.childForFieldName("value");
-      add(info2, name3.text, value && FUNCTION_VALUES.has(value.type) ? "function" : "variable", declarators.length === 1 ? outer : declarator, exported, declarator);
-      names.push(name3.text);
+      const used = references(declarator, info2);
+      for (const [i2, name3] of bound.entries()) add(info2, name3, value && FUNCTION_VALUES.has(value.type) ? "function" : "variable", declarators.length === 1 ? outer : declarator, exported, declarator, name3, i2 * used.refs.length > MAX_TOGETHER ? NOTHING : used);
+      names.push(...bound);
     }
     return names;
   }

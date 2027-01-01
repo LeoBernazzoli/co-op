@@ -202,12 +202,16 @@ export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, nu
   for (const [start, end] of ranges) {
     const last = Math.min(end, start + MAX_LINES_PER_RANGE);
     for (let line = start; line <= last; line++) {
-      let best: SymbolInfo | null = null;
+      let best: SymbolInfo[] = [];
       for (const symbol of info.symbols) {
         if (symbol.startLine > line || line > symbol.endLine) continue;
-        if (!best || symbol.endLine - symbol.startLine < best.endLine - best.startLine) best = symbol;
+        const wider = best[0] ? symbol.endLine - symbol.startLine - (best[0].endLine - best[0].startLine) : -1;
+        if (wider < 0) best = [symbol];
+        // `const { a, b } = c`: a change of it may be one of either.
+        else if (wider === 0 && !symbol.name.includes('.')) best.push(symbol);
       }
-      found.add(best ? best.name : TOP_LEVEL);
+      if (!best.length) found.add(TOP_LEVEL);
+      for (const symbol of best) found.add(symbol.name);
     }
   }
   const names = [...found].filter((name) => name !== TOP_LEVEL);

@@ -280,6 +280,15 @@ function members(owner: string, body: Node, info: FileInfo, exported: boolean): 
   }
 }
 
+/** The names a variable or a pattern binds: `a`, `{ a, b: c = 1, ...d }`, `[a, [b]]`. */
+function boundNames(node: Node | null): string[] {
+  if (!node) return [];
+  if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') return [node.text];
+  if (!node.type.endsWith('_pattern')) return [];
+  const part = node.childForFieldName('left') ?? node.childForFieldName('value');
+  return part ? boundNames(part) : named(node).flatMap(boundNames);
+}
+
 /**
  * Record what `node` declares. `outer` is the whole statement (with its `export`
  * and decorators), which is the range a developer thinks of as "the function".
@@ -292,11 +301,12 @@ function declare(node: Node, outer: Node, info: FileInfo, exported: boolean): st
     for (const declarator of declarators) {
       // An exported one is still this file's declaration; `references` picks its require() up as a use.
       if (!exported && requireInto(declarator, info)) continue;
-      const name = declarator.childForFieldName('name');
-      if (name?.type !== 'identifier') continue;
+      const bound = boundNames(declarator.childForFieldName('name'));
+      if (!bound.length) continue;
       const value = declarator.childForFieldName('value');
-      add(info, name.text, value && FUNCTION_VALUES.has(value.type) ? 'function' : 'variable', declarators.length === 1 ? outer : declarator, exported, declarator);
-      names.push(name.text);
+      const used = references(declarator, info);
+      for (const [i, name] of bound.entries()) add(info, name, value && FUNCTION_VALUES.has(value.type) ? 'function' : 'variable', declarators.length === 1 ? outer : declarator, exported, declarator, name, i * used.refs.length > MAX_TOGETHER ? NOTHING : used);
+      names.push(...bound);
     }
     return names;
   }
