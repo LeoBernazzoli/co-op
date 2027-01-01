@@ -239,6 +239,7 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
     twice.add(name);
   };
   let attributes: Node[] = [];
+  const wordsOf = (attribute: Node): string[] => attribute.text.replace(/\b(doc|serde|error|cfg|repr|allow|expect)\b[^]*/, '$1').match(/\w+/g) ?? [];
   for (const node of named(root)) {
     if (node.type === 'attribute_item') {
       attributes.push(node);
@@ -246,8 +247,12 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
     }
     const name = node.childForFieldName('name')?.text;
     const type = node.type === 'impl_item' ? /^\w+/.exec(node.childForFieldName('type')?.text ?? '')?.[0] : name;
-    const words = attributes.flatMap((attribute) => attribute.text.replace(/\b(doc|serde|error|cfg|repr|allow|expect)\b[^]*/, '$1').match(/\w+/g) ?? []);
-    if (type && (/^(struct|enum|union|impl)_item$/.test(node.type) && words.some((word) => !PLAIN.test(word)))) (info.open ??= []).push(type);
+    const words = attributes.flatMap(wordsOf);
+    const given = /^(struct|enum|union|impl)_item$/.test(node.type) && words.some((word) => !PLAIN.test(word));
+    if (type && given) (info.open ??= []).push(type);
+    // A derive writes functions of a type, and no variant of an enum: only an attribute that is not a derive, whose macro
+    // may write the whole enum anew, leaves the variants unknown.
+    const exact = given && node.type === 'enum_item' && attributes.every((attribute) => /^#\[\s*derive\b/.test(attribute.text) || wordsOf(attribute).every((word) => PLAIN.test(word)));
     attributes = [];
     if (node.type === 'foreign_mod_item') for (const item of named(node.childForFieldName('body'))) names.set(item.childForFieldName('name')?.text ?? '', null);
     // shortcut: a macro that is gone is never told, since an exported one may be in any file of the crate; look for it there if one is missed.
@@ -261,10 +266,13 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
     }
     if (!type || node.childForFieldName('trait')) continue;
     if (!/^(struct|enum|union|impl)_item$/.test(node.type)) continue;
-    for (const item of named(node.childForFieldName('body'))) {
+    const body = named(node.childForFieldName('body'));
+    const macro = body.some((item) => item.type === 'macro_invocation');
+    if (macro) (info.open ??= []).push(type);
+    for (const item of body) {
       const own = item.childForFieldName('name')?.text;
       if (own) callable(item, `${type}.${own}`);
-      if (item.type === 'macro_invocation') (info.open ??= []).push(type);
+      if (exact && !macro && own) (info.variants ??= []).push(`${type}.${own}`);
     }
   }
 }

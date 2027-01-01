@@ -174,11 +174,19 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
     // The file's own folder counts for a script run from it: last.
     if (dirs[0] === own) dirs.push(dirs.shift() as string);
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, 'src', specifier)]));
-    const name = specifier.split('/', 1)[0] as string;
-    if (aliases.projects && Object.hasOwn(aliases.projects, name)) {
-      // Not when the import is of a file nearer by, which may be none of `candidates`.
-      const near = dirs.flatMap((dir) => [posix.join(dir, name), posix.join(dir, 'src', name)]);
-      if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(aliases.projects[name] as string, specifier));
+    if (aliases.projects) {
+      const parts = specifier.split('/');
+      const name = parts[0] as string;
+      let project: string | undefined;
+      for (let i = parts.length; i > 0 && !project; i--) {
+        const key = parts.slice(0, i).join('/');
+        if (Object.hasOwn(aliases.projects, key)) project = aliases.projects[key];
+      }
+      if (project) {
+        // Not when the import is of a file nearer by, which may be none of `candidates`.
+        const near = dirs.flatMap((dir) => [posix.join(dir, name), posix.join(dir, 'src', name)]);
+        if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(project, specifier));
+      }
     }
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;

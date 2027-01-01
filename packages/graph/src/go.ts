@@ -112,7 +112,8 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     return type && free(type.of || type.name) ? { ...type, steps: [] } : null;
   };
   const step = (value: Value | null | undefined, to: string): Value | null => (value && !value.many && value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null);
-  const elementOf = (value: Value | null | undefined): Value | null => (value?.channel ? null : value?.many ? { ...value, many: false } : value?.held || value?.steps.length ? step(value, '[]') : null);
+  /** Of a type with a name, its declaration tells (`type Levels []Level`): that is a step. */
+  const elementOf = (value: Value | null | undefined): Value | null => (value?.channel ? null : value?.many ? { ...value, many: false } : step(value, '[]'));
   const received = (value: Value | null | undefined): Value | null => (value?.channel ? { ...value, many: false, channel: undefined } : value?.held || value?.steps.length ? step(value, '<-') : null);
   /** What an expression gives, where its own text and the declarations it names tell. */
   const valueOf = (node: Node | null | undefined): Value | null => {
@@ -178,7 +179,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   /** `{A: 1}` of a type: a bare key is a field of a struct, or a constant of a map or an array. */
   const literal = (body: Node | null, value: Value | null, indexed: boolean): void => {
     const items = named(body);
-    if (value && !value.many && !value.held && !indexed && items.length && items.every((item) => item.type !== 'keyed_element')) use({ of: value.of, name: value.name }, undefined, { at: [], gives: items.length });
+    if (value && !value.many && !value.held && !value.steps.length && !indexed && items.length && items.every((item) => item.type !== 'keyed_element')) use({ of: value.of, name: value.name }, undefined, { at: [], gives: items.length });
     for (const item of items) {
       const key = item.type === 'keyed_element' ? named(item.childForFieldName('key'))[0] : null;
       const element = named(item.type === 'keyed_element' ? item.childForFieldName('value') : item)[0];
@@ -326,7 +327,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     const name = spec.childForFieldName('name')?.text;
     const type = spec.childForFieldName('type');
     if (!name || !type) return;
-    add(name, type.type === 'interface_type' ? 'interface' : 'type', range, used(() => visit(spec)));
+    add(name, type.type === 'interface_type' ? 'interface' : 'type', range, used(() => visit(spec)), goType(type.text)?.channel ? undefined : own(spec, type.text));
     // The fields and methods of another type, which nothing here tells: `type A = B`, `type A B`, an embedded type.
     let open = spec.type === 'type_alias' || (goType(type.text)?.many === false && !PREDECLARED.has(type.text));
     // Once is enough for a check: its text was read with the type.
