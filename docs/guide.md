@@ -1110,7 +1110,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A macro, and what is written inside a macro's call.
 - A file that declares things by a macro, or passes on `other::*`.
 - A member that another `impl`, a `Deref` or a trait may give (every function of `Iterator`, or of any trait from another crate).
-- A type with a derive or an attribute that co-op does not know.
+- A function of a type with a derive or an attribute that co-op does not know; and any member of a type whose attribute is not a derive (`#[bitflags]`), which a macro may write anew. The variants of an enum that has derives only are told: a derive writes functions of the type, and no variant.
 - The members of a type that has become an alias (`type Level = Stock<u32>`).
 - What comes from another crate of the repository whose folder was moved or deleted.
 
