@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+d175ce04cc" : "dev";
+var BUILD = true ? "2.0.9+102b29d6e8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1837,7 +1837,10 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     follow(paths);
     if (baseUrl !== null) bases.push(posix.join(baseUrl, specifier));
     const name = /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? "";
-    if (aliases.packages && Object.hasOwn(aliases.packages, name)) follow(aliases.packages[name]);
+    const asked2 = aliases.published?.get(name);
+    let asks = posix.dirname(from);
+    while (asked2 && asks !== "." && !asked2.has(asks)) asks = posix.dirname(asks);
+    if (aliases.packages && Object.hasOwn(aliases.packages, name) && !asked2?.get(asks)) follow(aliases.packages[name]);
     const own = specifier.startsWith("#") ? aliases.imports?.find(([dir]) => dir === "." || from.startsWith(`${dir}/`))?.[1].find(fits) : void 0;
     if (own) follow([own]);
   }
@@ -2365,19 +2368,30 @@ function aliasesIn(root, dir, shared2) {
   }
   return null;
 }
-function packages(root, files, tree) {
-  const found = {};
-  for (const file of files.filter((file2) => /\/package\.json$/.test(file2)).sort((a, b) => a.split("/").length - b.split("/").length)) {
-    let config = null;
+function textOf(root, file) {
+  try {
+    return readFileSync6(join5(root, file), "utf8");
+  } catch {
+    return null;
+  }
+}
+function manifests(root, files, tree) {
+  const paths = files.filter((file) => file.endsWith("/package.json")).sort((a, b) => a.split("/").length - b.split("/").length);
+  return new Map(["package.json", ...paths].map((file) => {
     try {
-      config = JSON.parse((tree?.get(file) ?? readFileSync6(join5(root, file), "utf8")).replace(/^\uFEFF/, ""));
+      return [posix2.dirname(file), JSON.parse((tree?.get(file) ?? textOf(root, file) ?? "{}").replace(/^\uFEFF/, ""))];
     } catch {
+      return [posix2.dirname(file), null];
     }
+  }));
+}
+function packages(all) {
+  const found = {};
+  for (const [dir, config] of all) {
     const name = config?.name;
-    if (!config || typeof name !== "string" || !name || Object.hasOwn(found, name)) continue;
-    const targets = (value) => typeof value === "string" ? [posix2.join(posix2.dirname(file), value)] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
+    if (dir === "." || !config || typeof name !== "string" || !name || Object.hasOwn(found, name)) continue;
+    const targets = (value) => typeof value === "string" ? [posix2.join(dir, value)] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
     const sources = (value) => targets(value).flatMap((path) => {
-      const dir = posix2.dirname(file);
       const source = /^(?!src\/)[^/]+\/(.+?)((\.d)?\.[cm]?[jt]sx?)?$/.exec(posix2.relative(dir, path))?.[1];
       return source ? [posix2.join(dir, "src", source), posix2.join(dir, source)] : [];
     });
@@ -2397,19 +2411,57 @@ function packages(root, files, tree) {
   }
   return found;
 }
+function pnpmGlobs(text2) {
+  const body = text2.split(/^packages:[ \t]*(?:#.*)?\r?$/m)[1]?.split(/^[^\s#-]/m)[0] ?? "";
+  const globs = body.split(/\r?\n/).filter((line) => !/^\s*(#.*)?$/.test(line)).map((line) => /^\s*-\s+(?:'([^']+)'|"([^"\\]+)"|([^\s'"!&*|>%@`{[]\S*))\s*(?:#.*)?$/.exec(line)?.slice(1).find(Boolean));
+  return globs.length && globs.every((glob) => glob !== void 0) ? globs : ["**"];
+}
+function workspaces(root, files, all) {
+  const beside = new Set(files.filter((file) => /(^|\/)(pnpm-workspace\.yaml|lerna\.json|rush\.json)$/.test(file)));
+  const found = [.../* @__PURE__ */ new Set([...all.keys(), ...[...beside].map((file) => posix2.dirname(file))])].flatMap((top) => {
+    const said = all.get(top) === null ? "**" : all.get(top)?.workspaces;
+    const list = said?.packages ?? said;
+    const globs = Array.isArray(list) ? [...list] : said ? ["**"] : [];
+    const [yaml, ...others] = ["pnpm-workspace.yaml", "lerna.json", "rush.json"].map((name) => posix2.join(top, name));
+    if (beside.has(yaml)) globs.push(...pnpmGlobs(textOf(root, yaml) ?? ""));
+    else if (!said && others.some((file) => beside.has(file))) globs.push("**");
+    const rules = globs.map(String).flatMap((glob) => {
+      const [leaves, odd] = [glob.startsWith("!"), /[?{}()[\]\\]/.test(glob)];
+      if (leaves && odd) return [];
+      const pattern = posix2.join(top, odd ? "**" : glob.slice(Number(leaves)), "/").replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+      return [{ leaves, fits: new RegExp(`^${pattern.replace(/(\*\*\/)+|\*+/g, (stars) => stars.endsWith("/") ? "(.+/)?" : "[^/]*")}$`) }];
+    });
+    return rules.length ? [/* @__PURE__ */ new Set([top, ...[...all.keys()].filter((dir) => rules.findLast(({ fits }) => fits.test(`${dir}/`))?.leaves === false)])] : [];
+  });
+  for (const inner of found) for (const outer of found) if (outer.has(inner.values().next().value)) for (const dir of inner) outer.add(dir);
+  return found;
+}
+function published(joined2, all) {
+  const home = new Map([...all].slice(1).reverse().map(([dir, config]) => [config?.name, dir]));
+  const found = /* @__PURE__ */ new Map();
+  for (const [dir, config] of all) {
+    const around = joined2.filter((one) => one.has(dir));
+    const asked2 = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "overrides", "resolutions"].flatMap((list) => Object.entries(config?.[list] ?? {}));
+    const here = [...config ? [config.name] : home.keys()].map((name) => [name, null]);
+    for (const [name, version2] of [...here, ...asked2]) {
+      const at = home.get(name);
+      if (at === void 0) continue;
+      const taken2 = typeof version2 === "string" && /^(npm:.*|(?!\.)[^:/\\]*)$/.test(version2) && all.get(at)?.private !== true && !around.some((one) => one.has(at));
+      const dirs = found.get(name) ?? /* @__PURE__ */ new Map();
+      found.set(name, dirs.set(dir, taken2 && dirs.get(dir) !== false));
+    }
+  }
+  for (const [name, dirs] of found) if (![...dirs.values()].includes(true)) found.delete(name);
+  return found;
+}
 function sharedConfigs(files, packages2) {
   const configs = new Set(files.filter((file) => file.endsWith(".json") && !/(^|\/)node_modules\//.test(file)));
   const find = (name) => resolveAmong("", name, configs, { baseUrl: null, paths: [], packages: packages2 }, configs);
   return (name) => /^[./]/.test(name) ? null : find(name) ?? find(`${name}.json`) ?? find(`${name}/tsconfig.json`);
 }
-function ownImports(root, files) {
-  const dirs = /* @__PURE__ */ new Set([".", ...files.filter((file) => /\/package\.json$/.test(file)).map((file) => posix2.dirname(file))]);
-  const found = [...dirs].sort((a, b) => b.split("/").length - a.split("/").length || Number(a === ".") - Number(b === ".")).map((dir) => {
-    let names;
-    try {
-      names = JSON.parse(readFileSync6(join5(root, dir, "package.json"), "utf8").replace(/^\uFEFF/, ""))?.imports;
-    } catch {
-    }
+function ownImports(all) {
+  const found = [...all].sort(([a], [b]) => b.split("/").length - a.split("/").length || Number(a === ".") - Number(b === ".")).map(([dir, config]) => {
+    const names = config?.imports;
     const targets = (value) => typeof value === "string" ? value.startsWith("./") ? [posix2.join(dir, value)] : [] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
     const paths = Object.entries(names && typeof names === "object" ? names : {}).filter(([name]) => name.startsWith("#")).map(([name, value]) => aliasOf(name, targets(value)));
     return [dir, paths.sort((a, b) => Number(b.exact) - Number(a.exact) || b.prefix.length - a.prefix.length || b.suffix.length - a.suffix.length)];
@@ -2489,16 +2541,18 @@ function projects2(files) {
 function loadAliases(root, files = [], theirs = []) {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix2.dirname(file)));
   const nested = [];
-  const npm = packages(root, files);
+  const all = manifests(root, files);
+  const npm = packages(all);
   const shared2 = sharedConfigs(files, npm);
   for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
     const aliases = aliasesIn(root, dir, shared2);
     if (aliases) nested.push([dir, aliases]);
   }
   const rust = crates(root, files);
-  const imports = ownImports(root, files);
+  const imports = ownImports(all);
+  const taken2 = published(workspaces(root, files, all), all);
   const python = projects2([...files, ...theirs]);
-  return { ...aliasesIn(root, ".", shared2) ?? { baseUrl: null, paths: [] }, nested, packages: npm, modules: goModules(root, files), ...imports.length && { imports }, ...rust.length && { crates: rust }, ...Object.keys(python).length && { projects: python } };
+  return { ...aliasesIn(root, ".", shared2) ?? { baseUrl: null, paths: [] }, nested, packages: npm, ...taken2.size && { published: taken2 }, modules: goModules(root, files), ...imports.length && { imports }, ...rust.length && { crates: rust }, ...Object.keys(python).length && { projects: python } };
 }
 var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
 var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
@@ -3092,7 +3146,7 @@ var LocalGraph = class _LocalGraph {
   /** `source` as it is in `tree` for a file that imports its package by name: of a package that moved, package.json and all, the name leads to the new folder. */
   inMovedPackage(path, source, uses, tree) {
     const files = [...tree.keys()].filter((file) => tree.get(file) !== null);
-    const aliases = { baseUrl: null, paths: [], packages: packages(this.repo.root, files, tree) };
+    const aliases = { baseUrl: null, paths: [], packages: packages(manifests(this.repo.root, files, tree)) };
     const found = new Set(uses.map(({ from, index }) => {
       const at2 = from.startsWith(".") ? null : resolveAmong(path, from, new Set(files), aliases);
       return at2 && posix2.join(at2, posix2.relative(index?.path ?? source, source));
@@ -4300,14 +4354,14 @@ var isLockFile = (path) => LOCK_FILES.has(baseName(path));
 var manifestsOf = (path, theirs) => {
   const folder = path.slice(0, path.lastIndexOf("/") + 1);
   const configured = LOCK_FILES.get(baseName(path));
-  const manifests = Array.isArray(configured) ? configured : [configured];
-  return theirs.filter((other) => other.startsWith(folder) && manifests.includes(baseName(other))).sort();
+  const manifests2 = Array.isArray(configured) ? configured : [configured];
+  return theirs.filter((other) => other.startsWith(folder) && manifests2.includes(baseName(other))).sort();
 };
-function noteLock(path, user, manifests, adopt2) {
+function noteLock(path, user, manifests2, adopt2) {
   const said = `coop: ${path} would not merge with ${user}'s unmerged version. Do not edit it by hand.`;
   if (!adopt2) return `${said} Say in your final answer that whoever merges second installs again to write it.`;
-  const take = `run \`coop adopt ${[...manifests, path].map(shellPath).join(" ")} --from ${shellName(user)}\``;
-  const first = manifests.length ? ` If ${manifests.map(safeName).join(" or ")} does not merge either, undo your change to it first and make it again after.` : "";
+  const take = `run \`coop adopt ${[...manifests2, path].map(shellPath).join(" ")} --from ${shellName(user)}\``;
+  const first = manifests2.length ? ` If ${manifests2.map(safeName).join(" or ")} does not merge either, undo your change to it first and make it again after.` : "";
   return baseName(path) === "go.sum" ? `${said} Now ${take}: it keeps the lines of both. Then build, without \`go mod tidy\`: it drops what only their code uses.${first}` : `${said} Now ${take} (theirs replaces yours), then your package manager's install or lock command, which adds your dependencies to it.${first}`;
 }
 function noteUntried(path, user, why) {
@@ -4342,7 +4396,7 @@ function notePushed(path, main2, { name, spec, author, at, conflicts }, others) 
 }
 var noteBehind = (path, user, merge) => `coop: a part of your branch is on main already, and ${user} changed ${path} there since. Commit, then ${merge}, before their branch is merged: once it is on main too, git conflicts in that part.`;
 var noteMainMoved = (path, there, user, more2, merge) => `coop: main moved ${safeName(path)} to ${safeName(there)}, where ${user} has unmerged changes to it${more2 ? `; the same goes for ${more2} more of the files you changed` : ""}. To git that is one file, and co-op does not try the two versions. Commit, then ${merge}, before you go on with it.`;
-function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests = [], once: once2, between, main: main2 = false } = {}) {
+function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests: manifests2 = [], once: once2, between, main: main2 = false } = {}) {
   const count2 = trialCount(report);
   const { path } = report;
   const user = fromName(report);
@@ -4365,7 +4419,7 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
     return `${said} ${adopt2 === "first" ? `${buildOnRestructure(user)} Otherwise tell` : "Tell"} your user, or settle it with: coop msg send ${shellName(report.user)} "..."`;
   }
   if (report.split) return `coop: ${saidSplit(path, user, report.split)}: ${atMerge} ${waySplit(report, report.split, adopt2 !== "no", after)}`;
-  if (isLockFile(path) && !main2) return noteLock(path, user, manifests, adopt2 !== "no");
+  if (isLockFile(path) && !main2) return noteLock(path, user, manifests2, adopt2 !== "no");
   const where = [...report.conflicts].sort((a, b) => Number(Boolean(a.main || a.taken)) - Number(Boolean(b.main || b.taken))).slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? linesOf2(conflict.lines) : "";
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : "";
@@ -7048,7 +7102,7 @@ ${state2}`;
     const [told, peer] = [toldTrial.get(key3), peers.get(key3.slice(0, key3.indexOf("|")))];
     const on = branchOnDisk(repo.gitDir);
     if (told?.text && (!(peer?.online && peer.code) || told.on !== on)) {
-      if (textOf(readOwn(key3.slice(key3.indexOf("|") + 1))) !== told.text) return false;
+      if (textOf2(readOwn(key3.slice(key3.indexOf("|") + 1))) !== told.text) return false;
       told.on = on;
     }
     return told !== void 0 && changedIn(peer?.lights) && (n.at >= scannedAt || changedIn(own.lights));
@@ -7572,7 +7626,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return code2 === "ENOENT" || code2 === "ENOTDIR" ? hidden.get(path)?.includes("\0") ? { error: "a binary file" } : { text: hidden.get(path) ?? null } : { error: "not readable" };
     }
   };
-  const textOf = (file) => digest("error" in file ? file.error : file.text ?? "\0");
+  const textOf2 = (file) => digest("error" in file ? file.error : file.text ?? "\0");
   const justEmptied = (path, file) => "text" in file && file.text === "" && Date.now() - (statSync5(join10(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0) < EMPTIED_MS;
   const answerCode = async (from, user, request2, again = false) => {
     const blank = { id: request2.id, ok: false, error: "", path: request2.path, symbol: request2.symbol, status: "modified", base: "", text: "", lines: null, truncated: false };
@@ -7605,7 +7659,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const disk = ignored ? { text: null } : onDisk;
     if (disk.text !== null && filtered2) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
     const on = branchOnDisk(repo.gitDir);
-    if (rules === null || rulesOf([request2.path]) !== rules || textOf(readOwn(request2.path)) !== textOf(onDisk) || on && on !== own.branch) {
+    if (rules === null || rulesOf([request2.path]) !== rules || textOf2(readOwn(request2.path)) !== textOf2(onDisk) || on && on !== own.branch) {
       return again ? send({ error: `${me}'s ${request2.path} was being written: try again in a moment` }) : rescan().then(() => answerCode(from, user, request2, true));
     }
     if (unmerged3) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
@@ -8207,7 +8261,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const theirs = await theirVersion(peer, light);
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? theirs.error.includes(FILTERED) ? `${FILTERED}theirs, to coop it is a binary file` : "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
       const shared2 = sharedSnapshot(path, peer);
-      const text2 = textOf(mine);
+      const text2 = textOf2(mine);
       const to = moving.get(key3);
       const lights = to ? [own, ...peers.values()].flatMap((one) => one.lights.filter((light2) => light2.path === to)) : [own.lights, peer.lights];
       const state2 = `${text2}|${theirs.base}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${takenAt(path)[0]?.baseHash ?? ""}|${ownFork}|${pushed.tip}|${sharedCommit(peer, theirs) ?? ""}|${mine.text !== null && theirs.status === "modified" ? "" : digest(JSON.stringify(lights))}`;
