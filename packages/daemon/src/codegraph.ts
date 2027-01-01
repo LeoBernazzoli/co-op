@@ -40,7 +40,7 @@ export interface Relations {
 function parseLooseJson(text: string): unknown {
   let out = '';
   let inString = false;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = text.startsWith('\uFEFF') ? 1 : 0; i < text.length; i++) {
     const char = text[i] as string;
     if (inString) {
       out += char;
@@ -152,7 +152,7 @@ function packages(root: string, files: readonly string[], tree?: ReadonlyMap<str
   for (const file of files.filter((file) => /\/package\.json$/.test(file)).sort((a, b) => a.split('/').length - b.split('/').length)) {
     let config: { name?: unknown; exports?: unknown; types?: unknown; main?: unknown } | null = null;
     try {
-      config = JSON.parse(tree?.get(file) ?? readFileSync(join(root, file), 'utf8'));
+      config = JSON.parse((tree?.get(file) ?? readFileSync(join(root, file), 'utf8')).replace(/^\uFEFF/, ''));
     } catch {
       // Gone since it was listed, or a template.
     }
@@ -190,7 +190,7 @@ function ownImports(root: string, files: readonly string[]): NonNullable<Aliases
   const found = [...dirs].sort((a, b) => b.split('/').length - a.split('/').length || Number(a === '.') - Number(b === '.')).map((dir): [string, Aliases['paths']] => {
     let names: unknown;
     try {
-      names = (JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')) as { imports?: unknown } | null)?.imports;
+      names = (JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8').replace(/^\uFEFF/, '')) as { imports?: unknown } | null)?.imports;
     } catch {
       // None in the root, gone since it was listed, or a template.
     }
@@ -260,10 +260,40 @@ function crates(root: string, files: readonly string[]): [string, string][] {
 }
 
 /**
- * `baseUrl` and `paths` of the root tsconfig or jsconfig, and of every other
- * folder of `files` that has one of its own; and the npm packages, the names those give to files of their own, the Go modules and the Rust crates among them.
+ * The modules and packages that the Python projects of this repository (a uv workspace) have at their top, each with its folder:
+ * the project's `src/`, or the project itself when nothing is in there. Not one that two of them have: which is meant, no path tells.
  */
-export function loadAliases(root: string, files: readonly string[] = []): Aliases {
+function projects(files: readonly string[]): Record<string, string> {
+  const dirs = new Set(files.filter((file) => /(^|\/)pyproject\.toml$/.test(file)).map((file) => posix.dirname(file)));
+  const packaged = new Set(files.filter((file) => /(^|\/)__init__\.py$/.test(file)).map((file) => posix.dirname(file)));
+  const tops = new Map<string, Set<string>>();
+  for (const file of dirs.size ? files : []) {
+    if (!file.endsWith('.py')) continue;
+    let dir = posix.dirname(file);
+    while (dir !== '.' && !dirs.has(dir)) dir = posix.dirname(dir);
+    const src = posix.join(dir, 'src');
+    const top = file.startsWith(`${src}/`) && !packaged.has(src) ? src : dir;
+    // What is in a package is never imported by its bare name.
+    if (packaged.has(top)) continue;
+    const name = (top === '.' ? file : file.slice(top.length + 1)).split('/', 1)[0] as string;
+    tops.set(top, (tops.get(top) ?? new Set()).add(name.replace(/\.py$/, '')));
+  }
+  const found = new Map<string, string | null>();
+  for (const [top, names] of tops) {
+    // Beside a `src/` are the tests and the scripts of the project, which no other one imports.
+    if (tops.has(posix.join(top, 'src'))) continue;
+    for (const name of names) found.set(name, found.has(name) ? null : top);
+  }
+  // The root is above every file: its own are found without this.
+  return Object.fromEntries([...found].filter((item): item is [string, string] => item[1] !== null && item[1] !== '.'));
+}
+
+/**
+ * `baseUrl` and `paths` of the root tsconfig or jsconfig, and of every other
+ * folder of `files` that has one of its own; and the npm packages, the names those give to files of their own, the Go modules, the Rust crates and the Python projects among them.
+ * `theirs`: files that only a teammate has, which may be of a Python project that is not here yet.
+ */
+export function loadAliases(root: string, files: readonly string[] = [], theirs: Iterable<string> = []): Aliases {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
   const nested: [string, Aliases][] = [];
   const npm = packages(root, files);
@@ -274,7 +304,8 @@ export function loadAliases(root: string, files: readonly string[] = []): Aliase
   }
   const rust = crates(root, files);
   const imports = ownImports(root, files);
-  return { ...(aliasesIn(root, '.', shared) ?? { baseUrl: null, paths: [] }), nested, packages: npm, modules: goModules(root, files), ...(imports.length && { imports }), ...(rust.length && { crates: rust }) };
+  const python = projects([...files, ...theirs]);
+  return { ...(aliasesIn(root, '.', shared) ?? { baseUrl: null, paths: [] }), nested, packages: npm, modules: goModules(root, files), ...(imports.length && { imports }), ...(rust.length && { crates: rust }), ...(Object.keys(python).length && { projects: python }) };
 }
 
 /** Rust: functions that a type also has by a derive, or by a trait everyone has in scope. */
@@ -429,7 +460,8 @@ export class LocalGraph {
     const others = new Set(also);
     const objects = new Set<string>();
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
-      if (item.imported === 'default' || item.imported === '*' || (!item.local && !passed)) continue;
+      // Of a default import only what its signature asks is compared: nobody is asked about one that is not called or drawn.
+      if (item.imported === '*' || (item.imported === 'default' && !item.jsx && !item.calls) || (!item.local && !passed)) continue;
       const source = this.graph.resolveImport(path, item);
       // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
       const module = `${item.from}/${item.imported}`;
@@ -1056,7 +1088,8 @@ export class LocalGraph {
       }
     }
     for (const { imported, fields = [], members = [], literals = [], indirect, index, spaces } of imports) {
-      if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
+      // `export { default } from './Row'` may be a default export of the file itself now.
+      if (imported === 'default' || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
       } else {
@@ -1121,7 +1154,7 @@ export class LocalGraph {
         const short = next.params.slice(count);
         for (const param of short.length === added.length ? added : short) parts.add(param);
       }
-      if (parts.size) found.set(imported, [...parts]);
+      if (parts.size) found.set(imported === 'default' ? item.local : imported, [...parts]);
     }
     return found;
   }

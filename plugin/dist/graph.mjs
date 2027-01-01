@@ -4153,6 +4153,8 @@ function signatures(root, shapes) {
   const functions = [];
   const overloaded = /* @__PURE__ */ new Set();
   for (const statement of root.namedChildren) {
+    const value = statement?.type === "export_statement" ? statement.childForFieldName("value") : null;
+    if (value?.type === "arrow_function" || value?.type === "function_expression") functions.push(["default", value]);
     const node = statement?.type === "export_statement" ? statement.childForFieldName("declaration") : statement;
     if (!node) continue;
     const name2 = node.childForFieldName("name")?.text;
@@ -4166,11 +4168,11 @@ function signatures(root, shapes) {
     } else if (node.type === "lexical_declaration") {
       for (const declarator of node.namedChildren) {
         const id = declarator?.childForFieldName("name");
-        const value = declarator?.childForFieldName("value");
-        if (id?.type !== "identifier" || value?.type !== "arrow_function" && value?.type !== "function_expression") continue;
+        const value2 = declarator?.childForFieldName("value");
+        if (id?.type !== "identifier" || value2?.type !== "arrow_function" && value2?.type !== "function_expression") continue;
         const type = declarator?.childForFieldName("type");
         if (type && !COMPONENT_TYPE.test(type.firstNamedChild?.childForFieldName("name")?.text ?? "")) continue;
-        functions.push([id.text, value, type ?? void 0]);
+        functions.push([id.text, value2, type ?? void 0]);
       }
     }
   }
@@ -5093,6 +5095,11 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
     if (dirs[0] === own) dirs.push(dirs.shift());
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
+    const name2 = specifier.split("/", 1)[0];
+    if (aliases.projects && Object.hasOwn(aliases.projects, name2)) {
+      const near = dirs.flatMap((dir) => [posix.join(dir, name2), posix.join(dir, "src", name2)]);
+      if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(aliases.projects[name2], specifier));
+    }
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
     const fits = (alias) => (alias.exact ? specifier === alias.prefix : specifier.length >= alias.prefix.length + alias.suffix.length) && specifier.startsWith(alias.prefix) && specifier.endsWith(alias.suffix);
@@ -5792,7 +5799,10 @@ function usesOf2(root, java, info2) {
         const inferred = type?.text === "var";
         bind(names, item.childForFieldName("name")?.text, item.childForFieldName("dimensions") ? null : inferred ? typeOf(java ? item.childForFieldName("value") : named(item).at(-1)) : typeName(type));
       }
-    } else if (/^(lambda_expression|inferred_parameters|record_pattern_component|type_pattern|spread_parameter)$/.test(node.type)) {
+    } else if (/^(type_pattern|record_pattern_component)$/.test(node.type)) {
+      const [written, name2] = named(node);
+      if (name2?.type === "identifier") bind(names, name2.text, typeName(written));
+    } else if (/^(lambda_expression|inferred_parameters|spread_parameter)$/.test(node.type)) {
       for (const item of node.type === "lambda_expression" ? field(node, "parameters") : named(node)) {
         if (/^(identifier|implicit_parameter|variable_declarator)$/.test(item.type)) bind(names, item.childForFieldName("name")?.text ?? item.text, null);
       }
@@ -6064,9 +6074,18 @@ function withPlainTypeArguments(source, parser) {
   }
   return out2 + source.slice(done);
 }
+var JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|\{/gu;
+function withoutModuleImports(source) {
+  let inType = false;
+  return source.replace(JAVA_TOKEN, (token) => {
+    inType ||= token === "{";
+    return token.startsWith("import") && !inType ? token.replace(/./g, " ") : token;
+  });
+}
 function readable(source, grammar, parser) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
   if (grammar === "python") return withoutDefaults(source);
+  if (grammar === "java") return withoutModuleImports(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
   return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"), parser);
 }
@@ -6390,6 +6409,10 @@ function extract(root, check) {
       info2.namedExports.set(name2, shapes.get(local) ?? null);
       const signature = asked.get(local);
       if (signature) info2.signatures.set(name2, signature);
+    }
+    const main = info2.defaultExport && asked.get(info2.defaultExport);
+    if (main) {
+      for (const name2 of ["default", info2.defaultExport]) if (!info2.namedExports.has(name2)) info2.signatures.set(name2, main);
     }
     for (const item of info2.reexports) info2.namedExports.set(item.exported, null);
     if (!named2(root).some((node) => node.type === "export_statement")) for (const name2 of commonNames(root)) info2.namedExports.set(name2, null);

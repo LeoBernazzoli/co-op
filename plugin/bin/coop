@@ -1,3 +1,16 @@
 #!/bin/sh
 # `coop` for people and agents: the same bundle the hooks run.
-exec node "$(dirname "$0")/../dist/coop.mjs" "$@"
+script=$0
+case "$script" in
+  /*) ;;
+  *) script=./$script ;;
+esac
+while [ -L "$script" ]; do
+  target=$(readlink "$script") || exit $?
+  case "$target" in
+    /*) script=$target ;;
+    *) script=$(dirname "$script")/$target ;;
+  esac
+done
+dir=$(CDPATH= cd -P "$(dirname "$script")" && pwd -P) || exit $?
+exec node "$dir/../dist/coop.mjs" "$@"
