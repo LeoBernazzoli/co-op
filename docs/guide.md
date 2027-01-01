@@ -345,7 +345,7 @@ Use it while a session is open in that checkout. A terminal does not have the pl
 
 #### Notes to a teammate
 
-Send a note with `coop msg send`; nobody waits for the answer. The note arrives at the other agent's next tool call, or when its next session starts if this one is over. Until that agent connects, the note waits.
+Send a note with `coop msg send`; nobody waits for the answer. The note arrives at the other agent's next tool call, or when its next session starts if this one is over. Until that agent connects, the note waits. On a relay where people were [invited](#inviting-and-removing-people), a note to a name that was never invited to this repository is refused, and the sender is told so.
 
 A note goes to a person: every checkout of theirs gets it. One sent to `alice:feat/export` starts with `(for feat/export)`, and arrives also when none of them is on that branch any more.
 

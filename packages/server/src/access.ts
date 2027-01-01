@@ -165,6 +165,12 @@ export class People {
     return row ? personFromRow(row) : null;
   }
 
+  /** Whether someone of that name was invited to the room's repository. Also when they were removed since: the notes that wait for them stay theirs. */
+  invitedTo(name: string, room: string): boolean {
+    const row = this.db.prepare('SELECT * FROM access WHERE name_key = ?').get(nameKey(name.trim()));
+    return row !== undefined && opens(personFromRow(row), room);
+  }
+
   /** One statement for all of them: each commit waits for the disk, and the relay with it. */
   seen(hashes: string[]): void {
     this.db.prepare('UPDATE access SET last_seen = ? WHERE secret_hash IN (SELECT value FROM json_each(?))').run(Date.now(), JSON.stringify(hashes));
@@ -208,10 +214,12 @@ const personFromRow = (row: Record<string, unknown>): Person => ({
   removed: row.removed === 1,
 });
 
+const opens = (person: Person, room: string): boolean => person.repos.some((repo) => roomFor(repo) === room);
+
 /** Whether the access is one, still, and opens the room; else the refusal, as `fail` takes it. */
 export function refusal(person: Person | null, room: string): [code: string, message: string, reason?: string] | null {
   if (!person) return ['auth', 'unknown access: this relay lets in who has a personal invite. Ask whoever runs it for one (coop-server invite)', 'unknown'];
   if (person.removed) return ['auth', 'this access was removed. Ask whoever runs the relay for a new invite (coop-server invite)', 'removed'];
-  if (!person.repos.some((repo) => roomFor(repo) === room)) return ['repository', 'this access does not open this repository. Ask whoever runs the relay to add it (coop-server allow --repo)'];
+  if (!opens(person, room)) return ['repository', 'this access does not open this repository. Ask whoever runs the relay to add it (coop-server allow --repo)'];
   return null;
 }

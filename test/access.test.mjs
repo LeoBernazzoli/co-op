@@ -368,6 +368,52 @@ test('a removed person is disconnected within seconds, and stays on the board as
   assert.equal((await join1x(t, restarted, { token: '' })).first.code, 'auth');
 });
 
+test('#733: a note to a name never invited to this repository is refused and not stored, and one to who was invited waits', async (t) => {
+  const { db, command, invite, relay: start } = folder(t);
+  const ann = await invite('ann', SHOP);
+  await invite('Bob', SHOP);
+  await invite('dora', DOCS);
+  await invite('zoe', SHOP);
+  await command('remove', 'zoe');
+  const relay = await start();
+  const a = await join1x(t, relay, { token: ann });
+  let sent = 0;
+  const note = async (to) => {
+    const id = `note-733-${++sent}`;
+    a.send({ t: 'note', id, to, about: '', text: `to ${to}` });
+    const { online, error } = await a.next('sent', (x) => x.id === id);
+    return { online, error };
+  };
+  const refused = (name) => ({ online: 0, error: `nobody called "${name}" was invited to this repository` });
+  assert.deepEqual(await note('bbo'), refused('bbo'));
+  assert.deepEqual(await note('dora'), refused('dora'), 'the same answer as for a name nobody has');
+  const kept = { online: 0, error: undefined };
+  assert.deepEqual(await note('bOB'), kept, 'invited, never connected');
+  assert.deepEqual(await note('ZOE'), kept, 'removed');
+  assert.deepEqual(await note('@all'), kept);
+  const direct = new DatabaseSync(db);
+  const stored = direct.prepare('SELECT to_user FROM note ORDER BY id').all().map((row) => row.to_user);
+  direct.close();
+  assert.deepEqual(stored, ['bOB', 'ZOE', '@all']);
+
+  const zoe = await join1x(t, relay, { token: await invite('zoe', SHOP) });
+  assert.deepEqual(zoe.first.notes.map((n) => n.text), ['to ZOE', 'to @all'], 'invited again, she has what waited');
+});
+
+test('#733: a relay with a team token, or without invites, keeps a note to any name', async (t) => {
+  const open = folder(t);
+  const team = folder(t);
+  // Invites are not used next to a team token, so they say nothing about who is there.
+  await team.invite('maya', SHOP);
+  for (const [relay, token] of [[await open.relay(), ''], [await team.relay('team-token'), 'team-token']]) {
+    const a = await join1x(t, relay, { token, user: 'ann' });
+    a.send({ t: 'note', id: 'note-733-any', to: 'bbo', about: '', text: 'for later' });
+    assert.equal((await a.next('sent')).error, undefined);
+    const b = await join1x(t, relay, { token, user: 'BBO' });
+    assert.deepEqual(b.first.notes.map((n) => n.text), ['for later']);
+  }
+});
+
 test('a relay with a team token works as before, says that names are not checked, and does not use accesses', async (t) => {
   const { invite, relay: start } = folder(t);
   const maya = await invite('maya', SHOP);

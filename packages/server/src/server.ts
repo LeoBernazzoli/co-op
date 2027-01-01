@@ -593,12 +593,17 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         });
       }
 
+      const everyone = fields.to === '@all';
+      // The same answer for a name that is invited to another repository only: one board does not learn who is on another.
+      if (me.access && !everyone && !people.invitedTo(fields.to, me.room)) {
+        return send(ws, { t: 'sent', id: fields.id, online: 0, error: `nobody called "${fields.to}" was invited to this repository` });
+      }
+
       const note: Note = { ...fields, from: me.user, fromClientId: me.clientId, at: now };
       if (!store.addNote(me.room, note)) return send(ws, { t: 'sent', id: fields.id, online: 0, error: 'duplicate note id' });
       noteTimes.set(limitKey, [...recent, now]);
 
       let online = 0;
-      const everyone = note.to === '@all';
       for (const [clientId, peer] of rooms.get(me.room) ?? []) {
         if (clientId === me.clientId) continue;
         if (!everyone && nameKey(peer.user) !== nameKey(note.to)) continue;
