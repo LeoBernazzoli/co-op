@@ -14,7 +14,7 @@ export interface SymbolInfo {
   refs: string[];
   /** `object.property` accesses on plain identifiers: how a namespace import is used. */
   memberRefs: string[];
-  /** Go, Java, C#, Rust: the text of its type, or for a function of the (first) type it returns. */
+  /** Go, Java, C#, Rust: the text of its type, or for a function of the (first) type it returns. Go: for a type, of the one it is made from (`[]Level`). */
   result?: string;
   /** Java, C#: the namespace its outermost type is in; none for the global one. */
   namespace?: string;

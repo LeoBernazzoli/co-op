@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+87e76ffe23" : "dev";
+var BUILD = true ? "2.0.9+6033964172" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1819,10 +1819,18 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
     if (dirs[0] === own) dirs.push(dirs.shift());
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
-    const name = specifier.split("/", 1)[0];
-    if (aliases.projects && Object.hasOwn(aliases.projects, name)) {
-      const near = dirs.flatMap((dir) => [posix.join(dir, name), posix.join(dir, "src", name)]);
-      if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(aliases.projects[name], specifier));
+    if (aliases.projects) {
+      const parts = specifier.split("/");
+      const name = parts[0];
+      let project;
+      for (let i = parts.length; i > 0 && !project; i--) {
+        const key2 = parts.slice(0, i).join("/");
+        if (Object.hasOwn(aliases.projects, key2)) project = aliases.projects[key2];
+      }
+      if (project) {
+        const near = dirs.flatMap((dir) => [posix.join(dir, name), posix.join(dir, "src", name)]);
+        if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(project, specifier));
+      }
     }
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
@@ -2528,15 +2536,36 @@ function projects2(files) {
     const src = posix2.join(dir, "src");
     const top = file.startsWith(`${src}/`) && !packaged.has(src) ? src : dir;
     if (packaged.has(top)) continue;
-    const name = (top === "." ? file : file.slice(top.length + 1)).split("/", 1)[0];
-    tops.set(top, (tops.get(top) ?? /* @__PURE__ */ new Set()).add(name.replace(/\.py$/, "")));
+    const parts = (top === "." ? file : file.slice(top.length + 1)).split("/");
+    const names = tops.get(top) ?? /* @__PURE__ */ new Set();
+    tops.set(top, names);
+    if (parts.length === 1) {
+      names.add(parts[0].replace(/\.py$/, ""));
+    } else {
+      let prefix = parts[0];
+      names.add(prefix);
+      for (let i = 1; i < parts.length - 1; i++) {
+        if (packaged.has(posix2.join(top, prefix))) break;
+        prefix = `${prefix}/${parts[i]}`;
+        names.add(prefix);
+      }
+    }
   }
   const found = /* @__PURE__ */ new Map();
   for (const [top, names] of tops) {
     if (tops.has(posix2.join(top, "src"))) continue;
     for (const name of names) found.set(name, found.has(name) ? null : top);
   }
-  return Object.fromEntries([...found].filter((item) => item[1] !== null && item[1] !== "."));
+  const unique = new Map([...found].filter((item) => item[1] !== null));
+  return Object.fromEntries(
+    [...unique].filter(([name, top]) => {
+      if (top === ".") return false;
+      for (let cut = name.lastIndexOf("/"); cut > 0; cut = name.lastIndexOf("/", cut - 1)) {
+        if (unique.get(name.slice(0, cut)) === top) return false;
+      }
+      return true;
+    })
+  );
 }
 function loadAliases(root, files = [], theirs = []) {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix2.dirname(file)));
@@ -2753,7 +2782,13 @@ var LocalGraph = class _LocalGraph {
     const result = /* @__PURE__ */ new Map();
     const info = this.inspect(path, text2, "imports");
     const before = [...also].filter((file) => file !== path && posix2.extname(file) === posix2.extname(path));
+    const above = new Set(Object.entries(info?.bases ?? {}).flatMap(([own, bases2]) => bases2.includes("?") ? [own, ...bases2] : bases2));
+    const bases = [...above].map((type) => ({ type, files: this.graph.declarers(path, rootSymbol(type), info) }));
     const inherited = /* @__PURE__ */ new Map();
+    const lent = (name) => {
+      if (!inherited.has(name)) inherited.set(name, bases.flatMap(({ type, files }) => this.follow(files, type, [name]) ?? []).flatMap((at) => this.graph.symbol(nodeId(at.path, at.name)) ?? []));
+      return inherited.get(name);
+    };
     for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
       const [first = "", ...rest] = name.split(".");
       const imported = [info.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join(".");
@@ -2764,9 +2799,10 @@ var LocalGraph = class _LocalGraph {
       if (bare && !declared(root).some((symbol) => symbol.kind === "enum")) {
         const members = rest.length ? [name] : info.uses.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
         if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
-        if (!inherited.has(first)) inherited.set(first, [...new Set(Object.entries(info.bases ?? {}).flat(2))].some((type) => this.follow(this.graph.declarers(path, rootSymbol(type), info), type, [first]) !== null));
-        if (inherited.get(first)) continue;
+        if (lent(first).length) continue;
       }
+      const isImported = info.imports.some((item) => item.local === first || rootSymbol(item.imported) === first);
+      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && /^(class|interface|enum|type)$/.test(symbol.kind))) continue;
       const dot = imported.lastIndexOf(".");
       const isMember = steps || dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split(".").at(-1) !== imported.slice(dot + 1);
       if (isMember) {
@@ -2792,7 +2828,8 @@ var LocalGraph = class _LocalGraph {
       const [last2, isCall] = [step.replace("()", ""), step.endsWith("()")];
       for (const path2 of at2.files) {
         const file = this.graph.file(path2);
-        const symbols = file?.symbols.filter((symbol) => symbol.name === (at2.type ? `${at2.type}.${last2}` : last2)) ?? [];
+        const full = at2.type ? `${at2.type}.${last2}` : last2;
+        const symbols = file && this.graph.symbol(nodeId(path2, full)) ? file.symbols.filter((symbol) => symbol.name === full) : [];
         if (symbols.length) {
           const isRecord = file?.bases?.[at2.type]?.includes("java.lang.Record") === true;
           return { path: path2, type: at2.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind) || isRecord && symbol.kind === "field") };
@@ -2869,6 +2906,7 @@ var LocalGraph = class _LocalGraph {
     };
     const wanted = /* @__PURE__ */ new Map();
     const want = (folder, own, item) => {
+      if (item.via?.some((at) => at.path === path && !info.symbols.some((symbol) => symbol.name === at.name && symbol.result === at.result))) return;
       if (own && (declared.has(item.imported) || info.open?.includes(rootSymbol(item.imported)))) return;
       const key2 = `${folder}${own}`;
       if (!wanted.has(key2)) wanted.set(key2, { folder, own, items: [] });
@@ -2909,13 +2947,19 @@ var LocalGraph = class _LocalGraph {
       if (!symbol?.result || !next || !to) return false;
       via.push({ path, name: declaration, result: symbol.result });
       const value = { folder: to, name: next.name, many: next.many, channel: next.channel };
+      if (symbol.kind === "type" && !type) return false;
       [type, returns] = symbol.kind === "function" || symbol.kind === "method" ? [null, value] : [value, null];
       return true;
+    };
+    const element = () => {
+      for (let depth = 0; type && !type.many; depth++) if (depth > 5 || !enter(type.folder, type.name)) return null;
+      return type && !type.channel ? { folder: type.folder, name: type.name, many: false } : null;
     };
     if (held && !enter(folder, name)) return;
     for (const step of steps.slice(0, -1)) {
       if (step === "()") [type, returns] = [returns, null];
-      else if (step === "[]" || step === "<-") type = type?.many && (step === "<-" ? type.channel : !type.channel) ? { folder: type.folder, name: type.name, many: false } : null;
+      else if (step === "[]") type = element();
+      else if (step === "<-") type = type?.many && type.channel ? { folder: type.folder, name: type.name, many: false } : null;
       else if (!type || type.many || !enter(type.folder, `${type.name}.${step}`)) return;
       if (!type && !returns) return;
     }

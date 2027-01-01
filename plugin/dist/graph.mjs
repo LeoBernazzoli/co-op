@@ -4951,7 +4951,7 @@ function extractGo(root, check) {
     return type && free(type.of || type.name) ? { ...type, steps: [] } : null;
   };
   const step = (value, to) => value && !value.many && value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
-  const elementOf = (value) => value?.channel ? null : value?.many ? { ...value, many: false } : value?.held || value?.steps.length ? step(value, "[]") : null;
+  const elementOf = (value) => value?.channel ? null : value?.many ? { ...value, many: false } : step(value, "[]");
   const received = (value) => value?.channel ? { ...value, many: false, channel: void 0 } : value?.held || value?.steps.length ? step(value, "<-") : null;
   const valueOf = (node) => {
     if (!info2.uses || !node) return null;
@@ -5012,7 +5012,7 @@ function extractGo(root, check) {
   };
   const literal = (body2, value, indexed) => {
     const items = named(body2);
-    if (value && !value.many && !value.held && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
+    if (value && !value.many && !value.held && !value.steps.length && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
     for (const item of items) {
       const key = item.type === "keyed_element" ? named(item.childForFieldName("key"))[0] : null;
       const element = named(item.type === "keyed_element" ? item.childForFieldName("value") : item)[0];
@@ -5153,7 +5153,7 @@ function extractGo(root, check) {
     const name2 = spec.childForFieldName("name")?.text;
     const type = spec.childForFieldName("type");
     if (!name2 || !type) return;
-    add2(name2, type.type === "interface_type" ? "interface" : "type", range, used(() => visit(spec)));
+    add2(name2, type.type === "interface_type" ? "interface" : "type", range, used(() => visit(spec)), goType(type.text)?.channel ? void 0 : own(spec, type.text));
     let open = spec.type === "type_alias" || goType(type.text)?.many === false && !PREDECLARED.has(type.text);
     const inner = (part) => () => {
       if (!check) scoped(() => (bindTypeParameters(spec), visit(part)));
@@ -5321,10 +5321,18 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
     if (dirs[0] === own) dirs.push(dirs.shift());
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
-    const name2 = specifier.split("/", 1)[0];
-    if (aliases.projects && Object.hasOwn(aliases.projects, name2)) {
-      const near = dirs.flatMap((dir) => [posix.join(dir, name2), posix.join(dir, "src", name2)]);
-      if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(aliases.projects[name2], specifier));
+    if (aliases.projects) {
+      const parts2 = specifier.split("/");
+      const name2 = parts2[0];
+      let project;
+      for (let i2 = parts2.length; i2 > 0 && !project; i2--) {
+        const key = parts2.slice(0, i2).join("/");
+        if (Object.hasOwn(aliases.projects, key)) project = aliases.projects[key];
+      }
+      if (project) {
+        const near = dirs.flatMap((dir) => [posix.join(dir, name2), posix.join(dir, "src", name2)]);
+        if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(project, specifier));
+      }
     }
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
@@ -7141,6 +7149,7 @@ function extractPython(root, check) {
 }
 
 // packages/graph/src/graph.ts
+import { posix as posix2 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 var MAX_REEXPORT_DEPTH = 5;
 var languageOf = (path) => path.slice(path.lastIndexOf(".")).toLowerCase();
@@ -7180,6 +7189,7 @@ var CodeGraph = class {
   }
   set(path, info2) {
     if (!this.stale && this.entries.has(path)) this.unlink(path);
+    const wrapped = this.wraps(path);
     const top = /* @__PURE__ */ new Map();
     for (const symbol of info2.symbols) if (!top.has(symbol.name)) top.set(symbol.name, symbol);
     if (info2.sees) {
@@ -7193,6 +7203,7 @@ var CodeGraph = class {
       }
     }
     this.entries.set(path, { info: info2, top, out: /* @__PURE__ */ new Map(), fileOut: [], reexportFrom: [] });
+    if (this.wraps(path) !== wrapped) this.stale = true;
     if (info2.package) {
       const folder = packageFolder(path);
       let known = this.folders.get(folder);
@@ -7426,7 +7437,14 @@ ${name2}`;
   // ---- names to nodes ------------------------------------------------------------------------
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from, specifier, among = this.universe, sure = false) {
-    return resolveAmong(from, specifier, among, this.aliases, this.universe, sure);
+    const found = resolveAmong(from, specifier, among, this.aliases, this.universe, sure);
+    if (!found || specifier.includes("/") || !this.wraps(found)) return found;
+    return this.resolve(from, specifier, new Set([...among].filter((path) => path !== found)), sure);
+  }
+  /** Python: openai.py that imports `openai` itself. A bare `openai` beside it is the library too, not this file. */
+  wraps(path) {
+    const name2 = posix2.basename(path, ".py");
+    return path.endsWith(".py") && this.entries.get(path)?.info.imports.some(({ from }) => from === name2 || from.startsWith(`${name2}/`)) === true;
   }
   /** The same for an import of which the name is known too. */
   resolveImport(from, item) {
