@@ -80,6 +80,36 @@ function tlsValidity(cert: string | Buffer): string {
   return `TLS certificate valid until ${time(validTo)}`;
 }
 
+function databaseError(error: unknown, dbPath: string): unknown {
+  if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== 'ERR_SQLITE_ERROR') return error;
+  const detail = `database ${dbPath}: ${error.message}`;
+  switch (error.message) {
+    case 'file is not a database':
+      return new Error(`${detail}. Check that --db points to the relay database. For a damaged file, see "Restoring a copy" in the guide.`);
+    case 'database disk image is malformed':
+      return new Error(`${detail}. See "Restoring a copy" in the guide.`);
+    case 'attempt to write a readonly database':
+      return new Error(`${detail}. Check the permissions of the file and its folder.`);
+    case 'database or disk is full':
+      return new Error(`${detail}. Check the free space on the disk that holds the database.`);
+    default:
+      return error;
+  }
+}
+
+/** Unspecified and loopback addresses refer to each recipient's own machine; server startup keeps using isLoopback. */
+function isLocalOnlyInvite(hostname: string): boolean {
+  const host = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+  return isLoopback(host) || host === '0.0.0.0' || host === '::';
+}
+
+/** Checks the raw address because URL.port is empty for ws://'s default port 80 even when :80 is written explicitly. */
+function hasExplicitPort(raw: string): boolean {
+  const authority = raw.trim().replace(/^wss?:\/*/i, '').split(/[/?\\]/, 1)[0] ?? '';
+  const afterHost = authority.startsWith('[') ? authority.slice(authority.indexOf(']') + 1) : authority;
+  return /:\d+$/.test(afterHost);
+}
+
 /** invite, allow, people and remove. What is not the answer itself goes to stderr. */
 function manage(command: string, names: string[], dbPath: string, repos: string[], address: string): void {
   if (!['invite', 'allow', 'people', 'remove'].includes(command)) throw new Error(`unknown command ${command}: see --help`);
@@ -97,13 +127,15 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
     const people = new People(db);
     if (command === 'invite') {
       const made = people.invite(name, repos);
+      const url = new URL(address);
       console.error(
         `${made.name} can now use the relay on ${dbPath}, on:\n${made.repos.map((repo) => `  ${repo}\n`).join('')}` +
           `This must be what \`coop status\` shows there after "board:".\n\n` +
           `The next line is a SECRET: whoever has it is ${made.name}. Hand it over privately, never in a prompt or a repository;\n` +
           `it is not shown again. In Claude Code: /plugin configure coop@coop, the whole line as the invite, the address left empty.\n` +
           `In any other agent: the whole line as team_token in ~/.coop/config.json.\n` +
-          (isLoopback(new URL(address).hostname) ? `\nThis invite works on this machine only: to anyone else, ${address} is their own computer. For a teammate, \`remove\` this access and \`invite\` again with --address ws://<this machine's address on your network>:<port>.\n` : ''),
+          (isLocalOnlyInvite(url.hostname) ? `\nThis invite works on this machine only: to anyone else, ${address} is their own computer. For a teammate, \`remove\` this access and \`invite\` again with --address ws://<this machine's address on your network>:<port>.\n` : '') +
+          (url.protocol === 'ws:' && !hasExplicitPort(address) ? `\nThis address names no port, so ws:// means port 80; the relay listens on port ${DEFAULT_PORT} unless started with another. If nothing listens on port 80 in front of it, \`remove\` this access and \`invite\` again with the port in --address (for example, :${DEFAULT_PORT}).\n` : ''),
       );
       console.log(`${address}#${made.secret}`);
     } else if (command === 'allow') {
@@ -160,7 +192,13 @@ async function main(): Promise<void> {
   if (values.address && command !== 'invite' && !installing) throw new Error('--address goes with invite and install: see --help');
   if ((installing || command === 'uninstall') && names.length > 0) throw new Error(`${command} takes options only: see --help`);
   if (command === 'uninstall') return uninstall(dbPath);
-  if (command !== undefined && !installing) return manage(command, names, dbPath, values.repo ?? [], address ?? addressOf(kept) ?? '');
+  if (command !== undefined && !installing) {
+    try {
+      return manage(command, names, dbPath, values.repo ?? [], address ?? addressOf(kept) ?? '');
+    } catch (error) {
+      throw databaseError(error, dbPath);
+    }
+  }
 
   const [portFrom, portRaw] =
     values.port !== undefined
@@ -212,7 +250,7 @@ async function main(): Promise<void> {
     tls,
     log,
   }).catch((error: unknown) => {
-    throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new Error(inUse) : error;
+    throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new Error(inUse) : databaseError(error, dbPath);
   });
   const scheme = server.tls ? 'wss' : 'ws';
   log(`coop-server ${BUILD} listening on ${scheme}://${host}:${server.port}${isLoopback(host) ? ' (this machine only: for teammates on your network, start it with --host 0.0.0.0)' : ''}`);

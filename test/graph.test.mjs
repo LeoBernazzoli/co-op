@@ -1893,6 +1893,37 @@ test('TypeScript: a member of an enum that a teammate renamed is told, and never
   assert.deepEqual(await use(item, item.replace('parse:', 'text:'), 'const f = (i: Item) => i.parse;', "import { Item } from './status';"), ['Item.parse']);
 });
 
+test('TypeScript: a member of an enum used as a type that a teammate renamed is told, and never when shadowed (#814)', async (t) => {
+  const use = (was, his, code, from = "import { Status } from './status';") => told(t, { 'status.ts': was }, { 'status.ts': his }, 'list.ts', `${from}\n${code}\n`);
+  const was = "export enum Status {\n  Active = 'active', // on\n  Paused = 'paused',\n}\n";
+  const his = was.replace('Active', 'Enabled');
+  for (const code of [
+    'type OpenOrder = { status: Status.Active };',
+    'type State = Status.Active | Status.Paused;',
+    'const f = (order: { status: Status.Active }) => order;',
+    'type Labels = Record<Status.Active, string>;',
+  ]) assert.deepEqual(await use(was, his, code), ['Status.Active'], code);
+  assert.deepEqual(await use(was, his, 'type OpenOrder = { status: Status.Active };', "import type { Status } from './status';"), ['Status.Active']);
+  assert.deepEqual(await use(was, his, 'type OpenOrder = { status: S.Active };', "import { Status as S } from './status';"), ['Status.Active']);
+  assert.deepEqual(await use(was, was.replace('Paused', 'Held'), 'type OpenOrder = { status: Status.Active };'), []);
+  assert.deepEqual(await use(was, his, 'type OpenOrder = { status: api.Status.Active };', "import * as api from './status';"), []);
+  assert.deepEqual(await use(was, his, 'type OpenOrder = { status: api.Status };', "import * as api from './status';"), []);
+  for (const hidden of [
+    'namespace Status { export type Active = 1; } type X = Status.Active;',
+    'type Status = { Active: 1 }; type X = Status.Active;',
+    'interface Status { Active: 1 } type X = Status.Active;',
+    'function f() { type Status = { Active: 1 }; type X = Status.Active; }',
+    'function f() { enum Status { Active } type X = Status.Active; }',
+    'function f<Status>(x: Status.Active) {}',
+    'type F<Status> = Status.Active;',
+    'class C<Status> { x: Status.Active; }',
+    'interface I<Status> { x: Status.Active; }',
+    'const f = <Status>(x: Status.Active) => x;',
+    'type X = Status extends infer Status ? Status.Active : never;',
+    'namespace A { import Status = B.Status; type X = Status.Active; }',
+  ]) assert.deepEqual(await use(was, his, hidden), [], hidden);
+});
+
 test('TypeScript, JavaScript: a name exported with a pattern is told when a teammate removed it, as is any other name of that file (#739)', async (t) => {
   const use = (name, slice, his) => told(t, { 'slice.ts': slice }, { 'slice.ts': his }, 'Cart.tsx', `import { ${name} } from './slice';\n${name};\n`);
   for (const pattern of ['{ addItem, clear }', '{ a: addItem }', '{ addItem = 1 }', '{ a: addItem = 1 }', '{ a: { addItem } }', '{ [key]: addItem }', '{ a, ...addItem }', '[Provider, addItem]', '[, { addItem }]', '[addItem = 1]', '[a, ...addItem]']) {

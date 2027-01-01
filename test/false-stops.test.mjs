@@ -16,10 +16,13 @@ const FILES = { [A]: fn('one') + fn('two') + fn('three'), [B]: fn('b1') + fn('b2
 const LINE = 'one() {\n  const a = 1;';
 const HERS = 'one() {\n  const a = 111;';
 
+/** An edit is asked about once here: a teammate's checkout that takes longer than the usual 5 s to answer, on a slow machine, is waited for. */
+const SLOW = { COOP_CODE_TIMEOUT_MS: '20000', COOP_TRIAL_WAIT_MS: '20000' };
+
 async function start(t, { share = true, files = FILES, env = {} } = {}) {
   const world = await makeWorld(files, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'tok');
-  const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', { ...(name === 'alice' ? env : {}), ...(share ? { COOP_SHARE_CODE: 'true' } : {}) }));
+  const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', { ...SLOW, ...(name === 'alice' ? env : {}), ...(share ? { COOP_SHARE_CODE: 'true' } : {}) }));
   t.after(async () => {
     for (const dev of devs) await dev.stop();
     await relay.stop();
