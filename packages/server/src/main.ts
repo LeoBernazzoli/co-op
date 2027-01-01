@@ -222,7 +222,6 @@ async function main(): Promise<void> {
         'pass --tls-cert and --tls-key, or keep the relay inside a VPN or behind a TLS proxy.',
     );
   }
-  if (tls) log(tlsValidity(tls.cert));
   if (server.tls) {
     process.on('SIGHUP', () => {
       try {
@@ -234,6 +233,8 @@ async function main(): Promise<void> {
       }
     });
   }
+  // Last: who reads this line may send a SIGHUP, which would end a relay that does not expect one yet.
+  if (tls) log(tlsValidity(tls.cert));
 
   const stop = () => {
     void server.close().then(() => process.exit(0));
