@@ -6718,7 +6718,7 @@ var CodeGraph = class {
       if (this.entries.get(path)?.info.sees) {
         for (const name2 of this.entries.get(path).top.keys()) if (!name2.includes(".")) for (const user of this.usedBy(nodeId(path, name2))) found.add(user);
       }
-      return [...found].sort();
+      return this.withoutFiles(found);
     }
     const root = rootSymbol(symbol);
     for (const [file, name2] of this.knownAs(path, root)) {
@@ -6729,7 +6729,12 @@ var CodeGraph = class {
         found.add(user);
       }
     }
-    return [...found].sort();
+    return this.withoutFiles(found);
+  }
+  /** A file that uses it outside its declarations is named by its path, and not also when one of its declarations is named. */
+  withoutFiles(found) {
+    const named3 = new Set([...found].filter((id) => id.includes("#")).map((id) => splitNodeId(id).path));
+    return [...found].filter((id) => id.includes("#") || !named3.has(id)).sort();
   }
   /** Node ids for a file path, a `path#Symbol`, or a bare symbol or member name. */
   find(query, limit = 20) {
@@ -6792,6 +6797,7 @@ var CodeGraph = class {
     const folder = info2.package ? packageFolder(path) : null;
     const imports = /* @__PURE__ */ new Map();
     entry.fileOut = [];
+    const fileUses = [];
     const everything = [];
     const inner = /* @__PURE__ */ new Map();
     const language = `*${languageOf(path)}`;
@@ -6803,6 +6809,7 @@ var CodeGraph = class {
         const target2 = { file: language, name: rootSymbol(item.imported) };
         imports.set(item.local, target2);
         entry.fileOut.push(target2);
+        fileUses.push(target2);
         continue;
       }
       const module2 = /\.(py|rs)$/.test(path) && item.imported !== "*" ? this.resolve(path, `${item.from}${path.endsWith(".py") ? "/" : "::"}${item.imported}`) : null;
@@ -6812,7 +6819,9 @@ var CodeGraph = class {
       const target = { file, name: module2 || item.imported === "*" ? "" : item.imported };
       imports.set(item.local || this.packageName(item, file), target);
       entry.fileOut.push(target);
+      if (!path.endsWith(".rs") || !info2.reexports.some((re) => re.from === item.from && re.imported === item.imported && re.exported === item.local)) fileUses.push(target);
     }
+    for (const target of fileUses) this.use(target.file, target.name, path);
     entry.out = /* @__PURE__ */ new Map();
     for (const symbol of info2.symbols) {
       const user = nodeId(path, symbol.name);
@@ -6861,6 +6870,7 @@ ${name2}`;
       const user = nodeId(path, symbol);
       for (const target of targets) this.incoming.get(target.file)?.get(target.name)?.delete(user);
     }
+    for (const target of entry.fileOut) this.incoming.get(target.file)?.get(target.name)?.delete(path);
     for (const file of entry.reexportFrom) if (file) this.reexporters.get(file)?.delete(path);
   }
   // ---- names to nodes ------------------------------------------------------------------------

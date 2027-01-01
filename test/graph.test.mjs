@@ -111,6 +111,30 @@ test('used-by is the reverse, and a class member answers for its class', () => {
   assert.deepEqual(graph.usedBy('src/Toolbar.tsx'), ['src/App.tsx#App']);
 });
 
+test('a file whose code outside every declaration uses a name is in its used-by, by its path', () => {
+  const files = {
+    'src/price.ts': 'export function total(items: number[]) {\n  return items.length;\n}\n',
+    'src/main.ts': "import { total } from './price';\n\nconsole.log(total([1]));\n",
+    'src/a.ts': "import { total } from './price';\n\nexport function other() {\n  return total([2]);\n}\n",
+    'test/price.test.ts': "import { test } from 'node:test';\nimport { total } from '../src/price';\n\ntest('adds', () => {\n  total([1, 2]);\n});\n",
+    'legacy/run.js': "const { total } = require('../src/price');\n\nconsole.log(total([3]));\n",
+    'shop/area.py': 'def area(w, h):\n    return w * h\n',
+    'shop/print_area.py': 'from shop.area import area\n\nprint(area(1, 2))\n',
+  };
+  const code = new CodeGraph();
+  code.setUniverse(Object.keys(files));
+  for (const [path, source] of Object.entries(files)) code.set(path, extract(path, source));
+
+  const users = ['legacy/run.js', 'src/a.ts#other', 'src/main.ts', 'test/price.test.ts'];
+  assert.deepEqual(code.usedBy('src/price.ts#total'), users, 'a script, a test and a declaration, and no file twice');
+  assert.deepEqual(code.usedBy('src/price.ts'), users, 'the file itself asked for');
+  assert.deepEqual(code.usedBy('shop/area.py#area'), ['shop/print_area.py'], 'a Python script without functions');
+  assert.deepEqual(code.usedBy('shop/area.py'), ['shop/print_area.py']);
+
+  code.set('src/main.ts', extract('src/main.ts', 'console.log(2);\n'));
+  assert.deepEqual(code.usedBy('src/price.ts#total'), ['legacy/run.js', 'src/a.ts#other', 'test/price.test.ts'], 'the file changed and no longer imports it');
+});
+
 test('a name finds its node', () => {
   assert.deepEqual(graph.find('helper'), ['src/store/helpers.ts#helper']);
   assert.deepEqual(graph.find('add'), ['src/store/Store.ts#Store.add']);
