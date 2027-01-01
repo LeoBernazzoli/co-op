@@ -73,9 +73,11 @@ test('a session that starts with other settings replaces the daemon; nothing els
   assert.match((await fixed.coop('status')).stdout, /^code: +not shared[^]*^setting: NOT applied: "shareCode": true in \.coop\.json counts only once it is on the main branch/m);
   assert.match((await fixed.hook('UserPromptSubmit', { prompt: 'x' })).json.systemMessage, /^co-op does not apply a setting: "shareCode": true/);
   assert.equal((await fixed.hook('UserPromptSubmit', { prompt: 'x' })).json?.systemMessage, undefined, 'once');
+  // Not `current`, which ended before this one: Windows gives its process id to another soon.
+  const unapplied = daemonPid();
   await onMain(world.clones.dana);
   await fixed.hook('SessionStart');
-  await nextDaemon(current);
+  await nextDaemon(unapplied);
   assert.match((await fixed.coop('status')).stdout, /^code: +teammates may read your unmerged version/m);
 });
 
