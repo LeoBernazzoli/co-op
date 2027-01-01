@@ -99,9 +99,9 @@ export function addressOf(settings: ServiceSettings): string | undefined {
 }
 
 const said = (error: unknown): string => String((error as { stderr?: unknown }).stderr ?? '').trim() || (error instanceof Error ? error.message : String(error));
-function run(program: string, ...args: string[]): void {
+function run(program: string, ...args: string[]): string {
   try {
-    execFileSync(program, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    return execFileSync(program, args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
   } catch (error) {
     throw new Error(`${program} ${args.join(' ')} failed: ${said(error)}`);
   }
@@ -116,11 +116,11 @@ const attempt = (...command: [string, ...string[]]): boolean => {
 };
 
 /** Asked before anything is stopped or written. `show-environment` changes nothing, and only the user's own systemd can answer it. */
-function requireSystemd(): void {
+function requireSystemd(command: string, instead: string): void {
   try {
     run('systemctl', '--user', 'show-environment');
   } catch (error) {
-    throw new Error(`install needs systemd on Linux, and here it does not answer this user (${(error as Error).message}). Start the relay with --host 0.0.0.0 --invited-only from a service of your own`);
+    throw new Error(`${command} needs systemd on Linux, and here it does not answer this user (${(error as Error).message}). ${instead}`);
   }
 }
 
@@ -160,6 +160,13 @@ function stop(): void {
   else attempt('systemctl', '--user', 'disable', '--now', NAME);
 }
 
+/** Asked of the platform, not of the port: another program can have that. */
+function runs(): boolean {
+  if (process.platform === 'darwin') return attempt('launchctl', 'print', `${domain()}/${LABEL}`);
+  // Not `is-active`: it says no while systemd waits to start the relay again.
+  return !['inactive', 'failed'].includes(run('systemctl', '--user', 'show', '--property=ActiveState', '--value', NAME).trim());
+}
+
 async function start(file: string): Promise<void> {
   if (process.platform === 'darwin') {
     attempt('launchctl', 'enable', `${domain()}/${LABEL}`);
@@ -183,7 +190,7 @@ function nodePath(): string {
 /** Makes the relay a service of this user, or replaces the one there is. `settings` are complete, their paths absolute. */
 export async function install(settings: ServiceSettings & { host: string; port: string; db: string }): Promise<void> {
   const file = servicePath();
-  if (process.platform === 'linux') requireSystemd();
+  if (process.platform === 'linux') requireSystemd('install', 'Start the relay with --host 0.0.0.0 --invited-only from a service of your own');
   const address = addressOf(settings);
   if (!address) throw new Error(`say where teammates reach the relay: --address ${settings['tls-cert'] ? 'wss' : 'ws'}://<this machine>:${settings.port}`);
   const command = [nodePath(), programPath(), '--invited-only'];
@@ -267,11 +274,17 @@ export async function install(settings: ServiceSettings & { host: string; port: 
   );
 }
 
-/** Undoes `install`. The database and the log stay. */
-export function uninstall(db: string): void {
+/** Undoes `install`. The database and the log stay, and so does everything while the relay cannot be stopped. */
+export async function uninstall(db: string): Promise<void> {
   const file = servicePath();
   if (!existsSync(file) && !existsSync(settingsPath())) throw new Error(`nothing to uninstall: there is no ${file}`);
+  if (process.platform === 'linux') requireSystemd('uninstall', 'Nothing was changed, and a relay that runs goes on. After `su`, log in as this user instead, over ssh for example, then run uninstall again');
   stop();
+  // What `stop` gives back does not tell: launchd also says no when there is nothing to stop, and can still be busy with it after a yes.
+  if (!(await until(() => !runs(), 5_000))) {
+    const byHand = process.platform === 'darwin' ? `launchctl bootout ${domain()}/${LABEL}` : `systemctl --user stop ${NAME}`;
+    throw new Error(`the relay still runs, and nothing was removed. Stop it with \`${byHand}\`, which says why when it cannot, then run uninstall again`);
+  }
   const gone = [file, settingsPath(), programPath()].filter((path) => existsSync(path));
   for (const path of gone) rmSync(path);
   if (process.platform === 'linux') attempt('systemctl', '--user', 'daemon-reload');

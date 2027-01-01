@@ -92,6 +92,8 @@ export const clientPlacePath = (repo: Repo): string => join(stateDir(repo), 'cli
 /** The folder of co-op's own files, for the owner only, as are the files an older version left readable by others. */
 export function makeStateDir(repo: Repo): void {
   mkdirSync(stateDir(repo), { recursive: true, mode: 0o700 });
+  // There it can only make a file read-only, and a virus scanner held this very call for four seconds.
+  if (process.platform === 'win32') return;
   for (const [path, mode] of [[stateDir(repo), 0o700], [logPath(repo), 0o600], [clientIdPath(repo), 0o600], [clientPlacePath(repo), 0o600]] as const) {
     try {
       chmodSync(path, mode);

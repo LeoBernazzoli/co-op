@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, giveId, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 export const TOKEN = 'three-token';
 export const FLOW = 'src/flow.ts';
@@ -38,7 +38,8 @@ export async function setup(t, names = ['alice', 'bob', 'carol'], files = FILES,
     await relay.stop();
     world.cleanup();
   });
-  for (const name of names) {
+  for (const [i, name] of names.entries()) {
+    giveId(world.clones[name], `${names.length - i}-checkout`);
     devs[name] = developer(name, world.clones[name], relay, TOKEN, { COOP_SHARE_CODE: 'true', ...env[name] });
     await devs[name].hook('SessionStart');
   }

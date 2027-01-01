@@ -16,19 +16,41 @@ const SCOPES = new Set(['block', 'if_statement', 'for_statement', 'expression_sw
 const NAME = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
 const ONE = new RegExp(String.raw`^\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, 'su');
 const MANY = new RegExp(String.raw`^(?:\[[^\]]*\]|map\[[^[\]]*\])\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, 'su');
+const CHANNEL = new RegExp(String.raw`^(?:<-\s*)?chan(?=\s|\*)\s*\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, 'su');
 
-/** The type named by the text of a type: `T`, `*T`, `pkg.T`, `T[int]`, or of its elements: `[]T`, `map[string]*T`. */
-export function goType(text: string): { of: string; name: string; many: boolean } | null {
-  const [one, many] = [ONE.exec(text), MANY.exec(text)];
-  const found = one ?? many;
-  return found && { of: found[1] ?? '', name: found[2] as string, many: !one };
+/** The type text of a package variable's initializer when its syntax gives it (`&T{}`, `T{}`, `new(T)`, `make(chan T)`). */
+function initializerType(value: Node | undefined): string | undefined {
+  if (!value) return undefined;
+  const target = value.type === 'unary_expression' && value.childForFieldName('operator')?.text === '&'
+    ? value.childForFieldName('operand')
+    : value;
+  if (target?.type === 'composite_literal') {
+    const text = target.childForFieldName('type')?.text;
+    return text && goType(text) ? text : undefined;
+  }
+  if (target?.type === 'call_expression') {
+    const fn = target.childForFieldName('function')?.text;
+    const args = named(target.childForFieldName('arguments'));
+    const arg = args[0];
+    if (fn === 'make' && arg?.type === 'channel_type') return arg.text;
+    if (fn === 'new' && args.length === 1 && arg?.text && goType(arg.text) && !PREDECLARED.has(arg.text)) return arg.text;
+  }
+  return undefined;
 }
 
-/** What a local name holds, as in `Use`: `many` of a type stand for a list or a map of it. */
+/** The type named by the text of a type: `T`, `*T`, `pkg.T`, `T[int]`, or of its elements: `[]T`, `map[string]*T`, `<-chan T`. */
+export function goType(text: string): { of: string; name: string; many: boolean; channel?: true } | null {
+  const [one, many, channel] = [ONE.exec(text), MANY.exec(text), CHANNEL.exec(text)];
+  const found = one ?? many ?? channel;
+  return found && { of: found[1] ?? '', name: found[2] as string, many: !one, ...(channel && { channel: true }) };
+}
+
+/** What a local name holds, as in `Use`: `many` of a type stand for a list, map or channel of it. */
 interface Value {
   of: string;
   name: string;
   many: boolean;
+  channel?: true;
   held?: true;
   steps: string[];
 }
@@ -90,7 +112,8 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     return type && free(type.of || type.name) ? { ...type, steps: [] } : null;
   };
   const step = (value: Value | null | undefined, to: string): Value | null => (value && !value.many && value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null);
-  const elementOf = (value: Value | null | undefined): Value | null => (value?.many ? { ...value, many: false } : value?.held || value?.steps.length ? step(value, '[]') : null);
+  const elementOf = (value: Value | null | undefined): Value | null => (value?.channel ? null : value?.many ? { ...value, many: false } : value?.held || value?.steps.length ? step(value, '[]') : null);
+  const received = (value: Value | null | undefined): Value | null => (value?.channel ? { ...value, many: false, channel: undefined } : value?.held || value?.steps.length ? step(value, '<-') : null);
   /** What an expression gives, where its own text and the declarations it names tell. */
   const valueOf = (node: Node | null | undefined): Value | null => {
     if (!info.uses || !node) return null;
@@ -102,7 +125,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       case 'parenthesized_expression':
         return valueOf(named(node)[0]);
       case 'unary_expression':
-        return /^[&*]/.test(node.text) ? valueOf(node.childForFieldName('operand')) : null;
+        return node.childForFieldName('operator')?.text === '<-' ? received(valueOf(node.childForFieldName('operand'))) : /^[&*]/.test(node.text) ? valueOf(node.childForFieldName('operand')) : null;
       case 'composite_literal':
       case 'type_assertion_expression':
         return typed(node.childForFieldName('type')?.text);
@@ -221,9 +244,11 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
         if (right) visit(right);
         if (!node.children.some((child) => child?.type === ':=')) return each(left);
         const list = right?.type === 'expression_list' ? named(right) : right ? [right] : [];
-        if (node.type === 'short_var_declaration') return bindAll(named(left), list);
-        const element = node.type === 'range_clause' ? elementOf(valueOf(list[0])) : null;
-        return named(left).forEach((name, i) => bind(name.text, i === 1 ? element : null));
+        const names = named(left);
+        if (node.type !== 'range_clause') return bindAll(names, list);
+        const value = valueOf(list[0]);
+        const element = names.length === 1 ? received(value) : elementOf(value);
+        return names.forEach((name, i) => bind(name.text, i === (names.length === 1 ? 0 : 1) ? element : null));
       }
       case 'var_spec':
       case 'const_spec': {
@@ -372,7 +397,15 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       for (const spec of direct) {
         const range = direct.length === 1 ? statement : spec;
         if (spec.type.startsWith('type')) declareType(spec, range);
-        else addAll(field(spec, 'name').map((name) => name.text), 'variable', range, () => visit(spec), spec.childForFieldName('type')?.text);
+        else {
+          const names = field(spec, 'name').map((name) => name.text);
+          let type = spec.childForFieldName('type')?.text;
+          if (!type && names.length === 1 && spec.type === 'var_spec') {
+            const values = named(spec.childForFieldName('value'));
+            if (values.length === 1) type = initializerType(values[0]);
+          }
+          addAll(names, 'variable', range, () => visit(spec), type);
+        }
       }
     }
   }

@@ -412,7 +412,7 @@ function boardFor(origin: string, json: string | null): string | null {
 /** The `.coop.json` on a remote's main, which only who can merge there writes; null when it has none. */
 export async function settingsOnMain(root: string, remote: string): Promise<string | null> {
   let json: string | null = null;
-  for (const branch of ['HEAD', 'main', 'master']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
+  for (const branch of ['HEAD', 'main', 'master', 'trunk']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
   return json;
 }
 
@@ -471,9 +471,6 @@ export async function forkNote(root: string, key: string | null): Promise<string
     if (key !== project.key) return `${project.key} lists this fork, ${origin}: start a new session to be on its board`;
     return `this checkout is ${origin}, which ${project.key} lists as its fork: it is on that board and not on its own, and main is ${project.remote}'s`;
   }
-  if (upstream && upstream !== origin && upstream !== key) {
-    return `on its own board, not on that of ${upstream} (remote upstream). To share that one, .coop.json on the project's main must have "board": "${upstream}" and "forks": ["${origin}"]; then git fetch upstream and start a new session`;
-  }
   let here: string | null = null;
   try {
     here = readFileSync(join(root, '.coop.json'), 'utf8');
@@ -482,6 +479,16 @@ export async function forkNote(root: string, key: string | null): Promise<string
   }
   // Fixed words: the address in the file is not one this developer chose.
   const listed = boardFor(origin, here);
+  if (upstream && upstream !== origin && upstream !== key) {
+    // A hint for this line only: the file says the project already lists the fork, so only fetching (or naming its main) is missing.
+    if (listed === upstream && (await settingsOnMain(root, 'upstream')) === null) {
+      const refs = ((await tryGit(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes/upstream'])) ?? '').trim().split(/\r?\n/).filter(Boolean);
+      if (refs.length === 0) return "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git fetch upstream and start a new session";
+      // No upstream/HEAD: git older than 2.48 does not record which branch is main when fetching.
+      if (!refs.some((ref) => /^refs\/remotes\/upstream\/(HEAD|main|master|trunk)$/.test(ref))) return "the project lists this fork in .coop.json, but its main branch has another name. To be on the project's board: git remote set-head upstream -a and start a new session";
+    }
+    return `on its own board, not on that of ${upstream} (remote upstream). To share that one, .coop.json on the project's main must have "board": "${upstream}" and "forks": ["${origin}"]; then git fetch upstream and start a new session`;
+  }
   return listed && listed !== origin && listed !== key ? "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git remote add upstream <the project's address>, git fetch upstream, and start a new session" : null;
 }
 

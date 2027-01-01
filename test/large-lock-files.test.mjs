@@ -51,10 +51,10 @@ async function setUp(t, files, names) {
     it.start();
     await waitFor(async () => (await devs[0].who()).peers.some((peer) => peer.user === user && peer.lights.length === lights.length), { what: `${user} on the board` });
     /** What the first of the developers answers. */
-    const ask = (message) => {
+    const ask = (message, waiting) => {
       const to = readFileSync(join(devs[0].clone, '.git/coop/client-id'), 'utf8').trim();
       it.send({ t: 'code-request', to, path: LOCK, symbol: '', want: 'text', ...message });
-      return waitFor(() => replies.find((reply) => reply.id === message.id), { what: 'an answer' });
+      return waitFor(() => replies.find((reply) => reply.id === message.id), { what: 'an answer', ...waiting });
     };
     return ask;
   };
@@ -264,7 +264,8 @@ test('a teammate who asks for a large file again and again does not hold up what
   const have = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
   const [olive, erin] = [await link('olive', []), await link('erin', [])];
   let answered = 0;
-  const all = Array.from({ length: 40 }, (_, i) => olive({ id: `olive-asks-${i}`, have }).then(() => answered++));
+  // One after another, each after six git processes: the last waits for 39 others, which took a slow Windows more than the usual 20 seconds.
+  const all = Array.from({ length: 40 }, (_, i) => olive({ id: `olive-asks-${i}`, have }, { timeoutMs: 120_000 }).then(() => answered++));
   await all[0];
   assert.equal((await erin({ id: 'erin-asks-once', have })).ok, true);
   assert.ok(answered < 20, `${answered} of olive's came first`);

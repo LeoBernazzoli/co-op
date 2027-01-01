@@ -259,12 +259,21 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   /** `doc`, `props.doc`, without counting it as read. */
   const valueOf = (node: Node | null | undefined): Binding | null => {
     if (node?.type === 'identifier') return bindings.get(node.text) ?? null;
-    if (!node || !/^(await|non_null|member)_expression$/.test(node.type)) return null;
+    if (!node || !/^(await|non_null|member|call)_expression$/.test(node.type)) return null;
     const known = values.get(node.id);
     if (known !== undefined) return known;
-    const member = node.type === 'member_expression';
-    const of = valueOf(member ? node.childForFieldName('object') : node.firstNamedChild);
-    const value = member ? (!of?.array && of?.fields?.get(node.childForFieldName('property')?.text ?? '')) || null : of;
+    let value: Binding | null = null;
+    if (node.type === 'call_expression') {
+      const callee = node.childForFieldName('function');
+      if (callee?.type === 'member_expression' && /^(filter|slice|sort|toSorted|reverse|toReversed)$/.test(callee.childForFieldName('property')?.text ?? '')) {
+        const list = valueOf(callee.childForFieldName('object'));
+        value = list?.array ? list : null;
+      }
+    } else {
+      const member = node.type === 'member_expression';
+      const of = valueOf(member ? node.childForFieldName('object') : node.firstNamedChild);
+      value = member ? (!of?.array && of?.fields?.get(node.childForFieldName('property')?.text ?? '')) || null : of;
+    }
     values.set(node.id, value);
     return value;
   };
@@ -427,9 +436,17 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const item = callee?.type === 'identifier' && !inner.get(callee.text) ? byName.get(callee.text) : null;
       const args = node.childForFieldName('arguments');
       const arrow = args?.type === 'arguments' ? args.firstNamedChild : null;
-      if (arrow?.type === 'arrow_function' && /^(map|filter|find|some|every|forEach|flatMap)$/.test(callee?.childForFieldName('property')?.text ?? '')) {
+      const method = callee?.childForFieldName('property')?.text ?? '';
+      const slots = /^(map|filter|find|some|every|forEach|flatMap)$/.test(method) ? [0] : /^(sort|toSorted)$/.test(method) ? [0, 1] : method === 'reduce' ? [1] : null;
+      if (slots && arrow?.type === 'arrow_function') {
         const list = valueOf(callee?.childForFieldName('object'));
-        if (list?.array) elements.set(arrow.id, { ...list, array: false });
+        if (list?.array) {
+          const element = { ...list, array: false };
+          const params = arrow.childForFieldName('parameters')?.namedChildren.filter((child) => child && child.type !== 'comment');
+          if (params) {
+            for (const index of slots) if (params[index]?.type === 'required_parameter') elements.set(params[index]!.id, element);
+          } else if (slots.includes(0)) elements.set(arrow.id, element);
+        }
       }
       const given = (kind === 'call_expression' ? (args?.type === 'arguments' ? args.namedChildren : null) : node.childrenForFieldName('attribute'))?.filter((child) => child?.type !== 'comment');
       if (item && given && !given.some((child) => child?.type === 'jsx_expression' || child?.type === 'spread_element')) {
@@ -542,13 +559,63 @@ export function commonNames(root: Node): Set<string> {
 
 const children = (node: Node | null | undefined): Node[] => (node?.namedChildren ?? []).filter((child): child is Node => child !== null && child.type !== 'comment' && child.type !== 'line_continuation');
 
+/** Whether an `extra` configuration value forbids or ignores unknown fields (so no unstated names exist). */
+const isClosedExtra = (value: Node | null | undefined): boolean => {
+  if (!value) return false;
+  if (value.type === 'string') return /^(["'])(forbid|ignore)\1$/.test(value.text);
+  if (value.type === 'attribute') return /^(?:[A-Za-z_]\w*\.)*Extra\.(forbid|ignore)$/.test(value.text);
+  return false;
+};
+
+/** Whether a `model_config` value may add or rename fields (`extra` other than forbid/ignore, `alias_generator`, or anything not read literally). */
+function hasModelConfig(value: Node | null): boolean {
+  if (!value) return true;
+  if (value.type === 'call') {
+    const callee = value.childForFieldName('function')?.text ?? '';
+    const args = value.childForFieldName('arguments');
+    if (!/(^|\.)ConfigDict$|^dict$/.test(callee) || args?.type !== 'argument_list') return true;
+    return children(args).some((arg) => {
+      if (arg.type !== 'keyword_argument') return true;
+      const name = arg.childForFieldName('name')?.text ?? '';
+      return name === 'alias_generator' || (name === 'extra' && !isClosedExtra(arg.childForFieldName('value')));
+    });
+  }
+  if (value.type === 'dictionary') {
+    return children(value).some((entry) => {
+      if (entry.type !== 'pair' || entry.childForFieldName('key')?.type !== 'string') return true;
+      const key = entry.childForFieldName('key')!.text.replace(/^(["'])(.*)\1$/, '$2');
+      return key === 'alias_generator' || (key === 'extra' && !isClosedExtra(entry.childForFieldName('value')));
+    });
+  }
+  return true;
+}
+
+/** Whether a nested `class Config:` may add or rename fields. */
+function hasModelConfigClass(definition: Node): boolean {
+  const body = definition.childForFieldName('body');
+  if (!body || children(definition.childForFieldName('superclasses')).length) return true;
+  for (const statement of children(body)) {
+    const inner = statement.type === 'expression_statement' ? children(statement)[0] : statement;
+    if (inner?.type === 'assignment') {
+      const left = inner.childForFieldName('left');
+      if (left?.type !== 'identifier' || /^(alias_generator|fields)$/.test(left.text)) return true;
+      if (left.text === 'extra' && !isClosedExtra(inner.childForFieldName('right'))) return true;
+    } else if (inner?.type !== 'string' && inner?.type !== 'pass_statement') return true;
+  }
+  return false;
+}
+
+/** Whether a field annotation or value gives the field another name (`alias`, `validation_alias`, `serialization_alias`). */
+const hasFieldAlias = (node: Node | null): boolean =>
+  node?.descendantsOfType('keyword_argument').some((arg) => /^(validation_|serialization_)?alias$/.test(arg?.childForFieldName('name')?.text ?? '')) ?? false;
+
 /**
  * The annotated attributes of a class whose shape its body tells in full; null for any other. What else it has
  * (methods, properties, plain attributes) is there as `name()`: a field may live on as one.
  */
-export function pythonFields(definition: Node, decorators: Node[]): Set<string> | null {
+export function pythonFields(definition: Node, decorators: Node[], isEnum = false, isModel = false): Set<string> | null {
   const body = definition.childForFieldName('body');
-  if (!body || children(definition.childForFieldName('superclasses')).length) return null;
+  if (!body || (!isEnum && !isModel && children(definition.childForFieldName('superclasses')).length)) return null;
   if (!decorators.every((item) => /^@\s*(dataclasses\.)?dataclass\s*(\(|$)/.test(item.text))) return null;
   // Attributes made by hand: any name may exist.
   if (/__(init|new|getattr|getattribute|setattr|dict)__|\bsetattr\(/.test(body.text)) return null;
@@ -560,10 +627,19 @@ export function pythonFields(definition: Node, decorators: Node[]): Set<string> 
     if (inner?.type === 'assignment') {
       const left = inner.childForFieldName('left');
       if (left?.type !== 'identifier' || inner.childForFieldName('right')?.type === 'assignment') return null;
+      if (isModel) {
+        if (left.text === 'model_config') {
+          if (hasModelConfig(inner.childForFieldName('right'))) return null;
+          fields.add('model_config()');
+          continue;
+        }
+        if (hasFieldAlias(inner.childForFieldName('type')) || hasFieldAlias(inner.childForFieldName('right'))) return null;
+      }
       const field = inner.childForFieldName('type') !== null;
       annotated ||= field;
       fields.add(field ? left.text : `${left.text}()`);
     } else if (inner?.type === 'function_definition' || inner?.type === 'class_definition') {
+      if (isModel && inner.type === 'class_definition' && inner.childForFieldName('name')?.text === 'Config' && hasModelConfigClass(inner)) return null;
       fields.add(`${inner.childForFieldName('name')?.text}()`);
       for (const item of inner.descendantsOfType('assignment')) {
         const set = /^self\.(\w+)$/.exec(item?.childForFieldName('left')?.text ?? '');
@@ -571,7 +647,18 @@ export function pythonFields(definition: Node, decorators: Node[]): Set<string> 
       }
     } else if (inner?.type !== 'string' && inner?.type !== 'pass_statement') return null;
   }
-  return annotated ? fields : null;
+  return annotated || isEnum ? fields : null;
+}
+
+/** What `str` and `int` have. shortcut: also left out of an enum that is made on neither, tell them apart when a member named `title` or `count` is missed. */
+const PYTHON_VALUE = new Set(
+  'as_integer_ratio bit_count bit_length capitalize casefold center conjugate count denominator encode endswith expandtabs find format format_map from_bytes imag index is_integer isalnum isalpha isascii isdecimal isdigit isidentifier islower isnumeric isprintable isspace istitle isupper join ljust lower lstrip maketrans numerator partition real removeprefix removesuffix replace rfind rindex rjust rpartition rsplit rstrip split splitlines startswith strip swapcase title to_bytes translate upper zfill'.split(' '),
+);
+
+/** The members and methods of an `Enum` whose bases add no others; null when its body may. Without the names that are there also when the body does not give them. */
+export function pythonEnum(definition: Node): Set<string> | null {
+  const names = pythonFields(definition, [], true);
+  return names && new Set([...names].map((name) => name.replace('()', '')).filter((name) => !name.startsWith('_') && !PYTHON_VALUE.has(name)));
 }
 
 /** The parameters of a function; null when `*args` or `**kwargs` take what is given, or part of them cannot be read. */
@@ -709,8 +796,11 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
         later.push(() => {
           const value = lookup(object.text, here);
           if (value?.is === 'one') (value.item.fields ??= []).push(field);
-          // `views.index`, where `views` may be a module: it is asked of the file only when there is one.
-          else if (value) imported(`${object.text}.${field}`, here);
+          else if (value?.is === 'name') {
+            (value.item.members ??= []).push(field);
+            // `views.index`, where `views` may be a module: it is asked of the file only when there is one.
+            imported(`${object.text}.${field}`, here);
+          }
         });
       }
     } else if (kind === 'call') {

@@ -1,6 +1,6 @@
-// What is typed after `coop`: options it does not have, --help, and files named from a subfolder (#215).
+// What is typed after `coop`: options it does not have, --help, and files named from a subfolder (#215). What a hook sends (#698).
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { shellPath } from '../packages/daemon/src/policy.ts';
@@ -8,7 +8,7 @@ import { asGit } from '../packages/daemon/src/repo.ts';
 import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'cli-token';
-const FILES = { 'src/a.ts': 'export const a = 1;\n', 'src/a.css': 'a {}\n', 'src/gone.css': 'b {}\n', 'b.ts': 'export const b = 1;\n', 'src/b.ts': 'export const inner = 1;\n', '-n.css': 'n {}\n', 'b.css': 'root {}\n', 'src/b.css': 'src {}\n' };
+const FILES = { 'build/keep.txt': 'root directory', 'src/inner': 'plain text', 'src/a.ts': 'export const a = 1;\n', 'src/a.css': 'a {}\n', 'src/gone.css': 'b {}\n', 'b.ts': 'export const b = 1;\n', 'src/b.ts': 'export const inner = 1;\n', '-n.css': 'n {}\n', 'b.css': 'root {}\n', 'src/b.css': 'src {}\n', ...(process.platform === 'win32' ? {} : { 'src/notes:12': 'export const note = 1;\n' }) };
 
 let world;
 let relay;
@@ -186,4 +186,235 @@ test('on a Mac a file is found also when its accent is a character of its own, a
   for (const [at, name] of [[bob.coop, `src/${apart}`], [bob.coop, join(bob.clone, 'src', apart)], [inSrc, `src/${apart}`], [inSrc, apart], [inSrc, `./${apart}`]]) {
     assert.match((await at('merge-check', name)).stdout, new RegExp(`^src/${composed} with alice's unmerged version: 1 conflict$`, 'm'), name);
   }
+});
+
+test('dotless paths in a subfolder resolve without hiding declarations', async () => {
+  write(alice, 'src/Makefile', 'all: one\n');
+  write(bob, 'src/Makefile', 'all: two\n');
+  await alice.who();
+  await waitFor(async () => /all: one/.test((await inSrc('show', './Makefile')).stdout), { what: "alice's Makefile" });
+  for (const name of ['./Makefile', 'Makefile']) {
+    assert.match((await inSrc('merge-check', name)).stdout, /^src\/Makefile with alice's unmerged version: 1 conflict$/m, name);
+  }
+  assert.match((await inSrc('show', 'Makefile', '--from', 'alice')).stdout, /all: one/);
+  rmSync(join(bob.clone, 'src/Makefile'));
+  const adopted = await inSrc('adopt', 'Makefile', '--from', 'alice');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  assert.equal(readFileSync(join(bob.clone, 'src/Makefile'), 'utf8'), 'all: one\n');
+  assert.match((await inSrc('adopt', '--drop', 'Makefile')).stdout, /^coop: src\/Makefile: no longer/);
+});
+
+test('a root file wins over a dotless path in the current folder', async () => {
+  write(alice, 'Dockerfile', 'FROM root\n');
+  write(alice, 'src/Dockerfile', 'FROM nested\n');
+  await alice.who();
+  await waitFor(async () => /FROM nested/.test((await inSrc('show', './Dockerfile')).stdout), { what: "alice's nested Dockerfile" });
+  assert.match((await inSrc('show', 'Dockerfile')).stdout, /FROM root/);
+});
+
+test('an unchanged file beside a declaration does not shadow it', async () => {
+  write(alice, 'src/b.ts', 'export const inner = 2;\n');
+  await alice.who();
+  await waitFor(async () => /inner = 2/.test((await inSrc('show', 'src/b.ts#inner', '--from', 'alice')).stdout), { what: "alice's declaration" });
+  assert.match((await inSrc('show', 'inner', '--from', 'alice')).stdout, /inner = 2/);
+  assert.match((await inSrc('graph', 'inner')).stdout, /^src\/b\.ts#inner /);
+  assert.match((await inSrc('decide', 'inner', 'Keep the name')).stdout, /recorded for src\/b\.ts#inner/);
+  await waitFor(async () => /Keep the name/.test((await inSrc('decisions', 'inner')).stdout), { what: 'declaration decision' });
+});
+
+test('a directory at the root does not shadow a file in the current folder', async () => {
+  write(alice, 'src/build', 'one\n');
+  write(bob, 'src/build', 'two\n');
+  await alice.who();
+  await waitFor(async () => /one/.test((await inSrc('show', './build')).stdout), { what: "alice's build file" });
+  assert.match((await inSrc('merge-check', 'build')).stdout, /^src\/build with alice's unmerged version: 1 conflict$/m);
+});
+
+test('a folder can have a # in its name', async (t) => {
+  const price = 'class Price {\n  public static int Of(int n) { return n * 2; }\n}\n';
+  const shop = await makeWorld({ 'C#/Price.cs': price, 'C#/Order.cs': 'class Order {\n  int Total(int n) { return Price.Of(n); }\n}\n', 'cart.ts': 'export class Cart {\n  #count = 1;\n}\n' }, ['ann', 'ben']);
+  const [ann, ben] = ['ann', 'ben'].map((name) => developer(name, shop.clones[name], relay, TOKEN, { COOP_SHARE_CODE: 'true' }));
+  t.after(async () => {
+    for (const dev of [ann, ben]) await dev.stop();
+    shop.cleanup();
+  });
+  const inFolder = (...args) => run(process.execPath, [COOP, ...args], { cwd: join(ben.clone, 'C#'), env: { ...env(), COOP_USER: 'ben' } });
+  write(ann, 'C#/Price.cs', price.replace('* 2', '* 3'));
+  await ann.who();
+  await waitFor(async () => (await ben.who()).peers.some((peer) => peer.lights.length), { what: "ann's change" });
+  const typed = [[ben.coop, 'C#/Price.cs'], [inFolder, 'C#/Price.cs'], [inFolder, 'Price.cs'], [inFolder, './Price.cs'], [ben.coop, join(ben.clone, 'C#', 'Price.cs')]];
+  if (process.platform === 'win32') typed.push([ben.coop, 'C#\\Price.cs'], [inFolder, '.\\Price.cs']);
+  for (const [at, path] of typed) {
+    assert.match((await at('graph', `${path}#Price.Of`)).stdout, /used by: .*C#\/Order\.cs#Order\.Total/, path);
+    assert.match((await at('graph', path)).stdout, /^C#\/Price\.cs {2}file/m, path);
+    for (const node of [path, `${path}#Price.Of`]) assert.match((await at('show', node, '--from', 'ann')).stdout, /\* 3/, node);
+  }
+  assert.match((await ben.coop('graph', 'cart.ts#Cart.#count')).stdout, /^cart\.ts#Cart\.#count {2}field/m, 'a private field');
+  assert.match((await ben.coop('decide', 'C#/Price.cs', 'Prices are in cents.')).stdout, /recorded for C#\/Price\.cs\./);
+  assert.match((await inFolder('decide', 'Price.cs#Price.Of', 'It doubles.')).stdout, /recorded for C#\/Price\.cs#Price\.Of\./);
+  assert.match((await inFolder('decisions', 'Price.cs')).stdout, /Prices are in cents\.[^]*It doubles\./);
+
+  // And an agent of ben's that edits what uses it is told of both.
+  await ben.hook('SessionStart');
+  const told = (await ben.hook('PreToolUse', { tool: 'Edit', file: 'C#/Order.cs', toolInput: { old_string: 'Price.Of(n)', new_string: 'Price.Of(n + 1)' } })).stdout;
+  assert.match(told, /uses `Price\.Of` in C#\/Price\.cs, which ann/);
+  assert.match(told, /decision about `Price\.Of` in C#\/Price\.cs, which `Order\.Total` uses/);
+  // A plan that names the declaration is a plan to change that file.
+  await ben.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: 'Round `Price.Of` down.' } });
+  await waitFor(async () => (await ann.who()).peers.some((peer) => peer.lights.some((light) => light.kind === 'intent' && light.path === 'C#/Price.cs' && light.symbols?.includes('Price.Of'))), { what: "ben's plan" });
+});
+
+test('a hook call that co-op cannot answer is in the trace too, once and with the reason', async () => {
+  const file = join(world.dir, 'trace.jsonl');
+  const outside = join(world.dir, 'outside');
+  const broken = join(world.dir, 'broken');
+  for (const dir of [outside, broken]) mkdirSync(dir);
+  await git(broken, 'init', '-q');
+  // A file where the daemon's folder would be: it cannot start.
+  writeFileSync(join(broken, '.git', 'coop'), '');
+  const edit = (cwd) => ({ cwd, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(cwd, 'b.ts') } });
+  const hook = async (cwd, input) => {
+    rmSync(file, { force: true });
+    const { code, stdout, stderr } = await run(process.execPath, [COOP, 'hook'], { cwd, env: { ...env(), COOP_TRACE: file }, input: typeof input === 'string' ? input : JSON.stringify(input) });
+    assert.deepEqual([code, stderr], [0, '']);
+    const lines = readFileSync(file, 'utf8').trimEnd().split('\n');
+    assert.equal(lines.length, 1);
+    const entry = JSON.parse(lines[0]);
+    assert.equal(stdout, entry.output ? JSON.stringify(entry.output) : '');
+    return entry;
+  };
+
+  const answered = await hook(bob.clone, edit(bob.clone));
+  assert.deepEqual([answered.input.tool_input, 'unanswered' in answered], [edit(bob.clone).tool_input, false]);
+  await bob.coop('stop');
+  for (const [cwd, input, why] of [
+    [outside, edit(outside), /^not in a git repository$/],
+    [bob.clone, edit(bob.clone), /^stopped with `coop stop`$/],
+    [bob.clone, 'not { JSON', /^the input is not JSON$/],
+    [broken, edit(broken), /^failed: Error: E/],
+  ]) {
+    const entry = await hook(cwd, input);
+    assert.deepEqual([entry.input.tool_input ?? entry.input, entry.output], [input.tool_input ?? input, null]);
+    assert.match(entry.unanswered, why);
+    assert.deepEqual(Object.keys(entry), [...Object.keys(answered), 'unanswered']);
+  }
+});
+
+test('a file is found with the line and column written after it', async () => {
+  for (const [args, said] of [
+    [['graph', 'src/a.ts:1'], /^src\/a\.ts  file/],
+    [['show', 'src/a.css:1:5', '--from', 'alice'], /color: red/],
+    [['merge-check', 'src/a.ts:1'], /1 conflict/],
+  ]) {
+    const { stdout, stderr } = await bob.coop(...args);
+    assert.match(stdout + stderr, said, args.join(' '));
+  }
+  assert.match((await inSrc('show', 'theirs.css:1:5')).stdout, /c \{\}/);
+  assert.match((await bob.coop('show', `${join(bob.clone, 'src/a.ts')}:12:5`, '--from', 'alice')).stdout, /a = 2/);
+  const adopted = await bob.coop('adopt', 'src/b.css:1:5', '--from', 'alice');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  assert.match(readFileSync(join(bob.clone, 'src/b.css'), 'utf8'), /color: red/);
+  if (process.platform !== 'win32') {
+    write(alice, 'src/notes:12', 'export const note = 2;\n');
+    await alice.who();
+    await waitFor(async () => /note = 2/.test((await bob.coop('show', 'src/notes:12')).stdout), { what: 'the file whose name ends in :12' });
+  }
+  assert.match((await bob.coop('decide', 'src/a.ts:2', 'The line number is ignored.')).stdout, /recorded for src\/a\.ts\./);
+  assert.match((await bob.coop('decisions', 'src/a.ts:2')).stdout, /The line number is ignored/);
+  assert.equal((await bob.coop('msg', 'send', 'alice', 'about the line', '--about', 'src/a.ts:2')).code, 0);
+  await waitFor(async () => /about src\/a\.ts.*about the line/.test((await alice.coop('msg', 'inbox')).stdout), { what: 'the note about the file line' });
+});
+
+test('merge-check gives advice for deleted files, lock files and line conflicts', async (t) => {
+  const files = {
+    'src/left.ts': 'export const left = 1;\n',
+    'src/right.ts': 'export const right = 1;\n',
+    'src/removed-here.ts': 'export const here = 1;\n',
+    'src/removed-there.ts': 'export const there = 1;\n',
+    'package-lock.json': '{ "version": "1.0.0" }\n',
+    'nested/pnpm-lock.yaml': 'lockfileVersion: "1"\n',
+    'src/same.ts': 'export const same = 1;\n',
+  };
+  const mixed = await makeWorld(files, ['ann', 'ben']);
+  const ann = developer('ann smith', mixed.clones.ann, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
+  const ben = developer('ben', mixed.clones.ben, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
+  t.after(async () => {
+    for (const dev of [ann, ben]) await dev.stop();
+    mixed.cleanup();
+  });
+
+  for (const file of ['src/left.ts', 'src/right.ts', 'package-lock.json', 'nested/pnpm-lock.yaml']) {
+    write(ann, file, files[file].replace('1', '2'));
+    write(ben, file, files[file].replace('1', '3'));
+  }
+  write(ann, 'src/removed-here.ts', 'export const here = 2;\n');
+  rmSync(join(ben.clone, 'src/removed-here.ts'));
+  rmSync(join(ann.clone, 'src/removed-there.ts'));
+  write(ben, 'src/removed-there.ts', 'export const there = 2;\n');
+  for (const dev of [ann, ben]) {
+    write(dev, 'src/same.ts', 'export const same = 2;\n');
+    await dev.hook('SessionStart');
+  }
+  await ann.who();
+  await waitFor(async () => (await ben.who()).peers.some((peer) => peer.user === ann.name && Object.keys(files).every((file) => peer.lights.some((light) => light.path === file))), { what: "ann's seven changes on the board" });
+
+  const adopt = 'coop adopt --all --from ' + (process.platform === 'win32' ? '"ann smith"' : "'ann smith'");
+  const lines = /off their lines|copy theirs/;
+  const lock = /Do not edit it by hand/;
+  const check = async (...args) => {
+    const { code, stdout, stderr } = await ben.coop('merge-check', ...args);
+    assert.deepEqual([code, stderr], [0, '']);
+    return stdout;
+  };
+
+  await t.test('deleted here and deleted there name the way forward', async () => {
+    for (const [file, description] of [
+      ['src/removed-here.ts', /you deleted the file and ann smith changed it/],
+      ['src/removed-there.ts', /ann smith deleted the file and you changed it/],
+    ]) {
+      const stdout = await check(file);
+      assert.match(stdout, description);
+      assert.ok(stdout.includes(adopt), stdout);
+      assert.match(stdout, /make the change where that code lives now/i);
+      assert.doesNotMatch(stdout, lines);
+      assert.doesNotMatch(stdout, lock);
+    }
+  });
+
+  await t.test('lock files are regenerated rather than edited by hand', async () => {
+    for (const file of ['package-lock.json', 'nested/pnpm-lock.yaml']) {
+      const stdout = await check(file);
+      assert.match(stdout, /conflict/);
+      assert.match(stdout, lock);
+      assert.match(stdout, /whoever merges second.*package manager.*install again/i);
+      assert.doesNotMatch(stdout, lines);
+      assert.ok(!stdout.includes(adopt));
+    }
+  });
+
+  await t.test('line conflicts and clean merges keep their advice', async () => {
+    const conflict = await check('src/left.ts');
+    assert.match(conflict, /1 conflict/);
+    assert.match(conflict, lines);
+    assert.doesNotMatch(conflict, lock);
+    assert.ok(!conflict.includes(adopt));
+    const clean = await check('src/same.ts');
+    assert.match(clean, /merges cleanly/);
+    assert.doesNotMatch(clean, lines);
+    assert.doesNotMatch(clean, lock);
+    assert.ok(!clean.includes(adopt));
+  });
+
+  await t.test('all three ways appear once in a mixed answer', async () => {
+    const stdout = await check('--from', ann.name);
+    for (const file of Object.keys(files)) assert.ok(stdout.includes(file), file);
+    assert.equal(stdout.split(adopt).length - 1, 1, stdout);
+    assert.equal((stdout.match(/Do not edit it by hand/g) ?? []).length, 1, stdout);
+    assert.equal((stdout.match(/Move your change off their lines/g) ?? []).length, 1, stdout);
+    const raw = JSON.parse(await check('--from', ann.name, '--json'));
+    assert.equal(raw.files.find((file) => file.path === 'src/removed-here.ts').whole, 'deleted-here');
+    assert.equal(raw.files.find((file) => file.path === 'src/removed-there.ts').whole, 'deleted-there');
+    assert.ok(raw.files.find((file) => file.path === 'package-lock.json').conflicts.length > 0);
+    assert.equal(raw.files.find((file) => file.path === 'src/same.ts').conflicts.length, 0);
+  });
 });

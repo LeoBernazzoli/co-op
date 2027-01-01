@@ -485,7 +485,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     let name: string | undefined;
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
-    let second = 0;
+    let second = -Infinity;
     let said = 0;
     /** Its requests for code that wait for an answer: the id, and the checkout that was asked. */
     const asked = new Map<string, string>();

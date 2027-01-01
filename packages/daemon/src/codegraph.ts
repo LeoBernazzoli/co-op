@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
-import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
+import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
@@ -144,7 +144,8 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
 
 /**
  * What an import by the name of a package of this repository (npm, pnpm, Yarn or Bun workspaces) leads to: what its `exports`,
- * `types` or `main` say, and where that is built and not in git, the sources by a guess: `src/index` or `index`, for `name/a` `a` or `src/a`.
+ * `types` or `main` say, and where that is built and not in git, the sources by a guess: `src/index` or `index` for the name alone,
+ * `a` for `name/a`, then what the built file is named after, and last `src/a`.
  */
 function packages(root: string, files: readonly string[], tree?: ReadonlyMap<string, string | null>): NonNullable<Aliases['packages']> {
   const found: NonNullable<Aliases['packages']> = {};
@@ -159,6 +160,13 @@ function packages(root: string, files: readonly string[], tree?: ReadonlyMap<str
     const name = config?.name;
     if (!config || typeof name !== 'string' || !name || Object.hasOwn(found, name)) continue;
     const targets = (value: unknown): string[] => (typeof value === 'string' ? [posix.join(posix.dirname(file), value)] : value && typeof value === 'object' ? Object.values(value).flatMap(targets) : []);
+    // `dist/text/format.js` is most often built from `src/text/format.ts`, and without a `src/` from `text/format.ts`.
+    const sources = (value: unknown): string[] =>
+      targets(value).flatMap((path) => {
+        const dir = posix.dirname(file);
+        const source = /^(?!src\/)[^/]+\/(.+?)((\.d)?\.[cm]?[jt]sx?)?$/.exec(posix.relative(dir, path))?.[1];
+        return source ? [posix.join(dir, 'src', source), posix.join(dir, source)] : [];
+      });
     const { exports } = config;
     const parts = exports && typeof exports === 'object' && Object.keys(exports).some((key) => key.startsWith('.')) ? Object.entries(exports) : [['.', exports] as const];
     found[name] = [
@@ -167,7 +175,10 @@ function packages(root: string, files: readonly string[], tree?: ReadonlyMap<str
       aliasOf(name, targets([config.types, config.main ?? (exports ? [] : 'index')])),
       aliasOf(`${name}/*`, targets(exports ? [] : '*')),
       { ...aliasOf(name, targets(['src/index', 'index'])), guess: true },
-      { ...aliasOf(`${name}/*`, targets(['*', 'src/*'])), guess: true },
+      // The root first: a folder there is often the entry that the build starts from, and passes on what is in `src/`.
+      { ...aliasOf(`${name}/*`, targets('*')), guess: true },
+      ...[...parts, ['.', [config.types, config.main]] as const].map(([key, value]) => ({ ...aliasOf(posix.join(name, key), sources(value)), guess: true })),
+      { ...aliasOf(`${name}/*`, targets('src/*')), guess: true },
     ];
   }
   return found;
@@ -318,6 +329,7 @@ const PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display
 const GIVEN: Record<string, string> = {
   'java.lang.Object': 'equals hashCode toString getClass notify notifyAll wait',
   'java.lang.Enum': 'name ordinal compareTo getDeclaringClass describeConstable values valueOf',
+  'java.lang.Record': '',
   AutoCloseable: 'close',
   Callable: 'call',
   Cloneable: '',
@@ -375,6 +387,8 @@ const goPlatform = (path: string): string =>
 export class LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   private known: string[] = [];
+  /** Whether every file was read once. Until then, what is not in the graph may only be unread. */
+  complete = false;
   private stats = new Map<string, string>();
   private queue: string[] = [];
   private pumping = false;
@@ -547,13 +561,21 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     const info = this.inspect(path, text, 'imports');
     const before = [...also].filter((file) => file !== path && posix.extname(file) === posix.extname(path));
+    const inherited = new Map<string, boolean>();
     for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
       const [first = '', ...rest] = name.split('.');
       const imported = [info!.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join('.');
       const root = rootSymbol(imported);
       const spaces = this.graph.spacesOf(path, root, info as FileInfo);
       const files = this.graph.declarers(path, root, info).filter((file) => file !== path && !this.graph.file(file)?.broken);
-      if (bare && !files.some((file) => this.graph.symbol(nodeId(file, root))?.kind === 'enum')) continue;
+      const declared = (symbol: string): SymbolInfo[] => files.flatMap((file) => this.graph.symbol(nodeId(file, symbol)) ?? []);
+      if (bare && !declared(root).some((symbol) => symbol.kind === 'enum')) {
+        // A static class is meant when it has the member, unless a base in this repository has a property called like the class.
+        const members = rest.length ? [name] : info!.uses!.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
+        if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
+        if (!inherited.has(first)) inherited.set(first, [...new Set(Object.entries(info!.bases ?? {}).flat(2))].some((type) => this.follow(this.graph.declarers(path, rootSymbol(type), info as FileInfo), type, [first]) !== null));
+        if (inherited.get(first)) continue;
+      }
       const dot = imported.lastIndexOf('.');
       const isMember = steps || (dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split('.').at(-1) !== imported.slice(dot + 1));
       if (isMember) {
@@ -578,17 +600,25 @@ export class LocalGraph {
     const rust = files[0]?.endsWith('.rs') === true;
     const isType = (symbol: SymbolInfo | null): boolean => /^(class|interface|enum)$/.test(symbol?.kind ?? '');
     /** The declarations of a member, in the type or in the nearest one it extends. */
-    const member = (at: { files: string[]; type: string }, step: string, depth = 0): { path: string; type: string; symbols: SymbolInfo[] } | null => {
+    const member = (at: { files: string[]; type: string }, step: string, seen = new Set<string>()): { path: string; type: string; symbols: SymbolInfo[] } | null => {
       const [last, isCall] = [step.replace('()', ''), step.endsWith('()')];
       for (const path of at.files) {
-        const symbols = this.graph.file(path)?.symbols.filter((symbol) => symbol.name === (at.type ? `${at.type}.${last}` : last)) ?? [];
-        if (symbols.length) return { path, type: at.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind)) };
+        const file = this.graph.file(path);
+        const symbols = file?.symbols.filter((symbol) => symbol.name === (at.type ? `${at.type}.${last}` : last)) ?? [];
+        if (symbols.length) {
+          // A Java record gives a zero-argument accessor method for each component stored as a field.
+          const isRecord = file?.bases?.[at.type]?.includes('java.lang.Record') === true;
+          return { path, type: at.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind) || (isRecord && symbol.kind === 'field')) };
+        }
       }
-      if (rust || depth > 5) return null;
+      // `Store`, `Store<T>` and `Store<T, K>` are one name here, each made on the next.
+      const key = `${at.files[0]}#${at.type}`;
+      if (rust || seen.has(key)) return null;
+      seen.add(key);
       for (const path of at.files) {
         for (const base of this.graph.file(path)?.bases?.[at.type] ?? []) {
           const above = typeAt(path, at.type, base);
-          const found = above && member(above, step, depth + 1);
+          const found = above && member(above, step, seen);
           if (found) return found;
         }
       }
@@ -618,7 +648,11 @@ export class LocalGraph {
     let [path, owner, text] = ['', '', ''];
     for (const step of steps.slice(0, -1)) {
       const inner = step === 'await' ? (rust ? text : /^(?:Value)?Task<(.*)>$/s.exec(text)?.[1]) : step === '?' || (rust && /^(unwrap|expect)\(\)$/.test(step)) ? /^(?:\w+::)*(?:Option|Result)<([^,<]+(?:<.*>)?)(?:,.*)?>$/s.exec(text)?.[1] : undefined;
-      if (inner !== undefined) text = inner;
+      if (step === '[]' && !rust) {
+        const element = listElement(text);
+        if (!element) return null;
+        text = element;
+      } else if (inner !== undefined) text = inner;
       else {
         // The function itself: `open()?`.
         const found: ReturnType<typeof member> = !at ? null : step === '()' ? member({ files, type: '' }, `${name}()`) : member(at, step);
@@ -687,7 +721,7 @@ export class LocalGraph {
   /** Go: the member that `steps` lead to (see `Use`), by the types this checkout's declarations are written with; nothing when one does not tell. */
   private followGo(folder: string, name: string, held: boolean, steps: string[], found: (folder: string, member: string, via: ImportInfo['via']) => void): void {
     const via: NonNullable<ImportInfo['via']> = [];
-    let type: { folder: string; name: string; many: boolean } | null = held ? null : { folder, name, many: false };
+    let type: { folder: string; name: string; many: boolean; channel?: true } | null = held ? null : { folder, name, many: false };
     /** A function named and not called yet. */
     let returns: typeof type = null;
     const enter = (at: string, declaration: string): boolean => {
@@ -698,14 +732,14 @@ export class LocalGraph {
       const to = next?.of ? this.graph.qualified(path, this.graph.file(path)?.imports ?? [], next.of) : at;
       if (!symbol?.result || !next || !to) return false;
       via.push({ path, name: declaration, result: symbol.result });
-      const value = { folder: to, name: next.name, many: next.many };
+      const value = { folder: to, name: next.name, many: next.many, channel: next.channel };
       [type, returns] = symbol.kind === 'function' || symbol.kind === 'method' ? [null, value] : [value, null];
       return true;
     };
     if (held && !enter(folder, name)) return;
     for (const step of steps.slice(0, -1)) {
       if (step === '()') [type, returns] = [returns, null];
-      else if (step === '[]') type = type?.many ? { ...type, many: false } : null;
+      else if (step === '[]' || step === '<-') type = type?.many && (step === '<-' ? type.channel : !type.channel) ? { folder: type.folder, name: type.name, many: false } : null;
       else if (!type || type.many || !enter(type.folder, `${type.name}.${step}`)) return;
       if (!type && !returns) return;
     }
@@ -821,6 +855,7 @@ export class LocalGraph {
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf('.') + 1)];
     const has = (one: FileInfo, name: string) => one.symbols.some((symbol) => symbol.name === name);
     if (type === name) return uses.some((item) => item.imported === name && !stands(item));
+    if (!this.complete) return false;
     // `type Level = Stock<u32>`: its members are those of the other.
     if (versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === 'type'))) return false;
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
@@ -835,6 +870,7 @@ export class LocalGraph {
 
   /** Java, C#: the same for one name. A type may be declared by another file by now, or a member come from a type it extends, from code a tool writes, or in C# from an extension method. */
   private typeSettled(name: string, path: string, info: FileInfo, source: string, uses: ImportInfo[], theirs: string[], versionsOf: (file: string) => (FileInfo | null)[], asks?: Map<string, string[]>): boolean {
+    if (!this.complete) return false;
     const java = source.endsWith('.java');
     const spaces = new Set(uses.flatMap((item) => item.spaces ?? []));
     const dot = name.lastIndexOf('.');
@@ -872,7 +908,7 @@ export class LocalGraph {
     if (!owner) return true;
     if (uses.every((item) => [...(item.through ? [item.through] : []), ...(item.heir?.bases ?? [])].some((base) => lends(base, last, java)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
-    if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(id.slice(0, id.indexOf('#')))?.extensions?.includes(last))) return false;
+    if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(splitNodeId(id).path)?.extensions?.includes(last))) return false;
     // A constructor is never one of another type, but a tool may write one more.
     // And a struct can always be made with nothing: `new Level()`.
     const bare = uses.some((item) => item.calls?.includes(0));
@@ -1187,10 +1223,28 @@ export class LocalGraph {
     const slice = () => {
       const until = Date.now() + SLICE_MS;
       while (this.queue.length > 0 && Date.now() < until) this.refresh(this.queue.pop() as string);
-      if (this.queue.length > 0) setImmediate(slice);
-      else this.pumping = false;
+      if (this.queue.length > 0) return void setImmediate(slice);
+      this.pumping = false;
+      this.complete = true;
     };
     setImmediate(slice);
+  }
+
+  /** Reads what an edit of `paths` is told about before the rest, until `until`: these files, those they import, then `others`. */
+  async readFirst(paths: string[], others: Iterable<string>, until: number): Promise<void> {
+    if (this.complete) return;
+    const known = new Set(this.known.filter(this.supported));
+    for (const path of paths) if (known.has(path)) this.refresh(path);
+    const imported = paths.flatMap((path) => (this.graph.file(path)?.imports ?? []).map((item) => this.graph.resolveImport(path, item) ?? ''));
+    let pause = Date.now() + SLICE_MS;
+    for (const path of new Set([...imported, ...others])) {
+      if (Date.now() >= until) return;
+      if (Date.now() >= pause) {
+        await new Promise((resolve) => setImmediate(resolve));
+        pause = Date.now() + SLICE_MS;
+      }
+      if (known.has(path)) this.refresh(path);
+    }
   }
 
   /** Re-read one file if it changed on disk since it was last parsed. */
@@ -1350,7 +1404,8 @@ export class LocalGraph {
   /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */
   relations(path: string, targets: string[] | null): Relations[] {
     const info = this.graph.file(path);
-    if (!info) return [];
+    // Java, C#: of two types with one name the nearer is meant, and that one may be unread.
+    if (!info || (byNamespace(path) && !this.complete)) return [];
     const names = (targets ?? outermost(info)).filter((name) => name !== TOP_LEVEL);
     return names.slice(0, MAX_RELATED_SYMBOLS).map((symbol) => {
       const id = nodeId(path, symbol);
@@ -1371,10 +1426,9 @@ export class LocalGraph {
       if (tried.size >= MAX_PLAN_NAMES) break;
       tried.add(name);
       const ids = this.graph.find(name, 2);
-      const hash = ids[0]?.indexOf('#') ?? -1;
-      if (ids.length !== 1 || !ids[0] || hash < 0) continue;
-      const path = ids[0].slice(0, hash);
-      found.set(path, [...(found.get(path) ?? []), ids[0].slice(hash + 1)]);
+      const { path, symbol } = splitNodeId(ids[0] ?? '');
+      if (ids.length !== 1 || !symbol) continue;
+      found.set(path, [...(found.get(path) ?? []), symbol]);
     }
     return found;
   }

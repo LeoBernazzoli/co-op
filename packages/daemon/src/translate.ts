@@ -57,13 +57,15 @@ function parsePatch(patch: string): Hunk[] | null {
   return hunks.some((hunk) => hunk.kind === 'update' && (!hunk.chunks.length || hunk.chunks.some((chunk) => !chunk.lines.length))) ? null : hunks;
 }
 
-const plain = (text: string): string =>
+/** `text` with its curly quotes, long dashes and special spaces taken for plain ones: as long as before. */
+const typed = (text: string): string =>
   text
-    .trim()
     .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/[\u2018-\u201b]/g, "'")
     .replace(/[\u201c-\u201f]/g, '"')
     .replace(/[\u00a0\u2002-\u200a\u202f\u205f\u3000]/g, ' ');
+
+const plain = (text: string): string => typed(text.trim());
 
 /** Where `wanted` is in `lines` from `start` on, exactly or, failing that, by looser and looser comparisons, as Codex looks for it; -1 when it is not. */
 function seek(lines: string[], wanted: string[], start: number, atEnd = false): number {
@@ -145,6 +147,8 @@ function applyChunks(text: string, chunks: Chunk[]): { content: string; lines: [
  * Undefined for a call that needs no translation.
  */
 export function translate(input: HookInput, cwd: string): ToolCall[] | undefined {
+  // Codex runs its hooks here for a file it changes on another machine: it is not in this checkout.
+  if (input.tool_target_is_remote === true) return undefined;
   if (input.tool_name !== 'apply_patch') return undefined;
   const patch = input.tool_input?.command;
   const hunks = typeof patch === 'string' ? parsePatch(patch) : null;
@@ -262,6 +266,43 @@ export function fromCopilot(input: HookInput): HookInput {
 }
 
 /**
+ * The text OpenCode's `edit` replaces when the file does not have `old` letter by letter (packages/core/src/tool/plugin/edit.ts, 2.6.7):
+ * it looks again with the quotes, dashes and spaces of both taken for plain ones, then line by line, without the spaces at the end of each.
+ * `old` itself when OpenCode would not find it either.
+ */
+function asInFile(path: string, old: string, all: boolean): string {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+  } catch {
+    return old;
+  }
+  const wanted = old.replace(/\r\n/g, '\n');
+  if (!wanted || text.includes(wanted)) return old;
+  const found: string[] = [];
+  const view = typed(text);
+  const goal = typed(wanted);
+  for (let at = view.indexOf(goal); at >= 0; at = view.indexOf(goal, at + goal.length)) found.push(text.slice(at, at + goal.length));
+  if (!found.length) {
+    const bare = (line: string): string => typed(line.trimEnd());
+    const end = wanted.endsWith('\n') ? '\n' : '';
+    const rows = (end ? wanted.slice(0, -1) : wanted).split('\n').map(bare);
+    const lines = text.split('\n');
+    const same = lines.map(bare);
+    // What follows the last line end is no line, and a last line without one does not match a text that has it.
+    const last = lines.length - rows.length - (end || text.endsWith('\n') ? 1 : 0);
+    for (let at = 0; at <= last; at++) {
+      if (!rows.every((row, i) => same[at + i] === row)) continue;
+      found.push(lines.slice(at, at + rows.length).join('\n') + end);
+      at += rows.length - 1;
+    }
+  }
+  const [first] = found;
+  // shortcut: a text that is elsewhere too, or spelled in two ways, stays as it came, and the whole file counts as changed. An Edit cannot say which place it means.
+  return first && (all || found.length === 1) && found.every((one) => one === first) && text.split(first).length - 1 === found.length ? first : old;
+}
+
+/**
  * What plugin/opencode.js sends: OpenCode's own tool names and arguments (2.6.7, packages/core/src/tool/plugin).
  * Its agent can be told what Copilot's can, so from here on it is answered as Copilot is.
  */
@@ -277,7 +318,11 @@ export function fromOpenCode(input: HookInput): HookInput {
   const file = { file_path: resolve(String(input.cwd ?? ''), call.path.replace(/^~(?=[/\\])/, homedir())) };
   if (input.tool_name === 'read') return as('Read', file);
   if (input.tool_name === 'write') return as('Write', { ...file, content: call.content });
-  if (input.tool_name === 'edit') return as('Edit', { ...file, old_string: call.oldString, new_string: call.newString, replace_all: call.replaceAll });
+  if (input.tool_name === 'edit') {
+    // After the call the old text is gone: only which file matters.
+    const old = input.hook_event_name === 'PreToolUse' && typeof call.oldString === 'string' ? asInFile(file.file_path, call.oldString, call.replaceAll === true) : call.oldString;
+    return as('Edit', { ...file, old_string: old, new_string: call.newString, replace_all: call.replaceAll });
+  }
   return from;
 }
 

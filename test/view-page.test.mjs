@@ -84,6 +84,18 @@ function open() {
   graph: async (report) => { graphAnswer = report; } };
 }
 
+test('following a declaration link keeps focus in the side panel through the detail redraw', async () => {
+  const { $, page, poll } = open();
+  await poll(board());
+  const link = page.nodeLink('extra.ts');
+  $('side').append(link);
+  link.focus();
+  const details = link.onclick();
+  assert.equal(page.document.activeElement, $('side'));
+  await details;
+  assert.equal(page.document.activeElement, $('side'));
+});
+
 test('the button to remove files added by hand keeps focus on redraw and gives it to the legend on removal', async () => {
   const { $, page, poll } = open();
   const button = () => all($('legend')).find((el) => el.tag === 'button');

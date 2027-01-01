@@ -1,6 +1,6 @@
 // Decisions, end to end without Claude: the team's memory, attached to the code graph.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
@@ -151,6 +151,17 @@ test('a decision whose declaration is gone is listed as such and no longer pushe
   assert.doesNotMatch(told, /spreadsheets/);
 });
 
+test('a decision whose file is gone is listed as such, and one about the whole file is still told to who makes it again (#874)', async () => {
+  for (const file of [BUTTON, README]) {
+    rmSync(join(bob.clone, file));
+    assert.match((await bob.coop('decisions', file)).stdout, /\(alice, moments ago; the file is not in this checkout[;)]/);
+    assert.doesNotMatch((await alice.coop('decisions', file)).stdout, /not in this checkout/);
+  }
+  assert.match(context(await bob.hook('PreToolUse', { session: 'bob-7', tool: 'Write', file: README, toolInput: { content: 'x\n' } })), /written in English/);
+  await git(bob.clone, 'checkout', '--quiet', '--', BUTTON, README);
+  assert.doesNotMatch((await bob.coop('decisions')).stdout, /not in this checkout/);
+});
+
 test('decisions outlive the daemon that recorded them', async () => {
   await alice.stop();
   await alice.hook('SessionStart');
@@ -177,4 +188,39 @@ test('decisions are few and lasting: the hourly limit is enforced', async () => 
   }
   assert.ok(refused, 'the relay must refuse a checkout that records too many decisions');
   assert.match(refused.stderr, /limit reached: 30 decisions per hour/);
+});
+
+test('#831: a decision can name a declaration on the first command after a stop', async () => {
+  for (const query of [`${TOOLBAR}#Toolbar`, 'Toolbar']) {
+    await alice.stop();
+    const recorded = await alice.coop('decide', query, 'Keep the keyboard shortcuts.');
+    assert.equal(recorded.code, 0, recorded.stderr);
+    assert.match(recorded.stdout, /recorded for src\/Toolbar\.tsx#Toolbar/);
+  }
+
+  await alice.stop();
+  const found = await alice.coop('decisions', 'Toolbar', '--json');
+  assert.equal(found.code, 0, found.stderr);
+  const report = JSON.parse(found.stdout);
+  assert.equal(report.node, `${TOOLBAR}#Toolbar`);
+  assert.ok(report.decisions.some((d) => d.text === 'Keep the keyboard shortcuts.'));
+
+  await alice.stop();
+  const missing = await alice.coop('decide', `${TOOLBAR}#Missing`, 'x');
+  assert.equal(missing.code, 1, missing.stderr);
+  assert.match(missing.stderr, /src\/Toolbar\.tsx declares nothing called "Missing"/);
+});
+
+test('#831: a bare declaration still needs the graph', async () => {
+  const off = developer('alice', alice.clone, relay, TOKEN, { COOP_GRAPH: 'off' });
+  for (const args of [['decide', 'Toolbar', 'x'], ['decisions', 'Toolbar']]) {
+    await off.stop();
+    const result = await off.coop(...args);
+    assert.equal(result.code, 1, result.stderr);
+    assert.match(result.stderr, /no file or declaration called "Toolbar"/);
+  }
+  await off.stop();
+  const file = await off.coop('decide', README, 'Leave the examples in the guide.');
+  assert.equal(file.code, 0, file.stderr);
+  assert.match(file.stdout, /recorded for README\.md/);
 });

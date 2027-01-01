@@ -63,14 +63,30 @@ function boardOf(repo: string): string {
   if (!local && !((bareAddress(url) || url.includes(':')) && /^[^/]+\/./.test(board))) {
     throw new Error('--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop');
   }
-  // On github.com a repository is an owner and a name: no page below it, and no owner alone.
-  const [host, ...path] = board.split('/');
-  if (host === 'github.com' && path.length !== 2) {
-    throw new Error(
-      path.length > 2
-        ? `--repo is not the address of a repository: write github.com/${path[0]}/${path[1]}`
-        : '--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop',
-    );
+  const [host = '', ...path] = board.split('/');
+  if (!local) {
+    // On GitLab, on a server of one's own too, all that comes after /-/ is a page.
+    const dash = path.indexOf('-');
+    if (dash !== -1) {
+      const repo = path.slice(0, dash);
+      throw new Error(
+        repo.length > 1
+          ? `--repo is not the address of a repository: write ${[host, ...repo].join('/')}`
+          : '--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop',
+      );
+    }
+    // On github.com, bitbucket.org and codeberg.org a repository is an owner and a name: no page below it, and no owner alone.
+    if (['github.com', 'bitbucket.org', 'codeberg.org'].includes(host) && path.length !== 2) {
+      throw new Error(
+        path.length > 2
+          ? `--repo is not the address of a repository: write ${host}/${path[0]}/${path[1]}`
+          : '--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop',
+      );
+    }
+    // On gitlab.com a group can hold groups, so a repository has two parts or more, never an owner alone.
+    if (host === 'gitlab.com' && path.length < 2) {
+      throw new Error('--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop');
+    }
   }
   return board;
 }
