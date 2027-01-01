@@ -229,3 +229,5 @@ claude plugin marketplace remove coop
 [Removing the relay, older versions, what stays on your disk](docs/guide.md#updating-going-back-and-removing).
 
 This is co-op 2.0, under the [MIT license](LICENSE). Tell us [what breaks](https://github.com/LeoBernazzoli/co-op/issues), or [send a change](CONTRIBUTING.md).
+
+If co-op saved you a merge conflict, a star helps other teams find it.
