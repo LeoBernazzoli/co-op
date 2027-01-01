@@ -64,6 +64,36 @@ test('an option that is not one, or has no value, is refused before anything is 
   assert.equal(readFileSync(join(bob.clone, 'src/a.css'), 'utf8'), FILES['src/a.css']);
 });
 
+test('a positional word too many is refused before anything is done', async () => {
+  const head = await git(bob.clone, 'rev-parse', 'HEAD');
+  assert.equal((await bob.coop('decide', 'src/a.ts', 'Keep', 'this', 'one')).code, 0);
+  const id = await waitFor(async () => /\[([0-9a-f]{8})\]/.exec((await bob.coop('decisions')).stdout)?.[1], { what: 'decision id' });
+  for (const [args, extra] of [
+    [['who', 'maya'], 'maya'],
+    [['stack', 'extra'], 'extra'],
+    [['diff', 'src/a.ts'], 'src/a.ts'],
+    [['view', 'now'], 'now'],
+    [['status', 'ok'], 'ok'],
+    [['stop', 'now'], 'now'],
+    [['msg', 'inbox', 'extra'], 'extra'],
+    [['plan', 'Maya', 'Rossi'], 'Rossi'],
+    [['show', 'src/a.ts', 'b.ts'], 'b.ts'],
+    [['merge-check', 'src/a.ts', 'b.ts'], 'b.ts'],
+    [['decisions', 'forget', id, '1a2b3c4d'], '1a2b3c4d'],
+    [['restack', 'develop'], 'develop'],
+    [['restack', '--onto', 'origin/main', 'develop'], 'develop'],
+    [['restack', '--landed', 'alice', 'bob'], 'bob'],
+  ]) {
+    const { code, stdout, stderr } = await bob.coop(...args);
+    assert.deepEqual([code, stdout, stderr], [1, '', `coop: unexpected argument ${extra} (see coop help)\n`], args.join(' '));
+  }
+  assert.equal(await git(bob.clone, 'rev-parse', 'HEAD'), head, 'restack did not merge');
+  assert.ok(existsSync(join(bob.clone, '.git', 'coop', 'daemon.json')), 'stop did not stop the daemon');
+  assert.match((await bob.coop('decisions')).stdout, /Keep this one/, 'decisions forget withdrew nothing');
+  assert.equal((await bob.coop('decisions', 'forget', id)).code, 0, 'clean up decision for later tests');
+  await waitFor(async () => /^No decisions/.test((await bob.coop('decisions')).stdout), { what: 'decision withdrawn' });
+});
+
 test('a value can follow an equals sign', async () => {
   assert.match((await bob.coop('show', 'src/a.ts', '--from=zed')).stderr, /nobody called zed/);
   assert.match((await bob.coop('merge-check', '--from=alice')).stdout, /src\/a\.ts with alice's/);

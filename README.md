@@ -113,7 +113,7 @@ Two people change the same line, first with git alone, then with co-op: the stop
 npm run build && node scripts/live-world.mjs
 ```
 
-It makes a tiny repository and prints what to paste into two more terminals (on Windows, Git Bash). You play both people, on your own Claude account. Nothing is installed in your Claude Code, and Ctrl-C deletes the playground.
+It makes a tiny repository and prints what to paste into two more terminals (on Windows, PowerShell). You play both people, on your own Claude account. Nothing is installed in your Claude Code, and Ctrl-C deletes the playground.
 
 ## Set it up
 

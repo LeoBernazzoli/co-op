@@ -6,7 +6,7 @@ import { createSecureContext } from 'node:tls';
 import { parseArgs } from 'node:util';
 import { DEFAULT_PORT } from '@coop/protocol';
 import { openDatabase, People } from './access.ts';
-import { isLoopback, startServer, type TlsFiles } from './server.ts';
+import { BUILD, isLoopback, startServer, type TlsFiles } from './server.ts';
 import { addressOf, answers, install, installedSettings, uninstall } from './service.ts';
 
 const HELP = `coop-server: relay for co-op, the shared board between coding agents.
@@ -36,7 +36,8 @@ the relay (env: COOP_ADDRESS); after install it is known. A relay started with a
   --tls-key <file>         Its private key, PEM. Env: COOP_TLS_KEY
                            Both files are read again on SIGHUP, for a renewed certificate.
   --offline-ttl-hours <n>  Keep a disconnected checkout's lights this long (default 12)
-  --help
+  --version                Print which version this relay is, and start nothing
+  --help, -h
 `;
 
 /** Both files, read now, and known to load: a renewed pair is read again on SIGHUP. */
@@ -122,9 +123,14 @@ async function main(): Promise<void> {
       'tls-key': { type: 'string' },
       'offline-ttl-hours': { type: 'string' },
       'invited-only': { type: 'boolean' },
-      help: { type: 'boolean' },
+      version: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
     },
   });
+  if (values.version) {
+    console.log(BUILD);
+    return;
+  }
   if (values.help) {
     process.stdout.write(HELP);
     return;
@@ -187,7 +193,7 @@ async function main(): Promise<void> {
     throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new Error(inUse) : error;
   });
   const scheme = server.tls ? 'wss' : 'ws';
-  console.log(`coop-server listening on ${scheme}://${host}:${server.port}${isLoopback(host) ? ' (this machine only: for teammates on your network, start it with --host 0.0.0.0)' : ''}`);
+  log(`coop-server ${BUILD} listening on ${scheme}://${host}:${server.port}${isLoopback(host) ? ' (this machine only: for teammates on your network, start it with --host 0.0.0.0)' : ''}`);
   if (!server.tls && !isLoopback(host)) {
     log(
       'warning: plain WebSocket on a network interface. The team token or personal secrets, and any shared code cross the network unencrypted: ' +
