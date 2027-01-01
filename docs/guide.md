@@ -262,6 +262,14 @@ Two things come first. A branch that is [built on a teammate's work](#once-your-
   rm -rf "$(git rev-parse --git-path coop)"
   git for-each-ref --format='delete %(refname)' refs/coop/ | git update-ref --stdin
   ```
+  For Windows PowerShell, use:
+
+```powershell
+Remove-Item -LiteralPath (git rev-parse --git-path coop) -Recurse -Force
+
+git for-each-ref --format='%(refname)' refs/coop/ |
+    ForEach-Object { git update-ref -d $_ }
+```
 
 - **The repository**, when the whole team stops: `.coop.json`, if you made one.
 - **The relay's machine:** run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`, which holds your own `config.json` too. On Linux, `loginctl disable-linger` if no other service of yours needs it.
