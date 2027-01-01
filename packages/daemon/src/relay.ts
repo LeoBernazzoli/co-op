@@ -76,10 +76,12 @@ export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET,
  */
 const UNTRUSTED =
   'its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment your agent starts with)';
+const INCOMPLETE_CHAIN =
+  "it sends its TLS certificate without the rest of the chain: whoever runs the relay has to give --tls-cert the file with the whole chain, fullchain.pem and not cert.pem (when an authority of your own signed it, set NODE_EXTRA_CA_CERTS to the authority's certificate in the environment your agent starts with)";
 const TLS_PROBLEMS: Record<string, string> = {
   DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
   SELF_SIGNED_CERT_IN_CHAIN: UNTRUSTED,
-  UNABLE_TO_VERIFY_LEAF_SIGNATURE: UNTRUSTED,
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: INCOMPLETE_CHAIN,
   UNABLE_TO_GET_ISSUER_CERT: UNTRUSTED,
   UNABLE_TO_GET_ISSUER_CERT_LOCALLY: UNTRUSTED,
   ERR_TLS_CERT_ALTNAME_INVALID: 'its TLS certificate is for another host name',

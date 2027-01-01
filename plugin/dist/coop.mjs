@@ -1178,10 +1178,11 @@ var INVITE_NOT_WHOLE = "an invite is set but it is not whole: paste the entire l
 var FILE_NOT_VALID = '~/.coop/config.json is not valid JSON, or cannot be read: it must look like { "team_token": "ws://...#...", "share_code": true }';
 var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY, RELAY_NOT_CONFIRMED, REPOSITORY_FILE_NOT_VALID, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
 var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment your agent starts with)";
+var INCOMPLETE_CHAIN = "it sends its TLS certificate without the rest of the chain: whoever runs the relay has to give --tls-cert the file with the whole chain, fullchain.pem and not cert.pem (when an authority of your own signed it, set NODE_EXTRA_CA_CERTS to the authority's certificate in the environment your agent starts with)";
 var TLS_PROBLEMS = {
   DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
   SELF_SIGNED_CERT_IN_CHAIN: UNTRUSTED,
-  UNABLE_TO_VERIFY_LEAF_SIGNATURE: UNTRUSTED,
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: INCOMPLETE_CHAIN,
   UNABLE_TO_GET_ISSUER_CERT: UNTRUSTED,
   UNABLE_TO_GET_ISSUER_CERT_LOCALLY: UNTRUSTED,
   ERR_TLS_CERT_ALTNAME_INVALID: "its TLS certificate is for another host name",
@@ -1419,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+3709abe9f4" : "dev";
+var BUILD = true ? "2.0.9+e71e97cff8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
