@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+2192b1c0ef" : "dev";
+var BUILD = true ? "2.0.7+9785d4f2f6" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4122,10 +4122,10 @@ var LOCK_FILES = /* @__PURE__ */ new Map([
   ["package-lock.json", "package.json"],
   ["npm-shrinkwrap.json", "package.json"],
   ["yarn.lock", "package.json"],
-  ["pnpm-lock.yaml", "package.json"],
+  ["pnpm-lock.yaml", ["package.json", "pnpm-workspace.yaml"]],
   ["bun.lock", "package.json"],
   ["bun.lockb", "package.json"],
-  ["deno.lock", "deno.json"],
+  ["deno.lock", ["deno.json", "deno.jsonc"]],
   ["poetry.lock", "pyproject.toml"],
   ["uv.lock", "pyproject.toml"],
   ["pdm.lock", "pyproject.toml"],
@@ -4146,7 +4146,9 @@ var isBinary = (why) => /a binary file"?$/.test(why);
 var isLockFile = (path) => LOCK_FILES.has(baseName(path));
 var manifestsOf = (path, theirs) => {
   const folder = path.slice(0, path.lastIndexOf("/") + 1);
-  return theirs.filter((other) => other.startsWith(folder) && baseName(other) === LOCK_FILES.get(baseName(path))).sort();
+  const configured = LOCK_FILES.get(baseName(path));
+  const manifests = Array.isArray(configured) ? configured : [configured];
+  return theirs.filter((other) => other.startsWith(folder) && manifests.includes(baseName(other))).sort();
 };
 function noteLock(path, user, manifests, adopt2) {
   const said = `coop: ${path} would not merge with ${user}'s unmerged version. Do not edit it by hand.`;
