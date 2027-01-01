@@ -1713,6 +1713,32 @@ test('C#: what a file uses, by the types it declares; silent where the text does
   assert.deepEqual(extract('A.cs', 'struct A { } enum B { C } record D(int E); record struct F(int G);').bases, { A: ['System.Object', 'System.Nullable'], B: ['System.Object', 'System.Enum', 'System.Nullable'], D: ['System.Object', 'record'], F: ['System.Object', 'System.Nullable', 'record'] });
 });
 
+test('C#: the statements of a file without a class are read as a method, apart from the types below them (#897)', async (t) => {
+  const files = { 'Ledger.cs': 'namespace Shop;\n\npublic class Ledger\n{\n    public int Count() => 1;\n}\n', 'Other.cs': 'namespace Shop;\n\npublic class Other\n{\n    public int Count() => 1;\n}\n' };
+  const his = { 'Ledger.cs': files['Ledger.cs'].replace('Count', 'Total') };
+  const use = (text) => told(t, files, his, 'Program.cs', `using Shop;\n\n${text}\n`);
+
+  for (const text of [
+    'var ledger = new Ledger();\nConsole.WriteLine(ledger.Count());',
+    'Ledger ledger = Make();\nledger.Count();',
+    'using var ledger = new Ledger();\nif (args.Length > 0) { ledger.Count(); }',
+    'foreach (Ledger ledger in all) ledger.Count();',
+    'app.MapGet("/", (Ledger ledger) => ledger.Count());',
+    'app.MapGet("/", async (int id, Ledger ledger) => { return ledger.Count(); });',
+    'int Sum(Ledger ledger) => ledger.Count();',
+    'var ledger = new Ledger();\nledger.Count();\n\nclass Desk { Other ledger; }',
+  ]) assert.deepEqual(await use(text), ['Ledger.Count'], text);
+
+  for (const text of [
+    'app.MapGet("/a", (Ledger it) => it.Count());\napp.MapGet("/b", (Other it) => it.Count());',
+    'var ledger = Make();\nledger.Count();',
+    'var ledger = new Ledger();\n\nclass Desk { Other ledger; int F() => ledger.Count(); }',
+    'var ledger = new Ledger();\n\nclass Desk { int F() { Other ledger = new(); return ledger.Count(); } }',
+    'var ledger = new Ledger();\n\nclass Desk : Table { int F() => ledger.Count(); int size = ledger.Count(); }',
+    'var ledger = new Ledger();\n\nclass Desk() : Table(ledger.Count()) { }',
+  ]) assert.deepEqual(await use(text), [], text);
+});
+
 test('C#: a static class and its members are told in a class with a base class, unless that one may have a property of the name (#865)', async (t) => {
   const policies = 'namespace Shop;\n\npublic static class Policies\n{\n    public const string Admin = "a";\n    public static readonly int Max = 1;\n    public static int Now { get; set; }\n    public static bool Has(string role) => true;\n}\n';
   const files = { 'Policies.cs': policies, 'Kind.cs': 'namespace Shop;\n\npublic enum Kind { In }\n' };
@@ -3087,4 +3113,33 @@ test('a file eight times as large takes about eight times as long to read, whate
       assert(times < 20, `${times.toFixed(1)} times as long`);
     });
   }
+});
+
+test('Go: a variable of the package has the type of the value it is made with (#953)', async (t) => {
+  const ledger = 'package stock\n\ntype Ledger struct{ Name string }\n\nfunc (l *Ledger) Add(n int) {}\n\ntype Other struct{}\n\nfunc (o *Other) Add(n int) {}\n';
+  const use = (vars, body, [from, to] = ['(l *Ledger) Add', '(l *Ledger) Put'], head = 'package app\n') =>
+    told(t, { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/ledger.go': ledger, 'app/vars.go': `package app\n\nimport "shop/stock"\n\n${vars}\n` }, { 'stock/ledger.go': ledger.replace(from, to) }, head.startsWith('package app') ? 'app/use.go' : 'main.go', `${head}\n${body}\n`);
+  const add = 'func f() { led.Add(1) }';
+  for (const [vars, body] of [
+    // As today.
+    ['var led *stock.Ledger', add],
+
+    ['var led = &stock.Ledger{}', add],
+    ['var led = stock.Ledger{Name: "a"}', add],
+    ['var led = new(stock.Ledger)', add],
+    ['var (\n\tsize = 1\n\tled  = &stock.Ledger{}\n)', add],
+    ['var all = map[string]*stock.Ledger{}', 'func f() { all["a"].Add(1) }'],
+    ['var all = []*stock.Ledger{{Name: "a"}}', 'func f() { for _, led := range all { led.Add(1) } }'],
+  ]) assert.deepEqual(await use(vars, body), ['Ledger.Add'], `${vars}: ${body}`);
+  assert.deepEqual(await use('var led = &stock.Ledger{}', 'func f() { _ = led.Name }', ['Name string', 'Title string']), ['Ledger.Name'], 'a field');
+  assert.deepEqual(await use('var Led = &stock.Ledger{}', 'func main() { app.Led.Add(1) }', undefined, 'package main\n\nimport "shop/app"\n'), ['Ledger.Add'], 'from another package');
+  // Another value, or a type that is not a Ledger.
+  for (const [vars, body] of [
+    ['var led = &stock.Ledger{}', 'func f(led *other) { led.Add(1) }'],
+    ['var led = &stock.Ledger{}', 'func f() { led := open(); led.Add(1) }'],
+    ['var led = &stock.Other{}', add],
+    ['var led = []stock.Ledger{}', add],
+    ['var led = &struct{ stock.Other }{}', add],
+    ['var led = stock.Ledger{}.Name', add],
+  ]) assert.deepEqual(await use(vars, body), [], `${vars}: ${body}`);
 });
