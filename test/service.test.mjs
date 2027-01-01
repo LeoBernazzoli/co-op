@@ -369,3 +369,24 @@ test("each platform's file says what to run, whatever the paths hold", () => {
     assert.deepEqual(JSON.parse(read.stdout).ProgramArguments, command);
   } else assert.match(plist, /<string>\/home\/a"b\\c\/%h\/\$HOME\/&lt;&amp;&gt;\.cjs<\/string>/);
 });
+
+test('install takes no address at which the relay cannot answer (#851)', { skip }, async (t) => {
+  const m = machine(t);
+  const port = await freePort();
+  const install = (...args) => m.server('install', '--host', '127.0.0.1', ...args);
+  execFileSync('openssl', 'req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem'.split(' '), { cwd: m.home, stdio: 'ignore' });
+  const tls = ['--tls-cert', 'cert.pem', '--tls-key', 'key.pem'];
+  assert.equal((await install('--port', port, '--address', `ws://localhost:${port}`)).code, 0);
+  // The address of before is kept, and the relay now speaks wss://.
+  const plain = await install(...tls);
+  assert.equal(plain.code, 1, 'ws:// with a certificate');
+  assert.match(plain.stderr, /--address wss:\/\/localhost:/);
+  const other = await install(...tls, '--address', `wss://127.0.0.1:${port}`);
+  assert.equal(other.code, 1, 'a certificate for another name');
+  assert.match(other.stderr, /DNS:localhost/);
+  assert.equal((await install(...tls, '--address', `wss://localhost:${port}`)).code, 0);
+  const next = await freePort();
+  const moved = await install('--port', next);
+  assert.equal(moved.code, 0);
+  assert.match(moved.stdout + moved.stderr, new RegExp(`^.*:${port}\\b.*\\b${next}\\b`, 'm'), 'one line says that the address has the old port');
+});
