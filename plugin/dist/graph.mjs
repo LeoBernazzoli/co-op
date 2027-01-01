@@ -6096,7 +6096,13 @@ function usesOf2(root, java, info2) {
     for (const item of named(node)) if (item.type === "variable_declarator") bind(names, item.childForFieldName("name")?.text, item.childForFieldName("dimensions") ? null : typeName(type));
   };
   for (const item of info2.imports) for (const name2 of /* @__PURE__ */ new Set([rootSymbol(item.imported), item.imported])) use(name2);
-  for (const child of named(root)) visit(child, root);
+  const main = /* @__PURE__ */ new Map();
+  locals = main;
+  for (const child of named(root)) if (child.type === "global_statement") collect(child, main);
+  for (const child of named(root)) {
+    locals = child.type === "global_statement" ? main : /* @__PURE__ */ new Map();
+    visit(child, root);
+  }
   return [...uses.values(), ...heirs];
 }
 

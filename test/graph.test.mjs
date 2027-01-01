@@ -1680,6 +1680,32 @@ test('C#: what a file uses, by the types it declares; silent where the text does
   assert.deepEqual(extract('A.cs', 'struct A { } enum B { C } record D(int E); record struct F(int G);').bases, { A: ['System.Object', 'System.Nullable'], B: ['System.Object', 'System.Enum', 'System.Nullable'], D: ['System.Object', 'record'], F: ['System.Object', 'System.Nullable', 'record'] });
 });
 
+test('C#: the statements of a file without a class are read as a method, apart from the types below them (#897)', async (t) => {
+  const files = { 'Ledger.cs': 'namespace Shop;\n\npublic class Ledger\n{\n    public int Count() => 1;\n}\n', 'Other.cs': 'namespace Shop;\n\npublic class Other\n{\n    public int Count() => 1;\n}\n' };
+  const his = { 'Ledger.cs': files['Ledger.cs'].replace('Count', 'Total') };
+  const use = (text) => told(t, files, his, 'Program.cs', `using Shop;\n\n${text}\n`);
+
+  for (const text of [
+    'var ledger = new Ledger();\nConsole.WriteLine(ledger.Count());',
+    'Ledger ledger = Make();\nledger.Count();',
+    'using var ledger = new Ledger();\nif (args.Length > 0) { ledger.Count(); }',
+    'foreach (Ledger ledger in all) ledger.Count();',
+    'app.MapGet("/", (Ledger ledger) => ledger.Count());',
+    'app.MapGet("/", async (int id, Ledger ledger) => { return ledger.Count(); });',
+    'int Sum(Ledger ledger) => ledger.Count();',
+    'var ledger = new Ledger();\nledger.Count();\n\nclass Desk { Other ledger; }',
+  ]) assert.deepEqual(await use(text), ['Ledger.Count'], text);
+
+  for (const text of [
+    'app.MapGet("/a", (Ledger it) => it.Count());\napp.MapGet("/b", (Other it) => it.Count());',
+    'var ledger = Make();\nledger.Count();',
+    'var ledger = new Ledger();\n\nclass Desk { Other ledger; int F() => ledger.Count(); }',
+    'var ledger = new Ledger();\n\nclass Desk { int F() { Other ledger = new(); return ledger.Count(); } }',
+    'var ledger = new Ledger();\n\nclass Desk : Table { int F() => ledger.Count(); int size = ledger.Count(); }',
+    'var ledger = new Ledger();\n\nclass Desk() : Table(ledger.Count()) { }',
+  ]) assert.deepEqual(await use(text), [], text);
+});
+
 test('C#: a static class and its members are told in a class with a base class, unless that one may have a property of the name (#865)', async (t) => {
   const policies = 'namespace Shop;\n\npublic static class Policies\n{\n    public const string Admin = "a";\n    public static readonly int Max = 1;\n    public static int Now { get; set; }\n    public static bool Has(string role) => true;\n}\n';
   const files = { 'Policies.cs': policies, 'Kind.cs': 'namespace Shop;\n\npublic enum Kind { In }\n' };

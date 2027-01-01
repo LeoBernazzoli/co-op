@@ -511,6 +511,13 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
 
   // An import is a use of its own.
   for (const item of info.imports) for (const name of new Set([rootSymbol(item.imported), item.imported])) use(name);
-  for (const child of named(root)) visit(child, root);
+  // The statements of a C# file without a class are one method: each sees what the others declare, and a type below them does not.
+  const main: Names = new Map();
+  locals = main;
+  for (const child of named(root)) if (child.type === 'global_statement') collect(child, main);
+  for (const child of named(root)) {
+    locals = child.type === 'global_statement' ? main : new Map();
+    visit(child, root);
+  }
   return [...uses.values(), ...heirs];
 }
