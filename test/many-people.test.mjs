@@ -652,11 +652,12 @@ test('a client that stops reading is dropped, not queued for, and can come back'
 test('a client that says too much is slowed down, and nothing it says is lost or overtaken', async (t) => {
   const { relay } = await relayAlone(t);
   const [bob, amy] = [await speak(relay, 'bob'), await speak(relay, 'amy')];
-  const from = Date.now();
+  // Not the clock of the day: a machine of GitHub's once set it back in the middle of this.
+  const from = performance.now();
   for (let version = 1; version <= 30; version++) bob.send({ t: 'presence', branch: 'b', what: '', lights: many(300, `v${version}`), version });
   bob.send({ t: 'note', id: 'note-after', to: 'amy', about: '', text: 'after all of them' });
   await waitFor(() => amy.heard.some((message) => message.t === 'note'), { timeoutMs: 20_000, what: 'the note after the flood' });
-  assert.ok(Date.now() - from >= 1_500, `${Date.now() - from} ms`);
+  assert.ok(performance.now() - from >= 1_500, `${performance.now() - from} ms`);
   const versions = amy.heard.filter((message) => message.t === 'presence' && message.peer.user === 'bob').map((message) => message.peer.version);
   assert.deepEqual(versions, Array.from({ length: 30 }, (_, i) => i + 1));
 });

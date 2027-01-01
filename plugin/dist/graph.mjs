@@ -4366,6 +4366,11 @@ function importedFields(root, imports) {
       const needed = () => !without.has(node.id) && !isChained(node);
       if (of?.item?.imported === "*" && !needed()) unsure.add(`${of.item.local}.${property?.text}`);
       if (!maybe && object?.type === "call_expression" && property && needed()) direct.set(object.id, property.text);
+    } else if (kind === "nested_type_identifier") {
+      const node = cursor.currentNode;
+      const [object, property] = [node.childForFieldName("module"), node.childForFieldName("name")];
+      const whole = object?.type === "identifier" ? byName.get(object.text) : void 0;
+      if (whole && whole.imported !== "*" && property) (whole.members ??= []).push(property.text);
     } else if (kind === "assignment_expression") {
       const left = cursor.currentNode.childForFieldName("left");
       const item = left?.type === "identifier" ? bindings.get(left.text)?.item : null;
@@ -4427,7 +4432,7 @@ function spared(node) {
 }
 var isChained = (node) => node.children.some((child) => child?.type === "?." || child?.type === "optional_chain");
 var SPARES = /* @__PURE__ */ new Set(["call_expression", "member_expression", "subscript_expression", "binary_expression", "ternary_expression", "unary_expression", "parenthesized_expression", "assignment_expression"]);
-var NAMED = /* @__PURE__ */ new Set(["class_declaration", "abstract_class_declaration", "class", "enum_declaration", "internal_module", "module", "function_expression", "generator_function", "import_alias"]);
+var NAMED = /* @__PURE__ */ new Set(["class_declaration", "abstract_class_declaration", "class", "enum_declaration", "internal_module", "module", "function_expression", "generator_function", "import_alias", "type_alias_declaration", "interface_declaration", "type_parameter", "infer_type"]);
 var ALWAYS = /^((member|call|new|assignment)_expression|arguments|object|pair|array|variable_declarator|(lexical|variable)_declaration|expression_statement)$/;
 function isOnlyCalled(root, value) {
   const name2 = value?.text;
@@ -6074,10 +6079,39 @@ function withPlainTypeArguments(source, parser) {
   }
   return out2 + source.slice(done);
 }
-var JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|\{/gu;
-function withoutModuleImports(source) {
+var JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
+var JAVA_ANNOTATION = /@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?/yu;
+var JAVA_SPACE = /\s*/y;
+function withoutUnsupportedJava(source) {
   let inType = false;
-  return source.replace(JAVA_TOKEN, (token) => {
+  const beforeVarargs = /* @__PURE__ */ new Map();
+  const scanVarargs = (start2) => {
+    let pos = start2;
+    const seen = [];
+    let result = false;
+    for (; ; ) {
+      if (beforeVarargs.has(pos)) {
+        result = beforeVarargs.get(pos);
+        break;
+      }
+      seen.push(pos);
+      JAVA_SPACE.lastIndex = pos;
+      pos += JAVA_SPACE.exec(source)[0].length;
+      if (source.startsWith("...", pos)) {
+        result = true;
+        break;
+      }
+      JAVA_ANNOTATION.lastIndex = pos;
+      if (!JAVA_ANNOTATION.test(source)) break;
+      pos = JAVA_ANNOTATION.lastIndex;
+    }
+    for (const at of seen) beforeVarargs.set(at, result);
+    return result;
+  };
+  return source.replace(JAVA_TOKEN, (token, offset) => {
+    if (token.startsWith("@")) {
+      return (beforeVarargs.has(offset) ? beforeVarargs.get(offset) : scanVarargs(offset)) ? token.replace(/./g, " ") : token;
+    }
     inType ||= token === "{";
     return token.startsWith("import") && !inType ? token.replace(/./g, " ") : token;
   });
@@ -6093,7 +6127,7 @@ function readableRust(source) {
 function readable(source, grammar, parser) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
   if (grammar === "python") return withoutDefaults(source);
-  if (grammar === "java") return withoutModuleImports(source);
+  if (grammar === "java") return withoutUnsupportedJava(source);
   if (grammar === "rust") return readableRust(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
   return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"), parser);

@@ -127,6 +127,9 @@ test('install refuses what would not work, and leaves nothing behind', { skip },
     assert.ok(!existsSync(m.file) && !existsSync(join(m.home, '.coop')));
   };
   await refused(/port \d+ is in use/, '--port', String(busy.address().port));
+  // #811: nothing uses these. Root may listen on 443; no machine has 203.0.113.5, which is kept for examples.
+  if (process.getuid() !== 0) await refused(/this user may not listen on port 443: .*another --port/, '--port', '443');
+  await refused(/--host 203\.0\.113\.5 is not an address of this machine.* --address ws:\/\/203\.0\.113\.5:7667\n$/, '--host', '203.0.113.5');
   await refused(/unset COOP_TOKEN/, '--token', 'x');
   await refused(/--port that stays the same/, '--port', '0');
   await refused(/cannot read the TLS certificate/, '--tls-cert', 'nope', '--tls-key', 'nope');
@@ -156,6 +159,9 @@ test('an install that cannot work leaves the relay that runs as it is', { skip }
   await refused(/port \d+ is in use/, '--port', await listen(0, '127.0.0.1'));
   writeFileSync(join(m.home, 'bad.pem'), 'not a certificate');
   await refused(/do not load as a pair/, '--tls-cert', 'bad.pem', '--tls-key', 'bad.pem', '--address', 'wss://relay.example.com');
+  if (process.getuid() !== 0) await refused(/this user may not listen on port 443/, '--port', '443');
+  // On the port the relay itself has: no reason to stop it and see.
+  await refused(/--host 203\.0\.113\.5 is not an address of this machine/, '--host', '203.0.113.5');
   assert.equal(m.pid(), pid, 'it was not even stopped');
 
   // The same port on another address: only known once the relay, which may hold it itself, is stopped.

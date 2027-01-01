@@ -104,6 +104,48 @@ test('invite prints one line, people shows no secret, and the database keeps onl
   assert.match((await command('invte', 'bob')).stderr, /unknown command/);
 });
 
+test('#812: invite warns on unspecified/IPv6 loopback hosts and ws:// without a port, while relays still refuse unspecified hosts', async (t) => {
+  const { dir, command } = folder(t);
+  const only = /This invite works on this machine only/;
+  const noPort = /port 80[\s\S]*7667/;
+  const inviteWith = async (addr) => {
+    const made = await command('invite', 'bob', '--repo', SHOP, '--address', addr);
+    assert.equal(made.code, 0, `${addr}: ${made.stderr}`);
+    const lastLine = made.stdout.trimEnd().split('\n').at(-1);
+    assert.ok(lastLine.startsWith(`${addr}#`) && /^[A-Za-z0-9_-]{43}$/.test(lastLine.slice(addr.length + 1)), `${addr}: ${made.stdout}`);
+    assert.equal((await command('remove', 'bob')).code, 0);
+    return made.stderr;
+  };
+
+  for (const addr of ['ws://0.0.0.0:7667', 'ws://[::]:7667', 'ws://[::1]:7667']) {
+    const stderr = await inviteWith(addr);
+    assert.match(stderr, only, addr);
+    assert.doesNotMatch(stderr, noPort, addr);
+  }
+  for (const addr of ['ws://10.0.0.5', 'ws://[2001:db8::1]', 'ws://10.0.0.5/ws', 'ws://10.0.0.5?x=1', 'ws://10.0.0.5:', 'ws://[2001:db8::1]:']) {
+    const stderr = await inviteWith(addr);
+    assert.match(stderr, noPort, addr);
+    assert.doesNotMatch(stderr, only, addr);
+  }
+  for (const addr of ['ws://10.0.0.5:80', 'ws://[2001:db8::1]:80', 'wss://relay.example.com', 'ws://10.0.0.5:7667', 'ws://10.0.0.5:80/ws', 'ws://10.0.0.5:80?x=1']) {
+    const stderr = await inviteWith(addr);
+    assert.doesNotMatch(stderr, noPort, addr);
+    assert.doesNotMatch(stderr, only, addr);
+  }
+  for (const addr of ['ws://0.0.0.0', 'ws://[::]', 'ws://[::1]']) {
+    const stderr = await inviteWith(addr);
+    assert.match(stderr, only, addr);
+    assert.match(stderr, noPort, addr);
+  }
+
+  // Unspecified hosts must stay non-loopback for server startup.
+  for (const host of ['0.0.0.0', '::']) {
+    const refused = await run(process.execPath, [SERVER, '--host', host, '--port', '0', '--db', join(dir, 'empty.db')], { env });
+    assert.equal(refused.code, 1, host);
+    assert.ok(refused.stderr.includes(`refusing to listen on ${host} without a team token or anyone invited`), `${host}: ${refused.stderr}`);
+  }
+});
+
 test('#732: --repo takes one repository, and on github.com an owner and a name', async (t) => {
   const { command } = folder(t);
   // Two addresses in one, with a comma, a space or both between them.
@@ -488,6 +530,27 @@ test('#731: people, allow and remove end with 1 where there is no database, and 
   const people = await run(process.execPath, [SERVER, 'people', '--db', empty], { env });
   assert.deepEqual({ code: people.code, stdout: people.stdout }, { code: 0, stdout: '' });
   assert.match(people.stderr, /^nobody has an access in /);
+});
+
+test('#820: the relay and its commands name the file SQLite could not read', async (t) => {
+  const { db, command } = folder(t);
+  const original = Buffer.from('this is not a database\n');
+  writeFileSync(db, original);
+  for (const args of [
+    ['invite', 'Maya', '--repo', SHOP, '--address', ADDRESS],
+    ['allow', 'Maya', '--repo', SHOP],
+    ['people'],
+    ['remove', 'Maya'],
+    ['--port', '0'],
+  ]) {
+    const answer = await command(...args);
+    assert.equal(answer.code, 1, args.join(' '));
+    assert.equal(answer.stdout, '', args.join(' '));
+    assert.ok(answer.stderr.includes(db), answer.stderr);
+    assert.match(answer.stderr, /file is not a database/, args.join(' '));
+    assert.match(answer.stderr, /Restoring a copy/, args.join(' '));
+    assert.deepEqual(readFileSync(db), original, args.join(' '));
+  }
 });
 
 test('#763: bad --port and COOP_PORT name their source and value, and --port wins over COOP_PORT', async (t) => {

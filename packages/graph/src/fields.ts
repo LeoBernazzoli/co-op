@@ -406,6 +406,11 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const needed = () => !without.has(node.id) && !isChained(node);
       if (of?.item?.imported === '*' && !needed()) unsure.add(`${of.item.local}.${property?.text}`);
       if (!maybe && object?.type === 'call_expression' && property && needed()) direct.set(object.id, property.text);
+    } else if (kind === 'nested_type_identifier') {
+      const node = cursor.currentNode;
+      const [object, property] = [node.childForFieldName('module'), node.childForFieldName('name')];
+      const whole = object?.type === 'identifier' ? byName.get(object.text) : undefined;
+      if (whole && whole.imported !== '*' && property) (whole.members ??= []).push(property.text);
     } else if (kind === 'assignment_expression') {
       const left = cursor.currentNode.childForFieldName('left');
       const item = left?.type === 'identifier' ? bindings.get(left.text)?.item : null;
@@ -474,7 +479,7 @@ const isChained = (node: Node): boolean => node.children.some((child) => child?.
 const SPARES = new Set(['call_expression', 'member_expression', 'subscript_expression', 'binary_expression', 'ternary_expression', 'unary_expression', 'parenthesized_expression', 'assignment_expression']);
 
 /** What has a name of its own that `importedFields` binds to nothing. */
-const NAMED = new Set(['class_declaration', 'abstract_class_declaration', 'class', 'enum_declaration', 'internal_module', 'module', 'function_expression', 'generator_function', 'import_alias']);
+const NAMED = new Set(['class_declaration', 'abstract_class_declaration', 'class', 'enum_declaration', 'internal_module', 'module', 'function_expression', 'generator_function', 'import_alias', 'type_alias_declaration', 'interface_declaration', 'type_parameter', 'infer_type']);
 
 /** Where code always runs when its file is loaded: not in a function, a branch or a `try`. */
 const ALWAYS = /^((member|call|new|assignment)_expression|arguments|object|pair|array|variable_declarator|(lexical|variable)_declaration|expression_statement)$/;

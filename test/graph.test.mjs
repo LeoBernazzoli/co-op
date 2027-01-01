@@ -1330,6 +1330,27 @@ test('Java: an import of a module, as from Java 25, does not hide the file (#725
   assert(read('import module java.base;', 'imports', odd).symbols.some((symbol) => symbol.name === 'Cart.price'));
 });
 
+test('Java: a type-use annotation before varargs, as in JSpecify, does not hide the file (#799)', () => {
+  const read = (rest, check = 'imports') => extract('Labels.java', `package shop;\n${rest}`, check);
+  const pairs = [
+    ['a method', 'public class Labels { public static String all(String @Nullable ... names) { return Names.join("a"); } }', 'public class Labels { public static String all(String... names) { return Names.join("a"); } }'],
+    ['annotated type and varargs', 'public class Labels { public static @Nullable Object all(@Nullable Object @Nullable ... args) { return Names.join(args); } }', 'public class Labels { public static Object all(Object... args) { return Names.join(args); } }'],
+    ['wildcard and no space', 'public class Labels { public static Class<?> all(Class<?> @Nullable... types) { return Names.get(types); } }', 'public class Labels { public static Class<?> all(Class<?>... types) { return Names.get(types); } }'],
+    ['full name', 'public class Labels { public static String all(String @org.jspecify.annotations.Nullable ... names) { return Names.join("a"); } }', 'public class Labels { public static String all(String... names) { return Names.join("a"); } }'],
+    ['a chain of annotations', 'public class Labels { public static String all(String @Nullable @ReadOnly ... names) { return Names.join("a"); } }', 'public class Labels { public static String all(String... names) { return Names.join("a"); } }'],
+    ['a constructor', 'public class Labels { public Labels(String @Nullable ... names) { this.names = names; } }', 'public class Labels { public Labels(String... names) { this.names = names; } }'],
+    ['a record', 'public record Labels(String @Nullable ... names) { public String all() { return Names.join("a"); } }', 'public record Labels(String... names) { public String all() { return Names.join("a"); } }'],
+  ];
+  for (const [label, annotated, plain] of pairs) {
+    assert.deepEqual(read(annotated, 'imports'), read(plain, 'imports'), `${label}: what it uses`);
+    assert.deepEqual(read(annotated, 'exports'), read(plain, 'exports'), `${label}: what it exports`);
+  }
+  const called = read('public class Labels { public static String all(String @Nullable ... names) { return Names.join("a"); } void go() { Labels.all("a", "b", "c"); } }', 'exports');
+  assert.deepEqual(called.takes.get('Labels.all'), [{ params: ['...'], min: 0, max: Infinity }]);
+  assert.deepEqual(read('public class Labels { public static String all(String @Nullable ... names) { return Names.join("a"); }', 'imports'), null, 'half written');
+  assert.equal(extract('Labels.java', 'package shop;\npublic class Labels { public static String all(String @Nullable ... names) { return Names.join("a"); }', undefined).broken, true, 'half written');
+});
+
 test('Java: what a file uses, by the types it declares; silent where the text does not tell (#140)', () => {
   const inside = (body, head = 'class Desk') => usedTypes('Desk.java', `package app;\nimport shed.stock.Ledger;\nimport static shed.stock.Sizes.max;\n${head} {\n${body}\n}\n`).filter((name) => !/^(Ledger|Sizes|Sizes\.max)$/.test(name));
   assert.deepEqual(inside('int f(Ledger l) { return l.find("a").free() + Ledger.Kind.IN.code + max(1, 2); }'), ['Ledger find() free(0)', 'Ledger.find(1)', 'Ledger Kind IN code', 'Ledger.Kind.IN', 'Ledger.Kind.IN.code', 'Ledger Kind IN', 'Ledger.Kind', 'max(2)']);
@@ -1870,6 +1891,37 @@ test('TypeScript: a member of an enum that a teammate renamed is told, and never
   const item = 'export interface Item { parse: string }\nexport const Item = { parse() {} };\n';
   assert.deepEqual(await use(item, item.replace('parse:', 'text:'), 'Item.parse();', "import { Item } from './status';"), []);
   assert.deepEqual(await use(item, item.replace('parse:', 'text:'), 'const f = (i: Item) => i.parse;', "import { Item } from './status';"), ['Item.parse']);
+});
+
+test('TypeScript: a member of an enum used as a type that a teammate renamed is told, and never when shadowed (#814)', async (t) => {
+  const use = (was, his, code, from = "import { Status } from './status';") => told(t, { 'status.ts': was }, { 'status.ts': his }, 'list.ts', `${from}\n${code}\n`);
+  const was = "export enum Status {\n  Active = 'active', // on\n  Paused = 'paused',\n}\n";
+  const his = was.replace('Active', 'Enabled');
+  for (const code of [
+    'type OpenOrder = { status: Status.Active };',
+    'type State = Status.Active | Status.Paused;',
+    'const f = (order: { status: Status.Active }) => order;',
+    'type Labels = Record<Status.Active, string>;',
+  ]) assert.deepEqual(await use(was, his, code), ['Status.Active'], code);
+  assert.deepEqual(await use(was, his, 'type OpenOrder = { status: Status.Active };', "import type { Status } from './status';"), ['Status.Active']);
+  assert.deepEqual(await use(was, his, 'type OpenOrder = { status: S.Active };', "import { Status as S } from './status';"), ['Status.Active']);
+  assert.deepEqual(await use(was, was.replace('Paused', 'Held'), 'type OpenOrder = { status: Status.Active };'), []);
+  assert.deepEqual(await use(was, his, 'type OpenOrder = { status: api.Status.Active };', "import * as api from './status';"), []);
+  assert.deepEqual(await use(was, his, 'type OpenOrder = { status: api.Status };', "import * as api from './status';"), []);
+  for (const hidden of [
+    'namespace Status { export type Active = 1; } type X = Status.Active;',
+    'type Status = { Active: 1 }; type X = Status.Active;',
+    'interface Status { Active: 1 } type X = Status.Active;',
+    'function f() { type Status = { Active: 1 }; type X = Status.Active; }',
+    'function f() { enum Status { Active } type X = Status.Active; }',
+    'function f<Status>(x: Status.Active) {}',
+    'type F<Status> = Status.Active;',
+    'class C<Status> { x: Status.Active; }',
+    'interface I<Status> { x: Status.Active; }',
+    'const f = <Status>(x: Status.Active) => x;',
+    'type X = Status extends infer Status ? Status.Active : never;',
+    'namespace A { import Status = B.Status; type X = Status.Active; }',
+  ]) assert.deepEqual(await use(was, his, hidden), [], hidden);
 });
 
 test('TypeScript, JavaScript: a name exported with a pattern is told when a teammate removed it, as is any other name of that file (#739)', async (t) => {
