@@ -73,11 +73,32 @@ export function isPlanFile(absolutePath: string): boolean {
   return path.split(sep).join('/').includes('/.claude/plans/');
 }
 
+/** Strip inline Markdown formatting while keeping underscores and asterisks inside identifiers and globs. */
+function stripInlineMarkdown(text: string): string {
+  let sep = '\0';
+  while (text.includes(sep)) sep += '\0';
+  const code: string[] = [];
+  const masked = text.replace(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, (_, _ticks, inner: string) => {
+    const trimmed = inner.length >= 2 && inner.startsWith(' ') && inner.endsWith(' ') && inner.trim() ? inner.slice(1, -1) : inner;
+    return `${sep}${code.push(trimmed) - 1}${sep}`;
+  });
+  const emphasis = /(^|[\s(\[{"'—–])(\*{1,3}|_{1,3})(?!\s)(.+?)(?<!\s)\2(?=$|\s|[)\]}"'.,:;!?—–](?![\p{L}\p{N}_]))/gu;
+  let plain = masked;
+  for (;;) {
+    const next = plain.replace(emphasis, (match, pre: string, _delim: string, inner: string) =>
+      /^[*_]+$/.test(inner) ? match : `${pre}${inner}`,
+    );
+    if (next === plain) break;
+    plain = next;
+  }
+  return plain.replace(new RegExp(`${sep}(\\d+)${sep}`, 'g'), (_, index: string) => code[Number(index)] ?? '');
+}
+
 /** The first Markdown heading, else the first line with text. */
 export function planTitle(text: string): string {
   const lines = text.split('\n').map((line) => line.trim());
   const heading = lines.find((line) => /^#{1,6}\s+\S/.test(line));
-  const title = (heading ?? lines.find(Boolean) ?? '').replace(/^#{1,6}\s+/, '').replace(/[*_`]/g, '');
+  const title = stripInlineMarkdown((heading ?? lines.find(Boolean) ?? '').replace(/^#{1,6}\s+/, '').slice(0, 4 * LIMITS.maxPlanTitle));
   return title.slice(0, LIMITS.maxPlanTitle);
 }
 

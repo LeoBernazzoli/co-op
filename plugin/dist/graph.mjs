@@ -5845,7 +5845,17 @@ var modifiersOf = (node) => node.children.filter((child) => /^(modifiers?|attrib
 function basesOf(node, java) {
   const lists = named(node).filter((child) => /^(superclass|super_interfaces|extends_interfaces|base_list)$/.test(child.type));
   const types = lists.flatMap((list) => named(list)).flatMap((item) => item.type === "type_list" ? named(item) : [item]).filter((item) => item.type !== "argument_list");
-  const names = types.map((type) => plain(type.text).replace(/<.*/s, ""));
+  const names = types.map((type) => {
+    const text = type.text;
+    if (!text.includes("<")) return plain(text);
+    let name2 = "", from = 0;
+    for (const args2 of type.descendantsOfType(java ? "type_arguments" : "type_argument_list")) {
+      if (!args2 || args2.startIndex - type.startIndex < from) continue;
+      name2 += text.slice(from, args2.startIndex - type.startIndex);
+      from = args2.endIndex - type.startIndex;
+    }
+    return plain(name2 + text.slice(from));
+  });
   const written = modifiersOf(node);
   const made = java ? /@(lombok\.(\w+\.)*)?(Data|Value|Getter|Setter|Builder|SuperBuilder|With|Accessors|Delegate|FieldNameConstants|StandardException|\w*Constructor)\b/.test(node.text) : /\bpartial\b/.test(written);
   return made ? [...names, "?"] : names;
@@ -6126,8 +6136,8 @@ function usesOf2(root, java, info2) {
         if (only ? plain(only.text).replace(/<.*|\.$/s, "") === base : (java ? /@Override\b/ : /\boverride\b/).test(modifiersOf(member2))) heirs.push({ of: "", name: `${base}.${label.replace(/\(.*/s, "")}`, heir, ...label.endsWith(")") && { calls: [Number(shapeOf(label).split("/")[1])] } });
       }
     }
-    const above = node.type !== "class_declaration" ? void 0 : java ? plain(node.childForFieldName("superclass")?.text.replace(/^extends\s/, "") ?? "").replace(/<.*/s, "") : bases[0];
-    if (above && bases.includes(above) && new RegExp("^(?!I\\p{Lu})\\p{Lu}[\\w$]*(\\.\\p{Lu}[\\w$]*)*$", "u").test(above)) for (const given2 of givenAbove(node, java)) use(`${above}.${above.slice(above.lastIndexOf(".") + 1)}`, given2);
+    const above = node.type === "class_declaration" && (!java || node.childForFieldName("superclass")) ? bases[0] : void 0;
+    if (above && new RegExp("^(?!I\\p{Lu})\\p{Lu}[\\w$]*(\\.\\p{Lu}[\\w$]*)*$", "u").test(above)) for (const given2 of givenAbove(node, java)) use(`${above}.${above.slice(above.lastIndexOf(".") + 1)}`, given2);
   };
   const declare2 = (node) => {
     if (scopes.length > MAX_NESTED) return;
@@ -6381,7 +6391,7 @@ function withoutUnsupportedJava(source) {
     return token.startsWith("import") && !inType ? token.replace(/./g, " ") : token;
   });
 }
-var RUST_TOKEN = /\/\/.*|\/\*[^]*?\*\/|\b(?:b|c)?r(#*)"[^]*?"\1|\b(?:b|c)?"(?:\\[^]|[^"\\])*"|\bb?'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|[^])|[^'\\\n])'|\bunsafe(?=\s+extern(?:\s+"[^"\n]*")?\s*\{)|\bsafe(?=\s+(?:fn|static)\b)|&+(?=raw\b(?!\s+(?:const|mut)\b))/gu;
+var RUST_TOKEN = /\/\/.*|\/\*[^]*?\*\/|\b(?:b|c)?r(#*)"[^]*?"\1|(?:\b(?:b|c))?"(?:\\[^]|[^"\\])*"|(?:\bb)?'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|[^])|[^'\\\n])'|\bunsafe(?=\s+extern(?:\s+"[^"\n]*")?\s*\{)|\bsafe(?=\s+(?:fn|static)\b)|&+(?=raw\b(?!\s+(?:const|mut)\b))/gu;
 function readableRust(source) {
   return source.replace(RUST_TOKEN, (token) => {
     if (token === "unsafe") return "      ";

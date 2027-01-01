@@ -290,7 +290,7 @@ function withoutUnsupportedJava(source: string): string {
 
 /** What `readableRust` goes over as a whole: comments, strings, char literals, `unsafe extern ... {`, `safe fn`/`safe static`, and `&raw` (not `&raw const`/`&raw mut`). */
 const RUST_TOKEN =
-  /\/\/.*|\/\*[^]*?\*\/|\b(?:b|c)?r(#*)"[^]*?"\1|\b(?:b|c)?"(?:\\[^]|[^"\\])*"|\bb?'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|[^])|[^'\\\n])'|\bunsafe(?=\s+extern(?:\s+"[^"\n]*")?\s*\{)|\bsafe(?=\s+(?:fn|static)\b)|&+(?=raw\b(?!\s+(?:const|mut)\b))/gu;
+  /\/\/.*|\/\*[^]*?\*\/|\b(?:b|c)?r(#*)"[^]*?"\1|(?:\b(?:b|c))?"(?:\\[^]|[^"\\])*"|(?:\bb)?'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|[^])|[^'\\\n])'|\bunsafe(?=\s+extern(?:\s+"[^"\n]*")?\s*\{)|\bsafe(?=\s+(?:fn|static)\b)|&+(?=raw\b(?!\s+(?:const|mut)\b))/gu;
 
 /** The same Rust code, as long, with spaces for `unsafe` in `unsafe extern ... {`, `safe` before `fn`/`static`, and `&` touching `raw` (not `&raw const` / `&raw mut`). */
 function readableRust(source: string): string {
