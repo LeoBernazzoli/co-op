@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
-import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt } from '@coop/graph/model';
+import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
@@ -648,7 +648,11 @@ export class LocalGraph {
     let [path, owner, text] = ['', '', ''];
     for (const step of steps.slice(0, -1)) {
       const inner = step === 'await' ? (rust ? text : /^(?:Value)?Task<(.*)>$/s.exec(text)?.[1]) : step === '?' || (rust && /^(unwrap|expect)\(\)$/.test(step)) ? /^(?:\w+::)*(?:Option|Result)<([^,<]+(?:<.*>)?)(?:,.*)?>$/s.exec(text)?.[1] : undefined;
-      if (inner !== undefined) text = inner;
+      if (step === '[]' && !rust) {
+        const element = listElement(text);
+        if (!element) return null;
+        text = element;
+      } else if (inner !== undefined) text = inner;
       else {
         // The function itself: `open()?`.
         const found: ReturnType<typeof member> = !at ? null : step === '()' ? member({ files, type: '' }, `${name}()`) : member(at, step);

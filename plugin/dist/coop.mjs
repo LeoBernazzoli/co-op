@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+02e567a1d3" : "dev";
+var BUILD = true ? "2.0.8+d95513fe9e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1687,6 +1687,11 @@ var nodeId = (path, symbol) => symbol ? `${path}#${symbol}` : path;
 function splitNodeId(id) {
   const hash = id.indexOf("#", id.lastIndexOf("/") + 1);
   return hash < 0 ? { path: id, symbol: "" } : { path: id.slice(0, hash), symbol: id.slice(hash + 1) };
+}
+function listElement(text2) {
+  const type = text2.replace(/\s+/g, "").replace(/\?$/, "");
+  const inner = type.endsWith("[]") ? type.slice(0, -2) : /^(?:List|IReadOnlyList|IList|IEnumerable|ArrayList|Iterable)<(.+)>$/.exec(type)?.[1];
+  return inner && new RegExp("^\\p{Lu}[\\w$]*(\\.\\p{Lu}[\\w$]*)*$", "u").test(inner) ? inner : null;
 }
 var rootSymbol = (symbol) => symbol.split(".", 1)[0] ?? symbol;
 function outermost(info) {
@@ -2770,7 +2775,11 @@ var LocalGraph = class _LocalGraph {
     let [path, owner, text2] = ["", "", ""];
     for (const step of steps.slice(0, -1)) {
       const inner = step === "await" ? rust ? text2 : /^(?:Value)?Task<(.*)>$/s.exec(text2)?.[1] : step === "?" || rust && /^(unwrap|expect)\(\)$/.test(step) ? /^(?:\w+::)*(?:Option|Result)<([^,<]+(?:<.*>)?)(?:,.*)?>$/s.exec(text2)?.[1] : void 0;
-      if (inner !== void 0) text2 = inner;
+      if (step === "[]" && !rust) {
+        const element = listElement(text2);
+        if (!element) return null;
+        text2 = element;
+      } else if (inner !== void 0) text2 = inner;
       else {
         const found2 = !at ? null : step === "()" ? member({ files, type: "" }, `${name}()`) : member(at, step);
         const first = found2?.symbols[0];

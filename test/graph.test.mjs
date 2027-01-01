@@ -1554,6 +1554,39 @@ test('Java: what a file uses, by the types it declares; silent where the text do
   assert.deepEqual(extract('A.java', 'enum A { B }').bases, { A: ['java.lang.Object', 'java.lang.Enum'] });
 });
 
+test('Java and C#: var in a loop takes the element type, not the collection type (#951)', async (t) => {
+  const files = {
+    'Line.cs': 'namespace Shop; public class Line { public int Count { get; } }',
+    'Order.cs': 'namespace Shop; public class Order { public List<Line>? Lines { get; } public Task<Line[]> Load() => null; }',
+    'shop/Line.java': 'package shop; public class Line { public int count() { return 1; } }',
+    'shop/Order.java': 'package shop; public class Order { public List<Line> lines() { return null; } }',
+  };
+  const renamed = {
+    'Line.cs': files['Line.cs'].replace('Count', 'Quantity'),
+    'shop/Line.java': files['shop/Line.java'].replace('count', 'quantity'),
+  };
+  const cs = (body, changes = renamed) => told(t, files, changes, 'Report.cs', `namespace Shop; class Report { ${body} }`);
+  const java = (body) => told(t, files, renamed, 'shop/Report.java', `package shop; class Report { ${body} }`);
+  for (const source of ['order.Lines', 'await order.Load()', 'lines', 'this.Lines', 'array']) {
+    assert.deepEqual(await cs(`List<Line>? Lines { get; } async void Print(Order order, IReadOnlyList<Line> lines) {
+      Line[] array = null; foreach (var line in ${source}) { var n = line.Count; } }`), ['Line.Count'], source);
+  }
+  for (const source of ['order.lines()', 'lines', 'this.lines', 'array']) {
+    assert.deepEqual(await java(`List<Line> lines; void print(Order order, Line[] array) {
+      for (var line : ${source}) { int n = line.count(); } }`), ['Line.count'], source);
+  }
+  assert.deepEqual(await cs('void F(Order o) { var a = o.Lines; foreach (var line in a) { var n = line.Count; } }'), ['Line.Count']);
+  assert.deepEqual(await cs('void F(List<Line> lines) { var n = lines.Count; }'), []);
+  assert.deepEqual(await cs('void F(Dictionary<string, Line> map) { foreach (var line in map) { var n = line.Count; } }'), []);
+  assert.deepEqual(await java('void f(Map<String, Line> map) { for (var line : map.entrySet()) line.count(); }'), []);
+  assert.deepEqual(await cs('void F(Line[] a, Other[] b) { foreach (var line in a) { var n = line.Count; } foreach (var line in b) {} }'), []);
+  assert.deepEqual(await cs('void F(Order o) { foreach (var line in o.Lines) { var n = line.Count; } }', {
+    ...renamed, 'Order.cs': files['Order.cs'].replace('List<Line>', 'List<Other>'),
+  }), []);
+  assert.deepEqual(await java('void f(Order order) { for (Line line : order.lines()) line.count(); }'), ['Line.count']);
+});
+
+
 test('Java: unqualified enum constants in switch labels follow the selector type (#923)', async (t) => {
   const base = {
     'shop/Kind.java': 'package shop;\npublic enum Kind { IN, OUT }\n',

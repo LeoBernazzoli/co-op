@@ -185,6 +185,13 @@ export function splitNodeId(id: string): { path: string; symbol: string } {
   return hash < 0 ? { path: id, symbol: '' } : { path: id.slice(0, hash), symbol: id.slice(hash + 1) };
 }
 
+/** The element a Java or C# loop gets from an array or a list with one known element type. */
+export function listElement(text: string): string | null {
+  const type = text.replace(/\s+/g, '').replace(/\?$/, '');
+  const inner = type.endsWith('[]') ? type.slice(0, -2) : /^(?:List|IReadOnlyList|IList|IEnumerable|ArrayList|Iterable)<(.+)>$/.exec(type)?.[1];
+  return inner && /^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(inner) ? inner : null;
+}
+
 /** `Class.member` -> `Class`. */
 export const rootSymbol = (symbol: string): string => symbol.split('.', 1)[0] ?? symbol;
 

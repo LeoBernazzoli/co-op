@@ -5249,6 +5249,11 @@ function splitNodeId(id) {
   const hash = id.indexOf("#", id.lastIndexOf("/") + 1);
   return hash < 0 ? { path: id, symbol: "" } : { path: id.slice(0, hash), symbol: id.slice(hash + 1) };
 }
+function listElement(text) {
+  const type = text.replace(/\s+/g, "").replace(/\?$/, "");
+  const inner = type.endsWith("[]") ? type.slice(0, -2) : /^(?:List|IReadOnlyList|IList|IEnumerable|ArrayList|Iterable)<(.+)>$/.exec(type)?.[1];
+  return inner && new RegExp("^\\p{Lu}[\\w$]*(\\.\\p{Lu}[\\w$]*)*$", "u").test(inner) ? inner : null;
+}
 var rootSymbol = (symbol) => symbol.split(".", 1)[0] ?? symbol;
 function outermost(info2) {
   const names = new Set(info2.symbols.map((symbol) => symbol.name));
@@ -5922,8 +5927,14 @@ function usesOf2(root, java, info2) {
     const text = plain(node?.text ?? "").replace(java ? /<.*>$/s : /<.*>\??$|\?$/s, "");
     return new RegExp("^\\p{Lu}[\\w$]*(\\.\\p{Lu}[\\w$]*)*$", "u").test(text) && !own.has(text.split(".", 1)[0]) ? text : null;
   };
-  const bind = (names, name2, type) => {
-    if (name2) names.set(name2, names.has(name2) && names.get(name2) !== type ? null : type);
+  const bind = (names, name2, type, written) => {
+    if (!name2) return;
+    const element = written ? listElement(written.text) : null;
+    const before = names.get(name2);
+    names.set(name2, {
+      type: before && before.type !== type ? null : type,
+      element: before && before.element !== element ? null : element
+    });
   };
   const made = (node) => node?.type === "object_creation_expression" ? typeName(node.childForFieldName("type")) : null;
   const collect = (node, names) => {
@@ -5931,9 +5942,13 @@ function usesOf2(root, java, info2) {
     if (/^(field|constant|local_variable|variable)_declaration$/.test(node.type)) {
       for (const item of named(node)) {
         if (item.type !== "variable_declarator") continue;
-        const inferred = type?.text === "var";
-        bind(names, item.childForFieldName("name")?.text, item.childForFieldName("dimensions") ? null : inferred ? typeOf(java ? item.childForFieldName("value") : named(item).at(-1)) : typeName(type));
+        const written = item.childForFieldName("dimensions") ? null : type;
+        bind(names, item.childForFieldName("name")?.text, written?.text === "var" ? typeOf(java ? item.childForFieldName("value") : named(item).at(-1)) : typeName(written), written);
       }
+    } else if (type?.text === "var" && node.type === (java ? "enhanced_for_statement" : "foreach_statement")) {
+      const source = node.childForFieldName(java ? "value" : "right");
+      const name2 = node.childForFieldName(java ? "name" : "left");
+      if (name2?.type === "identifier") bind(names, name2.text, elementOf(source));
     } else if (/^(type_pattern|record_pattern_component)$/.test(node.type)) {
       const [written, name2] = named(node);
       if (name2?.type === "identifier") bind(names, name2.text, typeName(written));
@@ -5942,14 +5957,14 @@ function usesOf2(root, java, info2) {
         if (/^(identifier|implicit_parameter|variable_declarator)$/.test(item.type)) bind(names, item.childForFieldName("name")?.text ?? item.text, null);
       }
     } else if (!/^(member_\w+_expression|qualified_name|scoped_identifier|method_invocation|argument|(marker_)?annotation|attribute|variable_declarator|(?!catch_)\w+_(declaration|constant))$/.test(node.type)) {
-      for (const name2 of field(node, node.type === "foreach_statement" ? "left" : "name")) if (name2.type === "identifier") bind(names, name2.text, typeName(type));
+      for (const name2 of field(node, node.type === "foreach_statement" ? "left" : "name")) if (name2.type === "identifier") bind(names, name2.text, typeName(type), type);
     }
     for (const child of named(node)) collect(child, names);
   };
-  const lookup = (name2) => {
-    if (locals.has(name2)) return locals.get(name2);
+  const lookup = (name2, part = "type") => {
+    if (locals.has(name2)) return locals.get(name2)?.[part];
     for (const scope of scopes) {
-      if (scope.fields.has(name2)) return scope.fields.get(name2);
+      if (scope.fields.has(name2)) return scope.fields.get(name2)?.[part];
       if (scope.open && (name2.endsWith(")") || !new RegExp("^\\p{Lu}", "u").test(name2))) return null;
     }
     return void 0;
@@ -5979,7 +5994,7 @@ function usesOf2(root, java, info2) {
       case "member_access_expression": {
         const object = node.childForFieldName(java ? "object" : "expression");
         const name2 = node.childForFieldName(java ? "field" : "name")?.text ?? "";
-        return /^this\s*\./.test(node.text) && (!object || object.text === "this") ? scopes[0]?.fields.get(name2) ?? null : step(object, name2);
+        return /^this\s*\./.test(node.text) && (!object || object.text === "this") ? scopes[0]?.fields.get(name2)?.type ?? null : step(object, name2);
       }
       case "method_invocation":
       case "invocation_expression": {
@@ -5988,7 +6003,7 @@ function usesOf2(root, java, info2) {
         const object = called?.childForFieldName(java ? "object" : "expression");
         const method = `${(name2?.type === "generic_name" ? named(name2)[0] : name2)?.text}()`;
         if (!/^(method_invocation|member_access_expression|identifier)$/.test(called?.type ?? "")) return null;
-        return object && object.text !== "this" ? step(object, method) : (object ? scopes[0]?.fields.get(method) : lookup(method)) ?? null;
+        return object && object.text !== "this" ? step(object, method) : (object ? scopes[0]?.fields.get(method)?.type : lookup(method)) ?? null;
       }
       case "await_expression": {
         const value = typeOf(named(node)[0]);
@@ -5997,6 +6012,18 @@ function usesOf2(root, java, info2) {
       default:
         return null;
     }
+  };
+  const elementOf = (source) => {
+    if (!source) return null;
+    if (source.type === "identifier") {
+      const element = lookup(source.text, "element");
+      if (element) return element;
+    }
+    if (source.type === (java ? "field_access" : "member_access_expression") && source.childForFieldName(java ? "object" : "expression")?.text === "this") {
+      return scopes[0]?.fields.get(source.childForFieldName(java ? "field" : "name")?.text ?? "")?.element ?? null;
+    }
+    const type = typeOf(source);
+    return type?.includes(" ") ? `${type} []` : null;
   };
   const member = (object, name2, calls) => {
     if (!object || !name2) return;
@@ -6077,7 +6104,7 @@ function usesOf2(root, java, info2) {
     for (const child of named(node)) if (/^(formal_parameters|parameter_list)$/.test(child.type)) collect(child, fields);
     for (const item of parts2(body2)) {
       if (/^(field|constant|event_field)_declaration$/.test(item.type)) for (const inner of java ? [item] : named(item)) collectOwn(inner, fields);
-      else if (item.type === "property_declaration") bind(fields, item.childForFieldName("name")?.text, typeName(item.childForFieldName("type")));
+      else if (item.type === "property_declaration") bind(fields, item.childForFieldName("name")?.text, typeName(item.childForFieldName("type")), item.childForFieldName("type"));
       else if (item.type === "method_declaration") bind(fields, `${item.childForFieldName("name")?.text}()`, typeName(item.childForFieldName(java ? "type" : "returns")));
     }
     const bases = basesOf(node, java).filter((name2) => java || node.type === "interface_declaration" || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(name2));
@@ -6093,7 +6120,11 @@ function usesOf2(root, java, info2) {
   };
   const collectOwn = (node, names) => {
     const type = node.childForFieldName("type");
-    for (const item of named(node)) if (item.type === "variable_declarator") bind(names, item.childForFieldName("name")?.text, item.childForFieldName("dimensions") ? null : typeName(type));
+    for (const item of named(node)) {
+      if (item.type !== "variable_declarator") continue;
+      const written = item.childForFieldName("dimensions") ? null : type;
+      bind(names, item.childForFieldName("name")?.text, typeName(written), written);
+    }
   };
   for (const item of info2.imports) for (const name2 of /* @__PURE__ */ new Set([rootSymbol(item.imported), item.imported])) use(name2);
   for (const child of named(root)) visit(child, root);
