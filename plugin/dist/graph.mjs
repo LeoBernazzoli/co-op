@@ -4051,6 +4051,19 @@ function declaredFields(root) {
   }
   return shapes;
 }
+function enumMembers(root) {
+  const found = /* @__PURE__ */ new Map();
+  for (const statement of root.namedChildren) {
+    const outer = statement?.type === "export_statement" ? statement.childForFieldName("declaration") : statement?.type === "expression_statement" ? statement.firstNamedChild : statement;
+    const node = outer?.type === "ambient_declaration" ? outer.firstNamedChild : outer;
+    const name2 = node?.childForFieldName("name")?.text;
+    if (!name2 || !/^(enum_declaration|internal_module|module)$/.test(node.type)) continue;
+    const members2 = (node.childForFieldName("body")?.namedChildren ?? []).filter((member) => member?.type !== "comment").map((member) => member?.childForFieldName("name") ?? member);
+    const sure = node === outer && node.type === "enum_declaration" && !found.has(name2) && members2.every((member) => /^(property_identifier|string)$/.test(member?.type ?? ""));
+    found.set(name2, sure ? new Set(members2.map((member) => member.text.replace(/^(["'])(.*)\1$/, "$2"))) : null);
+  }
+  return found;
+}
 function repeated(root) {
   const count = /* @__PURE__ */ new Map();
   const add2 = (space, name2) => {
@@ -4192,6 +4205,7 @@ function importedFields(root, imports) {
   const bindings = /* @__PURE__ */ new Map();
   const scopes = [];
   const inner = /* @__PURE__ */ new Map();
+  const bound = /* @__PURE__ */ new Set();
   const bind = (id, binding) => {
     if (id?.type.endsWith("_pattern") && id.type !== "shorthand_property_identifier_pattern") {
       const part = id.childForFieldName("left") ?? id.childForFieldName("value");
@@ -4199,6 +4213,7 @@ function importedFields(root, imports) {
       else for (const inner2 of id.namedChildren) bind(inner2, id.type === "object_pattern" && inner2 ? fieldOf(binding, inner2.childForFieldName("key") ?? inner2.childForFieldName("left") ?? inner2) : null);
     }
     if (id?.type !== "identifier" && id?.type !== "shorthand_property_identifier_pattern") return;
+    bound.add(id.text);
     const scope = scopes.at(-1);
     if (!scope.has(id.text)) {
       scope.set(id.text, bindings.get(id.text) ?? null);
@@ -4344,6 +4359,8 @@ function importedFields(root, imports) {
       const [object, property] = [node.childForFieldName("object"), node.childForFieldName("property")];
       const of = valueOf(object);
       fieldOf(of, property);
+      const whole = !of && object?.type === "identifier" ? byName.get(object.text) : void 0;
+      if (whole && property) (whole.members ??= []).push(property.text);
       const needed = () => !without.has(node.id) && !isChained(node);
       if (of?.item?.imported === "*" && !needed()) unsure.add(`${of.item.local}.${property?.text}`);
       if (!maybe && object?.type === "call_expression" && property && needed()) direct.set(object.id, property.text);
@@ -4351,6 +4368,9 @@ function importedFields(root, imports) {
       const left = cursor.currentNode.childForFieldName("left");
       const item = left?.type === "identifier" ? bindings.get(left.text)?.item : null;
       if (item) unsure.add(item.local);
+    } else if (NAMED.has(kind)) {
+      const name2 = cursor.currentNode.childForFieldName("name") ?? cursor.currentNode.firstNamedChild;
+      if (/identifier$/.test(name2?.type ?? "")) bound.add(name2.text);
     } else if (kind === "jsx_element") filled = cursor.currentNode.namedChildCount > 2;
     else if (kind === "jsx_self_closing_element" || kind === "jsx_opening_element" || kind === "call_expression") {
       const node = cursor.currentNode;
@@ -4389,6 +4409,7 @@ function importedFields(root, imports) {
     }
   }
   cursor.delete();
+  for (const item of imports) if (bound.has(item.local)) delete item.members;
   for (const { local, from, fields } of imports.filter((item) => item.imported === "*" && !unsure.has(item.local))) {
     for (const name2 of new Set(fields)) if (!unsure.has(`${local}.${name2}`)) imports.push({ local, imported: name2, from });
   }
@@ -4404,6 +4425,7 @@ function spared(node) {
 }
 var isChained = (node) => node.children.some((child) => child?.type === "?." || child?.type === "optional_chain");
 var SPARES = /* @__PURE__ */ new Set(["call_expression", "member_expression", "subscript_expression", "binary_expression", "ternary_expression", "unary_expression", "parenthesized_expression", "assignment_expression"]);
+var NAMED = /* @__PURE__ */ new Set(["class_declaration", "abstract_class_declaration", "class", "enum_declaration", "internal_module", "module", "function_expression", "generator_function", "import_alias"]);
 var ALWAYS = /^((member|call|new|assignment)_expression|arguments|object|pair|array|variable_declarator|(lexical|variable)_declaration|expression_statement)$/;
 function isOnlyCalled(root, value) {
   const name2 = value?.text;
@@ -6276,9 +6298,13 @@ function extract(root, check) {
   if (info2.namedExports) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);
+    const enums = enumMembers(root);
     info2.signatures = /* @__PURE__ */ new Map();
+    info2.enums = /* @__PURE__ */ new Map();
     for (const name2 of info2.namedExports.keys()) {
       const local = Object.hasOwn(info2.exportAliases, name2) ? info2.exportAliases[name2] : name2;
+      const members2 = enums.get(local);
+      if (members2) info2.enums.set(name2, members2);
       info2.namedExports.set(name2, shapes.get(local) ?? null);
       const signature = asked.get(local);
       if (signature) info2.signatures.set(name2, signature);

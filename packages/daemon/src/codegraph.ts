@@ -1030,13 +1030,14 @@ export class LocalGraph {
         if (call.count > places(next) && !short.length) missing.add(`${item.imported}(${old.map((arg) => arg.name).join(', ')})`);
       }
     }
-    for (const { imported, fields = [], literals = [], indirect, index, spaces } of imports) {
+    for (const { imported, fields = [], members = [], literals = [], indirect, index, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
       } else {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
+        for (const name of members) if (was?.enums?.get(imported)?.has(name) && now?.enums?.get(imported)?.has(name) === false) missing.add(`${imported}.${name}`);
         const oldFields = before.get(imported);
         const newFields = after.get(imported);
         if (!oldFields || !newFields) continue;

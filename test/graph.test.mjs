@@ -1585,6 +1585,50 @@ test('TypeScript: a field a teammate renamed is told where the file takes the va
   ]) assert.deepEqual(await use(code), [], code);
 });
 
+test('TypeScript: a member of an enum that a teammate renamed is told, and never when the name may be something else (#740)', async (t) => {
+  const use = (was, his, code, from = "import { Status } from './status';") => told(t, { 'status.ts': was }, { 'status.ts': his }, 'list.ts', `${from}\n${code}\n`);
+  const was = "export enum Status {\n  Active = 'active', // on\n  Paused = 'paused',\n}\n";
+  const his = was.replace('Active', 'Enabled');
+  const code = 'const isOpen = (s: Status) => s === Status.Active;';
+  assert.deepEqual(await use(was, his, code), ['Status.Active']);
+  assert.deepEqual(await use(was.replace('enum', 'const enum'), his.replace('enum', 'const enum'), code), ['Status.Active']);
+  assert.deepEqual(await use('export enum Status { Active, Paused }\n', 'export enum Status { Enabled, Paused }\n', code), ['Status.Active']);
+  assert.deepEqual(await use('enum S { Active }\nexport { S as Status };\n', 'enum S { Enabled }\nexport { S as Status };\n', code), ['Status.Active']);
+  assert.deepEqual(await use(was, his, 'log(S.Active);', "import { Status as S } from './status';"), ['Status.Active']);
+  assert.deepEqual(await use(was, his, 'log(api.Status.Active);', "import * as api from './status';"), []);
+  assert.deepEqual(await use(was, was.replace('Paused', 'Held'), 'log(Status[Status.Active]);'), []);
+  for (const other of [
+    "export const Status = { Enabled: 'enabled' } as const;\n",
+    "export type Status = 'enabled' | 'paused';\n",
+    "export { Status } from './other';\n",
+    was.replace('Active', "'Active'"),
+    was.replace('Active', "['Active']"),
+    `${his}export enum Status { Active = 'on' }\n`,
+    `${his}namespace Status { export const Active = Status.Enabled; }\n`,
+    `export namespace Status { export const Active = 1; }\n${his}`,
+    `${his}export declare namespace Status { const Active: 1; }\n`,
+    his.replace('enum', 'declare enum'),
+  ]) assert.deepEqual(await use(was, other, code), [], other);
+  assert.deepEqual(await use(was.replace('enum', 'declare enum'), his.replace('enum', 'declare enum'), code), []);
+  for (const hidden of [
+    'function f(Status: any) { return Status.Active; }',
+    'const f = Status => Status.Active;',
+    'const f = ({ a: Status = 1 }) => Status.Active;',
+    'function f() { log(Status.Active); { var Status = g(); } }',
+    'function f() { class Status { static Active = 1 } return Status.Active; }',
+    'function f() { enum Status { Active } return Status.Active; }',
+    'const f = function Status() { return Status.Active; };',
+    'for (const Status of all) log(Status.Active);',
+    'for (let Status = g(); ;) log(Status.Active);',
+    'try {} catch (Status) { log(Status.Active); }',
+    'namespace A { import Status = B.Status; log(Status.Active); }',
+  ]) assert.deepEqual(await use(was, his, hidden), [], hidden);
+  // Of an interface and a constant of one name, `Item.parse` is the constant's.
+  const item = 'export interface Item { parse: string }\nexport const Item = { parse() {} };\n';
+  assert.deepEqual(await use(item, item.replace('parse:', 'text:'), 'Item.parse();', "import { Item } from './status';"), []);
+  assert.deepEqual(await use(item, item.replace('parse:', 'text:'), 'const f = (i: Item) => i.parse;', "import { Item } from './status';"), ['Item.parse']);
+});
+
 test('TypeScript, JavaScript: a name exported with a pattern is told when a teammate removed it, as is any other name of that file (#739)', async (t) => {
   const use = (name, slice, his) => told(t, { 'slice.ts': slice }, { 'slice.ts': his }, 'Cart.tsx', `import { ${name} } from './slice';\n${name};\n`);
   for (const pattern of ['{ addItem, clear }', '{ a: addItem }', '{ addItem = 1 }', '{ a: addItem = 1 }', '{ a: { addItem } }', '{ [key]: addItem }', '{ a, ...addItem }', '[Provider, addItem]', '[, { addItem }]', '[addItem = 1]', '[a, ...addItem]']) {

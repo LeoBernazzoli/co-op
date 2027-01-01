@@ -13,7 +13,7 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
 import { Language, Parser, type Node, type Tree } from 'web-tree-sitter';
-import { commonNames, declaredFields, freeNames, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
+import { commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
@@ -445,9 +445,13 @@ function extract(root: Node, check?: Check): FileInfo {
   if (info.namedExports) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);
+    const enums = enumMembers(root);
     info.signatures = new Map();
+    info.enums = new Map();
     for (const name of info.namedExports.keys()) {
       const local = Object.hasOwn(info.exportAliases, name) ? info.exportAliases[name]! : name;
+      const members = enums.get(local);
+      if (members) info.enums.set(name, members);
       info.namedExports.set(name, shapes.get(local) ?? null);
       const signature = asked.get(local);
       if (signature) info.signatures.set(name, signature);

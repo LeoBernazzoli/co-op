@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+6d63aa4018" : "dev";
+var BUILD = true ? "2.0.7+44661c39a0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1677,12 +1677,15 @@ function symbolsAt(info, ranges, limit = 24) {
   for (const [start, end] of ranges) {
     const last = Math.min(end, start + MAX_LINES_PER_RANGE);
     for (let line = start; line <= last; line++) {
-      let best = null;
+      let best = [];
       for (const symbol of info.symbols) {
         if (symbol.startLine > line || line > symbol.endLine) continue;
-        if (!best || symbol.endLine - symbol.startLine < best.endLine - best.startLine) best = symbol;
+        const wider = best[0] ? symbol.endLine - symbol.startLine - (best[0].endLine - best[0].startLine) : -1;
+        if (wider < 0) best = [symbol];
+        else if (wider === 0 && !symbol.name.includes(".")) best.push(symbol);
       }
-      found.add(best ? best.name : TOP_LEVEL);
+      if (!best.length) found.add(TOP_LEVEL);
+      for (const symbol of best) found.add(symbol.name);
     }
   }
   const names = [...found].filter((name) => name !== TOP_LEVEL);
@@ -3075,7 +3078,7 @@ var LocalGraph = class _LocalGraph {
         if (call.count > places(next) && !short.length) missing.add(`${item.imported}(${old.map((arg) => arg.name).join(", ")})`);
       }
     }
-    for (const { imported, fields = [], literals = [], indirect, index, spaces } of imports) {
+    for (const { imported, fields = [], members = [], literals = [], indirect, index, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
@@ -3084,6 +3087,7 @@ var LocalGraph = class _LocalGraph {
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) {
           for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
         }
+        for (const name of members) if (was?.enums?.get(imported)?.has(name) && now?.enums?.get(imported)?.has(name) === false) missing.add(`${imported}.${name}`);
         const oldFields = before.get(imported);
         const newFields = after.get(imported);
         if (!oldFields || !newFields) continue;
