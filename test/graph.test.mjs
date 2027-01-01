@@ -2401,6 +2401,23 @@ test('while files are still to be read, no name is called gone that one of them 
   }
 });
 
+test('what an edit is about is read before the rest: its file, those it imports, then the others, for no longer than it may take', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-first-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = { 'order.ts': "import { price } from './index';\nexport const total = () => price;\n", 'index.ts': "export * from './price';\n", 'price.ts': 'export const price = 1;\n', 'z.ts': 'export const z = 1;\n' };
+  for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  for (const [until, first] of [[Date.now() + 60_000, ['order.ts', 'index.ts', 'price.ts']], [0, ['order.ts']]]) {
+    const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+    await graph.sync();
+    const read = [];
+    graph.refresh = (path) => (read.push(path), LocalGraph.prototype.refresh.call(graph, path));
+    await graph.readFirst(['order.ts'], ['price.ts', '../elsewhere.ts', 'README.md'], until);
+    assert.deepEqual(read, first);
+    assert.deepEqual([...graph.relations('order.ts', ['total'])[0].uses], until ? ['price.ts#price'] : ['index.ts']);
+  }
+});
+
 test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
   const given = async (files, name = 'total') => {
     const root = mkdtempSync(join(tmpdir(), 'coop-index-'));

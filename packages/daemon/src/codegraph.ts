@@ -1220,6 +1220,23 @@ export class LocalGraph {
     setImmediate(slice);
   }
 
+  /** Reads what an edit of `paths` is told about before the rest, until `until`: these files, those they import, then `others`. */
+  async readFirst(paths: string[], others: Iterable<string>, until: number): Promise<void> {
+    if (this.complete) return;
+    const known = new Set(this.known.filter(this.supported));
+    for (const path of paths) if (known.has(path)) this.refresh(path);
+    const imported = paths.flatMap((path) => (this.graph.file(path)?.imports ?? []).map((item) => this.graph.resolveImport(path, item) ?? ''));
+    let pause = Date.now() + SLICE_MS;
+    for (const path of new Set([...imported, ...others])) {
+      if (Date.now() >= until) return;
+      if (Date.now() >= pause) {
+        await new Promise((resolve) => setImmediate(resolve));
+        pause = Date.now() + SLICE_MS;
+      }
+      if (known.has(path)) this.refresh(path);
+    }
+  }
+
   /** Re-read one file if it changed on disk since it was last parsed. */
   refresh(path: string): void {
     let signature: string;
