@@ -1014,7 +1014,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name of the file's own, when both of you moved the file to the same place.
 - An import that he took out of a file and your lines there still use, when the file it comes from has not changed. Only `coop restack` looks for it.
 - A name that is gone from a file that became a folder's index (`cart.ts` is now `cart/index.ts`).
-- What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`, or `require('./api')` of a file whose export is one function or class. Only when the whole file is gone does co-op tell, at the end of the turn.
+- What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`, or `require('./api')` of a file whose export is one function or class. co-op tells only when the whole file is gone, at the end of the turn, and when a default export that the file calls or draws now asks for more: a prop or a parameter.
 - In CommonJS, a name of a file that may give more than its text says: `module.exports = { ...rest }`, `module.exports = make()`, `Object.assign(exports, more)`, `exports[name] = ...`, or a class with names added to it. Also a `require()` inside a function or an `if`, and a name that the code asks for first (`if (api.load)`, `api.load?.()`).
 - An import by a package's name (`@acme/ui/button`) whose source was moved or deleted, when the file that `package.json` names is built and not in git. Only the build says where the sources are.
 

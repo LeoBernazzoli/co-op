@@ -567,6 +567,9 @@ function extract(root: Node, check?: Check): FileInfo {
       const signature = asked.get(local);
       if (signature) info.signatures.set(name, signature);
     }
+    // A default export by its own name too: to who has it through an index it is that one.
+    const main = info.defaultExport && asked.get(info.defaultExport);
+    if (main) for (const name of ['default', info.defaultExport!]) if (!info.namedExports.has(name)) info.signatures.set(name, main);
     for (const item of info.reexports) info.namedExports.set(item.exported, null);
     if (!named(root).some((node) => node.type === 'export_statement')) for (const name of commonNames(root)) info.namedExports.set(name, null);
     info.repeated = repeated(root);

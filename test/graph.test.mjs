@@ -1721,6 +1721,38 @@ test('TypeScript: a field a teammate renamed is told where the file takes the va
   ]) assert.deepEqual(await use(code), [], code);
 });
 
+test('TypeScript: what a default export now requires is told, by the name the file that imports it gives it (#790)', async (t) => {
+  const [was, his] = ['title: string', 'title: string; onDelete: () => void'].map((props) => (form) => `interface Props { ${props} }\n${form}\n`);
+  const list = "import Row from './Row';\nexport const List = () => <Row title=\"a\" />;\n";
+  const use = (form, text = list, more = {}) => told(t, { 'Row.tsx': was(form), ...more }, { 'Row.tsx': his(form) }, 'List.tsx', text);
+  const plain = 'export default function Row({ title }: Props) { return <b>{title}</b>; }';
+  for (const form of [
+    plain,
+    'export default function ({ title }: Props) { return <b>{title}</b>; }',
+    'export default async ({ title }: Props) => <b>{title}</b>;',
+    'const Row = ({ title }: Props) => <b>{title}</b>;\nexport default Row;',
+    'export default Row;\nfunction Row({ title }: Props) { return <b>{title}</b>; }',
+    'const Row: React.FC<Props> = ({ title }) => <b>{title}</b>;\nexport default Row;',
+    'const Row = ({ title }: Props) => <b>{title}</b>;\nexport { Row as default };',
+    'export const Row = ({ title }: Props) => <b>{title}</b>;\nexport default Row;',
+  ]) assert.deepEqual(await use(form), ['Row without onDelete'], form);
+  assert.deepEqual(await use(plain, list.replaceAll('Row ', 'Card ')), ['Card without onDelete']);
+  assert.deepEqual(await use(plain, list.replace('Row', '{ default as Row }')), ['Row without onDelete']);
+  assert.deepEqual(await use(plain, list.replace("Row from './Row'", "{ Row } from './parts'"), { 'parts.ts': "export { default as Row } from './Row';\n" }), ['Row without onDelete']);
+  assert.deepEqual(await told(t, { 'price.ts': 'export default function price(amount: number) {}\n' }, { 'price.ts': 'export default function price(amount: number, vat: number) {}\n' }, 'total.ts', "import total from './price';\ntotal(1);\n"), ['total without vat']);
+
+  for (const form of ['const Row = ({ title }: Props) => <b>{title}</b>;\nexport default memo(Row);', 'export default class Row extends Component<Props> {}', plain.replace('Props', 'Props & Other')]) assert.deepEqual(await use(form), [], form);
+  for (const text of [list.replace('/>', 'onDelete={go} />'), list.replace('title="a"', '{...row}'), list.replace('()', '(Row: Other)')]) assert.deepEqual(await use(plain, text), [], text);
+  assert.deepEqual(await told(t, { 'Row.tsx': was(plain) }, { 'Row.tsx': his(plain).replace('onDelete', 'onDelete?') }, 'List.tsx', list), []);
+  // Another thing has that name among the exports.
+  const other = 'const Cell = (a: string) => a;\nexport { Cell as Row };\nconst Row = ({ title }: Props) => <b>{title}</b>;\nexport default Row;';
+  assert.deepEqual(await use(other, list.replace('Row from', '{ Row } from')), []);
+  // An index that passed it on holds the component itself now.
+  const index = { 'Row/index.tsx': "export { default } from './Row';\n", 'Row/Row.tsx': was(plain) };
+  assert.deepEqual(await told(t, index, { 'Row/index.tsx': was(plain) }, 'List.tsx', list), []);
+  assert.deepEqual(await told(t, index, { 'Row/Row.tsx': his(plain) }, 'List.tsx', list), ['Row without onDelete']);
+});
+
 test('TypeScript: a member of an enum that a teammate renamed is told, and never when the name may be something else (#740)', async (t) => {
   const use = (was, his, code, from = "import { Status } from './status';") => told(t, { 'status.ts': was }, { 'status.ts': his }, 'list.ts', `${from}\n${code}\n`);
   const was = "export enum Status {\n  Active = 'active', // on\n  Paused = 'paused',\n}\n";

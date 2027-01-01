@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+ec549a990a" : "dev";
+var BUILD = true ? "2.0.7+e8420c6020" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2550,7 +2550,7 @@ var LocalGraph = class _LocalGraph {
     const others = new Set(also);
     const objects = /* @__PURE__ */ new Set();
     for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
-      if (item.imported === "default" || item.imported === "*" || !item.local && !passed) continue;
+      if (item.imported === "*" || item.imported === "default" && !item.jsx && !item.calls || !item.local && !passed) continue;
       const source = this.graph.resolveImport(path, item);
       const module = `${item.from}/${item.imported}`;
       if (path.endsWith(".py") && this.graph.resolve(path, module)) {
@@ -3105,7 +3105,7 @@ var LocalGraph = class _LocalGraph {
       }
     }
     for (const { imported, fields = [], members = [], literals = [], indirect, index, spaces } of imports) {
-      if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
+      if (imported === "default" || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
       } else {
@@ -3171,7 +3171,7 @@ var LocalGraph = class _LocalGraph {
         const short = next.params.slice(count2);
         for (const param of short.length === added.length ? added : short) parts.add(param);
       }
-      if (parts.size) found.set(imported, [...parts]);
+      if (parts.size) found.set(imported === "default" ? item.local : imported, [...parts]);
     }
     return found;
   }

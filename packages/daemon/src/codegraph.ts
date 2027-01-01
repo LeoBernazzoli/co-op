@@ -429,7 +429,8 @@ export class LocalGraph {
     const others = new Set(also);
     const objects = new Set<string>();
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
-      if (item.imported === 'default' || item.imported === '*' || (!item.local && !passed)) continue;
+      // Of a default import only what its signature asks is compared: nobody is asked about one that is not called or drawn.
+      if (item.imported === '*' || (item.imported === 'default' && !item.jsx && !item.calls) || (!item.local && !passed)) continue;
       const source = this.graph.resolveImport(path, item);
       // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
       const module = `${item.from}/${item.imported}`;
@@ -1056,7 +1057,8 @@ export class LocalGraph {
       }
     }
     for (const { imported, fields = [], members = [], literals = [], indirect, index, spaces } of imports) {
-      if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
+      // `export { default } from './Row'` may be a default export of the file itself now.
+      if (imported === 'default' || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
       } else {
@@ -1121,7 +1123,7 @@ export class LocalGraph {
         const short = next.params.slice(count);
         for (const param of short.length === added.length ? added : short) parts.add(param);
       }
-      if (parts.size) found.set(imported, [...parts]);
+      if (parts.size) found.set(imported === 'default' ? item.local : imported, [...parts]);
     }
     return found;
   }
