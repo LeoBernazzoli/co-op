@@ -13,7 +13,7 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
 import { Language, Parser, type Node, type Tree } from 'web-tree-sitter';
-import { commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
+import { commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, pythonEnum, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
@@ -802,17 +802,30 @@ function extractPython(root: Node, check?: Check): FileInfo {
   if (check === 'exports') {
     info.namedExports = new Map();
     info.signatures = new Map();
+    info.enums = new Map();
   }
   const handled = new Set<ImportInfo>();
   const known = new Map<number, boolean>();
+  /** What has its name from Python's `enum` and from nowhere else: `Enum`, or `*` for the module. */
+  const standard = new Map<string, string>();
   // A name bound twice is one or the other: what is known of it no longer holds.
-  const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null): void => {
+  const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null, members: Set<string> | null = null): void => {
     // A module with `__getattr__` can supply any name.
     if (name === '__getattr__') bind('?'), (name = '*');
     const again = info.namedExports?.has(name);
     info.namedExports?.set(name, again ? null : fields);
     info.signatures?.delete(name);
     if (signature && !again) info.signatures?.set(name, signature);
+    info.enums?.delete(name);
+    if (members && !again) info.enums?.set(name, members);
+    standard.delete(name);
+  };
+  /** Whether a class has no base but one of Python's own enums, with `str` or `int` beside it. */
+  const isEnum = (definition: Node): boolean => {
+    const bases = (definition.childForFieldName('superclasses')?.namedChildren ?? []).map((base) => base?.text ?? '');
+    const own = bases.filter((base) => !/^(str|int)$/.test(base) || info.namedExports?.has(base));
+    const [local = '', ...rest] = own[0]?.split('.') ?? [];
+    return own.length === 1 && /^(\*\.)?(Enum|IntEnum|StrEnum|Flag|IntFlag)$/.test([standard.get(local), ...rest].join('.'));
   };
   const visit = (block: Node, owner: string | null, top: boolean): void => {
     for (const statement of named(block)) {
@@ -824,7 +837,9 @@ function extractPython(root: Node, check?: Check): FileInfo {
           info.imports.push(item);
           // A name imported at module level can be imported from here in turn.
           if (item.imported !== '*') info.reexports.push({ exported: item.local, imported: item.imported, from: item.from });
+          const isOnly = !info.namedExports?.has(item.local) || standard.get(item.local) === item.imported;
           bind(item.local);
+          if (item.from === 'enum' && isOnly) standard.set(item.local, item.imported);
           if (check === 'imports' && isHandled(node, known)) handled.add(item);
         }
         const from = pythonModule(node.childForFieldName('module_name')?.text ?? '');
@@ -843,7 +858,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
         if (owner) continue;
         const decorators = named(statement).filter((child) => child.type === 'decorator');
         if (!top || !check) bind(name);
-        else if (kind === 'class') bind(name, pythonFields(node, decorators));
+        else if (kind === 'class') bind(name, pythonFields(node, decorators), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null);
         else bind(name, null, decorators.length ? null : pythonSignature(node));
         const body = node.childForFieldName('body');
         if (top && kind === 'class' && body) visit(body, name, true);
@@ -875,6 +890,8 @@ function extractPython(root: Node, check?: Check): FileInfo {
   for (const node of check === 'exports' ? root.descendantsOfType(['for_statement', 'as_pattern_target', 'named_expression']) : []) {
     if (node && !isInner(node)) targetNames(node.childForFieldName('left') ?? node.childForFieldName('name') ?? node).forEach((name) => bind(name));
   }
+  // An enum can be given members after its class: `for name in names: setattr(Status, name, name)`.
+  for (const name of info.enums?.keys() ?? []) if (new RegExp(`\\bsetattr\\(\\s*${name}\\b|\\b(extend_enum|_add_alias_)\\(`).test(root.text)) info.enums?.delete(name);
   if (check === 'imports') {
     info.modules = [];
     const inner: ImportInfo[] = [];

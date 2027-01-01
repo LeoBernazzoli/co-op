@@ -2261,6 +2261,62 @@ test('Python: a name used through its module is told when a teammate removed it'
   ]) assert.deepEqual(await use(code), [], code);
 });
 
+test('Python: a renamed member of an enum is told, and only where the class can no longer have it (#899)', async (t) => {
+  const body = '    ACTIVE = "active"\n    PAUSED = "paused"\n';
+  const status = (base = 'Enum', head = 'from enum import Enum, IntEnum, StrEnum, Flag, IntFlag\nimport enum\n') => `${head}\n\nclass Status(${base}):\n${body}`;
+  const renamed = (text) => text.replace('ACTIVE', 'ENABLED');
+  const ask = (code, was = status(), now = renamed(was)) =>
+    told(t, { 'shop/__init__.py': 'from .status import Status\n', 'shop/status.py': was }, { 'shop/status.py': now }, 'shop/orders.py', `${code.includes('import') ? '' : 'from .status import Status\n'}${code}\n`);
+
+  for (const code of [
+    'def is_open(status: Status) -> bool:\n    return status == Status.ACTIVE',
+    'print(Status.ACTIVE.value)',
+    'def f(status=Status.ACTIVE): pass',
+    'from .status import Status as S\nS.ACTIVE',
+    'from shop import Status\nStatus.ACTIVE',
+  ]) assert.deepEqual(await ask(code), ['Status.ACTIVE'], code);
+  for (const code of [
+    'Status.PAUSED, Status.__members__, Status.OTHER',
+    'def f(Status): return Status.ACTIVE',
+    'def f():\n    Status = load()\n    return Status.ACTIVE',
+    'def f(all: set[Status]): return all.ACTIVE',
+    'if hasattr(Status, "ACTIVE"):\n    Status.ACTIVE',
+    'from other import Status\nStatus.ACTIVE',
+  ]) assert.deepEqual(await ask(code), [], code);
+
+  for (const base of ['Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'enum.Enum', 'str, Enum', 'int, enum.Enum']) assert.deepEqual(await ask('Status.ACTIVE', status(base)), ['Status.ACTIVE'], base);
+  for (const [base, head] of [['E', 'from enum import Enum as E\n'], ['Enum', 'from enum import Enum\nfrom enum import Enum\n'], ['Enum', 'from enum import Enum\nsetattr(Kind, "NEW", 1)\n']]) assert.deepEqual(await ask('Status.ACTIVE', status(base, head)), ['Status.ACTIVE'], head);
+  // The class may have it from elsewhere, in both versions.
+  for (const was of [
+    status('Base'),
+    status('Base, Enum'),
+    status('Enum, metaclass=Meta'),
+    status('Enum', 'from .base import Enum\n'),
+    status('Enum', 'from .enum import Enum\n'),
+    status('str, Enum', 'from enum import Enum\nfrom .text import str\n'),
+    status('StrEnum', 'from enum import Enum\ntry:\n    from enum import StrEnum\nexcept ImportError:\n    class StrEnum(str, Enum): pass\n'),
+    status().replace('class', '@enum.unique\nclass'),
+    `${status()}    if DEBUG:\n        TRACE = "trace"\n`,
+    `${status()}    locals().update(more)\n`,
+    `${status()}\nfor name in names:\n    setattr(Status, name, name)\n`,
+    `${status()}\nStatus = extend(Status)\n`,
+    `${status()}\nStatus.ACTIVE = Status.PAUSED\n`,
+  ]) assert.deepEqual(await ask('Status.ACTIVE', was), [], was);
+  // It has it in another way now, or no longer says what it has.
+  for (const now of [
+    `${renamed(status())}    ACTIVE = ENABLED\n`,
+    `${renamed(status())}    def ACTIVE(self): return 1\n`,
+    `${renamed(status())}    @property\n    def ACTIVE(self): return 1\n`,
+    renamed(status('Base, Enum')),
+    'from enum import Enum\nStatus = Enum("Status", "ACTIVE PAUSED")\n',
+    'from .states import Status\n',
+  ]) assert.deepEqual(await ask('Status.ACTIVE', status(), now), [], now);
+  assert.deepEqual(await ask('Status.ACTIVE', status('Base, Enum'), renamed(status())), [], 'the version before');
+  // `str` has a `title` of its own.
+  const titled = status('str, Enum').replace('ACTIVE', 'title');
+  assert.deepEqual(await ask('Status.title', titled, titled.replace('title', 'heading')), []);
+});
+
 test('TypeScript, JavaScript: a lone & in the text of a component, or `export type *`, does not hide the file', async (t) => {
   const page = (jsx) => `import { Row } from './Row';\nimport type { A, B } from './Row';\ntype Both = A & B;\nexport function Page() {\n  return n > 0 && ${jsx};\n}\nexport const last = () => <Row />;\n`;
   const files = { 'Row.tsx': 'export const Row = () => <p>Terms & conditions</p>;\n' };

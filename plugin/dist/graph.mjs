@@ -4475,9 +4475,9 @@ function commonNames(root) {
   return names;
 }
 var children = (node) => (node?.namedChildren ?? []).filter((child) => child !== null && child.type !== "comment" && child.type !== "line_continuation");
-function pythonFields(definition, decorators) {
+function pythonFields(definition, decorators, isEnum = false) {
   const body2 = definition.childForFieldName("body");
-  if (!body2 || children(definition.childForFieldName("superclasses")).length) return null;
+  if (!body2 || !isEnum && children(definition.childForFieldName("superclasses")).length) return null;
   if (!decorators.every((item) => /^@\s*(dataclasses\.)?dataclass\s*(\(|$)/.test(item.text))) return null;
   if (/__(init|new|getattr|getattribute|setattr|dict)__|\bsetattr\(/.test(body2.text)) return null;
   const fields = /* @__PURE__ */ new Set();
@@ -4499,7 +4499,14 @@ function pythonFields(definition, decorators) {
       }
     } else if (inner?.type !== "string" && inner?.type !== "pass_statement") return null;
   }
-  return annotated ? fields : null;
+  return annotated || isEnum ? fields : null;
+}
+var PYTHON_VALUE = new Set(
+  "as_integer_ratio bit_count bit_length capitalize casefold center conjugate count denominator encode endswith expandtabs find format format_map from_bytes imag index is_integer isalnum isalpha isascii isdecimal isdigit isidentifier islower isnumeric isprintable isspace istitle isupper join ljust lower lstrip maketrans numerator partition real removeprefix removesuffix replace rfind rindex rjust rpartition rsplit rstrip split splitlines startswith strip swapcase title to_bytes translate upper zfill".split(" ")
+);
+function pythonEnum(definition) {
+  const names = pythonFields(definition, [], true);
+  return names && new Set([...names].map((name2) => name2.replace("()", "")).filter((name2) => !name2.startsWith("_") && !PYTHON_VALUE.has(name2)));
 }
 function pythonSignature(definition) {
   const args2 = [];
@@ -4612,7 +4619,10 @@ function importedPythonFields(root, imports) {
         later.push(() => {
           const value = lookup(object.text, here);
           if (value?.is === "one") (value.item.fields ??= []).push(field2);
-          else if (value) imported(`${object.text}.${field2}`, here);
+          else if (value?.is === "name") {
+            (value.item.members ??= []).push(field2);
+            imported(`${object.text}.${field2}`, here);
+          }
         });
       }
     } else if (kind === "call") {
@@ -6603,15 +6613,26 @@ function extractPython(root, check) {
   if (check === "exports") {
     info2.namedExports = /* @__PURE__ */ new Map();
     info2.signatures = /* @__PURE__ */ new Map();
+    info2.enums = /* @__PURE__ */ new Map();
   }
   const handled = /* @__PURE__ */ new Set();
   const known = /* @__PURE__ */ new Map();
-  const bind = (name2, fields = null, signature = null) => {
+  const standard = /* @__PURE__ */ new Map();
+  const bind = (name2, fields = null, signature = null, members2 = null) => {
     if (name2 === "__getattr__") bind("?"), name2 = "*";
     const again = info2.namedExports?.has(name2);
     info2.namedExports?.set(name2, again ? null : fields);
     info2.signatures?.delete(name2);
     if (signature && !again) info2.signatures?.set(name2, signature);
+    info2.enums?.delete(name2);
+    if (members2 && !again) info2.enums?.set(name2, members2);
+    standard.delete(name2);
+  };
+  const isEnum = (definition) => {
+    const bases = (definition.childForFieldName("superclasses")?.namedChildren ?? []).map((base) => base?.text ?? "");
+    const own = bases.filter((base) => !/^(str|int)$/.test(base) || info2.namedExports?.has(base));
+    const [local = "", ...rest] = own[0]?.split(".") ?? [];
+    return own.length === 1 && /^(\*\.)?(Enum|IntEnum|StrEnum|Flag|IntFlag)$/.test([standard.get(local), ...rest].join("."));
   };
   const visit = (block, owner, top) => {
     for (const statement of named2(block)) {
@@ -6622,7 +6643,9 @@ function extractPython(root, check) {
         for (const item of pythonImports(node)) {
           info2.imports.push(item);
           if (item.imported !== "*") info2.reexports.push({ exported: item.local, imported: item.imported, from: item.from });
+          const isOnly = !info2.namedExports?.has(item.local) || standard.get(item.local) === item.imported;
           bind(item.local);
+          if (item.from === "enum" && isOnly) standard.set(item.local, item.imported);
           if (check === "imports" && isHandled(node, known)) handled.add(item);
         }
         const from = pythonModule(node.childForFieldName("module_name")?.text ?? "");
@@ -6641,7 +6664,7 @@ function extractPython(root, check) {
         if (owner) continue;
         const decorators = named2(statement).filter((child) => child.type === "decorator");
         if (!top || !check) bind(name2);
-        else if (kind === "class") bind(name2, pythonFields(node, decorators));
+        else if (kind === "class") bind(name2, pythonFields(node, decorators), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null);
         else bind(name2, null, decorators.length ? null : pythonSignature(node));
         const body2 = node.childForFieldName("body");
         if (top && kind === "class" && body2) visit(body2, name2, true);
@@ -6669,6 +6692,7 @@ function extractPython(root, check) {
   for (const node of check === "exports" ? root.descendantsOfType(["for_statement", "as_pattern_target", "named_expression"]) : []) {
     if (node && !isInner(node)) targetNames(node.childForFieldName("left") ?? node.childForFieldName("name") ?? node).forEach((name2) => bind(name2));
   }
+  for (const name2 of info2.enums?.keys() ?? []) if (new RegExp(`\\bsetattr\\(\\s*${name2}\\b|\\b(extend_enum|_add_alias_)\\(`).test(root.text)) info2.enums?.delete(name2);
   if (check === "imports") {
     info2.modules = [];
     const inner = [];

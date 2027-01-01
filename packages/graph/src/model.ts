@@ -62,7 +62,7 @@ export interface ImportInfo {
   from: string;
   /** Only for an import check. Fields used on values explicitly typed with this import; in Python also those given by keyword to `Name(...)`. */
   fields?: string[];
-  /** TypeScript: what is read on the import itself, `Status.Active`. Only those of an enum are compared. */
+  /** TypeScript, Python: what is read on the import itself, `Status.Active`. Only those of an enum are compared. */
   members?: string[];
   /** Only for an import check. The attribute names of each `<Name ... />`, with `children` when it has any, and the argument count of each `name(...)`; none for a use with a spread. */
   jsx?: string[][];
@@ -155,7 +155,7 @@ export interface FileInfo {
   modules?: { from: string; names: string[] }[];
   /** Only for an export check. `?`: there may be others that are not here. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field. */
   namedExports?: Map<string, Set<string> | null>;
-  /** TypeScript, only for an export check: the exported enums of which every member is known. */
+  /** TypeScript, Python, only for an export check: the exported enums of which every member is known. */
   enums?: Map<string, Set<string>>;
   /** TypeScript, Go, only for an export check: what the file declares, imports or exports twice, where the language takes it once. */
   repeated?: string[];

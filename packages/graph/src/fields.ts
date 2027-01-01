@@ -546,9 +546,9 @@ const children = (node: Node | null | undefined): Node[] => (node?.namedChildren
  * The annotated attributes of a class whose shape its body tells in full; null for any other. What else it has
  * (methods, properties, plain attributes) is there as `name()`: a field may live on as one.
  */
-export function pythonFields(definition: Node, decorators: Node[]): Set<string> | null {
+export function pythonFields(definition: Node, decorators: Node[], isEnum = false): Set<string> | null {
   const body = definition.childForFieldName('body');
-  if (!body || children(definition.childForFieldName('superclasses')).length) return null;
+  if (!body || (!isEnum && children(definition.childForFieldName('superclasses')).length)) return null;
   if (!decorators.every((item) => /^@\s*(dataclasses\.)?dataclass\s*(\(|$)/.test(item.text))) return null;
   // Attributes made by hand: any name may exist.
   if (/__(init|new|getattr|getattribute|setattr|dict)__|\bsetattr\(/.test(body.text)) return null;
@@ -571,7 +571,18 @@ export function pythonFields(definition: Node, decorators: Node[]): Set<string> 
       }
     } else if (inner?.type !== 'string' && inner?.type !== 'pass_statement') return null;
   }
-  return annotated ? fields : null;
+  return annotated || isEnum ? fields : null;
+}
+
+/** What `str` and `int` have. shortcut: also left out of an enum that is made on neither, tell them apart when a member named `title` or `count` is missed. */
+const PYTHON_VALUE = new Set(
+  'as_integer_ratio bit_count bit_length capitalize casefold center conjugate count denominator encode endswith expandtabs find format format_map from_bytes imag index is_integer isalnum isalpha isascii isdecimal isdigit isidentifier islower isnumeric isprintable isspace istitle isupper join ljust lower lstrip maketrans numerator partition real removeprefix removesuffix replace rfind rindex rjust rpartition rsplit rstrip split splitlines startswith strip swapcase title to_bytes translate upper zfill'.split(' '),
+);
+
+/** The members and methods of an `Enum` whose bases add no others; null when its body may. Without the names that are there also when the body does not give them. */
+export function pythonEnum(definition: Node): Set<string> | null {
+  const names = pythonFields(definition, [], true);
+  return names && new Set([...names].map((name) => name.replace('()', '')).filter((name) => !name.startsWith('_') && !PYTHON_VALUE.has(name)));
 }
 
 /** The parameters of a function; null when `*args` or `**kwargs` take what is given, or part of them cannot be read. */
@@ -709,8 +720,11 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
         later.push(() => {
           const value = lookup(object.text, here);
           if (value?.is === 'one') (value.item.fields ??= []).push(field);
-          // `views.index`, where `views` may be a module: it is asked of the file only when there is one.
-          else if (value) imported(`${object.text}.${field}`, here);
+          else if (value?.is === 'name') {
+            (value.item.members ??= []).push(field);
+            // `views.index`, where `views` may be a module: it is asked of the file only when there is one.
+            imported(`${object.text}.${field}`, here);
+          }
         });
       }
     } else if (kind === 'call') {

@@ -965,6 +965,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **Python**
 
 - Fields of an imported dataclass, or of an imported class with annotated attributes. They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` in a `for`, or a value made by it (`loan = Loan(...)`). Or they are given to it by name (`Loan(due=...)`).
+- Members and methods of an imported enum, read on the enum itself: `Status.ACTIVE`. Its only base is `Enum`, `IntEnum`, `StrEnum`, `Flag` or `IntFlag` of the standard library, alone or with `str` or `int` beside it.
 - The parameters a function now requires or no longer has, against what each call gives by position and by name.
 
 **Go**
@@ -1014,7 +1015,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 - A name that reaches the code through an inferred type (`const doc = load()`).
 - A name that an index passes on by name (`export { size } from './format'`), when he removed it from `format.ts` and left that line: his own branch does not build then.
-- A member of a class, except the Python fields above.
+- A member of a class, except the Python fields and enums above.
 
 **TypeScript and JavaScript**
 
@@ -1040,7 +1041,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **Python**
 
-- A class with a base class, or whose attributes are made by code.
+- A class with a base class, or whose attributes are made by code. The exception is an enum as described above, when it has no decorator and its file calls no `setattr()` on it.
 - A function with a decorator, `*args` or `**kwargs`, and a call with `*` or `**`.
 - A name that is assigned twice.
 - A field that a dataclass now requires, in a call that makes one without it.
