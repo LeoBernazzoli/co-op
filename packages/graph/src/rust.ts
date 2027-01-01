@@ -270,7 +270,7 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     const far = path.indexOf('>');
     const steps = far < 0 ? undefined : [...path.slice(far + 1), member as string];
     if (steps) path = path.slice(0, far);
-    if (path.length < 2 || /^(std|core|alloc|super|Self)$/.test(path[0] as string)) return;
+    if (path.length < 2 || /^(std|core|alloc|Self)$/.test(path[0] as string)) return;
     const imported = [path.at(-1), ...(member && !steps ? [member] : [])].join('.');
     const from = path.slice(0, -1).join('::');
     const key = `${from}::${imported} ${steps ?? ''}`;
@@ -298,6 +298,7 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     names.set(name, before === undefined || before?.join() === type?.join() ? type : null);
   };
   const collect = (node: Node, names: Names): void => {
+    if (node.type === 'mod_item') return;
     if (/^(parameter|let_declaration|const_item|static_item)$/.test(node.type)) {
       const pattern = node.childForFieldName('pattern') ?? node.childForFieldName('name');
       const value = node.childForFieldName('value');
@@ -313,21 +314,25 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
 
   /** By struct of this file, what its fields hold. */
   const fields = new Map<string, Names>();
-  for (const node of root.descendantsOfType('struct_item')) {
-    const names: Names = new Map();
-    for (const item of named(node?.childForFieldName('body'))) bind(names, item.childForFieldName('name')?.text ?? '', typePath(item.childForFieldName('type')?.text));
-    const name = node?.childForFieldName('name')?.text ?? '';
-    fields.set(name, fields.has(name) ? new Map() : names);
-  }
   /** What the functions of this file give, `Desk.open()` for one of a type. */
   const given: Names = new Map();
   const owners = new Map<number, string>();
-  for (const node of root.descendantsOfType('impl_item')) {
-    const type = /^\w+/.exec(node?.childForFieldName('type')?.text ?? '')?.[0];
-    for (const item of named(node?.childForFieldName('body'))) owners.set(item.id, `${type}.`);
-  }
-  for (const node of root.descendantsOfType('function_item')) {
-    bind(given, `${(node && owners.get(node.id)) ?? ''}${node?.childForFieldName('name')?.text}()`, typePath(node?.childForFieldName('return_type')?.text));
+  // As in visit, skip inline modules: their names and what `super` means belong to them.
+  let skipTo = 0;
+  for (const node of root.descendantsOfType(['mod_item', 'struct_item', 'impl_item', 'function_item'])) {
+    if (!node || node.startIndex < skipTo) continue;
+    if (node.type === 'mod_item') skipTo = node.endIndex;
+    else if (node.type === 'struct_item') {
+      const names: Names = new Map();
+      for (const item of named(node.childForFieldName('body'))) bind(names, item.childForFieldName('name')?.text ?? '', typePath(item.childForFieldName('type')?.text));
+      const name = node.childForFieldName('name')?.text ?? '';
+      fields.set(name, fields.has(name) ? new Map() : names);
+    } else if (node.type === 'impl_item') {
+      const type = /^\w+/.exec(node.childForFieldName('type')?.text ?? '')?.[0];
+      for (const item of named(node.childForFieldName('body'))) owners.set(item.id, `${type}.`);
+    } else {
+      bind(given, `${owners.get(node.id) ?? ''}${node.childForFieldName('name')?.text}()`, typePath(node.childForFieldName('return_type')?.text));
+    }
   }
 
   let names: Names = new Map();

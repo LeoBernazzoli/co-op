@@ -5428,7 +5428,7 @@ function usesOf(root, info2, locals, unclear) {
     const far = path.indexOf(">");
     const steps = far < 0 ? void 0 : [...path.slice(far + 1), member];
     if (steps) path = path.slice(0, far);
-    if (path.length < 2 || /^(std|core|alloc|super|Self)$/.test(path[0])) return;
+    if (path.length < 2 || /^(std|core|alloc|Self)$/.test(path[0])) return;
     const imported = [path.at(-1), ...member && !steps ? [member] : []].join(".");
     const from = path.slice(0, -1).join("::");
     const key = `${from}::${imported} ${steps ?? ""}`;
@@ -5451,6 +5451,7 @@ function usesOf(root, info2, locals, unclear) {
     names2.set(name2, before === void 0 || before?.join() === type?.join() ? type : null);
   };
   const collect = (node, names2) => {
+    if (node.type === "mod_item") return;
     if (/^(parameter|let_declaration|const_item|static_item)$/.test(node.type)) {
       const pattern = node.childForFieldName("pattern") ?? node.childForFieldName("name");
       const value = node.childForFieldName("value");
@@ -5464,20 +5465,23 @@ function usesOf(root, info2, locals, unclear) {
     for (const child of named(node)) collect(child, names2);
   };
   const fields = /* @__PURE__ */ new Map();
-  for (const node of root.descendantsOfType("struct_item")) {
-    const names2 = /* @__PURE__ */ new Map();
-    for (const item of named(node?.childForFieldName("body"))) bind(names2, item.childForFieldName("name")?.text ?? "", typePath(item.childForFieldName("type")?.text));
-    const name2 = node?.childForFieldName("name")?.text ?? "";
-    fields.set(name2, fields.has(name2) ? /* @__PURE__ */ new Map() : names2);
-  }
   const given = /* @__PURE__ */ new Map();
   const owners = /* @__PURE__ */ new Map();
-  for (const node of root.descendantsOfType("impl_item")) {
-    const type = /^\w+/.exec(node?.childForFieldName("type")?.text ?? "")?.[0];
-    for (const item of named(node?.childForFieldName("body"))) owners.set(item.id, `${type}.`);
-  }
-  for (const node of root.descendantsOfType("function_item")) {
-    bind(given, `${(node && owners.get(node.id)) ?? ""}${node?.childForFieldName("name")?.text}()`, typePath(node?.childForFieldName("return_type")?.text));
+  let skipTo = 0;
+  for (const node of root.descendantsOfType(["mod_item", "struct_item", "impl_item", "function_item"])) {
+    if (!node || node.startIndex < skipTo) continue;
+    if (node.type === "mod_item") skipTo = node.endIndex;
+    else if (node.type === "struct_item") {
+      const names2 = /* @__PURE__ */ new Map();
+      for (const item of named(node.childForFieldName("body"))) bind(names2, item.childForFieldName("name")?.text ?? "", typePath(item.childForFieldName("type")?.text));
+      const name2 = node.childForFieldName("name")?.text ?? "";
+      fields.set(name2, fields.has(name2) ? /* @__PURE__ */ new Map() : names2);
+    } else if (node.type === "impl_item") {
+      const type = /^\w+/.exec(node.childForFieldName("type")?.text ?? "")?.[0];
+      for (const item of named(node.childForFieldName("body"))) owners.set(item.id, `${type}.`);
+    } else {
+      bind(given, `${owners.get(node.id) ?? ""}${node.childForFieldName("name")?.text}()`, typePath(node.childForFieldName("return_type")?.text));
+    }
   }
   let names = /* @__PURE__ */ new Map();
   let self = "";

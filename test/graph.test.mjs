@@ -1725,6 +1725,38 @@ test('Rust: what a file uses, and what it gives; silent where the text does not 
   for (const text of ['cfg_rt! { fn a() {} }', 'pub use x::*;']) assert(extract('a.rs', text, 'exports').namedExports.has('*'), text);
 });
 
+test('Rust: a path through super tells as much as one from crate, unless it stays in the file (#895)', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod stock;\npub mod cart;\n',
+    'src/stock.rs': 'pub struct Level { pub on_hand: u32 }\nimpl Level { pub fn free(&self) {} pub fn new() -> Self { todo!() } }\npub enum Kind { In, Out }\npub fn count() {}\n',
+    'src/cart.rs': 'mod line;\n',
+    'src/cart/line.rs': '\n',
+  };
+  const changed = { 'src/stock.rs': 'pub struct Level;\npub enum Kind { Out }\npub fn count(n: u32) {}\n' };
+  const cart = (text) => told(t, files, changed, 'src/cart.rs', text);
+  for (const start of ['crate', 'super']) {
+    const head = `use ${start}::stock::{count, Kind, Level};\n`;
+    assert.deepEqual((await cart(`${head}fn f(l: &Level) { l.free(); l.on_hand; Kind::In; Level::new(); count(); }\n`)).sort(), ['Kind.In', 'Level.free', 'Level.new', 'Level.on_hand', 'count without n'], start);
+    assert.deepEqual(await cart(`${head}fn f() { Level { on_hand: 1 }; }\n`), ['Level.on_hand'], start);
+  }
+  assert.deepEqual(await told(t, files, changed, 'src/cart/line.rs', 'use super::super::stock::Level;\nfn f(l: &Level) { l.free(); }\n'), ['Level.free']);
+  assert.deepEqual(await cart('fn f() { super::stock::Level::new(); }\n'), ['Level.new']);
+  const own = 'pub struct Level;\nimpl Level { pub fn free(&self) {} }\n';
+  assert.deepEqual(await told(t, { ...files, 'src/lib.rs': files['src/lib.rs'] + own }, { 'src/lib.rs': files['src/lib.rs'] }, 'src/cart.rs', `${own}mod tests { use super::Level; fn f(l: &Level) { l.free(); } }\n`), []);
+  assert.deepEqual(await cart('mod stock { pub struct Level; impl Level { pub fn free(&self) {} } }\nmod tests { use super::stock::Level; fn f(l: &Level) { l.free(); } }\n'), []);
+
+  const wire = 'pub struct Item; impl Item { pub fn free(&self) {} }\npub const ITEM: Item = Item;\npub fn fetch() -> Item { Item }\npub struct Desk { pub item: Item } impl Desk { pub fn fetch(&self) -> Item { Item } }\n';
+  const shop = { ...files, 'src/lib.rs': files['src/lib.rs'] + 'pub mod wire;\n', 'src/wire.rs': wire };
+  // The fields and return types of namesakes in an inline module are not those of the file.
+  const stock = 'mod stock { pub struct Level; }\n';
+  const inner = 'mod tests { struct Desk { item: super::stock::Level } impl Desk { fn fetch(&self) -> super::stock::Level { todo!() } } fn fetch() -> super::stock::Level { todo!() } }\n';
+  const body = 'impl Desk { fn f(&self) { self.item.free(); self.fetch().free(); fetch().free(); } }\n';
+  assert.deepEqual(await told(t, shop, changed, 'src/cart.rs', `use crate::wire::{Desk, fetch};\n${stock}${inner}${body}`), []);
+  const local = 'fn f() { mod tests { const ITEM: super::stock::Level = super::stock::Level; } use crate::wire::ITEM; ITEM.free(); }\n';
+  assert.deepEqual(await told(t, shop, changed, 'src/cart.rs', stock + local), []);
+});
+
 test('Rust: borrowing a variable called `raw`, or `unsafe extern`, does not hide the file (#778)', () => {
   const head = 'use crate::config::parse;\nuse crate::store::Loan;\n';
   const read = (code, check) => extract('a.rs', `${head}${code}\n`, check);
