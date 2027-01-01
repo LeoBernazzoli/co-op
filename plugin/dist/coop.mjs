@@ -1418,7 +1418,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+7d2460fce2" : "dev";
+var BUILD = true ? "2.0.8+042e5e7068" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1648,6 +1648,7 @@ async function ensureDaemon(repo, options) {
   };
   const fits = async (found) => (starting ? found.build === BUILD && found.settings === options.settings && !await outdated(found) : serves(found.build)) && (options.origin === "command" || found.origin !== "command");
   if (running2 && await fits(running2)) return running2.state;
+  if (running2 && await options.spares?.(running2)) return null;
   if (!options.start) return running2?.state ?? null;
   const script = process.argv[1];
   if (!script) return null;
@@ -1662,6 +1663,7 @@ async function ensureDaemon(repo, options) {
     let found = await ping(repo, 200);
     if (found && found.state.pid === running2?.state.pid) found = null;
     if (found && await fits(found)) return found.state;
+    if (found && await options.spares?.(found)) return null;
     if (failed && !found) return null;
     if (!starting) continue;
     if (found?.origin === "start" && found.build === BUILD && found.settings && found.state.pid !== before && !await outdated(found)) return found.state;
@@ -9708,6 +9710,7 @@ ${toLf(theirs.text)}
   const state = { pid: process.pid, port: http.address().port, secret, build: BUILD, root: place, proves: true };
   writeFileSync5(statePath(repo), JSON.stringify(state), { mode: 384 });
   process.off("exit", unlock);
+  if (existsSync5(stoppedPath(repo))) return shutdown();
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === "start" ? "a session starting" : `a ${origin}`})`);
   void findGit();
   recall();
@@ -10309,14 +10312,17 @@ async function daemonHere() {
   const sandboxed = process.env.CODEX_SANDBOX_NETWORK_DISABLED === "1";
   const cursor = Boolean(process.env.CURSOR_SANDBOX);
   const antigravity = Boolean(process.env.ANTIGRAVITY_AGENT);
-  const running2 = await ping(repo, 300);
-  if (running2 && running2.origin !== "command" && !serves(running2.build) && !(await resolveConfig(repo)).token) {
-    throw new Error(`a session here still runs co-op ${safeName(running2.build.split("+")[0] ?? "")}, older than this command (${BUILD.split("+")[0]}). Start that session again, or open any file in a newer one, then run this again`);
-  }
-  const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 1e4, origin: "command" }).catch((error) => {
+  let older = "";
+  const spares = async (running2) => {
+    if (running2.origin === "command" || (await resolveConfig(repo)).token) return false;
+    older = running2.build;
+    return true;
+  };
+  const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 1e4, origin: "command", spares }).catch((error) => {
     if (!sandboxed && !antigravity) throw error;
     return null;
   });
+  if (older) throw new Error(`a session here still runs co-op ${safeName(older.split("+")[0] ?? "")}, older than this command (${BUILD.split("+")[0]}). Start that session again, or open any file in a newer one, then run this again`);
   if (!daemon && sandboxed) throw new Error(`Codex's sandbox keeps this command from co-op. Tell your user to allow it with prefix_rule(pattern=["coop"], decision="allow") in .codex/rules/coop.rules, then to start a new session`);
   if (!daemon && cursor) throw new Error(`Cursor's sandbox keeps this command from co-op. Tell your user to add "coop" to terminalAllowlist in .cursor/permissions.json (with cursor-agent, "Shell(coop)" to permissions.allow in .cursor/cli.json)`);
   if (!daemon && antigravity) throw new Error("could not reach co-op, which Antigravity's terminal sandbox prevents: run this command again outside the sandbox. To be asked no more, your user can allow command(coop) in Antigravity's permissions");
@@ -11002,11 +11008,11 @@ async function stop(args) {
   parseArgs(args, [], [], 0);
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error("not inside a git repository");
-  const daemon = await ensureDaemon(repo, { start: false, timeoutMs: 0, origin: "command" });
   makeStateDir(repo);
   writeFileSync6(stoppedPath(repo), "");
-  if (daemon) await request(daemon, "POST", "/stop", void 0, 2e3);
-  console.log(`coop: ${daemon ? "daemon stopped" : "no daemon running for this checkout"}. co-op is off here, for the sessions already open too, until the next one starts or a coop command is run.`);
+  const running2 = await ping(repo, 5e3);
+  if (running2) await request(running2.state, "POST", "/stop", void 0, 2e3);
+  console.log(`coop: ${running2 ? "daemon stopped" : "no daemon running for this checkout"}. co-op is off here, for the sessions already open too, until the next one starts or a coop command is run.`);
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);

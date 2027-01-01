@@ -172,11 +172,12 @@ const MAX_RESPAWNS = 2;
  * its settingsDigest(): a daemon running with other settings is replaced, or
  * with a git too old for co-op when this session's is not. Any
  * hook replaces a daemon that a `coop` command started, since a shell lacks the
- * plugin options. A command never replaces a daemon of this version.
+ * plugin options. A command never replaces a daemon of this version, nor one
+ * that it `spares`: it then gets null.
  */
 export async function ensureDaemon(
   repo: Repo,
-  options: { start: boolean; timeoutMs: number; origin: Origin; settings?: string },
+  options: { start: boolean; timeoutMs: number; origin: Origin; settings?: string; spares?: (running: Running) => Promise<boolean> },
 ): Promise<DaemonState | null> {
   const starting = options.settings !== undefined;
   const before = readState(repo)?.pid;
@@ -197,6 +198,7 @@ export async function ensureDaemon(
     (starting ? found.build === BUILD && found.settings === options.settings && !(await outdated(found)) : serves(found.build)) &&
     (options.origin === 'command' || found.origin !== 'command');
   if (running && (await fits(running))) return running.state;
+  if (running && (await options.spares?.(running))) return null;
   if (!options.start) return running?.state ?? null;
   const script = process.argv[1];
   if (!script) return null;
@@ -215,6 +217,7 @@ export async function ensureDaemon(
     let found = await ping(repo, 200);
     if (found && found.state.pid === running?.state.pid) found = null;
     if (found && (await fits(found))) return found.state;
+    if (found && (await options.spares?.(found))) return null;
     if (failed && !found) return null;
     if (!starting) continue;
     // Between the stop above and the new daemon taking the checkout, a hook of another session open
