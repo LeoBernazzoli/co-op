@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+e3844af8d6" : "dev";
+var BUILD = true ? "2.0.8+325f29fd51" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6815,7 +6815,7 @@ ${state2}`;
       code.refresh(path);
       gone = code.code.file(path) !== null && code.code.symbol(decision.node) === null;
     }
-    return { ...decision, changes, gone };
+    return { ...decision, changes, gone, noFile: !existsSync5(join10(repo.root, path)) };
   };
   const decisionHits = async (s, path, targets, withNeighbours) => {
     if (decisions.size === 0) return [];
@@ -8591,9 +8591,9 @@ ${toLf(theirs.text)}
     const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
     if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...unlisted.size ? { clean: unlisted.size } : {} };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : "you have no unmerged changes", files };
-    const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
+    const silent = [...peers.values()].filter((peer) => (!from || ids.has(peer.clientId)) && !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
     return {
-      note: silent.length ? `${[...new Set(silent.map((peer) => peer.user))].join(", ")} changed the same files but did not switch on code sharing, so no merge can be tried` : "no teammate who is online has unmerged changes to the same files",
+      note: silent.length ? `${[...new Set(silent.map((peer) => peer.user))].join(", ")} changed the same files but did not switch on code sharing, so no merge can be tried` : `${from ? `no checkout of ${from}'s that` : "no teammate who"} is online has unmerged changes to the same files`,
       files
     };
   };
@@ -9147,6 +9147,7 @@ ${toLf(theirs.text)}
       }
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(", ")}`);
       for (const { path } of writes) {
+        code?.refresh(path);
         edited.add(path);
         if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
       }
@@ -10404,6 +10405,7 @@ async function msg(args) {
 function decisionLine(d, now) {
   const flags = [
     d.gone ? "the declaration no longer exists here" : "",
+    d.noFile ? "the file is not in this checkout" : "",
     d.changes ? `${d.changes} commit${d.changes === 1 ? "" : "s"} to the file since` : ""
   ].filter(Boolean);
   return `${quoted(d.text)} (${d.author}, ${ago(now - d.at)} ago${flags.length ? `; ${flags.join("; ")}` : ""}) [${d.id.slice(0, 8)}]`;

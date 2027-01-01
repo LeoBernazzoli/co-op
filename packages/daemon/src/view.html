@@ -712,7 +712,7 @@ function renderSide() {
 }
 
 function decisionItem(d, plain) {
-  const flags = [d.gone && 'the declaration no longer exists here', d.changes && `${d.changes} commit${d.changes === 1 ? '' : 's'} to the file since`].filter(Boolean);
+  const flags = [d.gone && 'the declaration no longer exists here', d.noFile && 'the file is not in this checkout', d.changes && `${d.changes} commit${d.changes === 1 ? '' : 's'} to the file since`].filter(Boolean);
   return h('div', { class: 'item' },
     h('div', { class: 'quote', style: 'margin-top: 0' }, d.text),
     h('div', { class: 'meta' }, `${d.author} · ${ago(state.now - d.at)}${flags.length ? ` · ${flags.join(' · ')}` : ''}${plain ? '' : ''}`));

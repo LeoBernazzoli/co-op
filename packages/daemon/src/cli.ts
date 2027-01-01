@@ -515,6 +515,7 @@ async function msg(args: string[]): Promise<void> {
 function decisionLine(d: ListedDecision, now: number): string {
   const flags = [
     d.gone ? 'the declaration no longer exists here' : '',
+    d.noFile ? 'the file is not in this checkout' : '',
     d.changes ? `${d.changes} commit${d.changes === 1 ? '' : 's'} to the file since` : '',
   ].filter(Boolean);
   return `${quoted(d.text)} (${d.author}, ${ago(now - d.at)} ago${flags.length ? `; ${flags.join('; ')}` : ''}) [${d.id.slice(0, 8)}]`;
