@@ -1168,7 +1168,7 @@ test('Go: a value given to new, as from Go 1.26, does not hide the file (#217)',
   assert.equal(read('var Limit = new(3').broken, true, 'half written is still broken');
 });
 
-test('Python: a lazy import, as from Python 3.15, does not hide the file', () => {
+test('Python: a lazy import, as from Python 3.15, does not hide the file (#777)', () => {
   const read = (code, check) => extract('app/report.py', code, check);
   const plain = 'import json\nimport app.tax as tax\nfrom app.tax import rate\nif T:\n    from app.tax import (\n        a,\n        b as c,\n    )\nlazy = 1\nprint(lazy)\n';
   const lazy = plain.replace(/^(\s*)(import|from)\b/gm, '$1lazy $2');
