@@ -259,6 +259,106 @@ function withoutLazy(source: string): string {
 }
 
 /** The same code, as long, without what a grammar takes for an error although the language does not. */
+function withPlainUsing(source: string): string {
+  if (!/\busing\b/.test(source)) return source;
+  const templateDepths: number[] = [];
+  let out = '';
+  let i = 0;
+
+  const scanTemplate = (): void => {
+    const start = i;
+    while (i < source.length) {
+      const ch = source[i];
+      if (ch === '\\') {
+        i += i + 1 < source.length ? 2 : 1;
+      } else if (ch === '`') {
+        i += 1;
+        out += source.slice(start, i);
+        return;
+      } else if (ch === '$' && source[i + 1] === '{') {
+        i += 2;
+        templateDepths.push(1);
+        out += source.slice(start, i);
+        return;
+      } else {
+        i += 1;
+      }
+    }
+    out += source.slice(start);
+  };
+
+  const token =
+    /\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)|'(?:\\[^]|[^'\\\n])*'|"(?:\\[^]|[^"\\\n])*"|`|[{}]|\bfor\s*\(\s*(?:await\s+)?using(?=\s+[\p{L}_$][\p{L}\p{N}_$]*\s+(?:of|in)\b)|\busing\b/gu;
+
+  while (i < source.length) {
+    token.lastIndex = i;
+    const match = token.exec(source);
+    if (!match) {
+      out += source.slice(i);
+      break;
+    }
+    if (match.index > i) out += source.slice(i, match.index);
+    const part = match[0];
+    i = match.index + part.length;
+
+    if (part === '`') {
+      out += part;
+      scanTemplate();
+      continue;
+    }
+    if (part === '{') {
+      if (templateDepths.length) templateDepths[templateDepths.length - 1]! += 1;
+      out += part;
+      continue;
+    }
+    if (part === '}') {
+      out += part;
+      if (templateDepths.length) {
+        const depth = templateDepths[templateDepths.length - 1]! - 1;
+        if (depth === 0) {
+          templateDepths.pop();
+          scanTemplate();
+        } else {
+          templateDepths[templateDepths.length - 1] = depth;
+        }
+      }
+      continue;
+    }
+    if (part !== 'using' && !part.startsWith('for')) {
+      out += part;
+      continue;
+    }
+    if (part.startsWith('for')) {
+      out += part.replace(/\bawait\b/, '     ').replace(/\busing$/, 'const');
+      continue;
+    }
+
+    const before = source.slice(0, match.index);
+    const after = source.slice(i);
+    const isUsingDecl =
+      /(?:^|[;{}\n)]|=>)\s*(?:await\s+)?$/u.test(before) &&
+      /^\s+[\p{L}_$][\p{L}\p{N}_$]*\s*(?::[^=\n;{}()]*)?=/u.test(after);
+    if (isUsingDecl) {
+      const typed = /^\s+[\p{L}_$][\p{L}\p{N}_$]*\s*:/u.test(after);
+      if (typed) {
+        if (/\bawait\s+$/.test(before)) out = out.replace(/\bawait(\s+)$/, '     $1');
+        out += 'const';
+      } else {
+        out += part;
+      }
+      continue;
+    }
+
+    const isPreservedName =
+      /(?<!\.)\.\s*$/u.test(before) ||
+      /(?:^|[^\p{L}\p{N}_$.])(?:function\s*\*?|class|interface|type|enum|namespace|const|let|var|import|export|as)\s+$/u.test(before) ||
+      (/(?:^|[,{;])\s*(?:(?:readonly|public|private|protected|static|abstract|override|async|get|set)\s+|\*\s*)?$/u.test(before) &&
+        /^\s*(?::(?!=)|[?!]?\s*\(|[,}]|\bas\b)/u.test(after));
+    out += isPreservedName ? part : 'usin_';
+  }
+  return out;
+}
+
 function readable(source: string, grammar: Grammar, parser: Parser): string {
   // `len` takes any value, and is no name of the package either.
   if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
@@ -267,7 +367,7 @@ function readable(source: string, grammar: Grammar, parser: Parser): string {
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
-  return withPlainTypeArguments(withPlainImportTypes(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *')), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'))), parser);
 }
 
 /** How long a text with an error in it may hold the parser, which some of them slow down a hundred times: after that it is one that cannot be read. Of processor time: on a busy machine the same text gives the same answer. */

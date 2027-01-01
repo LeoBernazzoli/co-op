@@ -6156,13 +6156,99 @@ var PYTHON_LAZY_IMPORT = /^([ \t]*)lazy([ \t]+)(import|from)\b/gm;
 function withoutLazy(source) {
   return source.replace(PYTHON_LAZY_IMPORT, (_, indent, gap, keyword) => indent + keyword + " ".repeat(4 + gap.length));
 }
+function withPlainUsing(source) {
+  if (!/\busing\b/.test(source)) return source;
+  const templateDepths = [];
+  let out2 = "";
+  let i2 = 0;
+  const scanTemplate = () => {
+    const start2 = i2;
+    while (i2 < source.length) {
+      const ch = source[i2];
+      if (ch === "\\") {
+        i2 += i2 + 1 < source.length ? 2 : 1;
+      } else if (ch === "`") {
+        i2 += 1;
+        out2 += source.slice(start2, i2);
+        return;
+      } else if (ch === "$" && source[i2 + 1] === "{") {
+        i2 += 2;
+        templateDepths.push(1);
+        out2 += source.slice(start2, i2);
+        return;
+      } else {
+        i2 += 1;
+      }
+    }
+    out2 += source.slice(start2);
+  };
+  const token = /\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)|'(?:\\[^]|[^'\\\n])*'|"(?:\\[^]|[^"\\\n])*"|`|[{}]|\bfor\s*\(\s*(?:await\s+)?using(?=\s+[\p{L}_$][\p{L}\p{N}_$]*\s+(?:of|in)\b)|\busing\b/gu;
+  while (i2 < source.length) {
+    token.lastIndex = i2;
+    const match = token.exec(source);
+    if (!match) {
+      out2 += source.slice(i2);
+      break;
+    }
+    if (match.index > i2) out2 += source.slice(i2, match.index);
+    const part = match[0];
+    i2 = match.index + part.length;
+    if (part === "`") {
+      out2 += part;
+      scanTemplate();
+      continue;
+    }
+    if (part === "{") {
+      if (templateDepths.length) templateDepths[templateDepths.length - 1] += 1;
+      out2 += part;
+      continue;
+    }
+    if (part === "}") {
+      out2 += part;
+      if (templateDepths.length) {
+        const depth = templateDepths[templateDepths.length - 1] - 1;
+        if (depth === 0) {
+          templateDepths.pop();
+          scanTemplate();
+        } else {
+          templateDepths[templateDepths.length - 1] = depth;
+        }
+      }
+      continue;
+    }
+    if (part !== "using" && !part.startsWith("for")) {
+      out2 += part;
+      continue;
+    }
+    if (part.startsWith("for")) {
+      out2 += part.replace(/\bawait\b/, "     ").replace(/\busing$/, "const");
+      continue;
+    }
+    const before = source.slice(0, match.index);
+    const after = source.slice(i2);
+    const isUsingDecl = /(?:^|[;{}\n)]|=>)\s*(?:await\s+)?$/u.test(before) && /^\s+[\p{L}_$][\p{L}\p{N}_$]*\s*(?::[^=\n;{}()]*)?=/u.test(after);
+    if (isUsingDecl) {
+      const typed = /^\s+[\p{L}_$][\p{L}\p{N}_$]*\s*:/u.test(after);
+      if (typed) {
+        if (/\bawait\s+$/.test(before)) out2 = out2.replace(/\bawait(\s+)$/, "     $1");
+        out2 += "const";
+      } else {
+        out2 += part;
+      }
+      continue;
+    }
+    const isPreservedName = /(?<!\.)\.\s*$/u.test(before) || /(?:^|[^\p{L}\p{N}_$.])(?:function\s*\*?|class|interface|type|enum|namespace|const|let|var|import|export|as)\s+$/u.test(before) || /(?:^|[,{;])\s*(?:(?:readonly|public|private|protected|static|abstract|override|async|get|set)\s+|\*\s*)?$/u.test(before) && /^\s*(?::(?!=)|[?!]?\s*\(|[,}]|\bas\b)/u.test(after);
+    out2 += isPreservedName ? part : "usin_";
+  }
+  return out2;
+}
 function readable(source, grammar, parser) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
   if (grammar === "python") return withoutDefaults(withoutLazy(source));
   if (grammar === "java") return withoutUnsupportedJava(source);
   if (grammar === "rust") return readableRust(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
-  return withPlainTypeArguments(withPlainImportTypes(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *")), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"))), parser);
 }
 var MAX_BROKEN_MS = 300;
 var loading = null;

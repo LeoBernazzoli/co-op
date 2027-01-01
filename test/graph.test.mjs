@@ -2255,6 +2255,44 @@ test('TypeScript: a type in front of a backtick, or that of a module in front of
   assert.deepEqual(symbols('Page.tsx', page)?.map((symbol) => symbol.name), ['Page', 'T']);
 });
 
+test('TypeScript, JavaScript: a variable, parameter or property called using does not hide the file (#876)', async (t) => {
+  const files = { 'theme.ts': 'export const space = (n: number) => n;\n' };
+  const his = { 'theme.ts': 'export const spacing = (n: number) => n;\n' };
+  const forms = [
+    'const using: string[] = [];',
+    "using.push('a');",
+    '[...using];',
+    'f(using);',
+    'using = [];',
+    'const x = using.length;',
+    'function g() { return using; }',
+    'if (using) f();',
+    'function h(using) { return using; }',
+    'using file = open();',
+    'await using file = open();',
+    'for (using x of y) {}',
+    'for (await using x of y) {}',
+    'const o = { using: 1 }; a.using; const usingCache = 1;',
+    '// using\n/* using */\nconst s = "using"; const tpl = `using ${using.length}`;',
+  ];
+  for (const ext of ['ts', 'tsx', 'js', 'mjs']) {
+    for (const line of forms) {
+      if (ext === 'js' || ext === 'mjs') {
+        if (line.includes(': string[]')) continue;
+      }
+      const code = `import { space } from './theme';\n${line}\nexport const after = () => space(1);\n`;
+      const read = extract(`file.${ext}`, code, 'imports');
+      assert(read, `${ext}: ${line}`);
+    }
+    const both = `import { space } from './theme';\nconst using = [];\nusing.push('a');\nusing file = open();\nawait using handle = open();\nfor (using item of items) {}\nexport const after = () => space(1);\n`;
+    assert.deepEqual(await told(t, files, his, `both.${ext}`, both), ['space'], ext);
+  }
+  const exported = extract('fn.ts', 'export function using() {}\n', 'exports');
+  assert(exported?.namedExports?.has('using'));
+  assert(exported?.symbols.some((symbol) => symbol.name === 'using' && symbol.exported));
+  assert.equal(extract('half.ts', 'using.push("a");\nexport function broken(', 'imports'), null);
+});
+
 test("TypeScript: what follows import('./row').Row in a type does not hide the file (#844)", async (t) => {
   const page = (type) => `import type { Item, Key } from './row';\nimport { total } from './money';\n\nexport function page(rows: ${type}, more = total) {\n  return (await import('./list')).list[0] ?? import('./more').then((m) => m.rows[0]);\n}\nexport const last = 1;\n`;
   const types = {
