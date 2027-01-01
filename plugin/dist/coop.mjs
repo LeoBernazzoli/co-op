@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+cff396176c" : "dev";
+var BUILD = true ? "2.0.8+14faa2fbe6" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6975,6 +6975,10 @@ ${state2}`;
     });
   };
   const trialKey = (n) => n.hold && n.id.startsWith("trial|") ? n.id.slice("trial|".length, n.id.lastIndexOf("|")) : null;
+  const trialOf = (n) => {
+    const [id = "", ...path] = trialKey(n)?.split("|") ?? [];
+    return { peer: peers.get(id), path: path.join("|") };
+  };
   const isCurrent = (n) => {
     const key3 = trialKey(n);
     if (key3 === null) return n.at >= Date.now() - NOTICE_TTL_MS;
@@ -7013,6 +7017,10 @@ ${state2}`;
     const key3 = n.hold || !n.id.startsWith("trial|") ? null : n.id.slice("trial|".length, n.id.lastIndexOf("|"));
     return key3 && !toldTrial.has(key3) ? key3 : null;
   };
+  const isTheirs = (n) => {
+    const { peer, path } = trialOf(n);
+    return !!n.goOn && !!peer && isCurrent(n) && isAtWork(peer) && !buildsOn(peer).some((on) => on.files.some((file) => file.path === path));
+  };
   const unheardBy = (s) => {
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !(n.at < s.began && endedKey(n)));
   };
@@ -7032,7 +7040,7 @@ ${state2}`;
     };
     await Promise.race([rescan().then(() => Promise.all([...tried()].map((path) => trialsFor(path)))), sleep2(TRIAL_WAIT_MS)]);
   };
-  const takeMail = (s, edited2 = [], visiting = false) => {
+  const takeMail = (s, edited2 = [], visiting = false, ending = false) => {
     notices = notices.filter((n) => {
       const key3 = trialKey(n);
       if (isCurrent(n)) return true;
@@ -7069,13 +7077,17 @@ ${state2}`;
     s.filesTold = [...recent, ...others.map(() => Date.now())];
     const inFull = [...aboutFiles.filter(ownEdit).slice(0, MAX_FILES_TOLD), ...others];
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
-    const lines = [...new Set(fresh.filter((n) => !counted.has(n) && !older.has(n)).map(({ id, text: first, again, goOn }) => {
-      const peer = goOn && peers.get(id.split("|")[1] ?? "");
-      const text2 = peer && isAtWork(peer) ? goOn : first;
+    const lines = [...new Set(fresh.filter((n) => !counted.has(n) && !older.has(n)).map((n) => {
+      const { text: text2, again } = n;
       if (!again) return text2;
-      if (s.toldLast?.get(again.topic) === again.state) return again.text;
-      (s.toldLast ??= /* @__PURE__ */ new Map()).set(again.topic, again.state);
-      return text2;
+      const goOn = !ending && isTheirs(n) ? n.goOn : void 0;
+      if (goOn) (s.left ??= /* @__PURE__ */ new Set()).add(trialKey(n));
+      else s.left?.delete(trialKey(n) ?? "");
+      if (goOn && notices.some((other) => other.again && trialOf(other).path === trialOf(n).path && isCurrent(other) && !isTheirs(other))) return again.text;
+      const state2 = goOn ? "left" : again.state;
+      if (s.toldLast?.get(again.topic) === state2) return again.text;
+      (s.toldLast ??= /* @__PURE__ */ new Map()).set(again.topic, state2);
+      return goOn ?? text2;
     }))];
     const ways = fresh.flatMap((n) => {
       const id = n.id.split("|")[1] ?? "";
@@ -7226,7 +7238,8 @@ ${state2}`;
       const hits = hitsOf(path, now, s);
       const editKey = editKeyOf(tool, call);
       const unchanged = !own.lights.some((light) => light.kind === "edit" && light.path === path);
-      const adoptable = new Set(hits.filter((hit) => canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
+      const follows2 = ({ peer }) => !!forecasts.get(peer.clientId)?.rewrite && notices.some((n) => n.id.startsWith(`trial|${peer.clientId}|`) && isTheirs(n));
+      const adoptable = new Set(hits.filter((hit) => !follows2(hit) && canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
       const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
       if (decision.deny) {
         for (const [peerClientId, forecast] of forecasts) {
@@ -7330,11 +7343,17 @@ ${state2}`;
         const told = [...first, holdImports(s, broken), onTop].filter(Boolean).join("\n");
         const stale = [told, holdAdded(s, followable(above.added.filter(({ peer }) => !over.has(peer)), ({ path: path2 }) => path2, taken2), told)].filter(Boolean).join("\n");
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join("\n");
+        for (const n of notices) {
+          const { peer, path: path2 } = trialOf(n);
+          if (!peer || !canAdoptFrom(peer, path2) || !s.left?.delete(trialKey(n) ?? "")) continue;
+          s.seen.delete(`notice|${n.id}`);
+          if (n.tried) s.heard?.delete(n.tried.of);
+        }
         const news = inbox.length > 0 || notices.some((n) => n.hold && !n.main && !isTrialOf(n, mains) && isCurrent(n) && isNews(s, n));
         if (!news && !warning && !stale) return null;
         s.holds += 1;
         const arrived = (news || warning) && `coop: before you finish, this arrived since your last step:
-${[...takeMail(s), warning].filter(Boolean).join("\n")}
+${[...takeMail(s, [], false, true), warning].filter(Boolean).join("\n")}
 If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
         return { decision: "block", reason: [stale, arrived].filter(Boolean).join("\n") };
       }
@@ -8386,8 +8405,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
               };
               const without = async (hits2, as, version4, path = consumer) => {
                 const still = hits2.length && version4 !== null && !light.commit && isAtWork(peer) ? await against(graph2.imports(path, version4).get(source) ?? [], version4, path) : [];
-                const isTheirs = (of, name) => still.some((hit) => hit.of === of && hit.missing.includes(name)) && !addsLine(of ?? name, as, version4);
-                return hits2.map((hit) => ({ ...hit, missing: hit.missing.filter((name) => !isTheirs(hit.of, name)) })).filter((hit) => hit.missing.length);
+                const isTheirs2 = (of, name) => still.some((hit) => hit.of === of && hit.missing.includes(name)) && !addsLine(of ?? name, as, version4);
+                return hits2.map((hit) => ({ ...hit, missing: hit.missing.filter((name) => !isTheirs2(hit.of, name)) })).filter((hit) => hit.missing.length);
               };
               let hits = await against(imports, text2);
               if (hits.length && was !== local && await commonBase(repo.root, ownFork ?? "", reply2.base) === reply2.base) {

@@ -1,6 +1,6 @@
 // Three developers building on each other's work (#13): the world and the versions of the three-*.test.mjs files.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
@@ -38,7 +38,11 @@ export async function setup(t, names = ['alice', 'bob', 'carol'], files = FILES,
     await relay.stop();
     world.cleanup();
   });
-  for (const name of names) {
+  for (const [i, name] of names.entries()) {
+    // Of two who wrote the same lines, the one named later is told to build on the other (#910), in every run.
+    const state = join(world.clones[name], '.git', 'coop');
+    mkdirSync(state);
+    writeFileSync(join(state, 'client-id'), `${names.length - i}-checkout`);
     devs[name] = developer(name, world.clones[name], relay, TOKEN, { COOP_SHARE_CODE: 'true', ...env[name] });
     await devs[name].hook('SessionStart');
   }

@@ -22,6 +22,11 @@ const SLOW = { COOP_CODE_TIMEOUT_MS: '20000', COOP_TRIAL_WAIT_MS: '20000' };
 async function start(t, { share = true, files = FILES, env = {} } = {}) {
   const world = await makeWorld(files, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'tok');
+  // Of two who wrote the same lines, alice is the one to build on the other (#910).
+  for (const name of ['alice', 'bob']) {
+    mkdirSync(join(world.clones[name], '.git/coop'), { recursive: true });
+    writeFileSync(join(world.clones[name], '.git/coop/client-id'), `${name}-checkout`);
+  }
   const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', { ...SLOW, ...(name === 'alice' ? env : {}), ...(share ? { COOP_SHARE_CODE: 'true' } : {}) }));
   t.after(async () => {
     for (const dev of devs) await dev.stop();
