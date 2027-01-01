@@ -157,7 +157,7 @@ export class CodeGraph {
       }
       const resolved = this.canonical(target.file, target.name, 0);
       // A name no file of the package declares: a predeclared one, or one that is not there yet.
-      if (resolved.endsWith('/') || (target.maybe && !resolved.includes('#'))) continue;
+      if (resolved.endsWith('/') || (target.maybe && !splitNodeId(resolved).symbol)) continue;
       if (resolved !== id && splitNodeId(resolved).path !== (symbol ? '' : path)) found.add(resolved);
     }
     return [...found].sort();
@@ -192,8 +192,8 @@ export class CodeGraph {
 
   /** A file that uses it outside its declarations is named by its path, and not also when one of its declarations is named. */
   private withoutFiles(found: Set<string>): string[] {
-    const named = new Set([...found].filter((id) => id.includes('#')).map((id) => splitNodeId(id).path));
-    return [...found].filter((id) => id.includes('#') || !named.has(id)).sort();
+    const named = new Set([...found].filter((id) => splitNodeId(id).symbol).map((id) => splitNodeId(id).path));
+    return [...found].filter((id) => splitNodeId(id).symbol || !named.has(id)).sort();
   }
 
   /** Node ids for a file path, a `path#Symbol`, or a bare symbol or member name. */
@@ -201,7 +201,7 @@ export class CodeGraph {
     this.refresh();
     const q = query.trim().replace(/^\.\//, '');
     if (!q) return [];
-    if (q.includes('#')) return this.symbol(q) ? [q] : [];
+    if (splitNodeId(q).symbol) return this.symbol(q) ? [q] : [];
     if (this.entries.has(q)) return [q];
     const found: string[] = [];
     for (const [path, entry] of this.entries) {
@@ -454,7 +454,7 @@ export class CodeGraph {
       const source = entry.reexportFrom[index];
       if (!source || item.exported !== '*' || name === 'default') continue;
       const resolved = this.canonical(source, name, depth + 1);
-      if (resolved.includes('#')) return resolved;
+      if (splitNodeId(resolved).symbol) return resolved;
     }
     return file;
   }

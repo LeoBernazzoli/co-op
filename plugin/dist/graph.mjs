@@ -5154,7 +5154,7 @@ var shapeOf = (label) => label.replace(/\((.*)\)$/s, (_, params) => `/${params ?
 var TOP_LEVEL = "(top level)";
 var nodeId = (path, symbol) => symbol ? `${path}#${symbol}` : path;
 function splitNodeId(id) {
-  const hash = id.indexOf("#");
+  const hash = id.indexOf("#", id.lastIndexOf("/") + 1);
   return hash < 0 ? { path: id, symbol: "" } : { path: id.slice(0, hash), symbol: id.slice(hash + 1) };
 }
 var rootSymbol = (symbol) => symbol.split(".", 1)[0] ?? symbol;
@@ -6757,7 +6757,7 @@ var CodeGraph = class {
         continue;
       }
       const resolved = this.canonical(target.file, target.name, 0);
-      if (resolved.endsWith("/") || target.maybe && !resolved.includes("#")) continue;
+      if (resolved.endsWith("/") || target.maybe && !splitNodeId(resolved).symbol) continue;
       if (resolved !== id && splitNodeId(resolved).path !== (symbol ? "" : path)) found.add(resolved);
     }
     return [...found].sort();
@@ -6792,15 +6792,15 @@ var CodeGraph = class {
   }
   /** A file that uses it outside its declarations is named by its path, and not also when one of its declarations is named. */
   withoutFiles(found) {
-    const named3 = new Set([...found].filter((id) => id.includes("#")).map((id) => splitNodeId(id).path));
-    return [...found].filter((id) => id.includes("#") || !named3.has(id)).sort();
+    const named3 = new Set([...found].filter((id) => splitNodeId(id).symbol).map((id) => splitNodeId(id).path));
+    return [...found].filter((id) => splitNodeId(id).symbol || !named3.has(id)).sort();
   }
   /** Node ids for a file path, a `path#Symbol`, or a bare symbol or member name. */
   find(query, limit = 20) {
     this.refresh();
     const q = query.trim().replace(/^\.\//, "");
     if (!q) return [];
-    if (q.includes("#")) return this.symbol(q) ? [q] : [];
+    if (splitNodeId(q).symbol) return this.symbol(q) ? [q] : [];
     if (this.entries.has(q)) return [q];
     const found = [];
     for (const [path, entry] of this.entries) {
@@ -7024,7 +7024,7 @@ ${name2}`;
       const source = entry.reexportFrom[index];
       if (!source || item.exported !== "*" || name2 === "default") continue;
       const resolved = this.canonical(source, name2, depth + 1);
-      if (resolved.includes("#")) return resolved;
+      if (splitNodeId(resolved).symbol) return resolved;
     }
     return file;
   }

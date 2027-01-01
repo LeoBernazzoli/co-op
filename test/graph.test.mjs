@@ -368,6 +368,22 @@ test('the picture holds what is lit or decided, and what is one step away from i
   assert.ok(full.nodes.some((n) => n.id === 'src/Toolbar.tsx#Toolbar'));
 });
 
+test('a folder with a # in its name changes the paths and nothing else', async () => {
+  const moved = new CodeGraph();
+  moved.setUniverse(Object.keys(FILES).map((path) => `F#/${path}`));
+  moved.setAliases({ baseUrl: null, paths: [{ prefix: '@/', suffix: '', targets: ['F#/src/*'] }] });
+  for (const [path, source] of Object.entries(FILES)) moved.set(`F#/${path}`, extract(`F#/${path}`, source));
+  const there = (ids) => ids.map((id) => `F#/${id}`);
+  for (const path of Object.keys(FILES)) for (const id of [path, ...graph.file(path).symbols.map((one) => `${path}#${one.name}`)]) {
+    assert.deepEqual([moved.uses(`F#/${id}`), moved.usedBy(`F#/${id}`), moved.find(`F#/${id}`)], [graph.uses(id), graph.usedBy(id), [id]].map(there), id);
+  }
+
+  const { buildViewGraph } = await import('../packages/daemon/src/view.ts');
+  const lights = [{ nodeId: 'F#/src/App.tsx', path: 'F#/src/App.tsx', kind: 'edit', areas: [], symbols: ['App'], touchedAt: NOW }];
+  const view = buildViewGraph({ now: NOW, people: [{ id: 'me', user: 'me', own: true, online: true, branch: 'b', what: '', updatedAt: NOW, plan: null, lights }], decisions: [], focus: [], graph: moved });
+  assert.deepEqual(view.nodes.map((n) => [n.path, n.symbol, n.missing]), [['F#/src/App.tsx', 'App', false], ['F#/src/Toolbar.tsx', 'Toolbar', false]]);
+});
+
 test('the overlaps of the picture follow the rule of the stop, and are found before the picture is cut', async () => {
   const { buildViewGraph, MAX_VIEW_NODES } = await import('../packages/daemon/src/view.ts');
   const HOUR_AGO = NOW - 3_600_000;

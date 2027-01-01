@@ -229,3 +229,37 @@ test('a directory at the root does not shadow a file in the current folder', asy
   await waitFor(async () => /one/.test((await inSrc('show', './build')).stdout), { what: "alice's build file" });
   assert.match((await inSrc('merge-check', 'build')).stdout, /^src\/build with alice's unmerged version: 1 conflict$/m);
 });
+
+test('a folder can have a # in its name', async (t) => {
+  const price = 'class Price {\n  public static int Of(int n) { return n * 2; }\n}\n';
+  const shop = await makeWorld({ 'C#/Price.cs': price, 'C#/Order.cs': 'class Order {\n  int Total(int n) { return Price.Of(n); }\n}\n', 'cart.ts': 'export class Cart {\n  #count = 1;\n}\n' }, ['ann', 'ben']);
+  const [ann, ben] = ['ann', 'ben'].map((name) => developer(name, shop.clones[name], relay, TOKEN, { COOP_SHARE_CODE: 'true' }));
+  t.after(async () => {
+    for (const dev of [ann, ben]) await dev.stop();
+    shop.cleanup();
+  });
+  const inFolder = (...args) => run(process.execPath, [COOP, ...args], { cwd: join(ben.clone, 'C#'), env: { ...env(), COOP_USER: 'ben' } });
+  write(ann, 'C#/Price.cs', price.replace('* 2', '* 3'));
+  await ann.who();
+  await waitFor(async () => (await ben.who()).peers.some((peer) => peer.lights.length), { what: "ann's change" });
+  const typed = [[ben.coop, 'C#/Price.cs'], [inFolder, 'C#/Price.cs'], [inFolder, 'Price.cs'], [inFolder, './Price.cs'], [ben.coop, join(ben.clone, 'C#', 'Price.cs')]];
+  if (process.platform === 'win32') typed.push([ben.coop, 'C#\\Price.cs'], [inFolder, '.\\Price.cs']);
+  for (const [at, path] of typed) {
+    assert.match((await at('graph', `${path}#Price.Of`)).stdout, /used by: .*C#\/Order\.cs#Order\.Total/, path);
+    assert.match((await at('graph', path)).stdout, /^C#\/Price\.cs {2}file/m, path);
+    for (const node of [path, `${path}#Price.Of`]) assert.match((await at('show', node, '--from', 'ann')).stdout, /\* 3/, node);
+  }
+  assert.match((await ben.coop('graph', 'cart.ts#Cart.#count')).stdout, /^cart\.ts#Cart\.#count {2}field/m, 'a private field');
+  assert.match((await ben.coop('decide', 'C#/Price.cs', 'Prices are in cents.')).stdout, /recorded for C#\/Price\.cs\./);
+  assert.match((await inFolder('decide', 'Price.cs#Price.Of', 'It doubles.')).stdout, /recorded for C#\/Price\.cs#Price\.Of\./);
+  assert.match((await inFolder('decisions', 'Price.cs')).stdout, /Prices are in cents\.[^]*It doubles\./);
+
+  // And an agent of ben's that edits what uses it is told of both.
+  await ben.hook('SessionStart');
+  const told = (await ben.hook('PreToolUse', { tool: 'Edit', file: 'C#/Order.cs', toolInput: { old_string: 'Price.Of(n)', new_string: 'Price.Of(n + 1)' } })).stdout;
+  assert.match(told, /uses `Price\.Of` in C#\/Price\.cs, which ann/);
+  assert.match(told, /decision about `Price\.Of` in C#\/Price\.cs, which `Order\.Total` uses/);
+  // A plan that names the declaration is a plan to change that file.
+  await ben.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: 'Round `Price.Of` down.' } });
+  await waitFor(async () => (await ann.who()).peers.some((peer) => peer.lights.some((light) => light.kind === 'intent' && light.path === 'C#/Price.cs' && light.symbols?.includes('Price.Of'))), { what: "ben's plan" });
+});
