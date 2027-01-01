@@ -277,6 +277,23 @@ test('what is switched off stays off, from each place it can be set', async () =
   assert.equal(twin.sharePrompt, true);
   assert.equal(twin.notApplied, '"sharePrompt" in ~/.coop/config.json does not count: there it is called "share_prompt"');
   assert.equal((await resolved(clone, { env: invited, file: { sharePrompt: true, share_prompt: false } })).notApplied, null);
+  // Names nearly one of the four switches and switch values that are neither on nor off are said, without printing values (#915).
+  for (const [wrong, right] of [['share_plans', 'share_plan'], ['share-plan', 'share_plan'], ['Share_Plan', 'share_plan'], ['sharePlans', 'share_plan'], ['adopts', 'adopt']]) {
+    const near = await resolved(clone, { env: invited, file: { [wrong]: false, note: 'mine' } });
+    assert.equal(near.notApplied, `"${wrong}" in ~/.coop/config.json does not count: there it is called "${right}"`, wrong);
+  }
+  const badVal = await resolved(clone, { file: { team_token: INVITE, share_prompt: 'never', share_plan: 'disabled', share_code: 'maybe', note: 'mine' } });
+  assert.equal(badVal.sharePrompt, true);
+  assert.equal(badVal.sharePlan, true);
+  assert.equal(badVal.shareCode, false);
+  assert.equal(
+    badVal.notApplied,
+    '"share_prompt" in ~/.coop/config.json is neither on nor off, so it counts as on; "share_plan" in ~/.coop/config.json is neither on nor off, so it counts as on; "share_code" in ~/.coop/config.json is neither on nor off, so it counts as off',
+  );
+  assert.ok(!badVal.notApplied.includes('never') && !badVal.notApplied.includes('disabled') && !badVal.notApplied.includes('maybe'));
+  // Valid on/off values (in any case), empty string, and null stay quiet.
+  assert.equal((await resolved(clone, { file: { team_token: INVITE, share_prompt: 'OFF', share_plan: 0, adopt: true, share_code: 'yes' } })).notApplied, null);
+  assert.equal((await resolved(clone, { env: invited, file: { share_prompt: '', share_plan: null, note: 'mine' } })).notApplied, null);
 });
 
 test('the proxy and the certificates that Node.js reads as it starts are settings too, a proxy only when Node.js uses it', (t) => {

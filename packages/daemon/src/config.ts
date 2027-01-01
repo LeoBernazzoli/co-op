@@ -117,9 +117,55 @@ function shownAddress(raw: string): string {
 const NOT_IN_OWN_FILE = { server: 'server_url', serverUrl: 'server_url', teamToken: 'team_token', displayName: 'display_name', sharePrompt: 'share_prompt', sharePlan: 'share_plan', shareCode: 'share_code' };
 const NOT_IN_REPOSITORY_FILE = { server_url: 'server', serverUrl: 'server', share_code: 'shareCode' };
 
+const SWITCHES = ['share_prompt', 'share_plan', 'share_code', 'adopt'] as const;
+const SWITCH_VALUES = new Set(['true', '1', 'yes', 'on', 'false', '0', 'no', 'off']);
+const normKey = (name: string) => name.toLowerCase().replace(/[\s_-]+/g, '');
+const editDistance = (a: string, b: string): number => {
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0]!;
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = row[j]!;
+      row[j] = Math.min(row[j]! + 1, row[j - 1]! + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return row[b.length]!;
+};
+const nearSwitch = (key: string): string | null => {
+  if ((SWITCHES as readonly string[]).includes(key) || Object.hasOwn(NOT_IN_OWN_FILE, key)) return null;
+  const norm = normKey(key);
+  let best: { name: string; dist: number } | null = null;
+  for (const sw of SWITCHES) {
+    const swNorm = normKey(sw);
+    const maxDist = swNorm.length <= 5 ? 1 : 2;
+    const dist = editDistance(norm, swNorm);
+    if (dist <= maxDist && (!best || dist < best.dist)) best = { name: sw, dist };
+  }
+  return best?.name ?? null;
+};
+
 /** What is said of them, in these words only: anyone can write a `.coop.json` in a repository they get others to clone. */
 const misnamed = (file: Record<string, unknown> | null, names: Record<string, string>, where: string): string[] =>
   Object.entries(names).flatMap(([wrong, right]) => (file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []));
+
+/** Names in `~/.coop/config.json` that are nearly one of the four switches, and switch values that are neither on nor off (never printing any value). */
+const ownSwitchNotes = (file: Record<string, unknown> | null, read: (key: string) => string | undefined): string[] => {
+  if (!file) return [];
+  const notes: string[] = [];
+  for (const key of Object.keys(file)) {
+    const right = nearSwitch(key);
+    if (right && !Object.hasOwn(file, right)) notes.push(`"${key}" in ~/.coop/config.json does not count: there it is called "${right}"`);
+  }
+  for (const key of SWITCHES) {
+    const value = read(key);
+    if (value !== undefined && !SWITCH_VALUES.has(value.toLowerCase())) {
+      notes.push(`"${key}" in ~/.coop/config.json is neither on nor off, so it counts as ${key === 'share_code' ? 'off' : 'on'}`);
+    }
+  }
+  return notes;
+};
 
 /**
  * `~/.coop/config.json`, which a user of an agent without plugin options (Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie, Kiro) makes: the same
@@ -140,7 +186,7 @@ function ownFile(server: string | undefined): { own: (key: string) => string | u
     own,
     ignores: (key) => read(key) !== undefined && own(key) === undefined,
     problem: !file ? FILE_NOT_VALID : read('team_token') && !named ? INVITE_NOT_WHOLE : null,
-    unknown: misnamed(file, NOT_IN_OWN_FILE, '~/.coop/config.json'),
+    unknown: [...misnamed(file, NOT_IN_OWN_FILE, '~/.coop/config.json'), ...ownSwitchNotes(file, read)],
   };
 }
 
