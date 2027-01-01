@@ -104,6 +104,37 @@ test('invite prints one line, people shows no secret, and the database keeps onl
   assert.match((await command('invte', 'bob')).stderr, /unknown command/);
 });
 
+test('#732: --repo takes one repository, and on github.com an owner and a name', async (t) => {
+  const { command } = folder(t);
+  // Two addresses in one, with a comma, a space or both between them.
+  for (const repo of ['github.com/acme/shop,github.com/acme/web', 'github.com/acme/shop github.com/acme/web', 'github.com/acme/shop, github.com/acme/web']) {
+    const refused = await command('invite', 'maya', '--repo', repo, '--address', ADDRESS);
+    assert.equal(refused.code, 1, repo);
+    assert.match(refused.stderr, /write --repo again for each/, repo);
+  }
+  // A page of a repository: the message gives the address to use. An owner alone is refused too.
+  const page = await command('invite', 'maya', '--repo', 'https://github.com/acme/shop/tree/main', '--address', ADDRESS);
+  assert.equal(page.code, 1);
+  assert.match(page.stderr, /github\.com\/acme\/shop\b/);
+  assert.equal((await command('invite', 'maya', '--repo', 'github.com/acme', '--address', ADDRESS)).code, 1);
+  assert.equal((await command('people')).stdout, '', 'nobody was added');
+  assert.equal((await command('allow', 'maya', '--repo', 'github.com/acme/shop,github.com/acme/web')).code, 1);
+
+  // These are addresses of repositories, and still work.
+  for (const [name, repo, board] of [
+    ['ana', 'gitlab.com/acme/web/apps/shop', 'gitlab.com/acme/web/apps/shop'],
+    ['ben', 'https://dev.azure.com/acme/My Shop/_git/web', 'dev.azure.com/acme/my shop/web'],
+    ['cy', '/srv/git/my shop, old.git', '/srv/git/my shop, old'],
+    ['di', 'https://github.com/acme/shop.git', 'github.com/acme/shop'],
+    ['ed', 'git@github.com:acme/shop.git', 'github.com/acme/shop'],
+  ]) {
+    const ok = await command('invite', name, '--repo', repo, '--address', ADDRESS);
+    assert.equal(ok.code, 0, `${repo}: ${ok.stderr}`);
+    assert.ok(ok.stderr.includes(`  ${board}\n`), `${repo}: ${ok.stderr}`);
+  }
+  assert.equal((await command('invite', 'fay', '--repo', 'gitlab.com/acme/web', '--address', ADDRESS)).code, 0);
+});
+
 test('a port in use, an old Node.js and the warning about SQLite do not get in the way of who sets up a relay', async (t) => {
   const { dir, db, command, relay } = folder(t);
   const running = await relay();
