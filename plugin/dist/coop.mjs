@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+d15b0b47a6" : "dev";
+var BUILD = true ? "2.0.9+6d2e992503" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -10767,6 +10767,11 @@ async function listDecisions(args) {
     if (!rest[1]) throw new Error("usage: coop decisions forget <id>");
     if (rest.length > 2) throw new Error(`unexpected argument ${rest[2]} (see coop help)`);
     const result = await request(await daemonHere(), "POST", "/undecide", { id: rest[1] }, 15e3);
+    if (flags.has("--json")) {
+      console.log(JSON.stringify(result));
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
     if (!result.ok) throw new Error(`not withdrawn: ${result.error ?? "unknown error"}`);
     console.log(`coop: withdrawn the decision about ${result.node ?? "that code"}.`);
     return;
@@ -10778,11 +10783,13 @@ async function listDecisions(args) {
     if (!json) throw new Error(GRAPH_NOT_READY);
     const { server, connected, key: key2, relayProblem, now } = await request(daemon, "GET", "/board", void 0, 1e3);
     console.log(JSON.stringify({ server, connected, key: key2, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    process.exitCode = 1;
     return;
   }
   const r = await request(daemon, "GET", `/decisions?q=${encodeURIComponent(query)}`, void 0, 2e4);
   if (json) {
     console.log(JSON.stringify(r));
+    if (r.error) process.exitCode = 1;
     return;
   }
   if (!r.connected) console.log(`coop: ${await connection(r)}`);
@@ -11004,6 +11011,10 @@ async function adopt(args) {
   if (flags.has("--drop")) {
     if (rest.length === 0 && !flags.has("--all")) throw new Error(usage);
     const r2 = await request(await daemonHere(), "POST", "/adopt", { drop: true, paths: rest, all: flags.has("--all") }, 2e4);
+    if (flags.has("--json")) {
+      console.log(JSON.stringify(r2));
+      return;
+    }
     console.log(
       r2.dropped.length ? `coop: ${r2.dropped.join(", ")}: no longer treated as a teammate's version. What is in ${r2.dropped.length === 1 ? "it" : "them"} counts as your own change from here on; the files themselves are untouched.` : "coop: nothing to drop: this branch is not built on a teammate's version of that (coop stack shows what it is built on)."
     );

@@ -601,6 +601,11 @@ async function listDecisions(args: string[]): Promise<void> {
     if (!rest[1]) throw new Error('usage: coop decisions forget <id>');
     if (rest.length > 2) throw new Error(`unexpected argument ${rest[2]} (see coop help)`);
     const result = await request<DecideResult>(await daemonHere(), 'POST', '/undecide', { id: rest[1] }, 15_000);
+    if (flags.has('--json')) {
+      console.log(JSON.stringify(result));
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
     if (!result.ok) throw new Error(`not withdrawn: ${result.error ?? 'unknown error'}`);
     console.log(`coop: withdrawn the decision about ${result.node ?? 'that code'}.`);
     return;
@@ -612,11 +617,13 @@ async function listDecisions(args: string[]): Promise<void> {
     if (!json) throw new Error(GRAPH_NOT_READY);
     const { server, connected, key, relayProblem, now } = await request<BoardReport>(daemon, 'GET', '/board', undefined, 1_000);
     console.log(JSON.stringify({ server, connected, key, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    process.exitCode = 1;
     return;
   }
   const r = await request<DecisionsReport>(daemon, 'GET', `/decisions?q=${encodeURIComponent(query)}`, undefined, 20_000);
   if (json) {
     console.log(JSON.stringify(r));
+    if (r.error) process.exitCode = 1;
     return;
   }
   if (!r.connected) console.log(`coop: ${await connection(r)}`);
@@ -858,6 +865,10 @@ async function adopt(args: string[]): Promise<void> {
   if (flags.has('--drop')) {
     if (rest.length === 0 && !flags.has('--all')) throw new Error(usage);
     const r = await request<{ dropped: string[] }>(await daemonHere(), 'POST', '/adopt', { drop: true, paths: rest, all: flags.has('--all') }, 20_000);
+    if (flags.has('--json')) {
+      console.log(JSON.stringify(r));
+      return;
+    }
     console.log(
       r.dropped.length
         ? `coop: ${r.dropped.join(', ')}: no longer treated as a teammate's version. What is in ${r.dropped.length === 1 ? 'it' : 'them'} counts as your own change from here on; the files themselves are untouched.`
