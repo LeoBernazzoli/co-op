@@ -144,7 +144,8 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
 
 /**
  * What an import by the name of a package of this repository (npm, pnpm, Yarn or Bun workspaces) leads to: what its `exports`,
- * `types` or `main` say, and where that is built and not in git, the sources by a guess: `src/index` or `index`, for `name/a` `a` or `src/a`.
+ * `types` or `main` say, and where that is built and not in git, the sources by a guess: `src/index` or `index` for the name alone,
+ * `a` for `name/a`, then what the built file is named after, and last `src/a`.
  */
 function packages(root: string, files: readonly string[], tree?: ReadonlyMap<string, string | null>): NonNullable<Aliases['packages']> {
   const found: NonNullable<Aliases['packages']> = {};
@@ -159,6 +160,13 @@ function packages(root: string, files: readonly string[], tree?: ReadonlyMap<str
     const name = config?.name;
     if (!config || typeof name !== 'string' || !name || Object.hasOwn(found, name)) continue;
     const targets = (value: unknown): string[] => (typeof value === 'string' ? [posix.join(posix.dirname(file), value)] : value && typeof value === 'object' ? Object.values(value).flatMap(targets) : []);
+    // `dist/text/format.js` is most often built from `src/text/format.ts`, and without a `src/` from `text/format.ts`.
+    const sources = (value: unknown): string[] =>
+      targets(value).flatMap((path) => {
+        const dir = posix.dirname(file);
+        const source = /^(?!src\/)[^/]+\/(.+?)((\.d)?\.[cm]?[jt]sx?)?$/.exec(posix.relative(dir, path))?.[1];
+        return source ? [posix.join(dir, 'src', source), posix.join(dir, source)] : [];
+      });
     const { exports } = config;
     const parts = exports && typeof exports === 'object' && Object.keys(exports).some((key) => key.startsWith('.')) ? Object.entries(exports) : [['.', exports] as const];
     found[name] = [
@@ -167,7 +175,10 @@ function packages(root: string, files: readonly string[], tree?: ReadonlyMap<str
       aliasOf(name, targets([config.types, config.main ?? (exports ? [] : 'index')])),
       aliasOf(`${name}/*`, targets(exports ? [] : '*')),
       { ...aliasOf(name, targets(['src/index', 'index'])), guess: true },
-      { ...aliasOf(`${name}/*`, targets(['*', 'src/*'])), guess: true },
+      // The root first: a folder there is often the entry that the build starts from, and passes on what is in `src/`.
+      { ...aliasOf(`${name}/*`, targets('*')), guess: true },
+      ...[...parts, ['.', [config.types, config.main]] as const].map(([key, value]) => ({ ...aliasOf(posix.join(name, key), sources(value)), guess: true })),
+      { ...aliasOf(`${name}/*`, targets('src/*')), guess: true },
     ];
   }
   return found;

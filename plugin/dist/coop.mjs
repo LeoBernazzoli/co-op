@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+bebb9c5e67" : "dev";
+var BUILD = true ? "2.0.7+378362d51f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2360,6 +2360,11 @@ function packages(root, files, tree) {
     const name = config?.name;
     if (!config || typeof name !== "string" || !name || Object.hasOwn(found, name)) continue;
     const targets = (value) => typeof value === "string" ? [posix2.join(posix2.dirname(file), value)] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
+    const sources = (value) => targets(value).flatMap((path) => {
+      const dir = posix2.dirname(file);
+      const source = /^(?!src\/)[^/]+\/(.+?)((\.d)?\.[cm]?[jt]sx?)?$/.exec(posix2.relative(dir, path))?.[1];
+      return source ? [posix2.join(dir, "src", source), posix2.join(dir, source)] : [];
+    });
     const { exports } = config;
     const parts = exports && typeof exports === "object" && Object.keys(exports).some((key2) => key2.startsWith(".")) ? Object.entries(exports) : [[".", exports]];
     found[name] = [
@@ -2368,7 +2373,10 @@ function packages(root, files, tree) {
       aliasOf(name, targets([config.types, config.main ?? (exports ? [] : "index")])),
       aliasOf(`${name}/*`, targets(exports ? [] : "*")),
       { ...aliasOf(name, targets(["src/index", "index"])), guess: true },
-      { ...aliasOf(`${name}/*`, targets(["*", "src/*"])), guess: true }
+      // The root first: a folder there is often the entry that the build starts from, and passes on what is in `src/`.
+      { ...aliasOf(`${name}/*`, targets("*")), guess: true },
+      ...[...parts, [".", [config.types, config.main]]].map(([key2, value]) => ({ ...aliasOf(posix2.join(name, key2), sources(value)), guess: true })),
+      { ...aliasOf(`${name}/*`, targets("src/*")), guess: true }
     ];
   }
   return found;
