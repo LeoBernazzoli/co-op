@@ -369,6 +369,24 @@ test('open on loopback until someone is invited; on a network it does not start 
   await waitFor(() => /listening on ws:\/\/0\.0\.0\.0:\d+\n/.test(output), { what: 'a relay with someone invited to start on a network' });
 });
 
+test('#713: --version and -h answer without a database, and the line at the start has the time and the version', async (t) => {
+  const { dir, relay: start } = folder(t);
+  const missing = join(dir, 'never', 'made.db');
+  const version = await run(process.execPath, [SERVER, '--version', '--db', missing], { env });
+  assert.deepEqual({ code: version.code, stderr: version.stderr }, { code: 0, stderr: '' });
+  assert.match(version.stdout, /^\d+\.\d+\.\d+\+[0-9a-f]{10}\n$/);
+  const short = await run(process.execPath, [SERVER, '-h', '--db', missing], { env });
+  assert.deepEqual(short, await run(process.execPath, [SERVER, '--help', '--db', missing], { env }));
+  assert.equal(short.code, 0);
+  assert.match(short.stdout, /^  --version /m);
+  assert.throws(() => statSync(join(dir, 'never')));
+
+  const relay = await start();
+  const line = relay.output().split('\n').find((one) => one.includes('listening on'));
+  assert.match(line, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z coop-server (\S+) listening on ws:\/\/127\.0\.0\.1:\d+ /);
+  assert.equal(/coop-server (\S+) /.exec(line)[1], version.stdout.trim());
+});
+
 test('the database of an older relay is upgraded with what it holds', async (t) => {
   const { db, command, invite, relay: start } = folder(t);
   const old = new DatabaseSync(db);

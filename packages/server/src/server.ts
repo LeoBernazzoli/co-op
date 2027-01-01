@@ -62,7 +62,7 @@ export interface RunningServer {
 }
 
 declare const __COOP_BUILD__: string | undefined;
-const BUILD = typeof __COOP_BUILD__ === 'string' ? __COOP_BUILD__ : 'dev';
+export const BUILD = typeof __COOP_BUILD__ === 'string' ? __COOP_BUILD__ : 'dev';
 
 const HELLO_TIMEOUT_MS = 5_000;
 const LIVENESS_MS = 30_000;

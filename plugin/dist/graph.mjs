@@ -4134,6 +4134,7 @@ function requiredFields(body2) {
   }
   return fields;
 }
+var COMPONENT_TYPE = /^(React\.)?(FC|FunctionComponent)$/;
 function signatures(root, shapes) {
   const bodies = /* @__PURE__ */ new Map();
   const functions = [];
@@ -4153,12 +4154,15 @@ function signatures(root, shapes) {
       for (const declarator of node.namedChildren) {
         const id = declarator?.childForFieldName("name");
         const value = declarator?.childForFieldName("value");
-        if (id?.type === "identifier" && !declarator?.childForFieldName("type") && (value?.type === "arrow_function" || value?.type === "function_expression")) functions.push([id.text, value]);
+        if (id?.type !== "identifier" || value?.type !== "arrow_function" && value?.type !== "function_expression") continue;
+        const type = declarator?.childForFieldName("type");
+        if (type && !COMPONENT_TYPE.test(type.firstNamedChild?.childForFieldName("name")?.text ?? "")) continue;
+        functions.push([id.text, value, type ?? void 0]);
       }
     }
   }
   const found = /* @__PURE__ */ new Map();
-  for (const [name2, fn] of functions) {
+  for (const [name2, fn, declared] of functions) {
     if (overloaded.has(name2)) continue;
     const list = fn.childForFieldName("parameters")?.namedChildren.filter((child) => child !== null && child.type !== "comment" && child.childForFieldName("pattern")?.type !== "this");
     if (!list) continue;
@@ -4169,7 +4173,8 @@ function signatures(root, shapes) {
       params.push(pattern.type === "identifier" ? pattern.text : `argument ${params.length + 1}`);
     }
     const type = params.length ? list[0]?.childForFieldName("type")?.firstNamedChild : null;
-    const props = type?.type === "object_type" ? requiredFields(type) : type?.type === "type_identifier" ? requiredFields(bodies.get(type.text)) : null;
+    const ofType = (of) => of?.type === "object_type" ? requiredFields(of) : of?.type === "type_identifier" ? requiredFields(bodies.get(of.text)) : null;
+    const props = declared ? ofType(declared.firstNamedChild?.childForFieldName("type_arguments")?.firstNamedChild) : ofType(type);
     found.set(name2, { params, props, max: list.some((param) => param.childForFieldName("pattern")?.type === "rest_pattern") ? Infinity : list.length });
   }
   for (const [name2, body2] of bodies) {

@@ -60,7 +60,11 @@ function open() {
     },
   };
   let again = () => runInNewContext(SCRIPT, page);
-  return { $, poll: async (state) => { answer = state; again = await new Promise((resolve) => { next = resolve; again(); }); } };
+  return { $, search: async (q, matches) => {
+    $('search').value = q;
+    answer = { available: true, matches };
+    await page.search(q);
+  }, poll: async (state) => { answer = state; again = await new Promise((resolve) => { next = resolve; again(); }); } };
 }
 
 test('to who opens it alone the page says how others come to it, and not while it cannot know', async () => {
@@ -129,4 +133,25 @@ test('the board page uses singular "file" for one file in the code graph', async
   assert.match($('status').textContent, /Reading the code: 1 of 1 file\b/);
   await poll(board({ graph: { available: true, indexing: true, loading: false, indexed: 1, total: 2 } }));
   assert.match($('status').textContent, /Reading the code: 1 of 2 files\b/);
+});
+
+test('search announces a summary once, without reading out every path', async () => {
+  const { $, poll, search } = open();
+  await poll(board());
+  assert.match(PAGE, /id="search-status"[^>]+role="status"/);
+  const status = $('search-status');
+  const paths = Array.from({ length: 40 }, (_, i) => `file-${i}.ts`);
+  await search('file', paths);
+  assert.equal(status.textContent, '40 results for file.');
+  assert.equal($('results').children.length, 40);
+  const writes = status.writes;
+  await search('file', paths);
+  assert.equal(status.writes, writes);
+  await search('seven', ['file-7.ts']);
+  assert.equal(status.textContent, '1 result for seven.');
+  await search('missing', []);
+  assert.match(status.textContent, /^Nothing with that name/);
+  assert.equal(status.textContent, $('results').textContent);
+  await search('', []);
+  assert.equal(status.textContent, '');
 });

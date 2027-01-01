@@ -16,6 +16,9 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    depends_on:
+      relay:
+        condition: service_healthy
     environment:
       COOP_DOMAIN: ${COOP_DOMAIN}
     ports:

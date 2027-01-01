@@ -412,6 +412,20 @@ test('what a function requires of its callers, and what each use of an import gi
     export const plain = (source: string, name: string) => [];
   `, 'exports').signatures;
   assert.deepEqual([...typed.keys()], ['plain']);
+  // A component typed on its constant says the same as one typed on its parameter (#674).
+  const components = extract('Card.tsx', `interface Props { title: string; note?: number }
+    export const Card = ({ title }: Props) => <b>{title}</b>;
+    export const Typed: React.FC<Props> = ({ title }) => <b>{title}</b>;
+    export const Short: FC<Props> = ({ title }) => <b>{title}</b>;
+    export const Long: FunctionComponent<Props> = ({ title }) => <b>{title}</b>;
+    export const Qualified: React.FunctionComponent<Props> = ({ title }) => <b>{title}</b>;
+    export const Inline: FC<{ title: string; note?: number }> = ({ title }) => <b>{title}</b>;
+    export const Parse: Parse = (source) => [];
+  `, 'exports').signatures;
+  for (const name of ['Card', 'Typed', 'Short', 'Long', 'Qualified', 'Inline']) {
+    assert.deepEqual(components.get(name), { params: ['argument 1'], max: 1, props: new Set(['title']) }, name);
+  }
+  assert(!components.has('Parse'), 'another type on a constant is still skipped');
   const uses = extract('use.tsx', `import { Toolbar, format, Other } from './Toolbar';
     const a = <Toolbar title="a" onExport={go} />;
     const b = <Toolbar><i /></Toolbar>;
