@@ -1,7 +1,7 @@
 // The relay knows each person (#139): accesses made and taken back by commands, and what one can and cannot do with one.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -892,4 +892,87 @@ test('one person cannot fill a board, and the others go on', async (t) => {
   store.exec("DELETE FROM presence WHERE client_id = 'client-many-0'");
   store.close();
   assert.equal((await join1x(t, relay, { token: maya })).first.t, 'welcome');
+});
+
+test('a path that starts with ~ is the home folder, for the database and the TLS pair, from options and variables alike', async (t) => {
+  // A shell expands ~ only at the start of a word: in --db=~/board.db and in a file of variables it arrives as it is.
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'coop-home-'));
+  const elsewhere = mkdtempSync(join(realpathSync(tmpdir()), 'coop-away-'));
+  let relay;
+  t.after(async () => {
+    if (relay) await endProcess(relay);
+    removeTree(home);
+    removeTree(elsewhere);
+  });
+  // A home folder of this test's own: HOME on macOS and Linux, USERPROFILE on Windows.
+  const own = { ...env, COOP_TLS_CERT: '', COOP_TLS_KEY: '', HOME: home, USERPROFILE: home };
+  // Not the helper `command`, which adds a --db of its own at the end: that one wins over the path under test.
+  const at = (...args) => run(process.execPath, [SERVER, ...args], { cwd: elsewhere, env: own });
+  const db = join(home, 'board.db');
+
+  // invite makes the database in the home folder and says so, and no folder called `~` appears where it ran.
+  const made = await at('invite', 'maya', '--repo', SHOP, '--address', ADDRESS, '--db=~/board.db');
+  assert.equal(made.code, 0, made.stderr);
+  assert.ok(made.stderr.startsWith(`maya can now use the relay on ${db}, on:`), made.stderr);
+  assert.ok(existsSync(db), `no database at ${db}`);
+  assert.deepEqual(readdirSync(elsewhere), [], 'a folder called ~ was made where the command ran');
+
+  // people, allow and remove find the same database by the same spelling, and by the variable.
+  assert.match((await at('people', '--db=~/board.db')).stdout, /^maya\n/);
+  const viaEnv = await run(process.execPath, [SERVER, 'people'], { cwd: elsewhere, env: { ...own, COOP_DB: '~/board.db' } });
+  assert.match(viaEnv.stdout, /^maya\n/, viaEnv.stderr);
+  assert.equal((await at('allow', 'maya', '--repo', DOCS, '--db=~/board.db')).code, 0);
+  assert.match((await at('people', '--db=~/board.db')).stdout, /github\.com\/acme\/docs/);
+
+  // The relay itself, started with the same spelling: it finds maya's invite, or it would not start at all.
+  relay = spawn(process.execPath, [SERVER, '--port', '0', '--db=~/board.db'], { cwd: elsewhere, env: { ...process.env, ...own }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  relay.stdout.on('data', (chunk) => (output += chunk));
+  relay.stderr.on('data', (chunk) => (output += chunk));
+  await waitFor(() => /listening on ws:\/\/127\.0\.0\.1:\d+/.test(output), { what: `the relay on the database in the home folder; it said ${output}` });
+  await endProcess(relay);
+  relay = undefined;
+  assert.deepEqual(readdirSync(elsewhere), [], 'a folder called ~ was made where the relay ran');
+
+  const removed = await at('remove', 'maya', '--db=~/board.db');
+  assert.equal(removed.code, 0, removed.stderr);
+  assert.match(removed.stdout, /maya was removed/);
+
+  // A database that is not there: the message names the whole path, so one sees where the relay looks.
+  const nothing = await at('remove', 'maya', '--db=~/gone.db');
+  assert.equal(nothing.code, 1);
+  assert.ok(nothing.stderr.includes(`no database at ${join(home, 'gone.db')}`), nothing.stderr);
+
+  // The TLS pair, by option and by variable: both files are read from the home folder, and say what they are, so
+  // the relay complains that they are no pair and not that it cannot read them.
+  writeFileSync(join(home, 'cert.pem'), 'not a certificate');
+  writeFileSync(join(home, 'key.pem'), 'not a key');
+  const pair = await at('--port', '0', '--tls-cert=~/cert.pem', '--tls-key=~/key.pem');
+  assert.equal(pair.code, 1);
+  assert.match(pair.stderr, /the TLS certificate and key do not load as a pair/, pair.stderr);
+  const pairFromEnv = await run(process.execPath, [SERVER, '--port', '0'], { cwd: elsewhere, env: { ...own, COOP_TLS_CERT: '~/cert.pem', COOP_TLS_KEY: '~/key.pem' } });
+  assert.match(pairFromEnv.stderr, /the TLS certificate and key do not load as a pair/, pairFromEnv.stderr);
+  const noCert = await at('--port', '0', '--tls-cert=~/nope.pem', '--tls-key=~/key.pem');
+  assert.equal(noCert.code, 1);
+  assert.ok(noCert.stderr.includes(`cannot read the TLS certificate ${join(home, 'nope.pem')}`), noCert.stderr);
+
+  // Anything else is a name, as it is for a shell: only a leading ~ in front of a separator is the home folder.
+  for (const [given, file] of [
+    ['./~/board.db', join(elsewhere, '~', 'board.db')],
+    ['~maya/board.db', join(elsewhere, '~maya', 'board.db')],
+    ['board~.db', join(elsewhere, 'board~.db')],
+  ]) {
+    const here = await at('invite', 'zoe', '--repo', SHOP, '--address', ADDRESS, `--db=${given}`);
+    assert.equal(here.code, 0, `${given}: ${here.stderr}`);
+    assert.ok(existsSync(file), `${given}: no database at ${file}`);
+  }
+  const memory = await at('invite', 'zoe', '--repo', SHOP, '--address', ADDRESS, '--db=:memory:');
+  assert.equal(memory.code, 0, memory.stderr);
+  assert.ok(memory.stderr.startsWith('zoe can now use the relay on :memory:, on:'), memory.stderr);
+  // On Windows a shell leaves `~\` as it is too: there, and only there, it is the home folder.
+  if (process.platform === 'win32') {
+    const backslash = await at('invite', 'lea', '--repo', SHOP, '--address', ADDRESS, '--db=~\\win.db');
+    assert.equal(backslash.code, 0, backslash.stderr);
+    assert.ok(existsSync(join(home, 'win.db')), backslash.stderr);
+  }
 });

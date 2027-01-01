@@ -60,6 +60,16 @@ function readTls(certPath: string, keyPath: string): TlsFiles {
   return pair;
 }
 
+/**
+ * A leading `~` is the home folder. A shell only replaces it at the start of a word, so it stays as it is in
+ * `--db=~/board.db` and in a file of variables: the relay expands it itself, and names the whole path after that.
+ */
+function homePath(raw: string): string {
+  const leads = process.platform === 'win32' ? ['~/', '~\\'] : ['~/'];
+  const lead = leads.find((one) => raw.startsWith(one));
+  return lead ? join(homedir(), raw.slice(lead.length)) : raw;
+}
+
 /** Where teammates reach the relay: goes in front of the secret, as the first half of the invite. */
 function relayAddress(raw: string): string {
   const url = URL.canParse(raw) ? new URL(raw) : null;
@@ -185,7 +195,7 @@ async function main(): Promise<void> {
   const [command, ...names] = positionals;
   // The commands are about the installed relay, when there is one: what it was installed with stands until said otherwise.
   const kept = command === undefined ? {} : installedSettings();
-  const dbPath = values.db ?? (process.env.COOP_DB || kept.db || join(homedir(), '.coop', 'server.db'));
+  const dbPath = homePath(values.db ?? (process.env.COOP_DB || kept.db || join(homedir(), '.coop', 'server.db')));
   const address = values.address ?? (process.env.COOP_ADDRESS || undefined);
   const installing = command === 'install';
   if (values.repo && command !== 'invite' && command !== 'allow') throw new Error('--repo goes with invite and allow: see --help');
@@ -210,8 +220,8 @@ async function main(): Promise<void> {
   const host = values.host ?? (process.env.COOP_HOST || kept.host || (installing ? '0.0.0.0' : '127.0.0.1'));
   const token = values.token ?? process.env.COOP_TOKEN ?? '';
   const ttlHours = Number(values['offline-ttl-hours'] ?? kept['offline-ttl-hours'] ?? 12);
-  const certPath = values['tls-cert'] ?? (process.env.COOP_TLS_CERT || kept['tls-cert'] || '');
-  const keyPath = values['tls-key'] ?? (process.env.COOP_TLS_KEY || kept['tls-key'] || '');
+  const certPath = homePath(values['tls-cert'] ?? (process.env.COOP_TLS_CERT || kept['tls-cert'] || ''));
+  const keyPath = homePath(values['tls-key'] ?? (process.env.COOP_TLS_KEY || kept['tls-key'] || ''));
 
   if (!/^\d+$/.test(portRaw.trim()) || !Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`bad ${portFrom}: ${portRaw}`);
