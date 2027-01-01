@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { branchOnDisk, checkedOutAt } from '../packages/daemon/src/git.ts';
-import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, giveId, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const fn = (name) => `export function ${name}() {\n  const a = 1;\n  const b = 2;\n  return 1;\n}\n\n`;
 const A = 'src/a.ts';
@@ -22,6 +22,7 @@ const SLOW = { COOP_CODE_TIMEOUT_MS: '20000', COOP_TRIAL_WAIT_MS: '20000' };
 async function start(t, { share = true, files = FILES, env = {} } = {}) {
   const world = await makeWorld(files, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'tok');
+  for (const name of ['alice', 'bob']) giveId(world.clones[name], `${name}-checkout`);
   const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', { ...SLOW, ...(name === 'alice' ? env : {}), ...(share ? { COOP_SHARE_CODE: 'true' } : {}) }));
   t.after(async () => {
     for (const dev of devs) await dev.stop();
