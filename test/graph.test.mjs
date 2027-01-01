@@ -2426,6 +2426,61 @@ test('TypeScript: a member of a class that a teammate renamed is told, and never
   assert.deepEqual(await told(t, { 'cart.js': 'export class Cart { total() {} }\n' }, { 'cart.js': 'export class Cart { constructor() { this.total = () => 1; } }\n' }, 'use.js', "import { Cart } from './cart';\nnew Cart().total();\n"), []);
 });
 
+test('TypeScript: a method of an interface or an object type is a member like its fields, and one that it asks for is missed (#945)', async (t) => {
+  const members = ['id: string;', 'total(): number;', 'total(vat: number): number;', 'map<T>(f: (cart: Cart) => T): T[];', 'note?(): string;', 'get size(): number;', 'toString(): string;'];
+  const forms = [(list) => `export interface Cart { ${list.join(' ')} }\n`, (list) => `export type Cart = { ${list.join(' ')} };\n`];
+  const use = (was, his, code) => told(t, { 'cart.ts': was }, { 'cart.ts': his }, 'use.tsx', `import { Cart, Row } from './cart';\n${code}\n`);
+  const reads = (name) => `const f = (cart: Cart) => cart.${name};`;
+  const other = (name) => members.map((one) => one.replace(new RegExp(`^(get )?${name}\\b`), '$1other'));
+  for (const form of forms) {
+    const was = form(members);
+    for (const name of ['id', 'total', 'map', 'note', 'size']) assert.deepEqual(await use(was, form(other(name)), reads(name)), [`Cart.${name}`], `${name} ${was}`);
+    // Every object has it.
+    assert.deepEqual(await use(was, form(other('toString')), reads('toString()')), []);
+    // One of two forms is left, and a function in a field is called in the same way.
+    for (const his of [members.toSpliced(1, 1), [...members.toSpliced(1, 2), 'total: () => number;'], [...members.toSpliced(1, 2), 'total?(): number;']]) assert.deepEqual(await use(was, form(his), reads('total()')), [], his.join(' '));
+    const plain = form(members.toSpliced(1, 2));
+    for (const more of ['[key: string]: unknown;', '(vat: number): number;', 'new (): Cart;', '"total"(): number;', '[TOTAL](): number;', 'isOrder(): this is Order;', 'check(): asserts this is Order;']) {
+      assert.deepEqual(await use(was, form([...members.toSpliced(1, 2), more]), reads('total()')), [], more);
+      assert.deepEqual(await use(form([...members, more]), plain, reads('total()')), [], `before: ${more}`);
+    }
+    // An object written by hand gives it in any form, and has to give what is asked for now.
+    const [asks, sums] = [['id: string;', 'total(): number;'], ['id: string;', 'sum(): number;']].map(form);
+    for (const total of ['total() { return 1; }', 'total: () => 1', 'get total() { return () => 1; }', 'total']) assert.deepEqual(await use(asks, sums, `const cart: Cart = { id: 'a', ${total} };`), ['Cart.total', 'Cart without sum'], total);
+    assert.deepEqual(await use(form(['id: string;']), asks, "const cart: Cart = { id: 'a' };"), ['Cart without total']);
+    for (const his of [['id: string;', 'total?(): number;'], ['id: string;', 'toString(): string;']]) assert.deepEqual(await use(form(['id: string;']), form(his), "const cart: Cart = { id: 'a' };"), [], his.join(' '));
+    for (const cart of ["{ id: 'a', total() {} }", "{ ...rest, id: 'a' }", "{ id: 'a' } as Cart"]) assert.deepEqual(await use(form(['id: string;']), asks, `const cart${cart.endsWith('Cart') ? '' : ': Cart'} = ${cart};`), [], cart);
+    // So does a component, with its props in a type of its own or in place.
+    for (const row of [(list) => `${form(list)}export function Row({ id }: Cart) { return id; }\n`, (list) => `export const Row = ({ id }: { ${list.join(' ')} }) => id;\n`]) {
+      const [had, has] = [row(['id: string;', 'onOpen(): void;']), row(['id: string;', 'onOpen(): void;', 'onClose(): void;'])];
+      const drawn = '<Row id="a" onOpen={open} />';
+      assert.deepEqual(await use(had, has, `const a = ${drawn};`), ['Row without onClose'], has);
+      assert.deepEqual(await use(had, has.replace('onClose()', 'onClose?()'), `const a = ${drawn};`), []);
+      assert.deepEqual(await use(had, has, `const a = ${drawn.replace('/>', 'onClose={close} />')};`), []);
+    }
+  }
+  const [was, his] = [members, other('total')].map(forms[0]);
+  for (const more of ['export interface Cart { total(): number }\n', 'export class Cart { total() {} }\n']) assert.deepEqual(await use(was, `${his}${more}`, reads('total()')), [], more);
+  assert.deepEqual(await use(was, his.replace('Cart {', 'Cart extends Priced {'), reads('total()')), []);
+  // A check may have any name, and only what runs on its answer is under it.
+  const checks = ["supportsVat(cart) && cart.total()", "!store.takes(cart, 1) || cart.total()", "(check(cart)) ? cart.total() : 0", "'vat' in cart && cart.total()", "{ if (!(valid(cart))) return; cart.total(); }", "{ while (more(cart)) cart.total(); }", "{ const ok = hasVat(cart); if (ok) cart.total(); }"];
+  for (const check of checks) assert.deepEqual(await use(was, his, `const f = (cart: Cart) => ${check};`), [], check);
+  for (const check of ["{ save(cart); cart.total(); }", "{ const sent = send(cart); if (sent) cart.total(); }", "async () => { if (await save(cart)) cart.total(); }", "cart.total() + (open ? add(cart) : 1)", "key in names && cart.total()"]) assert.deepEqual(await use(was, his, `const f = (cart: Cart) => ${check};`), ['Cart.total'], check);
+  // `in` says something of the values of a type, and of a module only that it has that name.
+  for (const [code, names] of [["'vat' in api && api.total()", ['total']], ["'total' in api && api.total()", []]]) assert.deepEqual(await told(t, { 'cart.ts': 'export function total() {}\n' }, { 'cart.ts': 'export function sum() {}\n' }, 'use.ts', `import * as api from './cart';\nexport const f = () => ${code};\n`), names, code);
+  // A method keeps its name where a variable called `using` comes into the file, its type's or the object's (#881).
+  const named = (mark) => `export interface Cart { using${mark}<T>(a: T): void }\n`;
+  assert.deepEqual(await use(named(''), `${named('')}function f(using: number) {}\n`, 'const f = (cart: Cart) => cart.using(1);'), []);
+  assert.deepEqual(await use(named('?'), named(''), 'const cart: Cart = { using<T,>(a: T) {} };\nfunction f(using: number) {}'), []);
+  assert.deepEqual(await use(named('?'), named(''), 'const cart: Cart = {};\nfunction f(using: number) {}'), ['Cart without using']);
+  // Through a list (#948).
+  assert.deepEqual(await use(was, his, 'const f = (carts: Cart[]) => carts.filter((cart) => cart.id).map((cart) => cart.total());'), ['Cart.total']);
+  assert.deepEqual(await use(was, his, "const f = (carts: Cart[]) => carts.slice(1).map((cart) => supportsVat(cart) && cart.total());"), []);
+  // A type with a method leads to those inside it.
+  const lines = { 'quote.ts': "import type { Line } from './line';\nexport interface Quote { lines: Line[]; total(): number }\n", 'line.ts': 'export interface Line { sku: string; count: number }\n' };
+  assert.deepEqual(await told(t, lines, { 'line.ts': lines['line.ts'].replace('count', 'quantity') }, 'use.ts', "import type { Quote } from './quote';\nconst quote: Quote = { lines: [{ sku: 'a', count: 1 }], total: () => 1 };\n"), ['Line.count', 'Line without quantity']);
+});
+
 test('TypeScript: what a default export now requires is told, by the name the file that imports it gives it (#790)', async (t) => {
   const [was, his] = ['title: string', 'title: string; onDelete: () => void'].map((props) => (form) => `interface Props { ${props} }\n${form}\n`);
   const list = "import Row from './Row';\nexport const List = () => <Row title=\"a\" />;\n";

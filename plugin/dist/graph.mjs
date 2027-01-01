@@ -4024,6 +4024,11 @@ var Query = class {
 };
 
 // packages/graph/src/fields.ts
+var SAYS_MORE = /^:\s*(asserts\s+)?this\s+is\b/;
+function plainKey(member) {
+  const key = member.childForFieldName("name");
+  return /^(property|method)_signature$/.test(member.type) && key?.type === "property_identifier" && !SAYS_MORE.test(member.childForFieldName("return_type")?.text ?? "") ? memberName(key) : null;
+}
 function declaredFields(root) {
   const shapes = /* @__PURE__ */ new Map();
   for (const statement of root.namedChildren) {
@@ -4041,12 +4046,12 @@ function declaredFields(root) {
     shapes.set(name2, fields);
     for (const member of body2.namedChildren) {
       if (!member || member.type === "comment") continue;
-      const key = member.childForFieldName("name");
-      if (member.type !== "property_signature" || key?.type !== "property_identifier") {
+      const key = plainKey(member);
+      if (key === null) {
         shapes.set(name2, null);
         break;
       }
-      fields.add(key.text);
+      fields.add(key in Object.prototype ? `${key}()` : key);
     }
   }
   return shapes;
@@ -4073,7 +4078,7 @@ function membersOf(node) {
     if (!member || /^(comment|decorator|class_static_block)$/.test(member.type)) continue;
     const key = member.childForFieldName("name");
     if (key?.type === "computed_property_name" && /^\[\s*Symbol\./.test(key.text)) continue;
-    if (!/^((private_)?property_identifier|string|number)$/.test(key?.type ?? "") || /^:\s*(asserts\s+)?this\s+is\b/.test(member.childForFieldName("return_type")?.text ?? "")) return null;
+    if (!/^((private_)?property_identifier|string|number)$/.test(key?.type ?? "") || SAYS_MORE.test(member.childForFieldName("return_type")?.text ?? "")) return null;
     const name2 = memberName(key);
     const isStatic = member.children.some((child) => child?.type === "static");
     members2[isStatic ? "statics" : "fields"].add(name2 in (isStatic ? Function : Object).prototype || member.namedChildren.some(isHidden) ? `${name2}()` : name2);
@@ -4177,9 +4182,9 @@ function requiredFields(body2) {
   const fields = /* @__PURE__ */ new Set();
   for (const member of body2.namedChildren) {
     if (!member || member.type === "comment") continue;
-    const key = member.childForFieldName("name");
-    if (member.type !== "property_signature" || key?.type !== "property_identifier") return null;
-    if (!member.children.some((child) => child?.type === "?")) fields.add(key.text);
+    const key = plainKey(member);
+    if (key === null) return null;
+    if (!member.children.some((child) => child?.type === "?") && !(key in Object.prototype)) fields.add(key);
   }
   return fields;
 }
@@ -4438,7 +4443,7 @@ function importedFields(root, imports) {
       const [left, operator, right] = ["left", "operator", "right"].map((field2) => cursor.currentNode.childForFieldName(field2));
       const item = operator?.type === "in" && left?.type === "string" && right?.type === "identifier" ? bindings.get(right.text)?.item ?? byName.get(right.text) : null;
       if (item) unsure.add(`${item.local}.${left.text.slice(1, -1)}`), (item.spared ??= []).push(left.text.slice(1, -1));
-      if (operator?.type === "instanceof") narrow(left);
+      if (operator?.type === "instanceof" || operator?.type === "in") narrow(operator.type === "in" ? right : left);
     } else if (kind === "assignment_expression") {
       const left = cursor.currentNode.childForFieldName("left");
       const item = left?.type === "identifier" ? bindings.get(left.text)?.item : null;
@@ -4465,7 +4470,9 @@ function importedFields(root, imports) {
           } else if (slots.includes(0)) elements.set(arrow.id, element);
         }
       }
-      if (/^(is(?!Array$)[A-Z]|assert)/.test((callee?.childForFieldName("property") ?? callee)?.text ?? "")) args2?.namedChildren.forEach(narrow);
+      const known2 = args2?.namedChildren.filter(valueOf);
+      const check = (callee?.childForFieldName("property") ?? callee)?.text ?? "";
+      if (known2?.length && check !== "isArray" && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known2.forEach(narrow);
       const given = (kind === "call_expression" ? args2?.type === "arguments" ? args2.namedChildren : null : node.childrenForFieldName("attribute"))?.filter((child) => child?.type !== "comment");
       if (item && given && !given.some((child) => child?.type === "jsx_expression" || child?.type === "spread_element")) {
         if (kind === "call_expression") (item.calls ??= []).push(given.length);
@@ -4517,6 +4524,10 @@ function spared(node) {
 }
 var isChained = (node) => node.children.some((child) => child?.type === "?." || child?.type === "optional_chain");
 var SPARES = /* @__PURE__ */ new Set(["call_expression", "member_expression", "subscript_expression", "binary_expression", "ternary_expression", "unary_expression", "parenthesized_expression", "assignment_expression"]);
+var decides = (node) => {
+  const up = node.parent;
+  return !!up && (up.childForFieldName("condition")?.id === node.id || /^(&&|\|\|)$/.test(up.childForFieldName("operator")?.text ?? "") || /^(parenthesized|unary)_expression$/.test(up.type) && decides(up));
+};
 var NAMED = /* @__PURE__ */ new Set(["class_declaration", "abstract_class_declaration", "class", "enum_declaration", "internal_module", "module", "function_expression", "generator_function", "import_alias", "type_alias_declaration", "interface_declaration", "type_parameter", "infer_type"]);
 var ALWAYS = /^((member|call|new|assignment)_expression|arguments|object|pair|array|variable_declarator|(lexical|variable)_declaration|expression_statement)$/;
 function isOnlyCalled(root, value) {

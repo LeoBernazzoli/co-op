@@ -2,7 +2,16 @@
 import type { Node } from 'web-tree-sitter';
 import type { ImportInfo, Signature } from './model.ts';
 
-/** Only closed, explicit object shapes. Inherited or computed fields may still exist. */
+/** `isOrder(): this is Order`: after a call of it the value has more than its type says. */
+const SAYS_MORE = /^:\s*(asserts\s+)?this\s+is\b/;
+
+/** The name of a field or a method in an object type; null for what is neither, and where the type may have more than it lists. */
+function plainKey(member: Node): string | null {
+  const key = member.childForFieldName('name');
+  return /^(property|method)_signature$/.test(member.type) && key?.type === 'property_identifier' && !SAYS_MORE.test(member.childForFieldName('return_type')?.text ?? '') ? memberName(key) : null;
+}
+
+/** Only closed, explicit object shapes. Inherited or computed fields may still exist. One that every object has is there as `name()`: nobody is told that it is gone. */
 export function declaredFields(root: Node): Map<string, Set<string> | null> {
   const shapes = new Map<string, Set<string> | null>();
   for (const statement of root.namedChildren) {
@@ -20,12 +29,12 @@ export function declaredFields(root: Node): Map<string, Set<string> | null> {
     shapes.set(name, fields);
     for (const member of body.namedChildren) {
       if (!member || member.type === 'comment') continue;
-      const key = member.childForFieldName('name');
-      if (member.type !== 'property_signature' || key?.type !== 'property_identifier') {
+      const key = plainKey(member);
+      if (key === null) {
         shapes.set(name, null);
         break;
       }
-      fields.add(key.text);
+      fields.add(key in Object.prototype ? `${key}()` : key);
     }
   }
   return shapes;
@@ -62,7 +71,7 @@ function membersOf(node: Node): Members | null {
     const key = member.childForFieldName('name');
     if (key?.type === 'computed_property_name' && /^\[\s*Symbol\./.test(key.text)) continue;
     // `[key: string]: number` has another kind of name.
-    if (!/^((private_)?property_identifier|string|number)$/.test(key?.type ?? '') || /^:\s*(asserts\s+)?this\s+is\b/.test(member.childForFieldName('return_type')?.text ?? '')) return null;
+    if (!/^((private_)?property_identifier|string|number)$/.test(key?.type ?? '') || SAYS_MORE.test(member.childForFieldName('return_type')?.text ?? '')) return null;
     const name = memberName(key!);
     const isStatic = member.children.some((child) => child?.type === 'static');
     members[isStatic ? 'statics' : 'fields'].add(name in (isStatic ? Function : Object).prototype || member.namedChildren.some(isHidden) ? `${name}()` : name);
@@ -181,15 +190,15 @@ export function freeNames(root: Node): { free: string[]; declared: string[] } {
   return { free: [...used].filter((name) => !bound.has(name)), declared: [...declared] };
 }
 
-/** The fields without `?` of an object type; null when it has anything but plain properties. */
+/** The fields and methods without `?` of an object type, but for those that every object has; null when it has anything else. */
 function requiredFields(body: Node | undefined): Set<string> | null {
   if (!body) return null;
   const fields = new Set<string>();
   for (const member of body.namedChildren) {
     if (!member || member.type === 'comment') continue;
-    const key = member.childForFieldName('name');
-    if (member.type !== 'property_signature' || key?.type !== 'property_identifier') return null;
-    if (!member.children.some((child) => child?.type === '?')) fields.add(key.text);
+    const key = plainKey(member);
+    if (key === null) return null;
+    if (!member.children.some((child) => child?.type === '?') && !(key in Object.prototype)) fields.add(key);
   }
   return fields;
 }
@@ -332,7 +341,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
     values.set(node.id, value);
     return value;
   };
-  /** From `cart instanceof Order` or `isOrder(cart)` on, a value may have what its own type has not. */
+  /** From `cart instanceof Order`, `'vat' in cart` or `isOrder(cart)` on, a value may have what its own type has not. */
   const narrow = (node: Node | null | undefined): void => {
     const of = valueOf(node);
     // A module has the names that it has.
@@ -494,7 +503,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const [left, operator, right] = ['left', 'operator', 'right'].map((field) => cursor.currentNode.childForFieldName(field));
       const item = operator?.type === 'in' && left?.type === 'string' && right?.type === 'identifier' ? (bindings.get(right.text)?.item ?? byName.get(right.text)) : null;
       if (item) unsure.add(`${item.local}.${left!.text.slice(1, -1)}`), (item.spared ??= []).push(left!.text.slice(1, -1));
-      if (operator?.type === 'instanceof') narrow(left);
+      if (operator?.type === 'instanceof' || operator?.type === 'in') narrow(operator.type === 'in' ? right : left);
     } else if (kind === 'assignment_expression') {
       const left = cursor.currentNode.childForFieldName('left');
       const item = left?.type === 'identifier' ? bindings.get(left.text)?.item : null;
@@ -523,7 +532,9 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
           } else if (slots.includes(0)) elements.set(arrow.id, element);
         }
       }
-      if (/^(is(?!Array$)[A-Z]|assert)/.test((callee?.childForFieldName('property') ?? callee)?.text ?? '')) args?.namedChildren.forEach(narrow);
+      const known = args?.namedChildren.filter(valueOf);
+      const check = (callee?.childForFieldName('property') ?? callee)?.text ?? '';
+      if (known?.length && check !== 'isArray' && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known.forEach(narrow);
       const given = (kind === 'call_expression' ? (args?.type === 'arguments' ? args.namedChildren : null) : node.childrenForFieldName('attribute'))?.filter((child) => child?.type !== 'comment');
       if (item && given && !given.some((child) => child?.type === 'jsx_expression' || child?.type === 'spread_element')) {
         if (kind === 'call_expression') (item.calls ??= []).push(given.length);
@@ -580,6 +591,12 @@ function spared(node: Node): Node | null {
 }
 const isChained = (node: Node): boolean => node.children.some((child) => child?.type === '?.' || child?.type === 'optional_chain');
 const SPARES = new Set(['call_expression', 'member_expression', 'subscript_expression', 'binary_expression', 'ternary_expression', 'unary_expression', 'parenthesized_expression', 'assignment_expression']);
+
+/** Whether what runs hangs on the answer of this call: a check may have any name. */
+const decides = (node: Node): boolean => {
+  const up = node.parent;
+  return !!up && (up.childForFieldName('condition')?.id === node.id || /^(&&|\|\|)$/.test(up.childForFieldName('operator')?.text ?? '') || (/^(parenthesized|unary)_expression$/.test(up.type) && decides(up)));
+};
 
 /** What has a name of its own that `importedFields` binds to nothing. */
 const NAMED = new Set(['class_declaration', 'abstract_class_declaration', 'class', 'enum_declaration', 'internal_module', 'module', 'function_expression', 'generator_function', 'import_alias', 'type_alias_declaration', 'interface_declaration', 'type_parameter', 'infer_type']);
