@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+75915b0696" : "dev";
+var BUILD = true ? "2.0.8+2e9b92c4c0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2541,6 +2541,7 @@ var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(
 var GIVEN = {
   "java.lang.Object": "equals hashCode toString getClass notify notifyAll wait",
   "java.lang.Enum": "name ordinal compareTo getDeclaringClass describeConstable values valueOf",
+  "java.lang.Record": "",
   AutoCloseable: "close",
   Callable: "call",
   Cloneable: "",
@@ -2769,8 +2770,12 @@ var LocalGraph = class _LocalGraph {
     const member = (at2, step, seen = /* @__PURE__ */ new Set()) => {
       const [last2, isCall] = [step.replace("()", ""), step.endsWith("()")];
       for (const path2 of at2.files) {
-        const symbols = this.graph.file(path2)?.symbols.filter((symbol) => symbol.name === (at2.type ? `${at2.type}.${last2}` : last2)) ?? [];
-        if (symbols.length) return { path: path2, type: at2.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind)) };
+        const file = this.graph.file(path2);
+        const symbols = file?.symbols.filter((symbol) => symbol.name === (at2.type ? `${at2.type}.${last2}` : last2)) ?? [];
+        if (symbols.length) {
+          const isRecord = file?.bases?.[at2.type]?.includes("java.lang.Record") === true;
+          return { path: path2, type: at2.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind) || isRecord && symbol.kind === "field") };
+        }
       }
       const key2 = `${at2.files[0]}#${at2.type}`;
       if (rust || seen.has(key2)) return null;

@@ -1554,6 +1554,42 @@ test('Java: what a file uses, by the types it declares; silent where the text do
   assert.deepEqual(extract('A.java', 'enum A { B }').bases, { A: ['java.lang.Object', 'java.lang.Enum'] });
 });
 
+test('Java: members after one or more record components are followed, while class fields stay silent (#909)', async (t) => {
+  assert.deepEqual(extract('A.java', 'record A(int x) { }').bases, { A: ['java.lang.Object', 'java.lang.Record'] });
+
+  const base = {
+    'shop/Buyer.java': 'package shop;\npublic class Buyer { public String getName() { return ""; } }\n',
+    'shop/Other.java': 'package shop;\npublic class Other { public String getName() { return ""; } }\n',
+    'shop/Priced.java': 'package shop;\npublic interface Priced { int cents(); }\n',
+    'shop/Order.java': 'package shop;\npublic record Order(Buyer buyer) implements Priced { public int cents() { return 0; } }\n',
+    'shop/CustomOrder.java': 'package shop;\npublic record CustomOrder(Buyer buyer) { public Buyer buyer() { return buyer; } }\n',
+    'shop/Cart.java': 'package shop;\npublic record Cart(Order order) { public Order first() { return order; } }\n',
+    'shop/Plain.java': 'package shop;\npublic class Plain { private Buyer buyer; }\n',
+    'shop/Base.java': 'package shop;\npublic class Base { public Other buyer() { return null; } }\n',
+    'shop/Sub.java': 'package shop;\npublic class Sub extends Base { private Buyer buyer; }\n',
+  };
+  const renamed = {
+    'shop/Buyer.java': 'package shop;\npublic class Buyer { public String fullName() { return ""; } }\n',
+  };
+  const use = (body) => told(t, base, renamed, 'shop/Mail.java', `package shop;\nclass Mail {\n${body}\n}\n`);
+
+  assert.deepEqual(await use('String to(Order order) { return order.buyer().getName(); }'), ['Buyer.getName']);
+  assert.deepEqual(await use('String to(Order order) { var buyer = order.buyer(); return buyer.getName(); }'), ['Buyer.getName']);
+  assert.deepEqual(await use('String to(Cart cart) { return cart.order().buyer().getName(); }'), ['Buyer.getName']);
+  assert.deepEqual(await use('String to(Cart cart) { return cart.first().buyer().getName(); }'), ['Buyer.getName']);
+  assert.deepEqual(await use('String to(CustomOrder order) { return order.buyer().getName(); }'), ['Buyer.getName']);
+
+  // A class with a field of that name and no such method stays silent, even when its base class defines a method returning another type.
+  assert.deepEqual(await use('String to(Plain plain) { return plain.buyer().getName(); }'), []);
+  assert.deepEqual(await use('String to(Sub sub) { return sub.buyer().getName(); }'), []);
+
+  // Renaming the record component itself is still reported.
+  assert.deepEqual(
+    await told(t, base, { 'shop/Order.java': 'package shop;\npublic record Order(Buyer customer) implements Priced { public int cents() { return 0; } }\n' }, 'shop/Mail.java', 'package shop;\nclass Mail { Buyer to(Order order) { return order.buyer(); } }\n'),
+    ['Order.buyer'],
+  );
+});
+
 const SHARP = {
   'src/Stock/Ledger.cs': [
     'using System;',

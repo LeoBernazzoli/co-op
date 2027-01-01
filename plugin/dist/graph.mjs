@@ -5725,7 +5725,7 @@ function basesOf(node, java) {
 }
 function givenBy(node, java) {
   const type = node.type === "enum_declaration" ? "Enum" : null;
-  if (java) return ["java.lang.Object", ...type ? ["java.lang.Enum"] : []];
+  if (java) return ["java.lang.Object", ...type ? ["java.lang.Enum"] : [], ...node.type === "record_declaration" ? ["java.lang.Record"] : []];
   const struct = type || node.type === "struct_declaration" || node.children.some((child) => child?.type === "struct");
   return ["System.Object", ...type ? ["System.Enum"] : [], ...struct ? ["System.Nullable"] : [], ...node.type === "record_declaration" ? ["record"] : []];
 }
