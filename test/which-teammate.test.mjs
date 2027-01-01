@@ -1,7 +1,7 @@
 // Whose code a command takes: one person's two checkouts, a name with an apostrophe, a file co-op
 // never writes, and what the commands say without a connection or with a name nobody has (#213).
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
@@ -194,11 +194,16 @@ test('a name nobody has and a lost connection are said, not passed off as an emp
 
   await bob.stop();
   await relay.stop();
-  for (const args of [['decisions'], ['msg', 'inbox'], ['graph', CART]]) {
+  for (const args of [['plan'], ['decisions'], ['decisions', CART], ['msg', 'inbox'], ['graph', CART]]) {
     const { code, stdout } = await bob.coop(...args);
-    assert.equal(code, 0);
+    assert.equal(code, 0, args.join(' '));
     assert.match(stdout, /^coop: NOT connected to ws:/, args.join(' '));
+    assert.doesNotMatch(stdout, /Nobody has shared a plan|No decisions recorded|No notes/, args.join(' '));
   }
+  const named = await bob.coop('plan', 'bob');
+  assert.equal(named.code, 1);
+  assert.match(named.stderr, /^coop: NOT connected to ws:/);
+  assert.doesNotMatch(named.stderr + named.stdout, /no shared plan from "bob"/);
   assert.equal(JSON.parse((await bob.coop('decisions', '--json')).stdout).connected, false);
   const check = await bob.coop('merge-check');
   assert.equal(check.code, 1);
@@ -206,4 +211,84 @@ test('a name nobody has and a lost connection are said, not passed off as an emp
   const json = await bob.coop('merge-check', '--json');
   assert.equal(json.code, 1);
   assert.match(JSON.parse(json.stdout).error, /not connected/);
+});
+
+test('what was cached before the connection was lost is still printed (#896)', async (t) => {
+  const world = await makeWorld(FILES, ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'which-token');
+  const plans = join(world.dir, 'plans');
+  mkdirSync(plans, { recursive: true });
+  const alice = developer('alice', world.clones.alice, relay, 'which-token');
+  const bob = developer('bob', world.clones.bob, relay, 'which-token', { COOP_PLANS_DIR: plans });
+  t.after(async () => {
+    for (const dev of [alice, bob]) await dev.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  for (const dev of [alice, bob]) await dev.hook('SessionStart');
+  await waitFor(async () => (await bob.who()).peers.some((p) => p.user === 'alice'), { what: 'bob to see alice' });
+  for (const dev of [alice, bob]) assert.equal((await dev.coop('graph', CART)).code, 0);
+
+  const file = join(plans, 'bob.md');
+  writeFileSync(file, '# Cached plan\n\nTouch src/cart.ts.\n');
+  await bob.hook('PostToolUse', { tool: 'Write', absoluteFile: file });
+  assert.match((await bob.coop('plan')).stdout, /Cached plan/);
+  const decided = await alice.coop('decide', CART, 'Keep cached decisions.');
+  assert.equal(decided.code, 0, decided.stderr);
+  await waitFor(async () => /Keep cached decisions/.test((await bob.coop('decisions')).stdout), { what: 'bob to see the decision' });
+  assert.equal((await alice.coop('msg', 'send', 'bob', 'Cached note.')).code, 0);
+  await waitFor(async () => /Cached note\./.test((await bob.coop('msg', 'inbox')).stdout), { what: 'bob to see the note' });
+
+  await relay.stop();
+  await waitFor(async () => (await bob.who()).connected === false, { what: 'bob to notice the lost connection' });
+  for (const [args, cached] of [
+    [['plan'], /Cached plan/],
+    [['plan', 'bob'], /Cached plan/],
+    [['decisions'], /Keep cached decisions/],
+    [['decisions', CART], /Keep cached decisions/],
+    [['msg', 'inbox'], /Cached note\./],
+  ]) {
+    const { code, stdout } = await bob.coop(...args);
+    assert.equal(code, 0, args.join(' '));
+    assert.match(stdout, /^coop: NOT connected to ws:/, args.join(' '));
+    assert.match(stdout, cached, args.join(' '));
+  }
+});
+
+test('with no relay configured, the read commands do not pass off an empty board (#896)', async (t) => {
+  const world = await makeWorld(FILES, ['solo']);
+  const solo = developer('solo', world.clones.solo, { url: '' }, '');
+  t.after(async () => {
+    await solo.stop();
+    world.cleanup();
+  });
+  for (const args of [['plan'], ['decisions'], ['msg', 'inbox']]) {
+    const { code, stdout } = await solo.coop(...args);
+    assert.equal(code, 0, args.join(' '));
+    assert.match(stdout, /^coop: no relay configured/, args.join(' '));
+    assert.doesNotMatch(stdout, /Nobody has shared a plan|No decisions recorded|No notes/, args.join(' '));
+  }
+  const named = await solo.coop('plan', 'alice');
+  assert.equal(named.code, 1);
+  assert.match(named.stderr, /^coop: no relay configured/);
+  assert.doesNotMatch(named.stderr + named.stdout, /no shared plan from "alice"/);
+});
+
+test('merge-check --from answers for that teammate, whatever another one changed (#874)', async (t) => {
+  const { relay, alice, bob, carol } = await setup(t, { alice: 'alice', bob: 'bob', carol: 'carol' });
+  for (const dev of [alice, bob, carol]) await dev.hook('SessionStart');
+  await board(alice, 2);
+  await change(carol, CART, 'one()', 'one(3)');
+  await change(alice, CART, 'five()', 'five(1)');
+  await sees(alice, 'feat/carol', CART);
+  const check = async (from) => (await alice.coop('merge-check', CART, '--from', from)).stdout;
+  const nothing = "coop: nothing to try: no checkout of bob's that is online has unmerged changes to the same files.\n";
+  assert.match(await check('carol'), /with carol's unmerged version: merges cleanly/);
+  assert.equal(await check('bob'), nothing);
+
+  // Nor is he taken for her when her code is not shared.
+  await carol.stop();
+  await developer('carol', carol.clone, relay, 'which-token', { COOP_SHARE_CODE: 'false' }).hook('SessionStart');
+  await waitFor(async () => /carol changed the same files but did not switch on code sharing/.test(await check('carol')), { what: 'carol without code sharing' });
+  assert.equal(await check('bob'), nothing);
 });

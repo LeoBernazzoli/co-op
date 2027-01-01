@@ -1,6 +1,10 @@
 // #24: what the benchmark counts when co-op stops an edit and the agent goes on.
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { readTrace } from '../bench/replay.mjs';
 import { summarizeCoopTrace } from '../bench/run.mjs';
 
 const CLONE = '<workspace>/dev-a';
@@ -42,4 +46,15 @@ test('Write, MultiEdit and NotebookEdit change files too', () => {
   const notebook = `${CLONE}/notes.ipynb`;
   const block = trace(denied({ file_path: notebook, old_string: 'a', new_string: 'b' }), line('PostToolUse', 'NotebookEdit', { notebook_path: notebook, new_source: 'x' }));
   assert.equal(block.denialsOverridden, 1);
+});
+
+test('replay and the summary skip unanswered calls but keep a silent answer', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'coop-trace-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'trace.jsonl');
+  const silent = line('PreToolUse', 'Edit', edit);
+  const unanswered = JSON.stringify({ ...JSON.parse(silent), unanswered: 'not in a git repository' });
+  await writeFile(file, [unanswered, silent].join('\n'));
+  assert.deepEqual(await readTrace(file), [JSON.parse(silent)]);
+  assert.deepEqual(trace(unanswered, silent), trace(silent));
 });

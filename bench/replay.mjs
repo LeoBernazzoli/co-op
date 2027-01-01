@@ -59,7 +59,8 @@ export function timeline(traces) {
   }).sort((a, b) => a.at - b.at);
 }
 
-const readTrace = async (file) => (await fs.readFile(file, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+/** The hook calls that co-op answered: a line that says why it did not is left out. */
+export const readTrace = async (file) => (await fs.readFile(file, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)).filter((entry) => !entry.unanswered);
 
 /** The lines of `coop adopt` that say on whom, and how each file came. */
 const adopted = (stdout) => stdout.match(/^(coop: (your branch now builds|\S+ branch is built) on .*| {2}\S+ {2,}.*\b(their|they) .*)$/gm)?.join('\n');

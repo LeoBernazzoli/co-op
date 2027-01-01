@@ -164,6 +164,12 @@ export async function makeWorld(files, names) {
   return { dir, clones, cleanup: () => removeTree(dir) };
 }
 
+/** Gives a checkout its id before co-op makes one at random: of two who wrote the same lines, the one with the lower id is told to build on the other (#910). */
+export function giveId(clone, id) {
+  mkdirSync(join(clone, '.git', 'coop'), { recursive: true });
+  writeFileSync(join(clone, '.git', 'coop', 'client-id'), id);
+}
+
 /**
  * Remove a test's folder. On Windows a folder cannot be removed while a process
  * works in it, and rmSync does not retry that (EBUSY on a folder): a git that a

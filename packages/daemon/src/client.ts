@@ -1,7 +1,7 @@
 /** Talking to the checkout's daemon from a short-lived process (a hook or a CLI command). */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
-import { closeSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { BUILD } from './config.ts';
@@ -172,11 +172,12 @@ const MAX_RESPAWNS = 2;
  * its settingsDigest(): a daemon running with other settings is replaced, or
  * with a git too old for co-op when this session's is not. Any
  * hook replaces a daemon that a `coop` command started, since a shell lacks the
- * plugin options. A command never replaces a daemon of this version.
+ * plugin options. A command never replaces a daemon of this version, nor one
+ * that it `spares`: it then gets null.
  */
 export async function ensureDaemon(
   repo: Repo,
-  options: { start: boolean; timeoutMs: number; origin: Origin; settings?: string },
+  options: { start: boolean; timeoutMs: number; origin: Origin; settings?: string; spares?: (running: Running) => Promise<boolean> },
 ): Promise<DaemonState | null> {
   const starting = options.settings !== undefined;
   const before = readState(repo)?.pid;
@@ -197,6 +198,7 @@ export async function ensureDaemon(
     (starting ? found.build === BUILD && found.settings === options.settings && !(await outdated(found)) : serves(found.build)) &&
     (options.origin === 'command' || found.origin !== 'command');
   if (running && (await fits(running))) return running.state;
+  if (running && (await options.spares?.(running))) return null;
   if (!options.start) return running?.state ?? null;
   const script = process.argv[1];
   if (!script) return null;
@@ -210,11 +212,14 @@ export async function ensureDaemon(
   const deadline = Date.now() + options.timeoutMs;
   while (Date.now() < deadline) {
     await sleep(40);
+    // Our start took that mark away: `coop stop` came after it, and is why ours ends.
+    if (child && existsSync(stoppedPath(repo))) return null;
     // One that ends with 0 left the checkout to another daemon, which may still be starting.
     const failed = Boolean(child?.exitCode);
     let found = await ping(repo, 200);
     if (found && found.state.pid === running?.state.pid) found = null;
     if (found && (await fits(found))) return found.state;
+    if (found && (await options.spares?.(found))) return null;
     if (failed && !found) return null;
     if (!starting) continue;
     // Between the stop above and the new daemon taking the checkout, a hook of another session open
@@ -223,7 +228,9 @@ export async function ensureDaemon(
     // moment is not, unless its git is too old: of two sessions that start together with different settings, one has to win.
     // One that was here before, and was only slow to answer the first ping, did not start with us.
     if (found?.origin === 'start' && found.build === BUILD && found.settings && found.state.pid !== before && !(await outdated(found))) return found.state;
-    const settled = found ? found.build !== BUILD || found.settings !== '' : Date.now() - spawnedAt > 1_000;
+    // While ours is alive it is only slow: a second one would stand behind it, and take the checkout when it is stopped.
+    const coming = child?.exitCode === null && child.signalCode === null;
+    const settled = found ? found.build !== BUILD || found.settings !== '' : !coming && Date.now() - spawnedAt > 1_000;
     if (!settled || respawns >= MAX_RESPAWNS) continue;
     if (found) await request(found.state, 'POST', '/stop', undefined, 300).catch(() => null);
     child = spawnDaemon(repo, script, options.origin);

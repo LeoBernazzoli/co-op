@@ -21,7 +21,8 @@ test('one side renames it so: both are told where git stops, and what git carrie
   await move(bob, 'moved', 'other/moved.ts');
   await move(bob, 'same', 'src/Same.ts');
   put(bob.clone, 'src/edited.ts', text('edited').replace("'six'", "'6'"));
-  await bob.hook('PostToolUse', { tool: 'Bash' });
+  // The answer to the call that moved them can say it already (#910).
+  const atOnce = (await bob.hook('PostToolUse', { tool: 'Bash' })).stdout;
   await sees(alice, bob, ['src/gone.ts', 'other/moved.ts', 'src/Same.ts', 'src/edited.ts']);
   await sees(bob, alice, ['src/gone.ts', 'src/Gone.ts', 'src/moved.ts', 'src/Edited.ts']);
 
@@ -29,7 +30,8 @@ test('one side renames it so: both are told where git stops, and what git carrie
   assert.deepEqual(await checked(alice), { 'src/Same.ts': 0, 'src/edited.ts': 0, 'src/gone.ts': ['src/Gone.ts', null], 'src/moved.ts': ['src/Moved.ts', 'other/moved.ts'], 'src/same.ts': 0 });
   assert.deepEqual(await checked(bob), { 'src/Same.ts': 0, 'src/edited.ts': 0, 'src/gone.ts': [null, 'src/Gone.ts'], 'src/moved.ts': ['other/moved.ts', 'src/Moved.ts'], 'src/same.ts': 0 });
   await heard(alice, /you moved src\/gone\.ts to src\/Gone\.ts, and bob deleted it: that is a conflict at merge time/);
-  await heard(bob, /you moved src\/moved\.ts to other\/moved\.ts, and alice moved it to src\/Moved\.ts: that is a conflict at merge time/);
+  const his = /you moved src\/moved\.ts to other\/moved\.ts, and alice moved it to src\/Moved\.ts: that is a conflict at merge time/;
+  if (!his.test(atOnce)) await heard(bob, his);
 
   // As git has it.
   for (const dev of [alice, bob]) {

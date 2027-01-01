@@ -80,7 +80,6 @@ test('no hold when the change is out of the old file, when git follows the move,
   assert.equal((await adopt(bob, '--all', '--from', 'alice')).code, 0);
   await heard(alice, /bob now builds on/);
   put(alice.clone, 'src/lib/documents.ts', helpers.replace('=> id;', '=> id.trim();'));
-  await alice.hook('PostToolUse', { tool: 'Bash' });
   const said = await heard(alice, /bob deleted src\/lib\/documents/);
   assert.match(said, /Their branch is built on yours, so yours is merged first: keep your change/);
   assert.equal((await alice.hook('Stop', { session: 'later' })).json, null, 'her version is the one that stays');
@@ -239,6 +238,48 @@ test('a file he moved since co-op looked at his files is told neither as deleted
   await git(alice.clone, 'fetch', '-q', bob.clone, 'HEAD');
   const merge = await run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', 'FETCH_HEAD'], { cwd: alice.clone });
   assert.deepEqual(merge.stdout.trim().split('\n').slice(1), ['src/Moved.tsx'], 'as git does');
+});
+
+test('a file he moves while co-op looks at his files is not told as deleted: git was asked what is new before it said what is gone, or again only once the index had the new name (#627)', { skip: process.platform === 'win32' }, async (t) => {
+  const bin = mkdtempSync(join(tmpdir(), 'coop-git-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const [hold, asked, wait, said] = ['hold', 'asked', 'wait', 'said'].map((name) => join(bin, name));
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nPATH="\${PATH#*:}"\ncase " $* " in\n*"/bob "*" diff --raw "*) while [ -e '${hold}' ]; do : > '${asked}'; sleep 0.05; done; git "$@"; code=$?; : > '${said}'; exit $code;;\n*"/bob "*" status "*) while [ -e '${wait}' ] && [ -e '${said}' ]; do sleep 0.05; done;;\nesac\nexec git "$@"\n`, { mode: 0o755 });
+  const [edited, kept, moved, added] = ['src/Edited.tsx', 'src/Kept.tsx', 'src/Moved.tsx', 'src/Added.tsx'];
+  const { alice, bob, sees } = await setup(t, { [edited]: long, ...Object.fromEntries([kept, moved, added].map((path) => [path, long.replaceAll('const ', `const ${path.slice(4, -4)}_`)])) }, { ...PATIENT, PATH: `${bin}:${process.env.PATH}` });
+  t.after(() => [hold, wait].forEach((path) => rmSync(path, { force: true })));
+  const lock = join(bob.clone, '.git/index.lock');
+  for (const [path, next] of [[edited, 'src/Elsewhere.tsx'], [kept, 'src/There.tsx'], [moved, 'src/Mv.tsx'], [added, 'src/Add.tsx']]) {
+    if (path === edited) put(bob.clone, path, long.replace("'two'", "'2'"));
+    await bob.who();
+    // The look that this new file brings about has asked git what is new, and waits for what is gone.
+    writeFileSync(hold, '');
+    put(bob.clone, `${path}.md`, 'new\n');
+    const look = bob.who();
+    await waitFor(() => existsSync(asked), { what: 'git to be asked what is gone' });
+    const indexed = path === moved || path === added;
+    if (indexed) writeFileSync(wait, '');
+    rmSync(said, { force: true });
+    // As `git mv` does: the file first, and the index after, which it keeps locked meanwhile.
+    if (path === moved) writeFileSync(lock, '');
+    renameSync(join(bob.clone, path), join(bob.clone, next));
+    rmSync(hold);
+    if (indexed) {
+      await waitFor(() => existsSync(said), { what: 'git to say what is gone' });
+      rmSync(lock, { force: true });
+      await git(bob.clone, 'add', '-A', '--', path, next);
+      rmSync(wait);
+    }
+    rmSync(asked, { force: true });
+    await look;
+    await sees(alice, bob, [`${path}.md`, path]);
+    const edit = await alice.hook('PreToolUse', { tool: 'Edit', file: path, toolInput: { old_string: "'six'", new_string: "'6'" } });
+    assert.equal(denied(edit), '', path);
+    assert.match(edit.json?.hookSpecificOutput?.additionalContext ?? '', /merges with their version/, path);
+  }
+  // He had not changed this one: moved back, git says of his files what it said before the move.
+  renameSync(join(bob.clone, 'src/There.tsx'), join(bob.clone, kept));
+  assert.ok(!(await bob.who()).own.some((light) => light.path === kept), 'back where it was');
 });
 
 test('a file that he moved by hand is not told to his agent as deleted before co-op has looked at his files again (#627)', async (t) => {

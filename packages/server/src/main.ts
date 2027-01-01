@@ -1,6 +1,7 @@
 import './node.ts';
 import { X509Certificate } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createSecureContext } from 'node:tls';
@@ -72,6 +73,22 @@ function relayAddress(raw: string): string {
 /** A shell leaves the `~` of `--db=~/board.db` as it is, and so does a file of variables: it is the home folder here too. */
 const atHome = (path: string): string => ((process.platform === 'win32' ? /^~[\\/]/ : /^~\//).test(path) ? join(homedir(), path.slice(2)) : path);
 
+/** An address kept from an earlier install may no longer fit the certificate or port given now (#851). Returns a note on the port. */
+function checkAddress(raw: string, port: number, tls: TlsFiles | undefined): string {
+  const url = new URL(raw);
+  if (tls) {
+    if (url.protocol === 'ws:') throw new Error(`with a certificate the relay speaks wss://, and the address is ${raw}: give --address ${raw.replace(/^ws:/i, 'wss:')}`);
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const cert = new X509Certificate(tls.cert);
+    if (!(isIP(host) ? cert.checkIP(host) : cert.checkHost(host))) {
+      throw new Error(`the TLS certificate is for ${cert.subjectAltName ?? cert.subject.replace(/\n/g, ', ')}, not ${host}: give --address wss://<one of those>:${port}`);
+    }
+  }
+  const named = url.port ? Number(url.port) : url.protocol === 'wss:' ? 443 : 80;
+  // A router or a proxy may pass one port on to the other, so this is a note and not a refusal.
+  return named === port ? '' : `The address ${raw} has port ${named}, and the relay listens on port ${port}. Unless something passes ${named} on to ${port}, run install again with --address and port ${port} in it.`;
+}
+
 const time = (at: number): string => (at ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'never');
 
 /** One-line validity summary for the leaf TLS certificate, using Date.now() so tests can shift the clock. */
@@ -81,6 +98,32 @@ function tlsValidity(cert: string | Buffer): string {
     return `warning: TLS certificate expired on ${time(validTo)}; nobody can connect until it is renewed`;
   }
   return `TLS certificate valid until ${time(validTo)}`;
+}
+
+/** How often a running relay looks at the certificate it uses. */
+const DAY_MS = 86_400_000;
+
+/** How long before its end a certificate is watched: a fortnight, or the last quarter of a short-lived one. */
+const RENEW_WATCH_MS = 14 * DAY_MS;
+
+/** Once the files are renewed, the relay has to be told: it goes on with the pair it read until then. */
+const TELL_THE_RELAY = 'renew the files, then tell the relay: kill -HUP <relay pid> (on Windows, start it again)';
+
+/**
+ * The line a running relay writes about the certificate it uses, when that one has expired or ends soon
+ * enough to act (a fortnight, or a quarter of the time of a certificate that lasts a few days); null while it is good.
+ * A relay runs for months and a certificate of Let's Encrypt lasts 90 days at most (#853).
+ */
+function tlsRenewal(cert: string | Buffer): string | null {
+  const leaf = new X509Certificate(cert);
+  const validTo = leaf.validToDate.getTime();
+  const left = validTo - Date.now();
+  if (left > 0) {
+    const lifetime = validTo - leaf.validFromDate.getTime();
+    if (left > Math.min(RENEW_WATCH_MS, lifetime / 4)) return null;
+    return `warning: TLS certificate valid until ${time(validTo)}, and it ends soon: ${TELL_THE_RELAY}`;
+  }
+  return `warning: TLS certificate expired on ${time(validTo)}; nobody can connect until it is renewed: ${TELL_THE_RELAY}`;
 }
 
 function databaseError(error: unknown, dbPath: string): unknown {
@@ -158,6 +201,13 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
   }
 }
 
+const timed = (line: string): string => `${new Date().toISOString()} ${line}`;
+const log = (line: string): void => console.log(timed(line));
+
+const COMMANDS = ['install', 'uninstall', 'invite', 'allow', 'people', 'remove'];
+/** Whether this is the relay, whose errors go to a log, or a command, whose errors a person reads at once. A guess until the options are read, which a mistyped one prevents. */
+let isRelay = !process.argv.slice(2).some((arg) => COMMANDS.includes(arg));
+
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -186,6 +236,7 @@ async function main(): Promise<void> {
   }
 
   const [command, ...names] = positionals;
+  isRelay = command === undefined;
   // The commands are about the installed relay, when there is one: what it was installed with stands until said otherwise.
   const kept = command === undefined ? {} : installedSettings();
   const dbPath = atHome(values.db ?? (process.env.COOP_DB || kept.db || join(homedir(), '.coop', 'server.db')));
@@ -228,19 +279,21 @@ async function main(): Promise<void> {
   if (installing) {
     if (port === 0) throw new Error('install needs a --port that stays the same');
     const known = address ?? kept.address;
+    const note = known ? checkAddress(relayAddress(known), port, tls) : '';
     const absolute = (path: string) => (path ? resolve(path) : '');
-    return install({
+    await install({
       host,
       port: String(port),
       db: resolve(dbPath),
       'tls-cert': absolute(certPath),
       'tls-key': absolute(keyPath),
       'offline-ttl-hours': String(ttlHours),
-      ...(known ? { address: relayAddress(known) } : {}),
+      ...(known ? { address: known } : {}),
     });
+    if (note) console.log(note);
+    return;
   }
 
-  const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
   const inUse = `port ${port} is in use, perhaps by a relay that already runs: stop it, or choose another --port`;
   if (port !== 0 && (await answers(host, port))) throw new Error(inUse);
   const server = await startServer({
@@ -255,6 +308,16 @@ async function main(): Promise<void> {
   }).catch((error: unknown) => {
     throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new Error(inUse) : databaseError(error, dbPath);
   });
+  let stopping = false;
+  const stop = (signal: NodeJS.Signals) => {
+    if (stopping) return;
+    stopping = true;
+    log(`coop-server was told to stop (${signal})`);
+    void server.close().then(() => process.exit(0));
+  };
+  // Before the line that says it listens: who reads that line may stop the relay at once.
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
   const scheme = server.tls ? 'wss' : 'ws';
   log(`coop-server ${BUILD} listening on ${scheme}://${host}:${server.port}${isLoopback(host) ? ' (this machine only: for teammates on your network, start it with --host 0.0.0.0)' : ''}`);
   if (!server.tls && !isLoopback(host)) {
@@ -263,28 +326,31 @@ async function main(): Promise<void> {
         'pass --tls-cert and --tls-key, or keep the relay inside a VPN or behind a TLS proxy.',
     );
   }
-  if (server.tls) {
+  if (server.tls && tls) {
+    // The pair in use: a renewal read on SIGHUP takes the place of the one the relay started with.
+    let current = tls;
     process.on('SIGHUP', () => {
       try {
         const reloaded = readTls(certPath, keyPath);
         server.reloadTls(reloaded);
+        current = reloaded;
         log(`TLS certificate and key read again: ${tlsValidity(reloaded.cert)}`);
       } catch (error) {
         log(`TLS certificate and key not reloaded, the old pair stays: ${error instanceof Error ? error.message : String(error)}`);
       }
     });
+    // Once a day, for as long as this relay runs, whether the certificate in use is still good.
+    setInterval(() => {
+      const warning = tlsRenewal(current.cert);
+      if (warning) log(warning);
+    }, DAY_MS).unref();
   }
   // Last: who reads this line may send a SIGHUP, which would end a relay that does not expect one yet.
   if (tls) log(tlsValidity(tls.cert));
-
-  const stop = () => {
-    void server.close().then(() => process.exit(0));
-  };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
 }
 
 main().catch((error: unknown) => {
-  console.error(`coop-server: ${error instanceof Error ? error.message : String(error)}`);
+  const said = `coop-server: ${error instanceof Error ? error.message : String(error)}`;
+  console.error(isRelay ? timed(said) : said);
   process.exit(1);
 });

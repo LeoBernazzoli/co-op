@@ -282,7 +282,8 @@ function slot(person) {
 }
 const nameOf = (person) => (person.own ? 'you' : person.user);
 const label = (node) => (node.symbol === '(top level)' ? 'top-level code' : node.symbol || 'whole file');
-const short = (id) => { const i = id.indexOf('#'); return i < 0 ? id : id.slice(i + 1); };
+/** As `splitNodeId` cuts it: a folder can have a `#` in its name too. */
+const cut = (id) => { const i = id.indexOf('#', id.lastIndexOf('/') + 1); return i < 0 ? [id, ''] : [id.slice(0, i), id.slice(i + 1)]; };
 
 function lightWords(light, now) {
   if (light.kind === 'intent') return ['plans to change', ''];
@@ -638,8 +639,8 @@ function renderLegend() {
 
 function overlapItem({ uses, ids, lights }) {
   const { now, people } = state;
-  const names = ids.map((id) => label({ symbol: id.includes('#') ? short(id) : '' }));
-  const paths = ids.map((id) => id.split('#')[0]);
+  const names = ids.map((id) => label({ symbol: cut(id)[1] }));
+  const paths = ids.map((id) => cut(id)[0]);
   const target = uses ? ids[1] : ids[0];
   return h('button', { class: `item${uses ? '' : ' clash'}`, 'data-key': `overlap|${uses}|${ids[0]}|${target}`, onclick: () => select(target) },
     h('div', { class: 't' }, uses ? names.join(' uses ') : `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}`),
@@ -648,7 +649,11 @@ function overlapItem({ uses, ids, lights }) {
 }
 
 function nodeLink(id) {
-  return h('button', { class: 'link', 'data-key': `link|${id}`, onclick: () => select(id) }, id);
+  return h('button', { class: 'link', 'data-key': `link|${id}`, onclick: () => {
+    const details = select(id);
+    $('side').focus({ preventScroll: true });
+    return details;
+  } }, id);
 }
 
 function renderSide() {
@@ -665,7 +670,7 @@ function renderSide() {
       box.append(h('div', { class: 'sub' }, 'Who'));
       for (const light of node.lights) if (people[light.person]) box.append(whoLine('item who', people[light.person], light, now));
     }
-    const decided = state.decisions.filter((d) => d.node === selected || (full && d.node.startsWith(`${selected}#`)));
+    const decided = state.decisions.filter((d) => d.node === selected || (full && cut(d.node)[0] === selected));
     if (decided.length) {
       box.append(h('div', { class: 'sub' }, 'Decided'));
       for (const d of decided) box.append(decisionItem(d, false));
@@ -712,7 +717,7 @@ function renderSide() {
 }
 
 function decisionItem(d, plain) {
-  const flags = [d.gone && 'the declaration no longer exists here', d.changes && `${d.changes} commit${d.changes === 1 ? '' : 's'} to the file since`].filter(Boolean);
+  const flags = [d.gone && 'the declaration no longer exists here', d.noFile && 'the file is not in this checkout', d.changes && `${d.changes} commit${d.changes === 1 ? '' : 's'} to the file since`].filter(Boolean);
   return h('div', { class: 'item' },
     h('div', { class: 'quote', style: 'margin-top: 0' }, d.text),
     h('div', { class: 'meta' }, `${d.author} · ${ago(state.now - d.at)}${flags.length ? ` · ${flags.join(' · ')}` : ''}${plain ? '' : ''}`));

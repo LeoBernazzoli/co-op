@@ -13,7 +13,7 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
 import { Language, Parser, type Node, type Tree } from 'web-tree-sitter';
-import { commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
+import { commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, pythonEnum, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
@@ -195,6 +195,57 @@ function withPlainImportTypes(source: string): string {
   return whole && !open.length ? plain : source;
 }
 
+/** What `withOverloadsApart` goes over: comments and texts as a whole, one without an end too; words; and signs. */
+const TYPE_TOKENS = /(\/\/.*|\/\*[^]*?(?:\*\/|$))|'(?:[^'\\\n]+|\\.)*'?|"(?:[^"\\\n]+|\\.)*"?|`(?:[^`\\]+|\\[^])*`?|[\p{L}\p{N}_$]+|=>|\S/gu;
+/** The words in a type that it cannot end with. */
+const BEFORE_A_TYPE = /^(?:abstract|asserts|extends|import|infer|is|keyof|new|readonly|typeof|unique)$/;
+
+/**
+ * An `interface` or a `type` with `;` in the space before a line that starts with `<T>(`, where the line before it has none: for TypeScript the
+ * line break ends the type there, and the grammar takes `<T>` for a part of it. Only there: in a value, and in JSX, such a line goes on.
+ */
+function withOverloadsApart(source: string): string {
+  let out = '';
+  let done = 0;
+  // The brackets that are open since the `interface` or the `type`; null outside of one.
+  let open: string[] | null = null;
+  // Past the `=` of a `type`.
+  let assigned = false;
+  // What comes before the token, comments aside, and where that ends.
+  let last = '';
+  let end = 0;
+  for (const { 0: token, 1: comment, index } of source.matchAll(TYPE_TOKENS)) {
+    if (comment) continue;
+    const word = /^[\p{L}\p{N}_$]/u.test(token);
+    // Whether a type can end with what comes before.
+    const ended = last !== '=>' && /[\p{L}\p{N}_$'"`>)\]}]$/u.test(last) && !BEFORE_A_TYPE.test(last);
+    if (!open) {
+      if (word && /^(interface|type)$/.test(last)) {
+        open = [];
+        assigned = false;
+      }
+    } else if (!open.length && (assigned ? /^[;,=]$/.test(token) || (ended && (word ? !/^(extends|is)$/.test(token) : /^[({]$/.test(token))) : !word && !/^[<{.,=]$/.test(token))) {
+      // What cannot go on with it is the next statement: nothing else says where a `type` ends.
+      open = null;
+    } else if (/^[<([{]$/.test(token)) {
+      if (token === '<' && ended && open.at(-1) === '{') {
+        const gap = source.slice(end, index);
+        if (gap.includes('\n')) {
+          out += source.slice(done, end) + gap.replace(/[^\n]/g, ' ').replace(' ', ';');
+          done = index;
+        }
+      }
+      open.push(token);
+    } else if (/^[>)\]}]$/.test(token)) {
+      const pair = `${open.pop()}${token}`;
+      if (!/^(<>|\(\)|\[\]|\{\})$/.test(pair) || (pair === '{}' && !assigned && !open.length)) open = null;
+    } else if (token === '=' && !open.length) assigned = true;
+    last = token;
+    end = index + token.length;
+  }
+  return out + source.slice(done);
+}
+
 /** What `withoutUnsupportedJava` goes over as a whole, comments and strings; an import of a module, as from Java 25; a type-use annotation just before varargs `...`, which the grammar takes for an error; and where a type begins. Not `import module.Cart;`, where `module` is a package. */
 const JAVA_TOKEN =
   /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
@@ -258,10 +309,11 @@ function withoutLazy(source: string): string {
   return source.replace(PYTHON_LAZY_IMPORT, (_, indent: string, gap: string, keyword: string) => indent + keyword + ' '.repeat(4 + gap.length));
 }
 
-/** The same code, as long, without what a grammar takes for an error although the language does not. */
+/** The same code, as long, with a variable called `using` under another name: the grammar takes each of them for the declaration. */
 function withPlainUsing(source: string): string {
   if (!/\busing\b/.test(source)) return source;
-  const templateDepths: number[] = [];
+  // Those that are open, with a backtick for the `${` of a template. After a comma a name stands between braces, and a variable between the others.
+  const brackets: string[] = [];
   let out = '';
   let i = 0;
 
@@ -277,7 +329,7 @@ function withPlainUsing(source: string): string {
         return;
       } else if (ch === '$' && source[i + 1] === '{') {
         i += 2;
-        templateDepths.push(1);
+        brackets.push('`');
         out += source.slice(start, i);
         return;
       } else {
@@ -288,7 +340,7 @@ function withPlainUsing(source: string): string {
   };
 
   const token =
-    /\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)|'(?:\\[^]|[^'\\\n])*'|"(?:\\[^]|[^"\\\n])*"|`|[{}]|\bfor\s*\(\s*(?:await\s+)?using(?=\s+[\p{L}_$][\p{L}\p{N}_$]*\s+(?:of|in)\b)|\busing\b/gu;
+    /\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)|'(?:\\[^]|[^'\\\n])*'|"(?:\\[^]|[^"\\\n])*"|`|[{}()[\]]|\bfor\s*\(\s*(?:await\s+)?using(?=\s+[\p{L}_$][\p{L}\p{N}_$]*\s+(?:of|in)\b)|\busing\b/gu;
 
   while (i < source.length) {
     token.lastIndex = i;
@@ -306,22 +358,21 @@ function withPlainUsing(source: string): string {
       scanTemplate();
       continue;
     }
-    if (part === '{') {
-      if (templateDepths.length) templateDepths[templateDepths.length - 1]! += 1;
+    if (part === '{' || part === '(' || part === '[') {
+      brackets.push(part);
+      out += part;
+      continue;
+    }
+    if (part === ')' || part === ']') {
+      if (brackets.at(-1) === (part === ')' ? '(' : '[')) brackets.pop();
       out += part;
       continue;
     }
     if (part === '}') {
       out += part;
-      if (templateDepths.length) {
-        const depth = templateDepths[templateDepths.length - 1]! - 1;
-        if (depth === 0) {
-          templateDepths.pop();
-          scanTemplate();
-        } else {
-          templateDepths[templateDepths.length - 1] = depth;
-        }
-      }
+      // What a regular expression or a text left open is closed with the braces around it.
+      while (brackets.length && !'{`'.includes(brackets.at(-1)!)) brackets.pop();
+      if (brackets.pop() === '`') scanTemplate();
       continue;
     }
     if (part !== 'using' && !part.startsWith('for')) {
@@ -333,8 +384,8 @@ function withPlainUsing(source: string): string {
       continue;
     }
 
-    const before = source.slice(0, match.index);
-    const after = source.slice(i);
+    const before = source.slice(Math.max(0, match.index - 200), match.index);
+    const after = source.slice(i, i + 200);
     const isUsingDecl =
       /(?:^|[;{}\n)]|=>)\s*(?:await\s+)?$/u.test(before) &&
       /^\s+[\p{L}_$][\p{L}\p{N}_$]*\s*(?::[^=\n;{}()]*)?=/u.test(after);
@@ -352,13 +403,15 @@ function withPlainUsing(source: string): string {
     const isPreservedName =
       /(?<!\.)\.\s*$/u.test(before) ||
       /(?:^|[^\p{L}\p{N}_$.])(?:function\s*\*?|class|interface|type|enum|namespace|const|let|var|import|export|as)\s+$/u.test(before) ||
-      (/(?:^|[,{;])\s*(?:(?:readonly|public|private|protected|static|abstract|override|async|get|set)\s+|\*\s*)?$/u.test(before) &&
-        /^\s*(?::(?!=)|[?!]?\s*\(|[,}]|\bas\b)/u.test(after));
+      (brackets.at(-1) === '{' &&
+        /(?:^|[,{;])\s*(?:(?:readonly|public|private|protected|static|abstract|override|async|get|set)\s+|\*\s*)?$/u.test(before) &&
+        /^\s*(?:[?!]?\s*(?::(?!=)|\((?:[^()]|\([^()]*\))*\)\s*[:{])|[,}]|\bas\b)/u.test(after));
     out += isPreservedName ? part : 'usin_';
   }
   return out;
 }
 
+/** The same code, as long, without what a grammar takes for an error although the language does not. */
 function readable(source: string, grammar: Grammar, parser: Parser): string {
   // `len` takes any value, and is no name of the package either.
   if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
@@ -367,7 +420,29 @@ function readable(source: string, grammar: Grammar, parser: Parser): string {
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
-  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'))), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *')))), parser);
+}
+
+/** What starts a comment, or a raw string of Rust, and what ends it. */
+const COMMENT = { start: /\/\*/g, end: '*/' };
+const RAW_STRING = { start: /r#+(?=")/g, end: '"#' };
+
+/** So many of them without an end take no time. In most files they are in a text, such as `'src/*'`, and need no second look. */
+const FEW_OPEN = 20;
+
+/**
+ * The same code, as long, with signs that no language knows for the starts of comments that never end. At each of those the parser looks for the end
+ * up to the end of the file, and it need not report an error while it does: 12 kB of Go took 12 seconds. In a text the signs change nothing but the text.
+ */
+function withoutOpenComments(source: string, grammar: Grammar): string {
+  if (grammar === 'python') return source;
+  // The comments of Rust are looked for in one pass by its grammar, but not by `RUST_TOKEN`.
+  return (grammar === 'rust' ? [COMMENT, RAW_STRING] : [COMMENT]).reduce((text, { start, end }) => {
+    const last = text.lastIndexOf(end);
+    const rest = text.slice(last < 0 ? 0 : last + end.length);
+    if ((rest.match(start)?.length ?? 0) <= FEW_OPEN) return text;
+    return text.slice(0, text.length - rest.length) + rest.replace(start, (open) => '\u0001'.repeat(open.length));
+  }, source);
 }
 
 /** How long a text with an error in it may hold the parser, which some of them slow down a hundred times: after that it is one that cannot be read. Of processor time: on a busy machine the same text gives the same answer. */
@@ -407,13 +482,20 @@ export function loadExtractor(): Promise<Extractor> {
         if (!tree) parser.reset();
         return tree;
       };
-      let tree = parse(source);
-      if (!tree || tree.rootNode.hasError) {
-        const again = readable(source, grammar, parser);
-        if (again !== source) {
-          tree?.delete();
-          tree = parse(again);
-        }
+      const read = (text: string): Tree | null => {
+        const tree = parse(text);
+        if (tree && !tree.rootNode.hasError) return tree;
+        const again = readable(text, grammar, parser);
+        if (again === text) return tree;
+        tree?.delete();
+        return parse(again);
+      };
+      const closed = withoutOpenComments(source, grammar);
+      let tree = read(closed);
+      if (closed !== source && tree && !tree.rootNode.hasError) {
+        // They were all in texts, and what those say counts.
+        tree.delete();
+        tree = read(source);
       }
       if (!tree) return null;
       try {
@@ -851,17 +933,36 @@ function extractPython(root: Node, check?: Check): FileInfo {
   if (check === 'exports') {
     info.namedExports = new Map();
     info.signatures = new Map();
+    info.enums = new Map();
   }
   const handled = new Set<ImportInfo>();
   const known = new Map<number, boolean>();
+  /** What has its name from Python's `enum` or `pydantic` and from nowhere else: `enum.Enum`, `pydantic.BaseModel`, or `enum.*` for the module. */
+  const standard = new Map<string, string>();
   // A name bound twice is one or the other: what is known of it no longer holds.
-  const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null): void => {
+  const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null, members: Set<string> | null = null): void => {
     // A module with `__getattr__` can supply any name.
     if (name === '__getattr__') bind('?'), (name = '*');
     const again = info.namedExports?.has(name);
     info.namedExports?.set(name, again ? null : fields);
     info.signatures?.delete(name);
     if (signature && !again) info.signatures?.set(name, signature);
+    info.enums?.delete(name);
+    if (members && !again) info.enums?.set(name, members);
+    standard.delete(name);
+  };
+  /** Whether a class has no base but one of Python's own enums, with `str` or `int` beside it. */
+  const isEnum = (definition: Node): boolean => {
+    const bases = (definition.childForFieldName('superclasses')?.namedChildren ?? []).map((base) => base?.text ?? '');
+    const own = bases.filter((base) => !/^(str|int)$/.test(base) || info.namedExports?.has(base));
+    const [local = '', ...rest] = own[0]?.split('.') ?? [];
+    return own.length === 1 && /^enum\.(\*\.)?(Enum|IntEnum|StrEnum|Flag|IntFlag)$/.test([standard.get(local), ...rest].join('.'));
+  };
+  /** Whether a class has no base but `BaseModel` from `pydantic`. */
+  const isModel = (definition: Node): boolean => {
+    const bases = (definition.childForFieldName('superclasses')?.namedChildren ?? []).map((base) => base?.text ?? '');
+    const [local = '', ...rest] = bases[0]?.split('.') ?? [];
+    return bases.length === 1 && /^pydantic\.(\*\.)?BaseModel$/.test([standard.get(local), ...rest].join('.'));
   };
   const visit = (block: Node, owner: string | null, top: boolean): void => {
     for (const statement of named(block)) {
@@ -873,7 +974,10 @@ function extractPython(root: Node, check?: Check): FileInfo {
           info.imports.push(item);
           // A name imported at module level can be imported from here in turn.
           if (item.imported !== '*') info.reexports.push({ exported: item.local, imported: item.imported, from: item.from });
+          const qualified = `${item.from}.${item.imported}`;
+          const isOnly = !info.namedExports?.has(item.local) || standard.get(item.local) === qualified;
           bind(item.local);
+          if ((item.from === 'enum' || item.from === 'pydantic') && isOnly) standard.set(item.local, qualified);
           if (check === 'imports' && isHandled(node, known)) handled.add(item);
         }
         const from = pythonModule(node.childForFieldName('module_name')?.text ?? '');
@@ -892,7 +996,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
         if (owner) continue;
         const decorators = named(statement).filter((child) => child.type === 'decorator');
         if (!top || !check) bind(name);
-        else if (kind === 'class') bind(name, pythonFields(node, decorators));
+        else if (kind === 'class') bind(name, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null);
         else bind(name, null, decorators.length ? null : pythonSignature(node));
         const body = node.childForFieldName('body');
         if (top && kind === 'class' && body) visit(body, name, true);
@@ -924,6 +1028,8 @@ function extractPython(root: Node, check?: Check): FileInfo {
   for (const node of check === 'exports' ? root.descendantsOfType(['for_statement', 'as_pattern_target', 'named_expression']) : []) {
     if (node && !isInner(node)) targetNames(node.childForFieldName('left') ?? node.childForFieldName('name') ?? node).forEach((name) => bind(name));
   }
+  // An enum can be given members after its class: `for name in names: setattr(Status, name, name)`.
+  for (const name of info.enums?.keys() ?? []) if (new RegExp(`\\bsetattr\\(\\s*${name}\\b|\\b(extend_enum|_add_alias_)\\(`).test(root.text)) info.enums?.delete(name);
   if (check === 'imports') {
     info.modules = [];
     const inner: ImportInfo[] = [];

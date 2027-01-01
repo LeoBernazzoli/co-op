@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Stack, snapshotHash } from '../packages/daemon/src/stack.ts';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
-import { FILES, FRESH, LIST, NEW, NOTE, setup as setup3 } from './three.mjs';
+import { FILES, FRESH, LIST, NEW, NOTE, TWO, setup as setup3 } from './three.mjs';
 
 const flow = 'start()\nvalidate()\nprocessData()\nfinish()\n';
 const local = flow.replace('start()', 'localStart()');
@@ -260,6 +260,20 @@ test('a file she moved with the lines both wrote is not said to have lost them',
   assert.doesNotMatch(await w.adopt(bob, '--all', '--from', 'alice'), /gone here/);
   assert.equal(existsSync(join(bob.clone, LIST)), false);
   assert.equal(w.read(bob, 'src/moved.ts'), both);
+});
+
+test('a file she moved since co-op looked at her files comes with adopt --all under its new name, on main before or not (#627)', async (t) => {
+  const w = await setup3(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, TWO);
+  // Nothing has looked at her files when bob's command starts: his board has the old name only.
+  await git(alice.clone, 'mv', LIST, 'src/moved.ts');
+  await w.adopt(bob, '--all', '--from', 'alice');
+  assert.equal(existsSync(join(bob.clone, LIST)), false);
+  assert.equal(w.read(bob, 'src/moved.ts'), TWO);
+  renameSync(join(alice.clone, 'src/moved.ts'), join(alice.clone, 'src/again.ts'));
+  await w.adopt(bob, '--all', '--from', 'alice');
+  assert.equal(w.read(bob, 'src/again.ts'), TWO);
 });
 
 test('failure to discard an unused snapshot does not undo a saved adoption', (t) => {

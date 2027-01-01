@@ -505,13 +505,33 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     const whole = commit && (await gitResult(repo.root, ['rev-parse', `${commit}^{tree}`])).stdout.trim();
     return whole ? { tree: whole, joined } : null;
   };
+  /** The files where git, which makes `tree` of `ours` and the target, puts in once more what is on the target already, and calls it no conflict (#263). */
+  const twiceIn = async (ours: string, tree: string, among: Iterable<[string, { user: string }]>, conflicts: RestackResult['conflicts'] = []): Promise<RestackResult['missing']> => {
+    const twice: RestackResult['missing'] = [];
+    const silent = [...among].flatMap(([path, { user }]) => (conflicts.some((conflict) => conflict.path === path) ? [] : [{ path, user }]));
+    for await (const file of readTogether(repo.root, [ours, theirs, tree, fork], silent)) {
+      const [mine, main, now, atFork] = await Promise.all([ours, theirs, tree, fork].map((commit) => fileAt(repo.root, commit, file.path)));
+      if (mine == null || main == null || now == null) continue;
+      if (putTwice(atFork ?? null, main, now, (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '--histogram', '-U0', ours, tree, '--', file.path])).stdout)) twice.push(file);
+    }
+    return twice;
+  };
+  /** Stops where it does that in a file that waits. */
+  const stopTwice = async (ours: string, tree: string, base: string, conflicts: RestackResult['conflicts'] = []): Promise<RestackResult | null> => {
+    const twice = await twiceIn(ours, tree, waits, conflicts);
+    const names = twice.map(({ path }) => path);
+    return twice.length ? result({ status: 'conflicts', files, conflicts: names.map((path) => ({ path, count: 0 })), missing: twice, fork: base, error: `git would put lines that this branch and ${name} both have there twice, without a conflict: ${names.join(', ')}` }) : null;
+  };
   if (landed.length === 0 && !partly && back.length < known.length) {
     const others = [...new Set(known.map((item) => item.user))].join(', ');
-    if (taken.length) return result({ status: 'waiting', files, error: `none of the work this branch shares with ${others} is on ${name} yet` });
-    // Others build on this branch and it on nobody: it goes in by a plain merge, which can conflict as any other.
     const plain = await gitResult(repo.root, ['merge-tree', '--write-tree', head, theirs], { timeoutMs: 60_000 });
-    const conflicts = plain.code === 1 ? await conflictsIn(plain.stdout, plain.stdout.split('\n')[0]?.trim() ?? '') : [];
-    return result({ status: 'waiting', files, conflicts, error: `this branch waits for nobody: ${others} built on it, and none of that is on ${name} yet` });
+    const tree = plain.stdout.split('\n')[0]?.trim() ?? '';
+    const conflicts = plain.code === 1 ? await conflictsIn(plain.stdout, tree) : [];
+    // Who waits may merge the target all the same, and only here is it known what git does then (#907).
+    if (taken.length) return (tree && (await stopTwice(head, tree, fork, conflicts))) || result({ status: 'waiting', files, error: `none of the work this branch shares with ${others} is on ${name} yet` });
+    // Others build on this branch and it on nobody: it goes in by a plain merge, which can conflict as any other, or have lines twice (#912).
+    const twice = tree ? await twiceIn(head, tree, new Map(given.map((item) => [item.path, item])), conflicts) : [];
+    return result({ status: 'waiting', files, conflicts: [...conflicts, ...twice.map(({ path }) => ({ path, count: 0 }))], error: `this branch waits for nobody: ${others} built on it, and none of that is on ${name} yet` });
   }
   const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join(stateDir(repo), 'restack.index'));
   const ours = mended.size ? await commitWithFiles(repo.root, head, mended, `coop: ${branch}, with what it had undone`, join(stateDir(repo), 'restack.index')) : head;
@@ -531,7 +551,8 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     ({ tree, joined } = whole);
   } else if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split('\n')[0] ?? 'no output'}`, { onto: name, files });
 
-  const twice: RestackResult['missing'] = [];
+  const stop = await stopTwice(ours, tree, base);
+  if (stop) return stop;
   // No side's lines go without a word: see `lostInMerge`.
   const merges = new Set([...bases.keys(), ...others.keys(), ...waits.keys(), ...joined.map((file) => file.path)]);
   for await (const { path } of readTogether(repo.root, [ours, theirs, tree, fork], [...merges].map((path) => ({ path })))) {
@@ -540,14 +561,11 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     // A deletion taken from a teammate whose other work is on the target, and the deletion is not.
     if (from && now === null && mine === null && main !== null && !carried.has(path) && files.some((file) => file.landed && file.user === from.user)) noteUndone(path, from.user, false);
     if (now === null || mine === null || main === null) continue;
-    // Of a file that waits, git can put in once more what is on the target already, and calls it no conflict (#263).
-    const waiting = waits.get(path);
-    if (waiting && putTwice(atFork, main, now, (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '--histogram', '-U0', ours, tree, '--', path])).stdout)) twice.push({ path, user: waiting.user });
     const lost = async (side: string, other: string, steps?: () => Promise<(string | null)[]>): Promise<boolean> =>
       from !== undefined &&
       (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout, steps)).length > 0;
     // Taken out here and moved on main: git puts it back, though before the merge it may have seemed to be missing (#263).
-    const [his, used] = [waiting ?? from, bases.has(path) ? (bases.get(path) as string | null) : atFork];
+    const [his, used] = [waits.get(path) ?? from, bases.has(path) ? (bases.get(path) as string | null) : atFork];
     const back = his && cameBack(used, his.version, mine, main, now);
     if (back && !lacks(atFork, main, now)) undone.splice(0, undone.length, ...undone.filter((file) => file.path !== path));
     if (back) noteUndone(path, his.user, true);
@@ -565,7 +583,6 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     const [asIs, asRecorded] = [await mergeFile(mine, used ?? '', main), await mergeFile((await fileAt(repo.root, head, path)) ?? '', other.text, main)];
     if (asIs.merged !== asRecorded.merged) noteUndone(path, other.user, true, other.given);
   }
-  if (twice.length) return result({ status: 'conflicts', files, conflicts: twice.map(({ path }) => ({ path, count: 0 })), missing: twice, fork: base, error: `git would put lines that this branch and ${name} both have there twice, without a conflict: ${twice.map(({ path }) => path).join(', ')}` });
 
   const theirNames = [...new Set(files.filter((file) => file.landed || file.back || bases.has(file.path)).map((file) => file.user))].join(', ');
   const message =

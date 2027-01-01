@@ -18,6 +18,8 @@ export interface SymbolInfo {
   result?: string;
   /** Java, C#: the namespace its outermost type is in; none for the global one. */
   namespace?: string;
+  /** C#: a static class, which no value has as its type. */
+  isStatic?: true;
 }
 
 /** Go, only for an import check: a name the file uses and does not declare in a scope of its own. */
@@ -36,7 +38,7 @@ export interface Use {
   steps?: string[];
   held?: true;
   literals?: Literal[];
-  /** C#: its first name may be a property as well as a type; only that of an enum is surely one. */
+  /** C#: its first name may also be a property from a base: `typeImports` tells. */
   bare?: true;
   heir?: Heir;
 }
@@ -60,7 +62,7 @@ export interface ImportInfo {
   from: string;
   /** Only for an import check. Fields used on values explicitly typed with this import; in Python also those given by keyword to `Name(...)`. */
   fields?: string[];
-  /** TypeScript: what is read on the import itself, `Status.Active`. Only those of an enum are compared. */
+  /** TypeScript, Python: what is read on the import itself, `Status.Active`. Only those of an enum are compared. */
   members?: string[];
   /** Only for an import check. The attribute names of each `<Name ... />`, with `children` when it has any, and the argument count of each `name(...)`; none for a use with a spread. */
   jsx?: string[][];
@@ -153,7 +155,7 @@ export interface FileInfo {
   modules?: { from: string; names: string[] }[];
   /** Only for an export check. `?`: there may be others that are not here. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field. */
   namedExports?: Map<string, Set<string> | null>;
-  /** TypeScript, only for an export check: the exported enums of which every member is known. */
+  /** TypeScript, Python, only for an export check: the exported enums of which every member is known. */
   enums?: Map<string, Set<string>>;
   /** TypeScript, Go, only for an export check: what the file declares, imports or exports twice, where the language takes it once. */
   repeated?: string[];
@@ -178,8 +180,16 @@ export const TOP_LEVEL = '(top level)';
 export const nodeId = (path: string, symbol?: string): string => (symbol ? `${path}#${symbol}` : path);
 
 export function splitNodeId(id: string): { path: string; symbol: string } {
-  const hash = id.indexOf('#');
+  // A folder can have a `#` in its name (`C#/Price.cs`), and a declaration has no `/`.
+  const hash = id.indexOf('#', id.lastIndexOf('/') + 1);
   return hash < 0 ? { path: id, symbol: '' } : { path: id.slice(0, hash), symbol: id.slice(hash + 1) };
+}
+
+/** The element a Java or C# loop gets from an array or a list with one known element type. */
+export function listElement(text: string): string | null {
+  const type = text.replace(/\s+/g, '').replace(/\?$/, '');
+  const inner = type.endsWith('[]') ? type.slice(0, -2) : /^(?:List|IReadOnlyList|IList|IEnumerable|ArrayList|Iterable)<(.+)>$/.exec(type)?.[1];
+  return inner && /^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(inner) ? inner : null;
 }
 
 /** `Class.member` -> `Class`. */
