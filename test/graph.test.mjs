@@ -2310,6 +2310,48 @@ test('TypeScript: a type in front of a backtick, or that of a module in front of
   assert.deepEqual(symbols('Page.tsx', page)?.map((symbol) => symbol.name), ['Page', 'T']);
 });
 
+test('TypeScript: a line that starts with <T>, after one without a semicolon, does not hide the file (#867)', async (t) => {
+  /** An interface and a type with these two lines, and what comes after them. */
+  const get = (first, second, between = '\n  ') => `import type { Row } from './row'\n\nexport interface Get {\n  ${first}${between}${second}\n}\n\nexport type Load = Row & {\n  of: {\n    ${first}${between}  ${second}\n  }\n}\n\nexport const timeout = 1000\n`;
+  const first = '(key: string): Promise<string>';
+  const second = '<T>(key: string, parse: (text: string) => T): Promise<T>';
+  /** What it declares; nothing when the file counts as half-written. */
+  const symbols = (path, code) => extract(path, code, 'imports') && extract(path, code).symbols.map((symbol) => `${symbol.name} ${symbol.startLine}`);
+  for (const ext of ['ts', 'tsx']) {
+    /** The same as with a semicolon between the two. */
+    const same = (one, two, between = '\n  ') => {
+      const [without, withOne] = [get(one, two, between), get(`${one};`, two, between)].map((code) => extract(`get.${ext}`, code, 'imports') && extract(`get.${ext}`, code));
+      assert(withOne, `${ext} with a semicolon: ${one}${between}${two}`);
+      assert.deepEqual(without, withOne, `${ext} ${one}${between}${two}`);
+    };
+    for (const end of ['Row', 'void', 'Promise<string>', 'Row[]', "Row['id']", '{ of: Row }', '(Row | null)', "'a>'", '`a${string}`', '1', '() => void', 'string // it\'s "on" {', 'string /* < */']) same(`(key: string): ${end}`, second);
+    same('of: Row', second);
+    same('new (key: string): Row', second);
+    same(first, `${second}\n  <K>(key: K): K\n  <K, V>(key: K, value: V): V`);
+    for (const start of ['<T extends Row<string>, K = string>', "<\n    T extends Row<'>'>, // one, >\n    K = (key: string) => Row,\n  >", '<T> /* any */ ', '<T> // any\n  ']) same(first, `${start}(key: string): T`);
+    for (const between of ['\n\n  ', '\r\n  ', '\n\t', '\n  // one <\n  ', '\n  /* one\n     { two */\n  ', '\n  /* one */ ', ' // one\n', ' \n', '\n/* one */\n', '\n/* one */']) same(first, second, between);
+    // Beside one where no type ends before the `<`, or a `,` ends it.
+    for (const on of ['of:\n  <T>(key: T) => T', 'of: (key: string) =>\n  <T>(key: T) => T', 'of: Row |\n  (<T>(key: T) => T)', 'of: Row extends\n  <T>(key: T) => T ? 1 : 2', 'of\n  <T>(key: T): T', 'of?\n  <T>(key: T): T', 'new\n  <T>(key: T): Row', '<T>(key: T): T', 'of: Row,\n  <T>(key: T): T'])
+      assert(extract(`on.${ext}`, get(on, `${first}\n  ${second}`), 'imports'), `${ext} ${on}`);
+    // And what is no type, which comes after one.
+    const after = `type Row = A & B\nconst a = {\n  b: c\n  <T>(d),\n}\ntype Of<T = { a: 1 }> = T\nfoo({\n  b: c\n  <T>(d),\n})\nexport const last = () => (a) < (b)\n`;
+    assert.deepEqual(symbols(`after.${ext}`, `${get(first, second)}${after}`), symbols(`after.${ext}`, `${get(`${first};`, second)}${after}`), ext);
+    for (const half of [`${second.slice(0, -3)}<`, '<T', '<T>', '<T>(key: string', '<>(key: string): T', '<T,,>(key: string): T', '<string>', `${second}\n  of: {`]) assert.equal(extract(`half.${ext}`, get(first, half), 'imports'), null, `${ext} ${half}`);
+    // A teammate renames what is beside it, and what it names.
+    const files = { [`get.${ext}`]: get(first, '<T extends Row>(key: T): T'), 'row.ts': 'export interface Row { id: number }\n' };
+    const his = { [`get.${ext}`]: files[`get.${ext}`].replace('timeout', 'limit'), 'row.ts': 'export interface Line { id: number }\n' };
+    assert.deepEqual(await told(t, files, his, 'use.ts', "import { timeout } from './get'\nexport const twice = timeout * 2\n"), ['timeout']);
+    assert.deepEqual(await told(t, files, his, `get.${ext}`, files[`get.${ext}`]), ['Row']);
+  }
+  const page = (text) => `type Props = { of: string }\nexport const Page = ({ of }: Props) => (\n  <p title="a&b">\n    The interface of {of}${text}\n    <b>(one)</b> it's\n    {of &&\n      <b>(two)</b>}\n    <b>(three)</b>\n  </p>\n)\nexport const last = 1\n`;
+  for (const text of ['', ' & type a = {of}']) assert.deepEqual(symbols('Page.tsx', page(text)), ['Props 1', 'Page 2', 'last 11'], text);
+  // One pass: a pattern that looks back over what stands before a `<` takes minutes here.
+  const before = process.cpuUsage();
+  for (const long of ['/', ' ', '/ ', "\\'", '`', '<', '\n', '\n<', '{\n<', 'type '])
+    for (const start of ['', 'export interface Get {\n  (key: string): string']) extract('long.ts', `let broken = ;\n${start}${long.repeat(100_000 / long.length)}\n  <T>(key: T): T\n}\n`, 'imports');
+  assert(process.cpuUsage(before).user < 4e6, `${process.cpuUsage(before).user / 1000} ms`);
+});
+
 test("TypeScript: what follows import('./row').Row in a type does not hide the file (#844)", async (t) => {
   const page = (type) => `import type { Item, Key } from './row';\nimport { total } from './money';\n\nexport function page(rows: ${type}, more = total) {\n  return (await import('./list')).list[0] ?? import('./more').then((m) => m.rows[0]);\n}\nexport const last = 1;\n`;
   const types = {

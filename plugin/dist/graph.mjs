@@ -6108,6 +6108,44 @@ function withPlainImportTypes(source) {
   });
   return whole && !open.length ? plain2 : source;
 }
+var TYPE_TOKENS = /(\/\/.*|\/\*[^]*?(?:\*\/|$))|'(?:[^'\\\n]+|\\.)*'?|"(?:[^"\\\n]+|\\.)*"?|`(?:[^`\\]+|\\[^])*`?|[\p{L}\p{N}_$]+|=>|\S/gu;
+var BEFORE_A_TYPE = /^(?:abstract|asserts|extends|import|infer|is|keyof|new|readonly|typeof|unique)$/;
+function withOverloadsApart(source) {
+  let out2 = "";
+  let done = 0;
+  let open = null;
+  let assigned = false;
+  let last = "";
+  let end = 0;
+  for (const { 0: token, 1: comment, index } of source.matchAll(TYPE_TOKENS)) {
+    if (comment) continue;
+    const word = /^[\p{L}\p{N}_$]/u.test(token);
+    const ended = last !== "=>" && /[\p{L}\p{N}_$'"`>)\]}]$/u.test(last) && !BEFORE_A_TYPE.test(last);
+    if (!open) {
+      if (word && /^(interface|type)$/.test(last)) {
+        open = [];
+        assigned = false;
+      }
+    } else if (!open.length && (assigned ? /^[;,=]$/.test(token) || ended && (word ? !/^(extends|is)$/.test(token) : /^[({]$/.test(token)) : !word && !/^[<{.,=]$/.test(token))) {
+      open = null;
+    } else if (/^[<([{]$/.test(token)) {
+      if (token === "<" && ended && open.at(-1) === "{") {
+        const gap = source.slice(end, index);
+        if (gap.includes("\n")) {
+          out2 += source.slice(done, end) + gap.replace(/[^\n]/g, " ").replace(" ", ";");
+          done = index;
+        }
+      }
+      open.push(token);
+    } else if (/^[>)\]}]$/.test(token)) {
+      const pair = `${open.pop()}${token}`;
+      if (!/^(<>|\(\)|\[\]|\{\})$/.test(pair) || pair === "{}" && !assigned && !open.length) open = null;
+    } else if (token === "=" && !open.length) assigned = true;
+    last = token;
+    end = index + token.length;
+  }
+  return out2 + source.slice(done);
+}
 var JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
 var JAVA_ANNOTATION = /@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?/yu;
 var JAVA_SPACE = /\s*/y;
@@ -6163,7 +6201,7 @@ function readable(source, grammar, parser) {
   if (grammar === "java") return withoutUnsupportedJava(source);
   if (grammar === "rust") return readableRust(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
-  return withPlainTypeArguments(withPlainImportTypes(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *")), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"))), parser);
 }
 var MAX_BROKEN_MS = 300;
 var loading = null;

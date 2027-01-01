@@ -195,6 +195,57 @@ function withPlainImportTypes(source: string): string {
   return whole && !open.length ? plain : source;
 }
 
+/** What `withOverloadsApart` goes over: comments and texts as a whole, one without an end too; words; and signs. */
+const TYPE_TOKENS = /(\/\/.*|\/\*[^]*?(?:\*\/|$))|'(?:[^'\\\n]+|\\.)*'?|"(?:[^"\\\n]+|\\.)*"?|`(?:[^`\\]+|\\[^])*`?|[\p{L}\p{N}_$]+|=>|\S/gu;
+/** The words in a type that it cannot end with. */
+const BEFORE_A_TYPE = /^(?:abstract|asserts|extends|import|infer|is|keyof|new|readonly|typeof|unique)$/;
+
+/**
+ * An `interface` or a `type` with `;` in the space before a line that starts with `<T>(`, where the line before it has none: for TypeScript the
+ * line break ends the type there, and the grammar takes `<T>` for a part of it. Only there: in a value, and in JSX, such a line goes on.
+ */
+function withOverloadsApart(source: string): string {
+  let out = '';
+  let done = 0;
+  // The brackets that are open since the `interface` or the `type`; null outside of one.
+  let open: string[] | null = null;
+  // Past the `=` of a `type`.
+  let assigned = false;
+  // What comes before the token, comments aside, and where that ends.
+  let last = '';
+  let end = 0;
+  for (const { 0: token, 1: comment, index } of source.matchAll(TYPE_TOKENS)) {
+    if (comment) continue;
+    const word = /^[\p{L}\p{N}_$]/u.test(token);
+    // Whether a type can end with what comes before.
+    const ended = last !== '=>' && /[\p{L}\p{N}_$'"`>)\]}]$/u.test(last) && !BEFORE_A_TYPE.test(last);
+    if (!open) {
+      if (word && /^(interface|type)$/.test(last)) {
+        open = [];
+        assigned = false;
+      }
+    } else if (!open.length && (assigned ? /^[;,=]$/.test(token) || (ended && (word ? !/^(extends|is)$/.test(token) : /^[({]$/.test(token))) : !word && !/^[<{.,=]$/.test(token))) {
+      // What cannot go on with it is the next statement: nothing else says where a `type` ends.
+      open = null;
+    } else if (/^[<([{]$/.test(token)) {
+      if (token === '<' && ended && open.at(-1) === '{') {
+        const gap = source.slice(end, index);
+        if (gap.includes('\n')) {
+          out += source.slice(done, end) + gap.replace(/[^\n]/g, ' ').replace(' ', ';');
+          done = index;
+        }
+      }
+      open.push(token);
+    } else if (/^[>)\]}]$/.test(token)) {
+      const pair = `${open.pop()}${token}`;
+      if (!/^(<>|\(\)|\[\]|\{\})$/.test(pair) || (pair === '{}' && !assigned && !open.length)) open = null;
+    } else if (token === '=' && !open.length) assigned = true;
+    last = token;
+    end = index + token.length;
+  }
+  return out + source.slice(done);
+}
+
 /** What `withoutUnsupportedJava` goes over as a whole, comments and strings; an import of a module, as from Java 25; a type-use annotation just before varargs `...`, which the grammar takes for an error; and where a type begins. Not `import module.Cart;`, where `module` is a package. */
 const JAVA_TOKEN =
   /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
@@ -267,7 +318,7 @@ function readable(source: string, grammar: Grammar, parser: Parser): string {
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
-  return withPlainTypeArguments(withPlainImportTypes(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *')), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'))), parser);
 }
 
 /** How long a text with an error in it may hold the parser, which some of them slow down a hundred times: after that it is one that cannot be read. Of processor time: on a busy machine the same text gives the same answer. */
