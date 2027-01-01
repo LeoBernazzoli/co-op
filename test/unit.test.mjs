@@ -615,3 +615,13 @@ test('a file is found in a plan as @path and as path(line,column)', () => {
   }
   assert.deepEqual(found('@src/cart.ts and src/price.ts(2,10): error TS2345'), ['src/cart.ts', 'src/price.ts']);
 });
+
+test('shell examples avoid trailing comments that interactive zsh treats as arguments', () => {
+  for (const file of ['README.md', 'CONTRIBUTING.md', 'docs/guide.md', 'bench/README.md']) {
+    const text = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+    for (const [, lang, block] of text.matchAll(/^ *```([^\r\n]*)\r?\n(.*?)^ *``` *\r?$/gms)) {
+      if (!['bash', 'sh', 'zsh', ''].includes(lang.trim())) continue;
+      for (const line of block.split(/\r?\n/)) assert.doesNotMatch(line, /\S\s+#/, file + ': ' + line);
+    }
+  }
+});

@@ -2,6 +2,8 @@
 
 Problems, questions and ideas are welcome as [issues](https://github.com/LeoBernazzoli/co-op/issues/new/choose). If co-op got in your way, say so: that is the most useful thing you can send.
 
+A security hole is the exception: [report it privately](https://github.com/LeoBernazzoli/co-op/security/advisories/new), so that nobody reads it before it is fixed.
+
 ## Sending a change
 
 1. Start from an issue: open one, or comment on one you would like to take, such as a [good first issue](https://github.com/LeoBernazzoli/co-op/labels/good%20first%20issue). Who asks first gets it, one at a time, so that there is one for everybody. The good first issues go first to people who are new here. Once two of your changes are merged, take one with [help wanted](https://github.com/LeoBernazzoli/co-op/labels/help%20wanted), or ask in any issue for something bigger and we find you one. It is yours for 12 hours: by then open a pull request, a draft is enough, or say in the issue that you are still at it. Otherwise it is free again. When a pull request waits that long for a small correction, we make it on your branch, and it stays yours. For a typo, skip this.

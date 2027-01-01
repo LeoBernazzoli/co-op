@@ -305,10 +305,12 @@ The commands that start Claude Code use the plugin of the clone you ran the scri
 
 #### To try it without installing anything
 
+If you have a team token, export `COOP_SERVER='ws://<relay-host>:7667'` and `COOP_USER='<your-name>'` first.
+
 Start Claude Code with the plugin for one session (it replaces an installed copy for that session):
 
 ```bash
-export COOP_TOKEN='<your invite>'   # with a team token, also COOP_SERVER=ws://<relay-host>:7667 COOP_USER=<your-name>
+export COOP_TOKEN='<your invite>'
 claude --plugin-dir /path/to/co-op/plugin
 ```
 
@@ -728,10 +730,9 @@ co-op remembers the exact text it took. From then on:
 
 ### Merging the two branches
 
-Your branch now contains bob's work, so his branch is merged first. Once it is on `main`, run:
+Your branch now contains bob's work, so his branch is merged first. Once it is on `main`, commit your work as usual, then run:
 
 ```
-git commit ...        # your work, as usual
 git fetch
 coop restack
 ```
@@ -1101,6 +1102,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 - A member that the type may still have from one it extends or implements, or from Lombok. The same goes for another part of a partial class, an extension method and an `#else`.
 - A member that every type of its kind has: `toString`, the `name` of an enum.
+- A type that shares its name with one inside a type that the file's classes extend or implement (`Line` beside `Base.Line`), unless the file imports it by name.
 - One of several methods of the same name, when another still takes as many arguments.
 - A value whose type is worked out and not written: what a generic method gives, a lambda's parameter.
 - A name that one method declares with two types.
@@ -1111,7 +1113,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A macro, and what is written inside a macro's call.
 - A file that declares things by a macro, or passes on `other::*`.
 - A member that another `impl`, a `Deref` or a trait may give (every function of `Iterator`, or of any trait from another crate).
-- A type with a derive or an attribute that co-op does not know.
+- A function of a type with a derive or an attribute that co-op does not know; and any member of a type whose attribute is not a derive (`#[bitflags]`), which a macro may write anew. The variants of an enum that has derives only are told: a derive writes functions of the type, and no variant.
 - The members of a type that has become an alias (`type Level = Stock<u32>`).
 - What comes from another crate of the repository whose folder was moved or deleted.
 
@@ -1778,8 +1780,21 @@ Stop the relay and put the copy in place of the database, without the `-wal` and
 
 **An old copy brings back the people you removed since**: their secret opens the relay again. So look at what `people` lists before you run the last command, which starts the relay. `remove` them again: that works on a relay that is stopped too.
 
+On **Linux**, stop the relay with:
+
 ```bash
-systemctl --user stop coop-server   # on macOS: launchctl bootout gui/$(id -u)/io.github.leobernazzoli.coop-server
+systemctl --user stop coop-server
+```
+
+On **macOS**, stop it with:
+
+```bash
+launchctl bootout gui/$(id -u)/io.github.leobernazzoli.coop-server
+```
+
+On either system, continue only after the relay has stopped:
+
+```bash
 rm -f ~/.coop/server.db-wal ~/.coop/server.db-shm
 cp ~/coop-2026-01-31.db ~/.coop/server.db
 node ~/.coop/coop-server.cjs people
