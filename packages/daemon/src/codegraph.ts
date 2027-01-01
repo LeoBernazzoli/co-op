@@ -115,9 +115,12 @@ function aliasesIn(root: string, dir: string): Aliases | null {
   for (const name of ['tsconfig.json', 'jsconfig.json']) {
     try {
       let options = readOptions(root, posix.join(dir, name));
-      // A config that only lists others (Vite's): the first beside it that says where imports lead.
+      // A config that only lists others (Vite's, Nuxt 4's): the first beside it or in `.nuxt/` that says where imports lead.
+      const dirName = posix.normalize(dir);
+      const nuxtDir = posix.join(dir, '.nuxt');
       for (const file of says(options) ? [] : (options.references ?? [])) {
-        if (!file.endsWith('.json') || posix.dirname(file) !== posix.normalize(dir) || !existsSync(join(root, file))) continue;
+        const refDir = posix.dirname(file);
+        if (!file.endsWith('.json') || (refDir !== dirName && refDir !== nuxtDir) || !existsSync(join(root, file))) continue;
         const beside = readOptions(root, file);
         if (!says(beside)) continue;
         options = beside;

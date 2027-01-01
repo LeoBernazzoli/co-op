@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+1a1ff4e2e9" : "dev";
+var BUILD = true ? "2.0.7+10b1f184be" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2297,8 +2297,11 @@ function aliasesIn(root, dir) {
   for (const name of ["tsconfig.json", "jsconfig.json"]) {
     try {
       let options = readOptions(root, posix2.join(dir, name));
+      const dirName = posix2.normalize(dir);
+      const nuxtDir = posix2.join(dir, ".nuxt");
       for (const file of says(options) ? [] : options.references ?? []) {
-        if (!file.endsWith(".json") || posix2.dirname(file) !== posix2.normalize(dir) || !existsSync3(join5(root, file))) continue;
+        const refDir = posix2.dirname(file);
+        if (!file.endsWith(".json") || refDir !== dirName && refDir !== nuxtDir || !existsSync3(join5(root, file))) continue;
         const beside = readOptions(root, file);
         if (!says(beside)) continue;
         options = beside;

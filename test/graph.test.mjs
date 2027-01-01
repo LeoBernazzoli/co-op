@@ -820,6 +820,48 @@ test('tsconfig: one that only references others takes the paths of the first bes
   assert.equal(money({ ...app, 'web/tsconfig.json': '{ "references": [{ "path": "../lib/tsconfig.json" }] }', 'lib/tsconfig.json': `{ ${paths} }` }), null, 'one of another folder is for the files there');
 });
 
+test('tsconfig: a Nuxt 4 config referencing .nuxt/tsconfig.app.json resolves ~/ and #shared/ (#738)', (t) => {
+  const nuxtPaths = '{ "compilerOptions": { "paths": { "~/*": ["../app/*"], "#shared/*": ["../shared/*"] } } }';
+  const rootConfig = '{ "files": [], "references": [{ "path": "./.nuxt/tsconfig.app.json" }, { "path": "./.nuxt/tsconfig.server.json" }] }';
+  const resolve = (files, from, specifier, listedFiles = Object.keys(files)) => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-nuxt-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return resolveAmong(from, specifier, new Set(listedFiles), loadAliases(root, listedFiles));
+  };
+  const rootProject = {
+    'tsconfig.json': rootConfig,
+    '.nuxt/tsconfig.app.json': nuxtPaths,
+    'app/composables/useCart.ts': '',
+    'app/utils/money.ts': '',
+    'shared/types.ts': '',
+  };
+  assert.equal(resolve(rootProject, 'app/composables/useCart.ts', '~/utils/money'), 'app/utils/money.ts');
+  assert.equal(resolve(rootProject, 'app/composables/useCart.ts', '#shared/types'), 'shared/types.ts');
+  const listedWithoutNuxt = Object.keys(rootProject).filter((file) => !file.startsWith('.nuxt/'));
+  assert.equal(resolve(rootProject, 'app/composables/useCart.ts', '~/utils/money', listedWithoutNuxt), 'app/utils/money.ts', 'found on disk even when .nuxt/ is not in git');
+  assert.equal(resolve({ 'tsconfig.json': rootConfig, 'app/composables/useCart.ts': '', 'app/utils/money.ts': '' }, 'app/composables/useCart.ts', '~/utils/money'), null, 'without .nuxt/ it resolves to nothing');
+  const nestedProject = {
+    'web/tsconfig.json': rootConfig,
+    'web/.nuxt/tsconfig.app.json': nuxtPaths,
+    'web/app/composables/useCart.ts': '',
+    'web/app/utils/money.ts': '',
+    'web/shared/types.ts': '',
+  };
+  assert.equal(resolve(nestedProject, 'web/app/composables/useCart.ts', '~/utils/money'), 'web/app/utils/money.ts');
+  assert.equal(resolve(nestedProject, 'web/app/composables/useCart.ts', '#shared/types'), 'web/shared/types.ts');
+  const otherPackage = {
+    'tsconfig.json': '{ "files": [], "references": [{ "path": "./packages/a/tsconfig.json" }] }',
+    'packages/a/tsconfig.json': '{ "compilerOptions": { "paths": { "~/*": ["../../app/*"] } } }',
+    'app/composables/useCart.ts': '',
+    'app/utils/money.ts': '',
+  };
+  assert.equal(resolve(otherPackage, 'app/composables/useCart.ts', '~/utils/money'), null, 'another package config is not taken');
+});
+
 test('an import by the name of a package of the repository leads to its sources (#217)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
