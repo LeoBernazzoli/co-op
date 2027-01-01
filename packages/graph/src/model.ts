@@ -60,6 +60,8 @@ export interface ImportInfo {
   from: string;
   /** Only for an import check. Fields used on values explicitly typed with this import; in Python also those given by keyword to `Name(...)`. */
   fields?: string[];
+  /** TypeScript: what is read on the import itself, `Status.Active`. Only those of an enum are compared. */
+  members?: string[];
   /** Only for an import check. The attribute names of each `<Name ... />`, with `children` when it has any, and the argument count of each `name(...)`; none for a use with a spread. */
   jsx?: string[][];
   calls?: number[];
@@ -151,6 +153,8 @@ export interface FileInfo {
   modules?: { from: string; names: string[] }[];
   /** Only for an export check. `?`: there may be others that are not here. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field. */
   namedExports?: Map<string, Set<string> | null>;
+  /** TypeScript, only for an export check: the exported enums of which every member is known. */
+  enums?: Map<string, Set<string>>;
   /** TypeScript, Go, only for an export check: what the file declares, imports or exports twice, where the language takes it once. */
   repeated?: string[];
   /** TypeScript, Python, only for a `names` check: the names it uses and binds nowhere, its imports aside. */
@@ -202,12 +206,16 @@ export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, nu
   for (const [start, end] of ranges) {
     const last = Math.min(end, start + MAX_LINES_PER_RANGE);
     for (let line = start; line <= last; line++) {
-      let best: SymbolInfo | null = null;
+      let best: SymbolInfo[] = [];
       for (const symbol of info.symbols) {
         if (symbol.startLine > line || line > symbol.endLine) continue;
-        if (!best || symbol.endLine - symbol.startLine < best.endLine - best.startLine) best = symbol;
+        const wider = best[0] ? symbol.endLine - symbol.startLine - (best[0].endLine - best[0].startLine) : -1;
+        if (wider < 0) best = [symbol];
+        // `const { a, b } = c`: a change of it may be one of either.
+        else if (wider === 0 && !symbol.name.includes('.')) best.push(symbol);
       }
-      found.add(best ? best.name : TOP_LEVEL);
+      if (!best.length) found.add(TOP_LEVEL);
+      for (const symbol of best) found.add(symbol.name);
     }
   }
   const names = [...found].filter((name) => name !== TOP_LEVEL);

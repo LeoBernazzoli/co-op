@@ -31,6 +31,21 @@ export function declaredFields(root: Node): Map<string, Set<string> | null> {
   return shapes;
 }
 
+/** The members of each enum at the top of the file; null for one that is only declared, is in several parts, or shares its name with a namespace: it may have others. */
+export function enumMembers(root: Node): Map<string, Set<string> | null> {
+  const found = new Map<string, Set<string> | null>();
+  for (const statement of root.namedChildren) {
+    const outer = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement?.type === 'expression_statement' ? statement.firstNamedChild : statement;
+    const node = outer?.type === 'ambient_declaration' ? outer.firstNamedChild : outer;
+    const name = node?.childForFieldName('name')?.text;
+    if (!name || !/^(enum_declaration|internal_module|module)$/.test(node.type)) continue;
+    const members = (node.childForFieldName('body')?.namedChildren ?? []).filter((member) => member?.type !== 'comment').map((member) => member?.childForFieldName('name') ?? member);
+    const sure = node === outer && node.type === 'enum_declaration' && !found.has(name) && members.every((member) => /^(property_identifier|string)$/.test(member?.type ?? ''));
+    found.set(name, sure ? new Set(members.map((member) => member!.text.replace(/^(["'])(.*)\1$/, '$2'))) : null);
+  }
+  return found;
+}
+
 /** What is there twice and may be only once. Not so: overloads, interfaces, namespaces and enums, which merge, and a type and a value of one name. */
 export function repeated(root: Node): string[] {
   const count = new Map<string, number>();
@@ -211,6 +226,8 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   const scopes: Map<string, Binding | null>[] = [];
   /** In how many scopes under the top of the file each name is bound. */
   const inner = new Map<string, number>();
+  /** Every name that something else than an import has, anywhere in the file. */
+  const bound = new Set<string>();
   const bind = (id: Node | null, binding: Binding | null) => {
     // The keys and default values of a pattern bind nothing.
     if (id?.type.endsWith('_pattern') && id.type !== 'shorthand_property_identifier_pattern') {
@@ -219,6 +236,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       else for (const inner of id.namedChildren) bind(inner, id.type === 'object_pattern' && inner ? fieldOf(binding, inner.childForFieldName('key') ?? inner.childForFieldName('left') ?? inner) : null);
     }
     if (id?.type !== 'identifier' && id?.type !== 'shorthand_property_identifier_pattern') return;
+    bound.add(id.text);
     const scope = scopes.at(-1)!;
     if (!scope.has(id.text)) {
       scope.set(id.text, bindings.get(id.text) ?? null);
@@ -380,6 +398,8 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const [object, property] = [node.childForFieldName('object'), node.childForFieldName('property')];
       const of = valueOf(object);
       fieldOf(of, property);
+      const whole = !of && object?.type === 'identifier' ? byName.get(object.text) : undefined;
+      if (whole && property) (whole.members ??= []).push(property.text);
       const needed = () => !without.has(node.id) && !isChained(node);
       if (of?.item?.imported === '*' && !needed()) unsure.add(`${of.item.local}.${property?.text}`);
       if (!maybe && object?.type === 'call_expression' && property && needed()) direct.set(object.id, property.text);
@@ -387,6 +407,9 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const left = cursor.currentNode.childForFieldName('left');
       const item = left?.type === 'identifier' ? bindings.get(left.text)?.item : null;
       if (item) unsure.add(item.local);
+    } else if (NAMED.has(kind)) {
+      const name = cursor.currentNode.childForFieldName('name') ?? cursor.currentNode.firstNamedChild;
+      if (/identifier$/.test(name?.type ?? '')) bound.add(name!.text);
     } else if (kind === 'jsx_element') filled = cursor.currentNode.namedChildCount > 2;
     else if (kind === 'jsx_self_closing_element' || kind === 'jsx_opening_element' || kind === 'call_expression') {
       // How an imported function is used: what its signature is checked against (#85).
@@ -428,6 +451,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
     }
   }
   cursor.delete();
+  for (const item of imports) if (bound.has(item.local)) delete item.members;
   for (const { local, from, fields } of imports.filter((item) => item.imported === '*' && !unsure.has(item.local))) {
     for (const name of new Set(fields)) if (!unsure.has(`${local}.${name}`)) imports.push({ local, imported: name, from });
   }
@@ -445,6 +469,9 @@ function spared(node: Node): Node | null {
 }
 const isChained = (node: Node): boolean => node.children.some((child) => child?.type === '?.' || child?.type === 'optional_chain');
 const SPARES = new Set(['call_expression', 'member_expression', 'subscript_expression', 'binary_expression', 'ternary_expression', 'unary_expression', 'parenthesized_expression', 'assignment_expression']);
+
+/** What has a name of its own that `importedFields` binds to nothing. */
+const NAMED = new Set(['class_declaration', 'abstract_class_declaration', 'class', 'enum_declaration', 'internal_module', 'module', 'function_expression', 'generator_function', 'import_alias']);
 
 /** Where code always runs when its file is loaded: not in a function, a branch or a `try`. */
 const ALWAYS = /^((member|call|new|assignment)_expression|arguments|object|pair|array|variable_declarator|(lexical|variable)_declaration|expression_statement)$/;

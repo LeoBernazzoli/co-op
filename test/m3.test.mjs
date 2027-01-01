@@ -237,7 +237,10 @@ test('coop graph shows a declaration, its neighbours and who is on them', async 
   assert.match(file, /Toolbar +function +lines 3-9 {2}<- you \(feat\/bob/);
   assert.match(file, /exportAll +function +lines 11-13 {2}<- alice \(feat\/alice/);
 
-  assert.match((await bob.coop('graph', 'nothingHere')).stdout, /nothing called "nothingHere" in the code graph/);
+  assert.match((await bob.coop('graph', 'nothingHere')).stdout, /nothing called "nothingHere" in the code graph, and no name or path contains it/);
+  // One match of a part is another name than the one typed: it is listed, its report is not given.
+  assert.equal((await bob.coop('graph', 'exportal')).stdout.trimEnd(), 'coop: nothing called "exportal" in the code graph; names and paths that contain it: 1. Ask for one of:\n  src/Toolbar.tsx#exportAll');
+  assert.match((await bob.coop('graph', 'button')).stdout, /nothing called "button" .* contain it: 2\. Ask for one of:\n {2}src\/Button\.tsx\n {2}src\/Button\.tsx#Button\n/);
   assert.notEqual((await bob.coop('graph')).code, 0);
 });
 

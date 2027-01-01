@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+5f4dc244c3" : "dev";
+var BUILD = true ? "2.0.7+53249ce12d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1677,12 +1677,15 @@ function symbolsAt(info, ranges, limit = 24) {
   for (const [start, end] of ranges) {
     const last = Math.min(end, start + MAX_LINES_PER_RANGE);
     for (let line = start; line <= last; line++) {
-      let best = null;
+      let best = [];
       for (const symbol of info.symbols) {
         if (symbol.startLine > line || line > symbol.endLine) continue;
-        if (!best || symbol.endLine - symbol.startLine < best.endLine - best.startLine) best = symbol;
+        const wider = best[0] ? symbol.endLine - symbol.startLine - (best[0].endLine - best[0].startLine) : -1;
+        if (wider < 0) best = [symbol];
+        else if (wider === 0 && !symbol.name.includes(".")) best.push(symbol);
       }
-      found.add(best ? best.name : TOP_LEVEL);
+      if (!best.length) found.add(TOP_LEVEL);
+      for (const symbol of best) found.add(symbol.name);
     }
   }
   const names = [...found].filter((name) => name !== TOP_LEVEL);
@@ -2298,8 +2301,11 @@ function aliasesIn(root, dir) {
   for (const name of ["tsconfig.json", "jsconfig.json"]) {
     try {
       let options = readOptions(root, posix2.join(dir, name));
+      const dirName = posix2.normalize(dir);
+      const nuxtDir = posix2.join(dir, ".nuxt");
       for (const file of says(options) ? [] : options.references ?? []) {
-        if (!file.endsWith(".json") || posix2.dirname(file) !== posix2.normalize(dir) || !existsSync3(join5(root, file))) continue;
+        const refDir = posix2.dirname(file);
+        if (!file.endsWith(".json") || refDir !== dirName && refDir !== nuxtDir || !existsSync3(join5(root, file))) continue;
         const beside = readOptions(root, file);
         if (!says(beside)) continue;
         options = beside;
@@ -3072,7 +3078,7 @@ var LocalGraph = class _LocalGraph {
         if (call.count > places(next) && !short.length) missing.add(`${item.imported}(${old.map((arg) => arg.name).join(", ")})`);
       }
     }
-    for (const { imported, fields = [], literals = [], indirect, index, spaces } of imports) {
+    for (const { imported, fields = [], members = [], literals = [], indirect, index, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
@@ -3081,6 +3087,7 @@ var LocalGraph = class _LocalGraph {
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) {
           for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
         }
+        for (const name of members) if (was?.enums?.get(imported)?.has(name) && now?.enums?.get(imported)?.has(name) === false) missing.add(`${imported}.${name}`);
         const oldFields = before.get(imported);
         const newFields = after.get(imported);
         if (!oldFields || !newFields) continue;
@@ -9300,9 +9307,14 @@ ${toLf(theirs.text)}
   };
   const graphState = () => code ? { available: true, loading: false, ...code.progress } : { available: false, loading: graphLoading, indexed: 0, total: 0, leftOut: 0, indexing: false };
   const graphReport = async (query) => {
-    const report = { ...graphState(), now: serverNow(), query, matches: [], node: null };
+    const report = { ...graphState(), now: serverNow(), query, matches: [], part: false, node: null };
     if (!code) return report;
     report.matches = code.code.find(query, MAX_GRAPH_LIST);
+    if (!report.matches.length) {
+      report.matches = code.code.containing(query, MAX_GRAPH_LIST);
+      report.part = report.matches.length > 0;
+      return report;
+    }
     const id = report.matches.length === 1 ? report.matches[0] : void 0;
     if (!id) return report;
     const { path, symbol } = splitNodeId(id);
@@ -10369,8 +10381,11 @@ function activityLabel(a, now) {
 function graphLines(r) {
   const node = r.node;
   if (!node) {
-    if (r.matches.length > 1) return [`coop: "${r.query}" names ${r.matches.length}${r.matches.length >= GRAPH_LIST_LIMIT ? "+" : ""} declarations; ask for one of:`, ...r.matches.map((id) => `  ${id}`)];
-    return [`coop: nothing called "${r.query}" in the code graph (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
+    const many = `${r.matches.length}${r.matches.length >= GRAPH_LIST_LIMIT ? "+" : ""}`;
+    const list = r.matches.map((id) => `  ${id}`);
+    if (r.part) return [`coop: nothing called "${r.query}" in the code graph; names and paths that contain it: ${many}. Ask for one of:`, ...list];
+    if (r.matches.length > 1) return [`coop: "${r.query}" names ${many} declarations; ask for one of:`, ...list];
+    return [`coop: nothing called "${r.query}" in the code graph, and no name or path contains it (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
   }
   const lines = [];
   const range = (l) => l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]}-${l[1]}`;

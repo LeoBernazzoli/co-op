@@ -2,7 +2,7 @@
 // program on the PATH, that starts what the service's file says; home is a temporary folder.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -20,6 +20,8 @@ import { appendFileSync, existsSync, openSync, readFileSync, rmSync, writeFileSy
 const [dir, program, ...args] = process.argv.slice(2);
 appendFileSync(dir + '/calls', [program, ...args].join(' ') + '\n');
 const pid = dir + '/pid';
+const starts = args.includes('bootstrap') || (program === 'systemctl' && args.includes('enable'));
+if (starts && existsSync(dir + '/refuses')) process.exit(1);
 const inPlist = (file) => JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8' })).ProgramArguments;
 const inUnit = (file) =>
   [.../^ExecStart=(.*)$/m.exec(readFileSync(file, 'utf8'))[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/([$%])\1/g, '$1').replace(/\\(.)/g, '$1'));
@@ -27,7 +29,7 @@ if (args.includes('bootout') || args.includes('disable')) {
   if (!existsSync(pid)) process.exit(1);
   process.kill(Number(readFileSync(pid, 'utf8')));
   rmSync(pid);
-} else if (args.includes('bootstrap') || (program === 'systemctl' && args.includes('enable'))) {
+} else if (starts) {
   const command = program === 'launchctl' ? inPlist(args.at(-1)) : inUnit(process.env.HOME + '/.config/systemd/user/coop-server.service');
   const log = openSync(dir + '/log', 'a');
   const child = spawn(command[0], command.slice(1), { detached: true, stdio: ['ignore', log, log] });
@@ -156,6 +158,58 @@ test('an install that cannot work leaves the relay that runs as it is', { skip }
   // The same port on another address: only known once the relay, which may hold it itself, is stopped.
   await listen(Number(port), '::1');
   await refused(/port \d+ is in use/, '--host', '::1');
+});
+
+test('an update that fails leaves the relay that ran as it was, and says when it could not', { skip: skip || (process.getuid() === 0 && 'root writes everywhere') }, async (t) => {
+  const m = machine(t);
+  const port = await freePort();
+  const coop = join(m.home, '.coop');
+  const units = dirname(m.file);
+  assert.equal((await m.server('install', '--host', '127.0.0.1', '--port', port)).code, 0);
+  assert.equal((await m.installed('invite', 'maya', '--repo', 'github.com/acme/shop')).code, 0);
+  const files = () => [join(coop, 'coop-server.cjs'), join(coop, 'service.json'), m.file].map((path) => readFileSync(path, 'utf8'));
+  const before = files();
+  // It installs, and ends at once when it is started.
+  const newer = join(m.home, 'newer.cjs');
+  writeFileSync(newer, readFileSync(SERVER, 'utf8').replace('\n', "\nif (!process.argv.includes('install')) { console.error('newer: broken'); process.exit(1); }\n"));
+  const update = () => run(process.execPath, [newer, 'install', '--offline-ttl-hours', '5'], { env: m.env, cwd: m.home });
+  const asBefore = async (pid) => {
+    assert.ok((await fetch(`http://127.0.0.1:${port}/health`)).ok);
+    if (pid) assert.equal(m.pid(), pid, 'it was not even stopped');
+    assert.deepEqual(files(), before);
+    assert.deepEqual([...readdirSync(coop), ...readdirSync(units)].filter((name) => /\.(new|old)$/.test(name)), []);
+    assert.match((await m.installed('people')).stdout, /^maya\n/);
+  };
+
+  // Each of the two folders cannot be written: known before anything is stopped.
+  const pid = m.pid();
+  for (const folder of [coop, units]) {
+    chmodSync(folder, 0o500);
+    const { code, stderr } = await update();
+    chmodSync(folder, 0o700);
+    assert.equal(code, 1);
+    assert.match(stderr, /EACCES/);
+    await asBefore(pid);
+  }
+  chmodSync(units, 0o500);
+  assert.equal((await m.server('install')).code, 0, 'the same options: nothing to write there');
+  chmodSync(units, 0o700);
+  await asBefore();
+
+  const broken = await update();
+  assert.equal(broken.code, 1);
+  assert.match(broken.stderr, /the new relay does not answer on port \d+: its log says why .*\nNothing was changed: the relay that ran before runs again\.\n$/);
+  assert.match(m.log(), /newer: broken/);
+  await asBefore();
+
+  // Neither starts: what it says to do by hand brings the old one back.
+  writeFileSync(join(m.home, 'bin', 'refuses'), '');
+  const neither = await update();
+  assert.equal(neither.code, 1);
+  assert.match(neither.stderr, /failed: .*\nThe relay that ran before did not come back, and your team has none now: .* failed: .*\nOnce that is solved, start it again: node .*coop-server\.cjs install\n$/);
+  rmSync(join(m.home, 'bin', 'refuses'));
+  assert.equal((await m.installed('install')).code, 0);
+  await asBefore();
 });
 
 test('a read-only copy of the program is replaced by the next install', { skip }, async (t) => {

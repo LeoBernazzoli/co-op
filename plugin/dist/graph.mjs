@@ -4051,6 +4051,19 @@ function declaredFields(root) {
   }
   return shapes;
 }
+function enumMembers(root) {
+  const found = /* @__PURE__ */ new Map();
+  for (const statement of root.namedChildren) {
+    const outer = statement?.type === "export_statement" ? statement.childForFieldName("declaration") : statement?.type === "expression_statement" ? statement.firstNamedChild : statement;
+    const node = outer?.type === "ambient_declaration" ? outer.firstNamedChild : outer;
+    const name2 = node?.childForFieldName("name")?.text;
+    if (!name2 || !/^(enum_declaration|internal_module|module)$/.test(node.type)) continue;
+    const members2 = (node.childForFieldName("body")?.namedChildren ?? []).filter((member) => member?.type !== "comment").map((member) => member?.childForFieldName("name") ?? member);
+    const sure = node === outer && node.type === "enum_declaration" && !found.has(name2) && members2.every((member) => /^(property_identifier|string)$/.test(member?.type ?? ""));
+    found.set(name2, sure ? new Set(members2.map((member) => member.text.replace(/^(["'])(.*)\1$/, "$2"))) : null);
+  }
+  return found;
+}
 function repeated(root) {
   const count = /* @__PURE__ */ new Map();
   const add2 = (space, name2) => {
@@ -4192,6 +4205,7 @@ function importedFields(root, imports) {
   const bindings = /* @__PURE__ */ new Map();
   const scopes = [];
   const inner = /* @__PURE__ */ new Map();
+  const bound = /* @__PURE__ */ new Set();
   const bind = (id, binding) => {
     if (id?.type.endsWith("_pattern") && id.type !== "shorthand_property_identifier_pattern") {
       const part = id.childForFieldName("left") ?? id.childForFieldName("value");
@@ -4199,6 +4213,7 @@ function importedFields(root, imports) {
       else for (const inner2 of id.namedChildren) bind(inner2, id.type === "object_pattern" && inner2 ? fieldOf(binding, inner2.childForFieldName("key") ?? inner2.childForFieldName("left") ?? inner2) : null);
     }
     if (id?.type !== "identifier" && id?.type !== "shorthand_property_identifier_pattern") return;
+    bound.add(id.text);
     const scope = scopes.at(-1);
     if (!scope.has(id.text)) {
       scope.set(id.text, bindings.get(id.text) ?? null);
@@ -4344,6 +4359,8 @@ function importedFields(root, imports) {
       const [object, property] = [node.childForFieldName("object"), node.childForFieldName("property")];
       const of = valueOf(object);
       fieldOf(of, property);
+      const whole = !of && object?.type === "identifier" ? byName.get(object.text) : void 0;
+      if (whole && property) (whole.members ??= []).push(property.text);
       const needed = () => !without.has(node.id) && !isChained(node);
       if (of?.item?.imported === "*" && !needed()) unsure.add(`${of.item.local}.${property?.text}`);
       if (!maybe && object?.type === "call_expression" && property && needed()) direct.set(object.id, property.text);
@@ -4351,6 +4368,9 @@ function importedFields(root, imports) {
       const left = cursor.currentNode.childForFieldName("left");
       const item = left?.type === "identifier" ? bindings.get(left.text)?.item : null;
       if (item) unsure.add(item.local);
+    } else if (NAMED.has(kind)) {
+      const name2 = cursor.currentNode.childForFieldName("name") ?? cursor.currentNode.firstNamedChild;
+      if (/identifier$/.test(name2?.type ?? "")) bound.add(name2.text);
     } else if (kind === "jsx_element") filled = cursor.currentNode.namedChildCount > 2;
     else if (kind === "jsx_self_closing_element" || kind === "jsx_opening_element" || kind === "call_expression") {
       const node = cursor.currentNode;
@@ -4389,6 +4409,7 @@ function importedFields(root, imports) {
     }
   }
   cursor.delete();
+  for (const item of imports) if (bound.has(item.local)) delete item.members;
   for (const { local, from, fields } of imports.filter((item) => item.imported === "*" && !unsure.has(item.local))) {
     for (const name2 of new Set(fields)) if (!unsure.has(`${local}.${name2}`)) imports.push({ local, imported: name2, from });
   }
@@ -4404,6 +4425,7 @@ function spared(node) {
 }
 var isChained = (node) => node.children.some((child) => child?.type === "?." || child?.type === "optional_chain");
 var SPARES = /* @__PURE__ */ new Set(["call_expression", "member_expression", "subscript_expression", "binary_expression", "ternary_expression", "unary_expression", "parenthesized_expression", "assignment_expression"]);
+var NAMED = /* @__PURE__ */ new Set(["class_declaration", "abstract_class_declaration", "class", "enum_declaration", "internal_module", "module", "function_expression", "generator_function", "import_alias"]);
 var ALWAYS = /^((member|call|new|assignment)_expression|arguments|object|pair|array|variable_declarator|(lexical|variable)_declaration|expression_statement)$/;
 function isOnlyCalled(root, value) {
   const name2 = value?.text;
@@ -5128,12 +5150,15 @@ function symbolsAt(info2, ranges, limit = 24) {
   for (const [start2, end] of ranges) {
     const last = Math.min(end, start2 + MAX_LINES_PER_RANGE);
     for (let line = start2; line <= last; line++) {
-      let best = null;
+      let best = [];
       for (const symbol of info2.symbols) {
         if (symbol.startLine > line || line > symbol.endLine) continue;
-        if (!best || symbol.endLine - symbol.startLine < best.endLine - best.startLine) best = symbol;
+        const wider = best[0] ? symbol.endLine - symbol.startLine - (best[0].endLine - best[0].startLine) : -1;
+        if (wider < 0) best = [symbol];
+        else if (wider === 0 && !symbol.name.includes(".")) best.push(symbol);
       }
-      found.add(best ? best.name : TOP_LEVEL);
+      if (!best.length) found.add(TOP_LEVEL);
+      for (const symbol of best) found.add(symbol.name);
     }
   }
   const names = [...found].filter((name2) => name2 !== TOP_LEVEL);
@@ -5958,11 +5983,43 @@ function wasm(file, pkg) {
   return existsSync(bundled) ? bundled : createRequire(import.meta.url).resolve(`${pkg}/${file.replace(/\.br$/, "")}`);
 }
 var GO_NEW_VALUE = /(?<!\.|func |\) )\bnew\((?!\s*(?:(?:\*|\[\w*\]|map\[[\w.*]+\]|(?:<-)?chan(?:<-)? )*[\p{L}_]\w*(?:\.\w+)?(?:\[[\p{L}_*[][^{()"]*\])?|\w+ [\w.[\]]+|(?:struct|interface) ?\{[^}]*\})\s*\))/gu;
+var PYTHON_TOKEN = /("""|''')(?:\\[^]|[^\\])*?\1|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|#.*|\b(?:class|def|type)\s+[\p{L}_][\p{L}\p{N}_]*\s*\[|[:=!<>]=|=\s*\*|[[\](){},:=]/gu;
+function withoutDefaults(source) {
+  let depth = 0;
+  let bounded = false;
+  let given = false;
+  return source.replace(PYTHON_TOKEN, (token) => {
+    if (/^(class|def|type)\b/.test(token)) {
+      if (depth === 0) bounded = given = false;
+      depth += 1;
+      return token;
+    }
+    if (depth === 0) return token;
+    if (token === "[" || token === "(" || token === "{") {
+      depth += 1;
+      return token;
+    }
+    if (token === "]" || token === ")" || token === "}") {
+      depth -= 1;
+      return token;
+    }
+    if (depth !== 1) return token;
+    if (token === ",") bounded = given = false;
+    else if (token === ":") bounded = true;
+    else if (token.startsWith("=") && token !== "==" && !given) {
+      given = true;
+      return (bounded ? "|" : ":") + token.slice(1).replace("*", " ");
+    }
+    return token;
+  });
+}
 function readable(source, grammar) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
+  if (grammar === "python") return withoutDefaults(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
   return source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *");
 }
+var MAX_BROKEN_MS = 300;
 var loading = null;
 var parsers = /* @__PURE__ */ new Map();
 async function loadGrammars(paths) {
@@ -5982,12 +6039,20 @@ function loadExtractor() {
     await Parser.init({ locateFile: () => wasm("web-tree-sitter.wasm", "web-tree-sitter") });
     return (path, source, check) => {
       const grammar = grammarOf(path);
-      let tree = grammar ? parsers.get(grammar)?.parse(source) : null;
-      if (grammar && tree?.rootNode.hasError) {
+      const parser = grammar && parsers.get(grammar);
+      if (!parser) return null;
+      const start2 = process.cpuUsage();
+      const parse = (text) => {
+        const tree2 = parser.parse(text, null, { progressCallback: ({ hasError }) => hasError && (check !== void 0 || process.cpuUsage(start2).user > MAX_BROKEN_MS * 1e3) });
+        if (!tree2) parser.reset();
+        return tree2;
+      };
+      let tree = parse(source);
+      if (!tree || tree.rootNode.hasError) {
         const again = readable(source, grammar);
         if (again !== source) {
-          tree.delete();
-          tree = parsers.get(grammar)?.parse(again);
+          tree?.delete();
+          tree = parse(again);
         }
       }
       if (!tree) return null;
@@ -6124,17 +6189,25 @@ function members(owner, body2, info2, exported) {
     add(info2, `${owner}.${name2.text}`, kind, member, exported, member, name2.text);
   }
 }
+function boundNames(node) {
+  if (!node) return [];
+  if (node.type === "identifier" || node.type === "shorthand_property_identifier_pattern") return [node.text];
+  if (!node.type.endsWith("_pattern")) return [];
+  const part = node.childForFieldName("left") ?? node.childForFieldName("value");
+  return part ? boundNames(part) : named2(node).flatMap(boundNames);
+}
 function declare(node, outer, info2, exported) {
   if (node.type === "lexical_declaration" || node.type === "variable_declaration") {
     const declarators = named2(node).filter((child) => child.type === "variable_declarator");
     const names = [];
     for (const declarator of declarators) {
       if (!exported && requireInto(declarator, info2)) continue;
-      const name3 = declarator.childForFieldName("name");
-      if (name3?.type !== "identifier") continue;
+      const bound = boundNames(declarator.childForFieldName("name"));
+      if (!bound.length) continue;
       const value = declarator.childForFieldName("value");
-      add(info2, name3.text, value && FUNCTION_VALUES.has(value.type) ? "function" : "variable", declarators.length === 1 ? outer : declarator, exported, declarator);
-      names.push(name3.text);
+      const used = references(declarator, info2);
+      for (const [i2, name3] of bound.entries()) add(info2, name3, value && FUNCTION_VALUES.has(value.type) ? "function" : "variable", declarators.length === 1 ? outer : declarator, exported, declarator, name3, i2 * used.refs.length > MAX_TOGETHER ? NOTHING : used);
+      names.push(...bound);
     }
     return names;
   }
@@ -6256,9 +6329,13 @@ function extract(root, check) {
   if (info2.namedExports) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);
+    const enums = enumMembers(root);
     info2.signatures = /* @__PURE__ */ new Map();
+    info2.enums = /* @__PURE__ */ new Map();
     for (const name2 of info2.namedExports.keys()) {
       const local = Object.hasOwn(info2.exportAliases, name2) ? info2.exportAliases[name2] : name2;
+      const members2 = enums.get(local);
+      if (members2) info2.enums.set(name2, members2);
       info2.namedExports.set(name2, shapes.get(local) ?? null);
       const signature = asked.get(local);
       if (signature) info2.signatures.set(name2, signature);
@@ -6557,6 +6634,24 @@ var CodeGraph = class {
       if (files.length === 1 && files[0]) return [files[0]];
     }
     return found;
+  }
+  /** For people who search: names and paths that contain the text, whatever the capitals, those with a part that starts with it first. */
+  containing(query, limit = 20) {
+    const q = query.trim().replace(/^\.\//, "").toLowerCase();
+    if (!q) return [];
+    const first = [];
+    const rest = [];
+    const look = (text, separator, path, name2) => {
+      const low = text.toLowerCase();
+      if (!low.includes(q)) return;
+      const list = low.startsWith(q) || low.includes(separator + q) ? first : rest;
+      if (list.length < limit) list.push(nodeId(path, name2));
+    };
+    for (const [path, entry] of this.entries) {
+      look(path, "/", path);
+      for (const name2 of entry.top.keys()) look(name2, ".", path, name2);
+    }
+    return [...first, ...rest].slice(0, limit);
   }
   // ---- building ------------------------------------------------------------------------------
   refresh() {

@@ -129,7 +129,7 @@ Teammates who use another agent find its steps [below](#which-agent-does-what).
 #### On Windows
 
 - **The `coop` command** runs in Git Bash, PowerShell and cmd.
-- **Some agents need a script named `coop`.** The one shown in [their sections](#which-agent-does-what) is for Git Bash. For PowerShell or cmd make `coop.cmd` instead, with `@"<folder>\coop.cmd" %*`. There `<folder>` is the one that holds the `coop` the script runs.
+- **Some agents need a script named `coop`.** The one shown in [their sections](#which-agent-does-what) is for Git Bash. For PowerShell or cmd make `coop.cmd` instead, with `@"<folder>\coop.cmd" %*`. There `<folder>` is the one that holds the `coop` the script runs. For Codex the version is in its name: write the new one there after an update.
 - **Line ends.** Checkouts whose files end their lines with CRLF, as git makes them on Windows by default, work with teammates' LF ones.
 
 ### When it does not connect
@@ -217,7 +217,7 @@ What is the same for all of them but Claude Code:
 
 A [new version](https://github.com/LeoBernazzoli/co-op/releases) changes nothing until you ask for it. Update the relay first, then people in any order: the [README](../README.md#update-or-remove-it) has the commands for the relay and for Claude Code.
 
-- **Codex:** `codex plugin marketplace upgrade coop && codex plugin add coop@coop`. Then start it again and trust the hooks once more in `/hooks`.
+- **Codex:** quit it, then `codex plugin marketplace upgrade coop && codex plugin add coop@coop`. Start it again and trust the hooks once more in `/hooks`.
 - **The other agents:** their [sections](#which-agent-does-what) say how to update and how to remove co-op.
 - **Your `coop` script is from before 2.0.** Replace it with the one in your agent's setup prompt, which also tells co-op which agent you use.
 - **A relay with one team token, from before 1.4,** goes on working. Stop it and start it again as you did the first time, or [invite everyone](#inviting-and-removing-people) and drop the token.
@@ -944,6 +944,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 - Fields read on a value whose type is imported from such a file: `doc.kind` where `doc: DocumentItem`. Also on an element of a `DocumentItem[]`, in a `for...of` or in a `map` or `filter` callback.
 - The same fields where the file takes the value out of a typed object, as a component does with its props (`function Row({ doc }: { doc: DocumentItem })`), out of React state (`useState<DocumentItem>()`), or takes the field itself with a pattern (`const { kind } = doc`).
+- Members of an enum imported from such a file: `Status.Active`.
 - Fields given or left out by an object written by hand, when the file names its type and imports it from such a file. The type is on the variable (`const line: Line = { sku, total }`), on the parameter that the object is the default of, or is what the function returns.
 - The same for an object in an array or inside another object (`quote: { lines: [{ ... }] }`), as far as the declarations name the types.
 - Components used without a prop that has become required. co-op reads a typed function's required parameters and the required fields of its props, against each `<Name ... />` and call.
@@ -1022,6 +1023,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A call that gives more arguments than a function takes in the other version. Only `coop adopt` looks for it, when it leaves a file out or what it takes needs a newer `main`.
 - An object with a spread or a computed key, or one that is only passed to a function or cast with `as`.
 - A type that extends another, or is not a plain list of fields. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type.
+- A member of an enum that is only declared (`declare enum`), is written in two parts, shares its name with a namespace, or became something else, such as an object. And one that is used as a type (`{ status: Status.Active }`).
 
 **Python**
 
@@ -1233,7 +1235,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 **TypeScript and JavaScript**
 
 - co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path.
-- It follows the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path. A path there that starts with `${configDir}` begins at the folder of that nearest config. When it has neither, those of the first config beside it that it `references` (`./tsconfig.app.json`).
+- It follows the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path. A path there that starts with `${configDir}` begins at the folder of that nearest config. When it has neither, those of the first config beside it or in `.nuxt/` that it `references` (`./tsconfig.app.json`, `./.nuxt/tsconfig.app.json`).
 - After those, it looks for a package of the repository by its name (`@acme/ui`, from any `package.json` below the root). The import leads to the file its `exports`, `types` or `main` name. When that file is built and not in git, it leads to the package's `src/index` or `index`.
 - `@acme/ui/button` leads also to `button` in the package's folder or in its `src/`.
 - A name that starts with a `#` (`#lib/money`) leads to the file that `imports` names in the nearest `package.json` above the file, the one in the root included.
@@ -1602,7 +1604,7 @@ Run `install` again to change an option, or from a newer `coop-server.cjs` to up
 - **To take a certificate away**, give `--tls-cert "" --tls-key ""` and the new address, `--address ws://<relay-host>:7667`. Without it, new invites still say `wss://`.
 - **To change the port** when you had given an `--address`, give that again too, with the new port.
 - **The Node.js it was installed with is gone**, as after an update with nvm or fnm. Run `install` again.
-- **The new port is in use, or the certificate and key do not load as a pair.** `install` says so, and the relay that runs stays as it is.
+- **The new port is in use, the certificate and key do not load as a pair, a file cannot be written (a full disk), or the new relay does not start.** `install` says so, and the relay that ran goes on as it was.
 - **To remove the service**, `coop-server uninstall` stops the relay and removes the three files above. The database and the log stay.
 
 #### On each system

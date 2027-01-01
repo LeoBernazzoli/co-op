@@ -115,9 +115,12 @@ function aliasesIn(root: string, dir: string): Aliases | null {
   for (const name of ['tsconfig.json', 'jsconfig.json']) {
     try {
       let options = readOptions(root, posix.join(dir, name));
-      // A config that only lists others (Vite's): the first beside it that says where imports lead.
+      // A config that only lists others (Vite's, Nuxt 4's): the first beside it or in `.nuxt/` that says where imports lead.
+      const dirName = posix.normalize(dir);
+      const nuxtDir = posix.join(dir, '.nuxt');
       for (const file of says(options) ? [] : (options.references ?? [])) {
-        if (!file.endsWith('.json') || posix.dirname(file) !== posix.normalize(dir) || !existsSync(join(root, file))) continue;
+        const refDir = posix.dirname(file);
+        if (!file.endsWith('.json') || (refDir !== dirName && refDir !== nuxtDir) || !existsSync(join(root, file))) continue;
         const beside = readOptions(root, file);
         if (!says(beside)) continue;
         options = beside;
@@ -1027,13 +1030,14 @@ export class LocalGraph {
         if (call.count > places(next) && !short.length) missing.add(`${item.imported}(${old.map((arg) => arg.name).join(', ')})`);
       }
     }
-    for (const { imported, fields = [], literals = [], indirect, index, spaces } of imports) {
+    for (const { imported, fields = [], members = [], literals = [], indirect, index, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
       } else {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
+        for (const name of members) if (was?.enums?.get(imported)?.has(name) && now?.enums?.get(imported)?.has(name) === false) missing.add(`${imported}.${name}`);
         const oldFields = before.get(imported);
         const newFields = after.get(imported);
         if (!oldFields || !newFields) continue;
