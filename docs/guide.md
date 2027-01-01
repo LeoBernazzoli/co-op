@@ -959,7 +959,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **TypeScript**
 
-- Fields read on a value whose type is imported from such a file: `doc.kind` where `doc: DocumentItem`. Also on an element of a `DocumentItem[]`, in a `for...of` or in a `map` or `filter` callback.
+- Fields read on a value whose type is imported from such a file: `doc.kind` where `doc: DocumentItem`. Also on an element of a `DocumentItem[]`, in a `for...of`, in callbacks of `map`, `filter`, `find`, `some`, `every`, `forEach`, `flatMap`, `sort` or `toSorted` (both parameters) and `reduce` (the second parameter), and after `filter`, `slice`, `sort`, `toSorted`, `reverse` or `toReversed`.
 - The same fields where the file takes the value out of a typed object, as a component does with its props (`function Row({ doc }: { doc: DocumentItem })`), out of React state (`useState<DocumentItem>()`), or takes the field itself with a pattern (`const { kind } = doc`).
 - Members of an enum imported from such a file: `Status.Active`.
 - Fields given or left out by an object written by hand, when the file names its type and imports it from such a file. The type is on the variable (`const line: Line = { sku, total }`), on the parameter that the object is the default of, or is what the function returns.

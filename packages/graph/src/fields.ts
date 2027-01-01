@@ -259,12 +259,21 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   /** `doc`, `props.doc`, without counting it as read. */
   const valueOf = (node: Node | null | undefined): Binding | null => {
     if (node?.type === 'identifier') return bindings.get(node.text) ?? null;
-    if (!node || !/^(await|non_null|member)_expression$/.test(node.type)) return null;
+    if (!node || !/^(await|non_null|member|call)_expression$/.test(node.type)) return null;
     const known = values.get(node.id);
     if (known !== undefined) return known;
-    const member = node.type === 'member_expression';
-    const of = valueOf(member ? node.childForFieldName('object') : node.firstNamedChild);
-    const value = member ? (!of?.array && of?.fields?.get(node.childForFieldName('property')?.text ?? '')) || null : of;
+    let value: Binding | null = null;
+    if (node.type === 'call_expression') {
+      const callee = node.childForFieldName('function');
+      if (callee?.type === 'member_expression' && /^(filter|slice|sort|toSorted|reverse|toReversed)$/.test(callee.childForFieldName('property')?.text ?? '')) {
+        const list = valueOf(callee.childForFieldName('object'));
+        value = list?.array ? list : null;
+      }
+    } else {
+      const member = node.type === 'member_expression';
+      const of = valueOf(member ? node.childForFieldName('object') : node.firstNamedChild);
+      value = member ? (!of?.array && of?.fields?.get(node.childForFieldName('property')?.text ?? '')) || null : of;
+    }
     values.set(node.id, value);
     return value;
   };
@@ -427,9 +436,17 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const item = callee?.type === 'identifier' && !inner.get(callee.text) ? byName.get(callee.text) : null;
       const args = node.childForFieldName('arguments');
       const arrow = args?.type === 'arguments' ? args.firstNamedChild : null;
-      if (arrow?.type === 'arrow_function' && /^(map|filter|find|some|every|forEach|flatMap)$/.test(callee?.childForFieldName('property')?.text ?? '')) {
+      const method = callee?.childForFieldName('property')?.text ?? '';
+      const slots = /^(map|filter|find|some|every|forEach|flatMap)$/.test(method) ? [0] : /^(sort|toSorted)$/.test(method) ? [0, 1] : method === 'reduce' ? [1] : null;
+      if (slots && arrow?.type === 'arrow_function') {
         const list = valueOf(callee?.childForFieldName('object'));
-        if (list?.array) elements.set(arrow.id, { ...list, array: false });
+        if (list?.array) {
+          const element = { ...list, array: false };
+          const params = arrow.childForFieldName('parameters')?.namedChildren.filter((child) => child && child.type !== 'comment');
+          if (params) {
+            for (const index of slots) if (params[index]?.type === 'required_parameter') elements.set(params[index]!.id, element);
+          } else if (slots.includes(0)) elements.set(arrow.id, element);
+        }
       }
       const given = (kind === 'call_expression' ? (args?.type === 'arguments' ? args.namedChildren : null) : node.childrenForFieldName('attribute'))?.filter((child) => child?.type !== 'comment');
       if (item && given && !given.some((child) => child?.type === 'jsx_expression' || child?.type === 'spread_element')) {

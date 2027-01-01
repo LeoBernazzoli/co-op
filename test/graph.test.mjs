@@ -2196,6 +2196,33 @@ test('TypeScript: a field a teammate renamed is told where the file takes the va
   ]) assert.deepEqual(await use(code), [], code);
 });
 
+test('TypeScript: a field a teammate renamed is told after filter, slice, sort, toSorted, reverse and toReversed, and in reduce (#935)', async (t) => {
+  const files = { 'order.ts': 'export interface Order { id: string; open: boolean; total: number }\n' };
+  const his = { 'order.ts': files['order.ts'].replace('total', 'amount') };
+  const use = (code) => told(t, files, his, 'list.ts', `import type { Order } from './order';\n${code}\n`);
+  for (const code of [
+    'export const f = (orders: Order[]) => orders.filter((order) => order.open).map((order) => order.total);',
+    'export const f = (orders: Order[]) => orders.slice(0, 3).map((order) => order.total);',
+    'export const f = (orders: Order[]) => orders.sort((a, b) => a.open ? 1 : -1).map((order) => order.total);',
+    'export const f = (orders: Order[]) => orders.toSorted((a, b) => a.open ? 1 : -1).map((order) => order.total);',
+    'export const f = (orders: Order[]) => orders.reverse().map((order) => order.total);',
+    'export const f = (orders: Order[]) => orders.toReversed().map((order) => order.total);',
+    'export const f = (orders: Order[]) => orders.filter((order) => order.open).slice(0, 3).toSorted((a, b) => a.id.localeCompare(b.id)).toReversed().map((order) => order.total);',
+    'export function f(orders: Order[]) { for (const order of orders.filter((o) => o.open).slice(0, 2)) log(order.total); }',
+    'export const f = (orders: Order[]) => { const open = orders.filter((order) => order.open); return open.map((order) => order.total); };',
+    'export const f = (orders: Order[]) => orders.sort((a, b) => a.total - b.id.length);',
+    'export const f = (orders: Order[]) => orders.sort((a, b) => a.id.length - b.total);',
+    'export const f = (orders: Order[]) => orders.toSorted((a, b) => a.id.length - b.total);',
+    'export const f = (orders: Order[]) => orders.reduce((sum, order) => sum + order.total, 0);',
+  ]) assert.deepEqual(await use(code), ['Order.total'], code);
+  for (const code of [
+    'export const f = (orders: Order[]) => orders.reduce((sum, order) => sum.total + order.id.length, 0);',
+    'export const f = (orders: Order[]) => orders.reduce((sum) => sum.total, 0);',
+    'export const f = (orders: Order[]) => orders.map((order) => order.id).map((id) => id.total);',
+    'export const f = (order: Order) => order.filter((item) => item.total);',
+  ]) assert.deepEqual(await use(code), [], code);
+});
+
 test('TypeScript: what a default export now requires is told, by the name the file that imports it gives it (#790)', async (t) => {
   const [was, his] = ['title: string', 'title: string; onDelete: () => void'].map((props) => (form) => `interface Props { ${props} }\n${form}\n`);
   const list = "import Row from './Row';\nexport const List = () => <Row title=\"a\" />;\n";
