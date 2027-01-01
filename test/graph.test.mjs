@@ -3272,3 +3272,43 @@ test('Rust: what `use crate::stock::*` brings is told as if it were brought by i
     [`${all}enum Part { Level, Other }`, 'Level', 'Tier'],
   ]) assert.deepEqual(await use(code, from, to), [], code);
 });
+
+test('C# and Java: keep every component of a qualified base when dropping type arguments', () => {
+  for (const [base, expected] of [
+    ['Scene', 'Scene'], ['Scene<Request>', 'Scene'], ['Scene.Input', 'Scene.Input'],
+    ['Input<Request>', 'Input'], ['Scene<Request>.Input', 'Scene.Input'],
+    ['Scene.With<Request>.Result<Row>', 'Scene.With.Result'],
+    ['Scene<Dictionary<string, Row>>.Input', 'Scene.Input'],
+  ]) {
+    assert.deepEqual(extract('Request.cs', `class Request : ${base}, IRow { }`).bases.Request, [expected, 'IRow', 'System.Object'], base);
+  }
+  assert.deepEqual(extract('Request.java', 'class Request extends Scene<Request>.Input implements Row { }').bases.Request,
+    ['Scene.Input', 'Row', 'java.lang.Object']);
+  const ctor = 'class Request extends Scene<Request>.Form implements Row { Request(Scene<Request> scene) { scene.super(1); } }';
+  assert.deepEqual(extract('Request.java', ctor, 'imports').uses.find((use) => use.name === 'Scene.Form.Form')?.calls, [1]);
+});
+
+test('a teammate moves a member to a nested base of a generic type, or removes it', async (t) => {
+  for (const present of [true, false]) {
+    const property = 'public bool Required { get; set; }';
+    const cs = {
+      'Shop.csproj': '<Project/>',
+      'Scene.cs': `namespace Shop; class Scene<T> { public class Input { ${present ? property : ''} } }`,
+      'Request.cs': `namespace Shop; class Request { ${property} }`,
+      'Report.cs': '',
+    };
+    const moved = { 'Request.cs': 'namespace Shop; class Request : Scene<Request>.Input { }' };
+    const report = 'namespace Shop; class Report { bool Read(Request request) => request.Required; }';
+    assert.deepEqual(await told(t, cs, moved, 'Report.cs', report), present ? [] : ['Request.Required']);
+
+    const method = 'boolean required() { return true; }';
+    const java = {
+      'shop/Scene.java': `package shop; class Scene<T> { class Input { ${present ? method : ''} } }`,
+      'shop/Request.java': `package shop; class Request { ${method} }`,
+      'shop/Report.java': '',
+    };
+    const changed = { 'shop/Request.java': 'package shop; class Request extends Scene<Request>.Input { Request(Scene<Request> scene) { scene.super(); } }' };
+    const use = 'package shop; class Report { boolean read(Request request) { return request.required(); } }';
+    assert.deepEqual(await told(t, java, changed, 'shop/Report.java', use), present ? [] : ['Request.required']);
+  }
+});
