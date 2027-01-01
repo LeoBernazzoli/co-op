@@ -6381,7 +6381,7 @@ function withoutUnsupportedJava(source) {
     return token.startsWith("import") && !inType ? token.replace(/./g, " ") : token;
   });
 }
-var RUST_TOKEN = /\/\/.*|\/\*[^]*?\*\/|\b(?:b|c)?r(#*)"[^]*?"\1|\b(?:b|c)?"(?:\\[^]|[^"\\])*"|\bb?'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|[^])|[^'\\\n])'|\bunsafe(?=\s+extern(?:\s+"[^"\n]*")?\s*\{)|\bsafe(?=\s+(?:fn|static)\b)|&+(?=raw\b(?!\s+(?:const|mut)\b))/gu;
+var RUST_TOKEN = /\/\/.*|\/\*[^]*?\*\/|\b(?:b|c)?r(#*)"[^]*?"\1|(?:\b(?:b|c))?"(?:\\[^]|[^"\\])*"|(?:\bb)?'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|[^])|[^'\\\n])'|\bunsafe(?=\s+extern(?:\s+"[^"\n]*")?\s*\{)|\bsafe(?=\s+(?:fn|static)\b)|&+(?=raw\b(?!\s+(?:const|mut)\b))/gu;
 function readableRust(source) {
   return source.replace(RUST_TOKEN, (token) => {
     if (token === "unsafe") return "      ";

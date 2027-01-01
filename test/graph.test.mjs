@@ -3272,3 +3272,20 @@ test('Rust: what `use crate::stock::*` brings is told as if it were brought by i
     [`${all}enum Part { Level, Other }`, 'Level', 'Tier'],
   ]) assert.deepEqual(await use(code, from, to), [], code);
 });
+
+test('Rust: a text before `&raw` or `unsafe extern` does not hide the file (#971)', async (t) => {
+  const names = (text) => extract('src/a.rs', text, 'exports')?.symbols.map((symbol) => symbol.name) ?? null;
+  const last = 'fn last() { log(&raw, "b"); }\n';
+  for (const text of [
+    // As today.
+    'log(&raw);', 'log("a ", &raw);', 'log("a.");', 'log(r#"a " b"#);', 'let p = &raw const x;',
+
+    'log("a", &raw, "b");', 'log("a");', 'log("// a");', 'log("http://a b ");', 'log("/* a");', 'log(b"a");', 'log(c"a");', 'log("a \\" b");', "log('a', \"b\");", "log('\"');", "log(b'\"', \"a\");", 'log(r"a\\\\");', 'log(r#"a" b"#);', "let a: &'a str = \"a\";", 'log("&raw ", "a");', 'log("a"); /* &raw " */',
+  ]) assert.deepEqual(names(`fn first() { ${text} }\n${last}`), ['first', 'last'], text);
+  assert.deepEqual(names('fn first() { log("a") }\nunsafe extern "C" { fn open(); }\nfn last() { log("unsafe extern \\"C\\" {") }\n'), ['first', 'open', 'last']);
+
+  const stock = 'pub struct Level;\nimpl Level { pub fn free(&self) {} }\n';
+  const files = { 'Cargo.toml': '[package]\nname = "shop"\n', 'src/lib.rs': 'pub mod desk;\npub mod stock;\n', 'src/desk.rs': '', 'src/stock.rs': stock };
+  const desk = 'use crate::stock::Level;\npub fn show(level: &Level, raw: &str) {\n    log("found", &raw, "in the file");\n    level.free();\n}\n';
+  assert.deepEqual(await told(t, files, { 'src/stock.rs': stock.replace('free', 'left') }, 'src/desk.rs', desk), ['Level.free']);
+});
