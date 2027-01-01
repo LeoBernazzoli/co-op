@@ -385,6 +385,7 @@ test('a deletion that was taken, and that she took back: restack says that this 
   const { alice, bob, carol } = w;
   await w.write(alice, HELP, 'export const help = 2\n');
   rmSync(join(alice.clone, NOTE));
+  await alice.who(); // no hook told her co-op: by itself it looks every 20 seconds
   for (const dev of [bob, carol]) await waitFor(async () => (await dev.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === NOTE)), { what: "alice's deletion" });
   for (const dev of [bob, carol]) {
     await w.adopt(dev, '--all', '--from', 'alice');
@@ -398,6 +399,7 @@ test('a deletion that was taken, and that she took back: restack says that this 
   assert.match(early, /1 file still waits for the other branch\./);
   assert.doesNotMatch(early, /Landing your branch deletes/);
   await git(alice.clone, 'checkout', '-q', '--', NOTE);
+  await alice.who();
   await waitFor(async () => !(await carol.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === NOTE)), { what: 'alice to have the file again' });
   const { stdout } = await carol.coop('restack');
   assert.doesNotMatch(stdout, /still wait/);

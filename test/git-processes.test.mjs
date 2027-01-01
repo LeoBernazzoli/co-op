@@ -156,7 +156,7 @@ test('an edit of a file that has nothing to do with one a teammate moved starts 
   assert.equal(merges(), before);
 });
 
-test('an edit of a file that a teammate moved starts eight git processes after its Read, and he is asked nothing of git that a deleted file has not (#327)', async (t) => {
+test('an edit of a file that a teammate moved starts seven git processes after its Read, and he is asked nothing of git that a deleted file has not (#327)', async (t) => {
   const names = ['a', 'b', 'c', 'd'].map((name) => `src/${name}.ts`);
   const world = await makeWorld(Object.fromEntries(names.map((name) => [name, `// ${name}\n${START}`])), ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'git-token');
@@ -183,7 +183,7 @@ test('an edit of a file that a teammate moved starts eight git processes after i
     assert.doesNotMatch(stdout, /"deny"/);
     counts.push(started(alice).length - before);
   }
-  assert.ok(Math.min(...counts) <= 8, `${counts} git processes for an edit`);
+  assert.ok(Math.min(...counts) <= 7, `${counts} git processes for an edit`);
   const ignored = started(bob).filter((line) => line.includes('check-ignore'));
   assert.ok(ignored.length <= 4, `${ignored.length} for four new files and four deleted`);
 });

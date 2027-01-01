@@ -461,6 +461,8 @@ export interface GraphReport extends GraphState {
   now: number;
   query: string;
   matches: string[];
+  /** Nothing is called `query`: the matches only contain it. */
+  part: boolean;
   node: GraphNode | null;
 }
 
@@ -1171,7 +1173,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const freshCommits = (): Promise<string | null> => {
     if (readingCommits?.on === headStamp()) return readingCommits.fork;
     const look = lookAtHead();
-    const fork = Promise.all([baseCommit(repo.root), headCommit(repo.root)])
+    const now = headCommit(repo.root);
+    const fork = Promise.all([trunkOf(repo.root, now).then((trunk) => trunk?.base ?? null), now])
       .then(([base, at]) => readCommits(base, at, look).then(() => base))
       .finally(() => {
         if (readingCommits?.fork === fork) readingCommits = null;
@@ -5275,9 +5278,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     code ? { available: true, loading: false, ...code.progress } : { available: false, loading: graphLoading, indexed: 0, total: 0, leftOut: 0, indexing: false };
 
   const graphReport = async (query: string): Promise<GraphReport> => {
-    const report: GraphReport = { ...graphState(), now: serverNow(), query, matches: [], node: null };
+    const report: GraphReport = { ...graphState(), now: serverNow(), query, matches: [], part: false, node: null };
     if (!code) return report;
     report.matches = code.code.find(query, MAX_GRAPH_LIST);
+    if (!report.matches.length) {
+      // Never the report of a node, not even for one match: it is another name than the one asked for.
+      report.matches = code.code.containing(query, MAX_GRAPH_LIST);
+      report.part = report.matches.length > 0;
+      return report;
+    }
     const id = report.matches.length === 1 ? report.matches[0] : undefined;
     if (!id) return report;
 

@@ -119,6 +119,19 @@ test('a name finds its node', () => {
   assert.deepEqual(graph.find('nothing'), []);
 });
 
+test('a part of a name or of a path finds what contains it, only for who searches (#715)', () => {
+  assert.deepEqual(graph.containing('toolbar'), ['src/Toolbar.tsx', 'src/Toolbar.tsx#Toolbar'], 'other capitals');
+  assert.deepEqual(graph.containing('ELP'), ['src/store/helpers.ts', 'src/store/helpers.ts#helper'], 'the middle of a name');
+  assert.deepEqual(graph.containing('store.AD'), ['src/store/Store.ts#Store.add'], 'a member with its class');
+  assert.deepEqual(graph.containing('ad'), ['src/store/Store.ts#Store.add'], 'a member by its own name');
+  assert.deepEqual(graph.containing('./src/lib'), ['src/lib/format.ts'], 'a folder');
+  assert.deepEqual(graph.containing('l', 3), ['src/lib/format.ts', 'src/lib/format.ts#lower', 'src/Toolbar.tsx'], 'those that start with it first, up to the limit');
+  assert.deepEqual(graph.containing('l', 1), ['src/lib/format.ts']);
+  for (const none of ['nothing', '', ' ', './', 'src/Button.tsx#But']) assert.deepEqual(graph.containing(none), [], `"${none}"`);
+  // Decisions, plans and coop show take what find gives as the thing that was named.
+  for (const part of ['toolbar', 'Tool', 'Store.ad', 'src/lib', 'button.tsx']) assert.deepEqual(graph.find(part), [], `"${part}" is not a whole name`);
+});
+
 test('re-reading one file updates its edges without touching the others', () => {
   const local = new CodeGraph();
   local.setUniverse(Object.keys(FILES));
@@ -595,12 +608,14 @@ test('Python: a call is held against the changed parameters by position and by n
     ['order, item', 'order', 'place(1, 2)', 'place(order, item)'],
     ['order, item=1', 'order, *, item=1', 'place(1, 2)', 'place(order, item)'],
     ['order, item', 'order, *, item', 'place(1, 2)', 'place without item'],
+    ['order=1', 'def place[T = int](order: T, item: int = 1): pass\n', 'place()', 'place without order'],
     // It still fits.
     ['order, item, rush=False', 'order, item', 'place(1, \\\n  2)'],
     ['order, urgent=False', 'order, urgent=False, currency="EUR"', 'place(1, urgent=True)'],
     ['order, urgent=False', 'order, *, urgent: bool', 'place(1, urgent=True)'],
     ['order, urgent=False', 'urgent, order', 'place(urgent=True, order=1)'],
     ['order, urgent=False', 'order', 'place(1)'],
+    ['order', 'def place[T = int](order: T, item: int = 1): pass\n', 'place(1)'],
     // What it takes, or is given, is not known.
     ['order, urgent=False', 'order, **options', 'place(1, urgent=True)'],
     ['order, **options', 'order', 'place(1, urgent=True)'],
@@ -696,6 +711,29 @@ test('Python: an absolute import is looked for from the folders above its packag
   code.setUniverse([...backend, ...lib]);
   assert.equal(code.resolve('backend/orders/views.py', 'shop/old', new Set(['shop/old.py', 'backend/shop/old.py'])), 'backend/shop/old.py');
   assert.equal(code.resolve('lib/util/lang.py', 'redis', new Set(['lib/util/redis.py'])), null);
+});
+
+test('Python: a default of a type parameter, as from Python 3.13, does not hide the file (#737)', () => {
+  const read = (code, check) => extract('a.py', `${code}\n\ndef load_entry(name): ...\n`, check);
+  for (const code of [
+    'class A[T = int]:\n    data: T',
+    'class A[T: Base = Base]:\n    data: T',
+    'class A[T: dict[str, int] = dict[str, int]](Base[T]):\n    data: T',
+    'class A[*Ts = *tuple[int], **P = [int]]:\n    data: int',
+    'def f[T = int](x: T) -> T:\n    return x',
+    'type Rows[T = int] = list[T]',
+    'class A[\n    T = int,  # not [this = one]\n    *Ts = *tuple[\n        int,\n    ],\n]:\n    data: T',
+    'class A[T = "a ] = b"]:\n    data: T',
+    'class A:\n    async def f[T: (int, str) = int](self, x: T = 1, *, y=2): ...',
+    'NOTE = """class A[T = int"""  # def f[T = 1\nclass A[T = int]: ...',
+  ]) {
+    assert.equal(read(code).symbols.at(-1).name, 'load_entry', code);
+    assert(read(code, 'exports')?.namedExports.has('load_entry'), code);
+  }
+  assert.deepEqual(read('class A[T: Base = Other]: ...').symbols[0].refs, ['T', 'Base', 'Other']);
+  assert.deepEqual(read('class A[T = Other]: ...').symbols[0].refs, ['T', 'Other']);
+  assert.equal(read('class A[\n    T = int,\n]: ...').symbols.at(-1).startLine, 5);
+  for (const half of ['class A[T = int:\n    data: T', 'class A[T = ]:\n    data: T', 'class A[T = int = str]:\n    data: T', 'class A[T = int]\n    data: T']) assert.equal(read(half, 'exports'), null, half);
 });
 
 test('Python: every way a module binds a name counts as having it (#217)', () => {

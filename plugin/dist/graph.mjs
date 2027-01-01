@@ -5983,6 +5983,38 @@ function wasm(file, pkg) {
   return existsSync(bundled) ? bundled : createRequire(import.meta.url).resolve(`${pkg}/${file.replace(/\.br$/, "")}`);
 }
 var GO_NEW_VALUE = /(?<!\.|func |\) )\bnew\((?!\s*(?:(?:\*|\[\w*\]|map\[[\w.*]+\]|(?:<-)?chan(?:<-)? )*[\p{L}_]\w*(?:\.\w+)?(?:\[[\p{L}_*[][^{()"]*\])?|\w+ [\w.[\]]+|(?:struct|interface) ?\{[^}]*\})\s*\))/gu;
+var PYTHON_TOKEN = /("""|''')(?:\\[^]|[^\\])*?\1|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|#.*|\b(?:class|def|type)\s+[\p{L}_][\p{L}\p{N}_]*\s*\[|[:=!<>]=|=\s*\*|[[\](){},:=]/gu;
+function withoutDefaults(source) {
+  let depth = 0;
+  let bounded = false;
+  let given = false;
+  return source.replace(PYTHON_TOKEN, (token) => {
+    if (/^(class|def|type)\b/.test(token)) {
+      if (depth === 0) bounded = given = false;
+      depth += 1;
+      return token;
+    }
+    if (depth === 0) return token;
+    if (token === "[" || token === "(" || token === "{") {
+      depth += 1;
+      return token;
+    }
+    if (token === "]" || token === ")" || token === "}") {
+      depth -= 1;
+      return token;
+    }
+    if (depth !== 1) return token;
+    if (token === ",") bounded = given = false;
+    else if (token === ":") bounded = true;
+    else if (token.startsWith("=") && token !== "==" && !given) {
+      given = true;
+      return (bounded ? "|" : ":") + token.slice(1).replace("*", " ");
+    }
+    return token;
+  });
+}
+function readable(source, grammar) {
+}
 var TYPE_PARTS = /\/\/.*|\/\*[^]*?\*\/|'[^'\n]*'|"[^"\n]*"|`[^`]*`|=>|[<>()[\]{};]/g;
 var MAX_TYPE_ARGUMENTS = 2e3;
 function typeArgumentsEnd(source, start2) {
@@ -6036,6 +6068,7 @@ function withPlainTypeArguments(source, parser) {
 }
 function readable(source, grammar, parser) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
+  if (grammar === "python") return withoutDefaults(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
   return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"), parser);
 }
@@ -6654,6 +6687,24 @@ var CodeGraph = class {
       if (files.length === 1 && files[0]) return [files[0]];
     }
     return found;
+  }
+  /** For people who search: names and paths that contain the text, whatever the capitals, those with a part that starts with it first. */
+  containing(query, limit = 20) {
+    const q = query.trim().replace(/^\.\//, "").toLowerCase();
+    if (!q) return [];
+    const first = [];
+    const rest = [];
+    const look = (text, separator, path, name2) => {
+      const low = text.toLowerCase();
+      if (!low.includes(q)) return;
+      const list = low.startsWith(q) || low.includes(separator + q) ? first : rest;
+      if (list.length < limit) list.push(nodeId(path, name2));
+    };
+    for (const [path, entry] of this.entries) {
+      look(path, "/", path);
+      for (const name2 of entry.top.keys()) look(name2, ".", path, name2);
+    }
+    return [...first, ...rest].slice(0, limit);
   }
   // ---- building ------------------------------------------------------------------------------
   refresh() {
