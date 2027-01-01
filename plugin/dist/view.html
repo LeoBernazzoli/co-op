@@ -280,7 +280,12 @@ function slot(person) {
   const n = slots.get(person.id);
   return n < 8 ? `p${n}` : 'px';
 }
-const nameOf = (person) => (person.own ? 'you' : person.user);
+/** With the branch where somebody else on the board has the same name: two checkouts of one person. */
+function nameOf(person) {
+  if (person.own) return 'you';
+  const shared = state.people.some((other) => other.id !== person.id && other.user === person.user);
+  return shared && person.branch ? `${person.user} (${person.branch})` : person.user;
+}
 const label = (node) => (node.symbol === '(top level)' ? 'top-level code' : node.symbol || 'whole file');
 /** As `splitNodeId` cuts it: a folder can have a `#` in its name too. */
 const cut = (id) => { const i = id.indexOf('#', id.lastIndexOf('/') + 1); return i < 0 ? [id, ''] : [id.slice(0, i), id.slice(i + 1)]; };

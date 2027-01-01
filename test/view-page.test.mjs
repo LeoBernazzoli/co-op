@@ -225,3 +225,18 @@ test('search announces a summary once, without reading out every path', async ()
   await search('', []);
   assert.equal(status.textContent, '');
 });
+
+test('two checkouts of one person are told apart where the page says who is on what', async () => {
+  const { $, poll } = open();
+  $('scroll').clientWidth = 1000;
+  const people = [person('carol', { own: true }), person('alice'), person('bob'), person('bob', { id: 'bob-2', branch: 'fix/rounding' })];
+  const lights = [0, 1, 2, 3].map((person) => ({ person, kind: 'edit', touchedAt: 1, active: true }));
+  const node = { id: 'cart.ts#total', path: 'cart.ts', symbol: 'total', kind: 'function', lines: [1, 2], missing: false, decisions: 0, context: false, lights };
+  await poll(board({ people, nodes: [node], overlaps: [{ uses: false, ids: [node.id], lights }] }));
+  for (const [id, cls] of [['stage', 'lt'], ['side', 'who']]) {
+    const [you, alice, first, second] = all($(id)).filter((el) => el.className === cls).map((el) => el.textContent);
+    assert.deepEqual([you, alice], ['you · changing now', 'alice · changing now'], id);
+    assert.match(first, /^bob\b.*feat\/bob.*changing now$/, id);
+    assert.match(second, /^bob\b.*fix\/rounding.*changing now$/, id);
+  }
+});
