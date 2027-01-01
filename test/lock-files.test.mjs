@@ -162,4 +162,13 @@ test('what is said of a lock file: its manifests, and what to do when theirs can
     "coop: uv.lock would not merge with bob's unmerged version. Do not edit it by hand. Say in your final answer that whoever merges second installs again to write it.",
   );
   assert.equal(noteTrial(report, 1), undefined, 'said once');
+  // The lock files of Swift, Nix and Pixi, each with the manifest it is written from (#678).
+  for (const [lock, manifest] of [['Package.resolved', 'Package.swift'], ['flake.lock', 'flake.nix'], ['pixi.lock', 'pixi.toml']]) {
+    assert.deepEqual(manifestsOf(lock, [manifest, 'other.txt']), [manifest], lock);
+    assert.equal(
+      noteTrial({ ...report, path: lock }, undefined, { adopt: 'again', manifests: [manifest] }),
+      `coop: ${lock} would not merge with bob's unmerged version. Do not edit it by hand. Now run \`coop adopt ${manifest} ${lock} --from bob\` (theirs replaces yours), then your package manager's install or lock command, which adds your dependencies to it. If ${manifest} does not merge either, undo your change to it first and make it again after.`,
+      lock,
+    );
+  }
 });

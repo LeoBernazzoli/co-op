@@ -279,7 +279,7 @@ To play the two people yourself on one machine, run `node scripts/live-world.mjs
 
 Leave it running. Ctrl-C stops the relay and the clones' daemons, and deletes the repository and its clones. The `co-op` folder you cloned stays: delete it yourself.
 
-Each command starts a real Claude Code session on your account. They set variables the way `sh` does, which PowerShell and cmd do not accept: on Windows, paste them into Git Bash (not tried yet).
+Each command starts a real Claude Code session on your account. They set variables the way `sh` does, and on Windows the script prints them for PowerShell instead: paste them there, not into `cmd`.
 
 The commands that start Claude Code use the plugin of the clone you ran the script in, through `--plugin-dir`. Their settings come from environment variables, which win over an installed plugin's options.
 
@@ -1647,7 +1647,7 @@ docker compose -f deploy/compose.yml up -d --build
 docker compose -f deploy/compose.yml exec relay coop-server invite maya --repo github.com/acme/shop
 ```
 
-The invite then says `wss://relay.example.com`. The relay itself is not reachable from outside, only through Caddy. Both containers come back after a restart, and the database is in the volume `coop_board`.
+The invite then says `wss://relay.example.com`. The relay itself is not reachable from outside, only through Caddy. Both containers come back after a restart, and the database is in the volume `coop_board`. To see that the relay works: `docker compose -f deploy/compose.yml ps` says `healthy` for it while it answers `/health`, and `caddy` starts only once it does.
 
 - **The log:** `docker compose -f deploy/compose.yml logs relay`. It warns about plain WebSocket all the same, since the relay cannot know that it is behind Caddy.
 - **The image alone:** `docker build -f deploy/Dockerfile -t coop-relay .` makes it. It listens on 7667, keeps its database in `/data`, and lets in only people who were invited.

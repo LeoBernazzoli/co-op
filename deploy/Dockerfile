@@ -11,5 +11,8 @@ USER node
 ENV COOP_DB=/data/server.db NODE_NO_WARNINGS=1
 VOLUME /data
 EXPOSE 7667
+# The container is healthy only while the relay answers, so that Caddy can wait for it (#680).
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:7667/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
 # `docker exec <container> coop-server invite ...` works on the same database.
 CMD ["coop-server", "--host", "0.0.0.0", "--invited-only"]

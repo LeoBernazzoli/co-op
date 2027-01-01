@@ -39,9 +39,15 @@ const world = await makeWorld(
 );
 const relay = await startRelay(world.dir, TOKEN);
 
+// The rules are for both shells on Windows: Claude Code runs commands in PowerShell there, and a `Bash(...)` rule does not count for those (#679).
+const allowed = ['coop:*', 'git add:*', 'git commit:*', 'git fetch:*'];
+const plugin = join(import.meta.dirname, '..', 'plugin');
 const claude = (name) =>
-  `cd "${world.clones[name]}" && COOP_SERVER=${relay.url} COOP_TOKEN=${TOKEN} COOP_USER=${name} COOP_SHARE_CODE=true ` +
-  `claude --plugin-dir "${join(import.meta.dirname, '..', 'plugin')}" --allowedTools "Bash(coop:*)" "Bash(git add:*)" "Bash(git commit:*)" "Bash(git fetch:*)"`;
+  process.platform === 'win32'
+    ? `cd "${world.clones[name]}"; $env:COOP_SERVER='${relay.url}'; $env:COOP_TOKEN='${TOKEN}'; $env:COOP_USER='${name}'; $env:COOP_SHARE_CODE='true'; ` +
+      `claude --plugin-dir "${plugin}" --allowedTools ${allowed.flatMap((rule) => [`"Bash(${rule})"`, `"PowerShell(${rule})"`]).join(' ')}`
+    : `cd "${world.clones[name]}" && COOP_SERVER=${relay.url} COOP_TOKEN=${TOKEN} COOP_USER=${name} COOP_SHARE_CODE=true ` +
+      `claude --plugin-dir "${plugin}" --allowedTools ${allowed.map((rule) => `"Bash(${rule})"`).join(' ')}`;
 console.log(`
 The playground is ready. Leave this running; Ctrl-C deletes it.
 
