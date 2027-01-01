@@ -2184,6 +2184,47 @@ async function told(t, files, his, path, text, most) {
   return said;
 }
 
+test('an import of a directory itself resolves only its index, while a named import stays file first (#1003)', () => {
+  const files = new Set(['src/cart.ts', 'src/cart/index.ts', 'src/cart/index.js', 'index.ts']);
+  const resolve = (from, specifier, among = files) => resolveAmong(from, specifier, among, { baseUrl: null, paths: [] });
+  for (const [from, specifier] of [
+    ['src/cart/line.ts', '.'], ['src/cart/line.ts', './'], ['src/cart/line.ts', '../cart/'],
+    ['src/cart/rows/row.ts', '..'], ['src/cart/rows/row.ts', '../'], ['src/cart/rows/row.ts', './..'],
+    ['src/page.ts', './cart/'], ['src/page.js', './cart/'], ['src/page.ts', './cart/.'], ['src/page.ts', './cart/rows/..'],
+  ]) {
+    assert.equal(resolve(from, specifier), 'src/cart/index.ts', `${specifier} in ${from}`);
+    assert.equal(resolve(from, specifier, new Set(['src/cart.ts'])), null, 'without an index, never the file beside the folder');
+  }
+  for (const [from, specifier] of [['src/page.ts', './cart'], ['src/cart/line.ts', '../cart'], ['src/page.ts', './cart.js']]) {
+    assert.equal(resolve(from, specifier), 'src/cart.ts', specifier);
+  }
+  const withoutFile = new Set(['src/cart/index.ts', 'src/cart/index.js']);
+  assert.equal(resolve('src/page.ts', './cart', withoutFile), 'src/cart/index.ts');
+  assert.equal(resolve('src/cart/line.ts', '../cart', withoutFile), 'src/cart/index.ts');
+  assert.equal(resolve('src/page.ts', './cart/index'), 'src/cart/index.ts');
+  for (const [from, specifier] of [['page.ts', '.'], ['page.ts', './'], ['src/page.ts', '..'], ['src/page.ts', '../'], ['src/page.ts', './..']]) {
+    assert.equal(resolve(from, specifier), 'index.ts', `${specifier} at the repository root`);
+  }
+  assert.equal(resolve('page.ts', '..', new Set(['../index.ts'])), null, 'not above the repository root');
+});
+
+test('a change of the sibling file does not remove an export from an explicitly imported directory (#1003)', async (t) => {
+  const cart = 'export function total() {}\n';
+  const files = { 'src/cart.ts': cart, 'src/cart/index.ts': cart, 'src/cart/line.ts': '', 'src/cart/rows/row.ts': '', 'src/page.ts': '' };
+  const use = (path, from, his, among = files) => told(t, among, { [his]: 'export function sum() {}\n' }, path, `import { total } from '${from}';\ntotal();\n`);
+  for (const [path, from] of [['src/cart/line.ts', '.'], ['src/cart/line.ts', './'], ['src/cart/line.ts', '../cart/'], ['src/cart/rows/row.ts', '..'], ['src/cart/rows/row.ts', '../'], ['src/cart/rows/row.ts', './..'], ['src/page.ts', './cart/']]) {
+    assert.deepEqual(await use(path, from, 'src/cart.ts'), [], `${from} in ${path}`);
+    assert.deepEqual(await use(path, from, 'src/cart/index.ts'), ['total'], `${from} in ${path}`);
+  }
+  for (const [path, from] of [['src/page.ts', './cart'], ['src/cart/line.ts', '../cart'], ['src/page.ts', './cart.js']]) {
+    assert.deepEqual(await use(path, from, 'src/cart.ts'), ['total'], `${from} in ${path}`);
+    assert.deepEqual(await use(path, from, 'src/cart/index.ts'), [], `${from} in ${path}`);
+  }
+  const { 'src/cart.ts': _, ...withoutFile } = files;
+  assert.deepEqual(await use('src/page.ts', './cart', 'src/cart/index.ts', withoutFile), ['total']);
+  assert.deepEqual(await use('src/page.ts', './cart/index', 'src/cart/index.ts'), ['total']);
+});
+
 test('Rust: a type that became an alias, a crate or a macro that moved, and a `use` of its own in a test or a function are no break', async (t) => {
   const app = { 'src/lib.rs': 'pub mod desk;\npub mod store;\npub mod fake;\n', 'src/desk.rs': '\n', 'src/store.rs': 'pub struct Level { pub on_hand: u32 }\nimpl Level {\n    pub fn new() -> Self { todo!() }\n    pub fn free(&self) {}\n}\npub fn open(a: u32) {}\n', 'src/fake.rs': 'pub fn open(a: u32) {}\n', 'Cargo.toml': '[package]\nname = "shed"\n' };
   const level = 'use crate::store::Level;\nfn f(l: Level) { Level::new(); l.free(); l.on_hand; }\n';
