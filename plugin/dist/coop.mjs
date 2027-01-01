@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+5d9c9d951e" : "dev";
+var BUILD = true ? "2.0.9+44c369ebf5" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5142,10 +5142,30 @@ function isPlanFile(absolutePath) {
   if (extra && path.startsWith(resolve2(extra) + sep2)) return true;
   return path.split(sep2).join("/").includes("/.claude/plans/");
 }
+function stripInlineMarkdown(text2) {
+  let sep3 = "\0";
+  while (text2.includes(sep3)) sep3 += "\0";
+  const code = [];
+  const masked = text2.replace(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, (_, _ticks, inner) => {
+    const trimmed = inner.length >= 2 && inner.startsWith(" ") && inner.endsWith(" ") && inner.trim() ? inner.slice(1, -1) : inner;
+    return `${sep3}${code.push(trimmed) - 1}${sep3}`;
+  });
+  const emphasis = /(^|[\s(\[{"'—–])(\*{1,3}|_{1,3})(?!\s)(.+?)(?<!\s)\2(?=$|\s|[)\]}"'.,:;!?—–](?![\p{L}\p{N}_]))/gu;
+  let plain2 = masked;
+  for (; ; ) {
+    const next = plain2.replace(
+      emphasis,
+      (match, pre, _delim, inner) => /^[*_]+$/.test(inner) ? match : `${pre}${inner}`
+    );
+    if (next === plain2) break;
+    plain2 = next;
+  }
+  return plain2.replace(new RegExp(`${sep3}(\\d+)${sep3}`, "g"), (_, index) => code[Number(index)] ?? "");
+}
 function planTitle(text2) {
   const lines = text2.split("\n").map((line) => line.trim());
   const heading = lines.find((line) => /^#{1,6}\s+\S/.test(line));
-  const title = (heading ?? lines.find(Boolean) ?? "").replace(/^#{1,6}\s+/, "").replace(/[*_`]/g, "");
+  const title = stripInlineMarkdown((heading ?? lines.find(Boolean) ?? "").replace(/^#{1,6}\s+/, "").slice(0, 4 * LIMITS.maxPlanTitle));
   return title.slice(0, LIMITS.maxPlanTitle);
 }
 function mentionedFiles(text2, files) {
@@ -10854,7 +10874,25 @@ async function show(args) {
 async function mergeCheck(args) {
   const { flags, rest } = parseArgs(args, ["--from"], ["--json"], 1);
   const json = flags.has("--json");
-  const r = await request(await daemonHere(), "POST", "/merge-check", { path: await nodeHere(rest[0] ?? "", "file"), from: flags.get("--from") ?? "" }, 9e4);
+  const target = rest[0] ? await nodeHere(rest[0], "file") : "";
+  if (target) {
+    const repo = findRepo(process.cwd());
+    const file = repo ? statSync6(join11(repo.root, target), { throwIfNoEntry: false })?.isFile() : false;
+    if (!file) {
+      const { own, peers } = await board();
+      const changed = [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === target);
+      if (!changed) {
+        const message = `${target} is not a file of this checkout or a changed file (merge-check takes a file, not a declaration or folder)`;
+        if (json) {
+          console.log(JSON.stringify({ files: [], error: message }));
+          process.exitCode = 1;
+          return;
+        }
+        throw new Error(message);
+      }
+    }
+  }
+  const r = await request(await daemonHere(), "POST", "/merge-check", { path: target, from: flags.get("--from") ?? "" }, 9e4);
   if (json) {
     console.log(JSON.stringify(r));
     if (r.error) process.exitCode = 1;
