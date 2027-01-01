@@ -553,7 +553,8 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
     if (name === remoteHead) defaultRef = target || name;
     if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
-  const mergeBase = async (tip: string): Promise<string> => (await tryGit(root, ['merge-base', tip, ...heads]))?.trim() ?? '';
+  // Git is not asked for a commit and itself.
+  const mergeBase = async (tip: string): Promise<string> => heads.includes(tip) ? tip : (await tryGit(root, ['merge-base', tip, ...heads]))?.trim() ?? '';
   /** The newest commit of a branch's first-parent history that this checkout has: that history without `had`. */
   const leftAt = async (tip: string, had: string[]): Promise<string | undefined> => {
     const missing = await tryGit(root, ['rev-list', '--first-parent', '--parents', tip, ...had]);

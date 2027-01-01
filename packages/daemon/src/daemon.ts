@@ -1173,7 +1173,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const freshCommits = (): Promise<string | null> => {
     if (readingCommits?.on === headStamp()) return readingCommits.fork;
     const look = lookAtHead();
-    const fork = Promise.all([baseCommit(repo.root), headCommit(repo.root)])
+    const now = headCommit(repo.root);
+    const fork = Promise.all([trunkOf(repo.root, now).then((trunk) => trunk?.base ?? null), now])
       .then(([base, at]) => readCommits(base, at, look).then(() => base))
       .finally(() => {
         if (readingCommits?.fork === fork) readingCommits = null;

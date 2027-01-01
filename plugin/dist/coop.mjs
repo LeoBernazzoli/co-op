@@ -642,7 +642,7 @@ ${listed}`;
     if (name === remoteHead) defaultRef = target || name;
     if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
-  const mergeBase = async (tip) => (await tryGit(root, ["merge-base", tip, ...heads]))?.trim() ?? "";
+  const mergeBase = async (tip) => heads.includes(tip) ? tip : (await tryGit(root, ["merge-base", tip, ...heads]))?.trim() ?? "";
   const leftAt = async (tip, had) => {
     const missing = await tryGit(root, ["rev-list", "--first-parent", "--parents", tip, ...had]);
     return missing === "" ? tip : missing?.trim().split("\n").pop()?.split(" ")[1];
@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+53249ce12d" : "dev";
+var BUILD = true ? "2.0.7+2192b1c0ef" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6097,7 +6097,8 @@ async function runDaemon(repo, origin) {
   const freshCommits = () => {
     if (readingCommits?.on === headStamp()) return readingCommits.fork;
     const look2 = lookAtHead();
-    const fork = Promise.all([baseCommit(repo.root), headCommit(repo.root)]).then(([base, at]) => readCommits(base, at, look2).then(() => base)).finally(() => {
+    const now = headCommit(repo.root);
+    const fork = Promise.all([trunkOf(repo.root, now).then((trunk) => trunk?.base ?? null), now]).then(([base, at]) => readCommits(base, at, look2).then(() => base)).finally(() => {
       if (readingCommits?.fork === fork) readingCommits = null;
     });
     readingCommits = { on: look2.on, fork };
