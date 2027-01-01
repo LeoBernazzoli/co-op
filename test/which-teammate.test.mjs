@@ -207,3 +207,22 @@ test('a name nobody has and a lost connection are said, not passed off as an emp
   assert.equal(json.code, 1);
   assert.match(JSON.parse(json.stdout).error, /not connected/);
 });
+
+test('merge-check --from answers for that teammate, whatever another one changed (#874)', async (t) => {
+  const { relay, alice, bob, carol } = await setup(t, { alice: 'alice', bob: 'bob', carol: 'carol' });
+  for (const dev of [alice, bob, carol]) await dev.hook('SessionStart');
+  await board(alice, 2);
+  await change(carol, CART, 'one()', 'one(3)');
+  await change(alice, CART, 'five()', 'five(1)');
+  await sees(alice, 'feat/carol', CART);
+  const check = async (from) => (await alice.coop('merge-check', CART, '--from', from)).stdout;
+  const nothing = "coop: nothing to try: no checkout of bob's that is online has unmerged changes to the same files.\n";
+  assert.match(await check('carol'), /with carol's unmerged version: merges cleanly/);
+  assert.equal(await check('bob'), nothing);
+
+  // Nor is he taken for her when her code is not shared.
+  await carol.stop();
+  await developer('carol', carol.clone, relay, 'which-token', { COOP_SHARE_CODE: 'false' }).hook('SessionStart');
+  await waitFor(async () => /carol changed the same files but did not switch on code sharing/.test(await check('carol')), { what: 'carol without code sharing' });
+  assert.equal(await check('bob'), nothing);
+});

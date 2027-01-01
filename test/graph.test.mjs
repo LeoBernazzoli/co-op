@@ -111,6 +111,30 @@ test('used-by is the reverse, and a class member answers for its class', () => {
   assert.deepEqual(graph.usedBy('src/Toolbar.tsx'), ['src/App.tsx#App']);
 });
 
+test('a file whose code outside every declaration uses a name is in its used-by, by its path', () => {
+  const files = {
+    'src/price.ts': 'export function total(items: number[]) {\n  return items.length;\n}\n',
+    'src/main.ts': "import { total } from './price';\n\nconsole.log(total([1]));\n",
+    'src/a.ts': "import { total } from './price';\n\nexport function other() {\n  return total([2]);\n}\n",
+    'test/price.test.ts': "import { test } from 'node:test';\nimport { total } from '../src/price';\n\ntest('adds', () => {\n  total([1, 2]);\n});\n",
+    'legacy/run.js': "const { total } = require('../src/price');\n\nconsole.log(total([3]));\n",
+    'shop/area.py': 'def area(w, h):\n    return w * h\n',
+    'shop/print_area.py': 'from shop.area import area\n\nprint(area(1, 2))\n',
+  };
+  const code = new CodeGraph();
+  code.setUniverse(Object.keys(files));
+  for (const [path, source] of Object.entries(files)) code.set(path, extract(path, source));
+
+  const users = ['legacy/run.js', 'src/a.ts#other', 'src/main.ts', 'test/price.test.ts'];
+  assert.deepEqual(code.usedBy('src/price.ts#total'), users, 'a script, a test and a declaration, and no file twice');
+  assert.deepEqual(code.usedBy('src/price.ts'), users, 'the file itself asked for');
+  assert.deepEqual(code.usedBy('shop/area.py#area'), ['shop/print_area.py'], 'a Python script without functions');
+  assert.deepEqual(code.usedBy('shop/area.py'), ['shop/print_area.py']);
+
+  code.set('src/main.ts', extract('src/main.ts', 'console.log(2);\n'));
+  assert.deepEqual(code.usedBy('src/price.ts#total'), ['legacy/run.js', 'src/a.ts#other', 'test/price.test.ts'], 'the file changed and no longer imports it');
+});
+
 test('a name finds its node', () => {
   assert.deepEqual(graph.find('helper'), ['src/store/helpers.ts#helper']);
   assert.deepEqual(graph.find('add'), ['src/store/Store.ts#Store.add']);
@@ -342,6 +366,22 @@ test('the picture holds what is lit or decided, and what is one step away from i
   assert.equal(full.nodes.length, MAX_VIEW_NODES);
   assert.equal(full.hidden, 11);
   assert.ok(full.nodes.some((n) => n.id === 'src/Toolbar.tsx#Toolbar'));
+});
+
+test('a folder with a # in its name changes the paths and nothing else', async () => {
+  const moved = new CodeGraph();
+  moved.setUniverse(Object.keys(FILES).map((path) => `F#/${path}`));
+  moved.setAliases({ baseUrl: null, paths: [{ prefix: '@/', suffix: '', targets: ['F#/src/*'] }] });
+  for (const [path, source] of Object.entries(FILES)) moved.set(`F#/${path}`, extract(`F#/${path}`, source));
+  const there = (ids) => ids.map((id) => `F#/${id}`);
+  for (const path of Object.keys(FILES)) for (const id of [path, ...graph.file(path).symbols.map((one) => `${path}#${one.name}`)]) {
+    assert.deepEqual([moved.uses(`F#/${id}`), moved.usedBy(`F#/${id}`), moved.find(`F#/${id}`)], [graph.uses(id), graph.usedBy(id), [id]].map(there), id);
+  }
+
+  const { buildViewGraph } = await import('../packages/daemon/src/view.ts');
+  const lights = [{ nodeId: 'F#/src/App.tsx', path: 'F#/src/App.tsx', kind: 'edit', areas: [], symbols: ['App'], touchedAt: NOW }];
+  const view = buildViewGraph({ now: NOW, people: [{ id: 'me', user: 'me', own: true, online: true, branch: 'b', what: '', updatedAt: NOW, plan: null, lights }], decisions: [], focus: [], graph: moved });
+  assert.deepEqual(view.nodes.map((n) => [n.path, n.symbol, n.missing]), [['F#/src/App.tsx', 'App', false], ['F#/src/Toolbar.tsx', 'Toolbar', false]]);
 });
 
 test('the overlaps of the picture follow the rule of the stop, and are found before the picture is cut', async () => {
@@ -811,7 +851,7 @@ test('require() and import() with a literal path are imports; anything else is i
   assert.deepEqual(js.usedBy('lib/b.ts#one'), ['main.js#direct']);
   assert.deepEqual(
     extract('main.js', files['main.js'], 'imports').imports.map((i) => `${i.local}=${i.imported}@${i.from}`),
-    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a'],
+    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a', 'import ./lib/b default=default@./lib/b'],
   );
   for (const value of ["require('./lib/a')", "import('./lib/a')"]) {
     const info = extract('m.js', `export const f = ${value};\n`, 'exports');
@@ -1042,6 +1082,73 @@ test('an import by the name of a package of the repository leads to its sources 
   for (const other of ['@acme/ui-kit', '@acme', 'acme', 'react', 'constructor', '3']) assert.equal(resolve(other), null, other);
 });
 
+test('an import of a package whose package.json names a built file leads to what that file is named after (#843)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = {
+    'packages/money/package.json': JSON.stringify({
+      name: '@shop/money',
+      main: 'dist/money.js',
+      exports: {
+        '.': './dist/money.js',
+        './format': { types: './dist/text/format.d.ts', import: './dist/text/format.mjs', default: './dist/text/format.cjs' },
+        './_internal/*': './dist/internal/*.js',
+        './_any/*': './dist/internal/*',
+        './kept': './dist/made/kept.js',
+        './near': './dist/far/near.js',
+        './agent': './dist/agent/index.js',
+        './both': './dist/two/both.js',
+        './gone': './dist/gone.js',
+      },
+    }),
+    'packages/money/src/money.ts': '',
+    'packages/money/src/text/format.ts': '',
+    'packages/money/src/internal/a/round.ts': '',
+    'packages/money/dist/made/kept.js': '',
+    'packages/money/src/made/kept.ts': '',
+    'packages/money/src/near.ts': '',
+    'packages/money/src/far/near.ts': '',
+    'packages/money/agent/index.ts': "export * from '../src/agent';\n",
+    'packages/money/src/agent/index.ts': '',
+    'packages/money/src/two/both.ts': '',
+    'packages/money/two/both.ts': '',
+    'packages/utils/package.json': '{ "name": "@shop/utils", "exports": { ".": "./dist/shared/index.js" } }',
+    'packages/utils/shared/index.ts': '',
+    'packages/index/package.json': '{ "name": "@shop/index", "main": "dist/start.js" }',
+    'packages/index/src/index.ts': '',
+    'packages/index/src/start.ts': '',
+    'packages/types/package.json': '{ "name": "@shop/types", "types": "dist/all.d.ts" }',
+    'packages/types/src/all.ts': '',
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const aliases = loadAliases(root, Object.keys(files));
+  const all = new Set(Object.keys(files));
+  const leads = {
+    '@shop/money': 'packages/money/src/money.ts',
+    '@shop/money/format': 'packages/money/src/text/format.ts',
+    '@shop/money/_internal/a/round': 'packages/money/src/internal/a/round.ts',
+    '@shop/money/_any/a/round.js': 'packages/money/src/internal/a/round.ts',
+    '@shop/utils': 'packages/utils/shared/index.ts',
+    '@shop/types': 'packages/types/src/all.ts',
+    // Before what the built file is named after: that file when it is in git, the package's index, and the same name at the package's root.
+    '@shop/money/kept': 'packages/money/dist/made/kept.js',
+    '@shop/index': 'packages/index/src/index.ts',
+    '@shop/money/agent': 'packages/money/agent/index.ts',
+    // After it: the same name in `src/`.
+    '@shop/money/near': 'packages/money/src/far/near.ts',
+    // A build takes its sources from `src/` where there is one.
+    '@shop/money/both': 'packages/money/src/two/both.ts',
+    '@shop/money/gone': null,
+  };
+  for (const [name, file] of Object.entries(leads)) assert.equal(resolveAmong('apps/web/cart.ts', name, all, aliases), file, name);
+  // Only package.json knows for sure: a source that moved with its build is no loss (#333).
+  for (const name of ['@shop/money', '@shop/money/format', '@shop/utils']) assert.equal(resolveAmong('apps/web/cart.ts', name, all, aliases, all, true), null, name);
+  assert.equal(resolveAmong('apps/web/cart.ts', '@shop/money/kept', all, aliases, all, true), 'packages/money/dist/made/kept.js');
+});
+
 test('a name with a # leads to the file that imports in the nearest package.json names (#717)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1166,6 +1273,17 @@ test('Go: a value given to new, as from Go 1.26, does not hide the file (#217)',
   assert.deepEqual(read('var Limit = new(old + 1)', 'imports').uses.at(-1), { of: '', name: 'old' });
   assert(read('var Limit = new(3)', 'exports').namedExports.has('Limit'));
   assert.equal(read('var Limit = new(3').broken, true, 'half written is still broken');
+});
+
+test('Python: a lazy import, as from Python 3.15, does not hide the file (#777)', () => {
+  const read = (code, check) => extract('app/report.py', code, check);
+  const plain = 'import json\nimport app.tax as tax\nfrom app.tax import rate\nif T:\n    from app.tax import (\n        a,\n        b as c,\n    )\nlazy = 1\nprint(lazy)\n';
+  const lazy = plain.replace(/^(\s*)(import|from)\b/gm, '$1lazy $2');
+  assert.deepEqual(read(lazy), read(plain));
+  assert.deepEqual(read(lazy, 'imports'), read(plain, 'imports'));
+  assert.notEqual(read(lazy, 'imports'), null);
+  assert.notEqual(read('lazy = 1\nprint(lazy)\n', 'imports'), null);
+  assert.equal(read('lazy import json\nx = 1 +\n', 'imports'), null, 'half written is still unreadable');
 });
 
 test('Go: modules, go.work and replace say which import paths are of this repository (#114)', (t) => {
@@ -1449,6 +1567,45 @@ test('C#: what a file uses, by the types it declares; silent where the text does
   assert.deepEqual(extract('A.cs', 'struct A { } enum B { C } record D(int E); record struct F(int G);').bases, { A: ['System.Object', 'System.Nullable'], B: ['System.Object', 'System.Enum', 'System.Nullable'], D: ['System.Object', 'record'], F: ['System.Object', 'System.Nullable', 'record'] });
 });
 
+test('C#: a static class and its members are told in a class with a base class, unless that one may have a property of the name (#865)', async (t) => {
+  const policies = 'namespace Shop;\n\npublic static class Policies\n{\n    public const string Admin = "a";\n    public static readonly int Max = 1;\n    public static int Now { get; set; }\n    public static bool Has(string role) => true;\n}\n';
+  const files = { 'Policies.cs': policies, 'Kind.cs': 'namespace Shop;\n\npublic enum Kind { In }\n' };
+  const page = (body, base = 'ControllerBase') => `namespace Shop;\n\npublic class Orders : ${base}\n{\n    ${body}\n}\n`;
+  const use = (text, from, to, more = {}) => told(t, { ...files, ...more }, { 'Policies.cs': (more['Policies.cs'] ?? policies).replace(from, to), 'Kind.cs': files['Kind.cs'].replace(from, to) }, 'Orders.cs', text);
+  const admin = page('string F() => Policies.Admin;');
+
+  for (const [member, call] of [['Admin', ''], ['Max', ''], ['Now', ''], ['Has', '("a")']]) assert.deepEqual(await use(page(`object F() => Policies.${member}${call};`), member, 'Other'), [`Policies.${member}`]);
+  assert.deepEqual(await use(admin, /.*Admin.*\n/, ''), ['Policies.Admin'], 'removed');
+  for (const text of [admin, page('[Authorize(Policy = Policies.Admin)] void F() { }'), `namespace Shop;\n\n[Authorize(Policies.Admin)]\npublic class Orders : ControllerBase { }\n`]) {
+    assert.deepEqual(await use(text, 'Admin', 'Owner'), ['Policies.Admin'], text);
+    assert.deepEqual(await use(text, 'class Policies', 'class Rules'), ['Policies'], text);
+  }
+  assert.deepEqual(await use(page('bool F() => Policies.Has("a");'), 'string role', 'string role, int at'), ['Policies.Has without at']);
+
+  const silent = async (text, more, why) => {
+    for (const [from, to] of [['Admin', 'Owner'], ['class Policies', 'class Rules']]) assert.deepEqual(await use(text, from, to, more), [], `${why}: ${from}`);
+  };
+  await silent(page('int F() => Policies.Count;'), {}, 'a member it does not have');
+  await silent(page('Names Policies { get; } string F() => Policies.Admin;'), {}, 'a property of the file');
+  await silent(admin, { 'Policies.cs': policies.replace('static class', 'class') }, 'not a static class');
+  // Of a base in the repository it is known; the nearest may have it from another.
+  const names = { 'Names.cs': 'namespace Shop;\n\npublic class Names { public string Admin; }\n\npublic class Page\n{\n    protected Names Policies { get; }\n}\n' };
+  await silent(page('string F() => Policies.Admin;', 'Page'), names, 'a property of its base');
+  await silent(page('string F() => Policies.Admin;', 'Wide<int>'), { ...names, 'Wide.cs': 'namespace Shop;\n\npublic class Wide<T> : Page { }\n' }, 'a property of the base of its base');
+  await silent('namespace Shop;\n\npublic partial class Orders\n{\n    string F() => Policies.Admin;\n}\n', { 'Orders.Names.cs': 'namespace Shop;\n\npublic partial class Orders\n{\n    Names Policies { get; }\n}\n' }, 'a property of its other part');
+  assert.deepEqual(await use(page('string F() => Policies.Admin;', 'Page'), 'Admin', 'Owner', { 'Page.cs': 'namespace Shop;\n\npublic class Page { protected int Size; }\n' }), ['Policies.Admin'], 'a base without one');
+  // One name made on itself 16 times is followed once: each time again takes half a minute.
+  const stores = Array.from({ length: 16 }, (_, i) => `public class Store<${'T'.repeat(i + 1)}> : Store<${'T'.repeat(i + 2)}> { }`).join('\n');
+  const from = performance.now();
+  assert.deepEqual(await use(page('string F() => Policies.Admin;', 'Store<int>'), 'Admin', 'Owner', { 'Store.cs': `namespace Shop;\n\n${stores}\n` }), ['Policies.Admin']);
+  assert(performance.now() - from < 5000, `${performance.now() - from} ms`);
+
+  // Enums as before, and Java, where such a name is always the type.
+  assert.deepEqual(await use(page('object F() => Kind.In;'), 'In', 'Out'), ['Kind.In']);
+  const java = 'package shop;\n\npublic final class Policies { public static final String ADMIN = "a"; }\n';
+  assert.deepEqual(await told(t, { 'shop/Policies.java': java }, { 'shop/Policies.java': java.replace('ADMIN', 'OWNER') }, 'shop/Orders.java', 'package shop;\n\nclass Orders extends Page { String f() { return Policies.ADMIN; } }\n'), ['Policies.ADMIN']);
+});
+
 const RUST = {
   'Cargo.toml': '[package]\nname = "shed-app"\n\n[dependencies]\nserde = "1"\n',
   'stock/Cargo.toml': '[package]\nname = "shed-stock" # ours\nversion = "0.1.0"\n[lib]\npath = "src/stock.rs"\n',
@@ -1524,6 +1681,28 @@ test('Rust: declarations by their type, uses by the paths of modules (#140)', (t
   assert.equal(at('src/desk.rs', 'store'), null, 'a path starts from the module it is in');
   assert.equal(at('src/desk.rs', 'crate::store::Loan'), null);
   assert.equal(at('src/desk.rs', 'std::fmt'), null);
+});
+
+test('Rust: tests under src are modules, tests beside src are programs (#841)', () => {
+  for (const desk of ['src/desk.rs', 'src/desk/mod.rs']) {
+    for (const dir of ['src/tests', 'src/desk/tests', 'src/desk/examples', 'src/desk/benches', 'src/desk/bin']) {
+      const from = `${dir}/level.rs`;
+      const files = new Set(['src/lib.rs', 'src/store.rs', desk, from, `${dir}/mod.rs`, `${dir}/store.rs`, `${dir}/level/inner.rs`]);
+      const at = (path) => resolveAmong(from, path, files, { paths: [] });
+      assert.equal(at('crate::store'), 'src/store.rs', from);
+      assert.equal(at('self::inner'), `${dir}/level/inner.rs`, from);
+      assert.equal(at('super::store'), `${dir}/store.rs`, from);
+      assert.equal(at('super::super'), dir === 'src/tests' ? 'src/lib.rs' : desk, from);
+    }
+  }
+  for (const prefix of ['', 'crates/shed/']) {
+    for (const dir of ['tests', 'examples', 'benches', 'src/bin']) {
+      const from = `${prefix}${dir}/shop.rs`;
+      const files = new Set([from, `${prefix}src/lib.rs`, `${prefix}src/store.rs`]);
+      assert.equal(resolveAmong(from, 'crate', files, { paths: [] }), from);
+      assert.equal(resolveAmong(from, 'super', files, { paths: [] }), null);
+    }
+  }
 });
 
 test('Rust: what a file uses, and what it gives; silent where the text does not tell (#140)', () => {
@@ -2024,6 +2203,39 @@ test('Python: an import inside a function counts for that function, and is told 
   ]) assert.deepEqual(await use(code), [], code);
 });
 
+test("TypeScript: const { load } = await import('./api') inside a function is told when a teammate removed the name (#840)", async (t) => {
+  const base = { 'api.ts': 'export function load() { return 1; }\n', 'other.ts': 'export function load() { return 2; }\n' };
+  const after = { ...base, 'api.ts': 'export function fetchAll() { return 1; }\n' };
+  const use = (code) => told(t, base, after, 'page.ts', `${code}\n`, true);
+
+  for (const code of [
+    "export async function page() { const { load } = await import('./api'); return load(); }",
+    "class Page { async open() { const { load } = await import('./api'); return load(); } }",
+    "const open = async () => { const { load } = await import('./api'); return load(); };",
+    "if (ready) { const { load } = await import('./api'); load(); }",
+    "test('loads', async () => { const { load } = await import('./api'); load(); });",
+    "export async function page() { const { load: get } = await import('./api'); return get(); }",
+    "import { load } from './other';\nexport async function page() { const { load: get } = await import('./api'); return load() + get(); }",
+  ]) assert.deepEqual(await use(code), ['load'], code);
+
+  // Top-level await import is still reported once
+  assert.deepEqual(await use("const { load } = await import('./api');\nexport { load };"), ['load']);
+
+  // Silent where code handles a missing name, uses nested require(), or is out of scope
+  for (const code of [
+    "export async function page() { const { load = null } = await import('./api'); return load; }",
+    "export async function page() { const { load: get = null } = await import('./api'); return get; }",
+    "export async function page() { const { load } = await import('./api').catch(() => ({})); return load; }",
+    "export async function page() { const { ...all } = await import('./api'); return all; }",
+    "export function page() { const { load } = require('./api'); return load(); }",
+    "export async function page() { const api = await import('./api'); return api; }",
+  ]) assert.deepEqual(await use(code), [], code);
+
+  // Top-level import from './other' and nested await import from './api' stay apart
+  const mixed = extract('page.ts', "import { load } from './other';\nexport async function page() { const { load } = await import('./api'); return load(); }\n", 'imports');
+  assert.deepEqual(mixed.imports.map((i) => `${i.local}=${i.imported}@${i.from}`), ['load=load@./other', 'import ./api load=load@./api']);
+});
+
 test('Python: a name used through its module is told when a teammate removed it', async (t) => {
   const files = {
     'shop/__init__.py': 'from .app import app\nfrom . import views\n',
@@ -2098,6 +2310,89 @@ test('TypeScript: a type in front of a backtick, or that of a module in front of
   assert.deepEqual(symbols('Page.tsx', page)?.map((symbol) => symbol.name), ['Page', 'T']);
 });
 
+test('TypeScript: a line that starts with <T>, after one without a semicolon, does not hide the file (#867)', async (t) => {
+  /** An interface and a type with these two lines, and what comes after them. */
+  const get = (first, second, between = '\n  ') => `import type { Row } from './row'\n\nexport interface Get {\n  ${first}${between}${second}\n}\n\nexport type Load = Row & {\n  of: {\n    ${first}${between}  ${second}\n  }\n}\n\nexport const timeout = 1000\n`;
+  const first = '(key: string): Promise<string>';
+  const second = '<T>(key: string, parse: (text: string) => T): Promise<T>';
+  /** What it declares; nothing when the file counts as half-written. */
+  const symbols = (path, code) => extract(path, code, 'imports') && extract(path, code).symbols.map((symbol) => `${symbol.name} ${symbol.startLine}`);
+  for (const ext of ['ts', 'tsx']) {
+    /** The same as with a semicolon between the two. */
+    const same = (one, two, between = '\n  ') => {
+      const [without, withOne] = [get(one, two, between), get(`${one};`, two, between)].map((code) => extract(`get.${ext}`, code, 'imports') && extract(`get.${ext}`, code));
+      assert(withOne, `${ext} with a semicolon: ${one}${between}${two}`);
+      assert.deepEqual(without, withOne, `${ext} ${one}${between}${two}`);
+    };
+    for (const end of ['Row', 'void', 'Promise<string>', 'Row[]', "Row['id']", '{ of: Row }', '(Row | null)', "'a>'", '`a${string}`', '1', '() => void', 'string // it\'s "on" {', 'string /* < */']) same(`(key: string): ${end}`, second);
+    same('of: Row', second);
+    same('new (key: string): Row', second);
+    same(first, `${second}\n  <K>(key: K): K\n  <K, V>(key: K, value: V): V`);
+    for (const start of ['<T extends Row<string>, K = string>', "<\n    T extends Row<'>'>, // one, >\n    K = (key: string) => Row,\n  >", '<T> /* any */ ', '<T> // any\n  ']) same(first, `${start}(key: string): T`);
+    for (const between of ['\n\n  ', '\r\n  ', '\n\t', '\n  // one <\n  ', '\n  /* one\n     { two */\n  ', '\n  /* one */ ', ' // one\n', ' \n', '\n/* one */\n', '\n/* one */']) same(first, second, between);
+    // Beside one where no type ends before the `<`, or a `,` ends it.
+    for (const on of ['of:\n  <T>(key: T) => T', 'of: (key: string) =>\n  <T>(key: T) => T', 'of: Row |\n  (<T>(key: T) => T)', 'of: Row extends\n  <T>(key: T) => T ? 1 : 2', 'of\n  <T>(key: T): T', 'of?\n  <T>(key: T): T', 'new\n  <T>(key: T): Row', '<T>(key: T): T', 'of: Row,\n  <T>(key: T): T'])
+      assert(extract(`on.${ext}`, get(on, `${first}\n  ${second}`), 'imports'), `${ext} ${on}`);
+    // And what is no type, which comes after one.
+    const after = `type Row = A & B\nconst a = {\n  b: c\n  <T>(d),\n}\ntype Of<T = { a: 1 }> = T\nfoo({\n  b: c\n  <T>(d),\n})\nexport const last = () => (a) < (b)\n`;
+    assert.deepEqual(symbols(`after.${ext}`, `${get(first, second)}${after}`), symbols(`after.${ext}`, `${get(`${first};`, second)}${after}`), ext);
+    for (const half of [`${second.slice(0, -3)}<`, '<T', '<T>', '<T>(key: string', '<>(key: string): T', '<T,,>(key: string): T', '<string>', `${second}\n  of: {`]) assert.equal(extract(`half.${ext}`, get(first, half), 'imports'), null, `${ext} ${half}`);
+    // A teammate renames what is beside it, and what it names.
+    const files = { [`get.${ext}`]: get(first, '<T extends Row>(key: T): T'), 'row.ts': 'export interface Row { id: number }\n' };
+    const his = { [`get.${ext}`]: files[`get.${ext}`].replace('timeout', 'limit'), 'row.ts': 'export interface Line { id: number }\n' };
+    assert.deepEqual(await told(t, files, his, 'use.ts', "import { timeout } from './get'\nexport const twice = timeout * 2\n"), ['timeout']);
+    assert.deepEqual(await told(t, files, his, `get.${ext}`, files[`get.${ext}`]), ['Row']);
+  }
+  const page = (text) => `type Props = { of: string }\nexport const Page = ({ of }: Props) => (\n  <p title="a&b">\n    The interface of {of}${text}\n    <b>(one)</b> it's\n    {of &&\n      <b>(two)</b>}\n    <b>(three)</b>\n  </p>\n)\nexport const last = 1\n`;
+  for (const text of ['', ' & type a = {of}']) assert.deepEqual(symbols('Page.tsx', page(text)), ['Props 1', 'Page 2', 'last 11'], text);
+  // One pass: a pattern that looks back over what stands before a `<` takes minutes here.
+  const before = process.cpuUsage();
+  for (const long of ['/', ' ', '/ ', "\\'", '`', '<', '\n', '\n<', '{\n<', 'type '])
+    for (const start of ['', 'export interface Get {\n  (key: string): string']) extract('long.ts', `let broken = ;\n${start}${long.repeat(100_000 / long.length)}\n  <T>(key: T): T\n}\n`, 'imports');
+  assert(process.cpuUsage(before).user < 4e6, `${process.cpuUsage(before).user / 1000} ms`);
+});
+
+test("TypeScript: what follows import('./row').Row in a type does not hide the file (#844)", async (t) => {
+  const page = (type) => `import type { Item, Key } from './row';\nimport { total } from './money';\n\nexport function page(rows: ${type}, more = total) {\n  return (await import('./list')).list[0] ?? import('./more').then((m) => m.rows[0]);\n}\nexport const last = 1;\n`;
+  const types = {
+    "import('./a').Row[]": [],
+    "import('./a').Row[][]": [],
+    'import("./a").Row[\'id\'][]': [],
+    "import('./a').Row[Key]": ['Key'],
+    "import('./a').Page<string>": [],
+    "import('./a').Page<Item, Key>[]": ['Item', 'Key'],
+    "import('./a').Page<import('./b').Page<{ of: Item }>, (key: Key) => '>'>": ['Item', 'Key'],
+    "import('./a').ui.Page<\n  Item, // one, >\n  Map<string, Key>\n>": ['Item', 'Key'],
+    "keyof import('./a').Row": [],
+    "readonly import('./a').Row[]": [],
+    "Promise<import('./a').Row[]> | import('./a').P<Item>['id']": ['Item'],
+  };
+  for (const ext of ['ts', 'tsx']) {
+    for (const [type, used] of Object.entries(types)) {
+      const code = page(type);
+      const read = extract(`page.${ext}`, code, 'imports');
+      assert(read, `${ext} ${type}`);
+      for (const from of ['./a', './list', './more']) assert(read.modules.some((item) => item.from === from), `${type} ${from}`);
+      const { symbols } = extract(`page.${ext}`, code);
+      const end = code.split('\n').length - 2;
+      assert.deepEqual(symbols.map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]), [['page', 4, end], ['last', end + 1, end + 1]], type);
+      assert.deepEqual(symbols[0].refs.filter((ref) => /^(Item|Key)$/.test(ref)).sort(), used, type);
+    }
+    // Of the file that has such a type, and of what it takes from another.
+    const files = { [`page.${ext}`]: page("import('./a').Page<Item>[]"), 'money.ts': 'export const total = 1;\n' };
+    const his = { [`page.${ext}`]: files[`page.${ext}`].replace('function page', 'function list'), 'money.ts': 'export const sum = 1;\n' };
+    assert.deepEqual(await told(t, files, his, 'use.ts', "import { page } from './page';\npage([]);\n"), ['page']);
+    assert.deepEqual(await told(t, files, his, `page.${ext}`, files[`page.${ext}`]), ['total']);
+    for (const half of ['Row[', "Row['id'", 'Row<Item', 'Row<Item)', 'Row<Item]', 'Row<>', 'Row<Item, >', 'Row<\n  Item\n  Key\n>', 'Row<Map<Item, >>', 'Row<{ of: }>', 'Row<(Item>)'])
+      assert.equal(extract(`half.${ext}`, `export let rows: import('./a').${half};\n`, 'imports'), null, half);
+  }
+  // One pass, however deep: with one that starts again at each, this takes longer than anybody waits.
+  const before = process.cpuUsage();
+  for (const [open, close] of [["import('./a').B<", '>'], ["import('./a').B<1 2, ", '>'], ["import('./a').B<", ''], ["import('./a').B[", ''], ['[', ''], [' ', '']])
+    extract('deep.ts', `let broken = ;\nlet a: import('./a').B${open.repeat(1000)}C${close.repeat(1000)};\n`, 'imports');
+  assert(process.cpuUsage(before).user < 2e6, `${process.cpuUsage(before).user / 1000} ms`);
+});
+
 test('the graph keeps the names of a file in memory, not its text', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-heap-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -2114,6 +2409,55 @@ test('the graph keeps the names of a file in memory, not its text', async (t) =>
   assert(graph.code.symbol('m7.ts#aNameThatIsNotShort7'));
   const grown = (process.memoryUsage().heapUsed - before) / 1e6;
   assert(grown < 5, `${grown.toFixed(1)} MB for 40 names`);
+});
+
+test('while files are still to be read, no name is called gone that one of them may have, and no type is taken for one of the same name', async (t) => {
+  const price = 'namespace Shop;\npublic class Price {\n  public int N;\n  public int Doubled() { return N * 2; }\n}\n';
+  const order = 'using Far;\nnamespace Shop;\nclass Order {\n  int Total(Price p) { return p.Doubled(); }\n  int Vat() { return Tax.Of(); }\n}\n';
+  const tax = (space) => `namespace ${space};\npublic class Tax {\n  public static int Of() { return 1; }\n}\n`;
+  const stock = 'pub struct Stock;\nimpl Stock {\n    pub fn total(&self) -> i32 { 1 }\n}\n';
+  const shop = 'use crate::stock::Stock;\npub fn all(stock: &Stock) -> i32 { Stock::total(stock) }\n';
+  const files = {
+    'Order.cs': order, 'Price.cs': price, 'Far.cs': tax('Far'), 'Near.cs': tax('Shop'),
+    'Extra.cs': 'namespace Shop;\npublic static class Extra {\n  public static int Doubled(this Price p) { return p.N * 2; }\n}\n',
+    'src/lib.rs': 'pub mod stock;\npub mod shop;\npub mod extra;\n', 'src/stock.rs': stock, 'src/shop.rs': shop,
+    'src/extra.rs': 'use crate::stock::Stock;\nimpl Stock {\n    pub fn total(&self) -> i32 { 2 }\n}\n',
+  };
+  const gone = (graph) => [['Order.cs', order, 'Price.cs', 'Price.Doubled', /  public int Doubled.*\n/], ['src/shop.rs', shop, 'src/stock.rs', 'Stock.total', /    pub fn total.*\n/]].flatMap(([path, text, source, name, line]) =>
+    graph.settled(path, text, source, [name], graph.imports(path, text).get(source) ?? [], new Map([[source, files[source].replace(line, '')]]), new Set()));
+  const uses = (graph) => graph.relations('Order.cs', ['Order.Vat']).flatMap((relation) => [...relation.uses].map((id) => id.split('#')[0]));
+  for (const without of [[], ['Extra.cs', 'src/extra.rs']]) {
+    const root = mkdtempSync(join(tmpdir(), 'coop-part-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'src'));
+    for (const [file, text] of Object.entries(files)) if (!without.includes(file)) writeFileSync(join(root, file), text);
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+    await graph.sync();
+    // The rest is read from the next turn of the event loop on.
+    for (const path of ['Order.cs', 'Price.cs', 'Far.cs', 'src/shop.rs', 'src/stock.rs']) graph.refresh(path);
+    assert.deepEqual([gone(graph), uses(graph)], [[], []]);
+    assert.ok(graph.progress.indexing && graph.progress.indexed < graph.progress.total, 'coop status and coop graph say that it is still reading');
+    while (!graph.complete) await new Promise((done) => setTimeout(done, 5));
+    assert.deepEqual([gone(graph), uses(graph)], [without.length ? ['Price.Doubled', 'Stock.total'] : [], ['Near.cs']]);
+  }
+});
+
+test('what an edit is about is read before the rest: its file, those it imports, then the others, for no longer than it may take', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-first-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = { 'order.ts': "import { price } from './index';\nexport const total = () => price;\n", 'index.ts': "export * from './price';\n", 'price.ts': 'export const price = 1;\n', 'z.ts': 'export const z = 1;\n' };
+  for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  for (const [until, first] of [[Date.now() + 60_000, ['order.ts', 'index.ts', 'price.ts']], [0, ['order.ts']]]) {
+    const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+    await graph.sync();
+    const read = [];
+    graph.refresh = (path) => (read.push(path), LocalGraph.prototype.refresh.call(graph, path));
+    await graph.readFirst(['order.ts'], ['price.ts', '../elsewhere.ts', 'README.md'], until);
+    assert.deepEqual(read, first);
+    assert.deepEqual([...graph.relations('order.ts', ['total'])[0].uses], until ? ['price.ts#price'] : ['index.ts']);
+  }
 });
 
 test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
@@ -2240,6 +2584,7 @@ test('a file eight times as large takes about eight times as long to read, whate
     'calls on a module in one another': ['a.js', 'imports', 600, inside("const api = require('./a');\n", 'api.f(', '1', ')', ';')],
     'names read on a require in one list': ['a.js', 'imports', 150, lines('f(', (i) => `require('./a').x${i}, `, '1);')],
     'calls on a require in one another': ['a.js', 'imports', 60, inside('', "require('./a').f(", '1', ')', ';')],
+    'import types in one another': ['a.ts', 'imports', 60, inside('let a: ', "import('./a').B<", 'C', '>', ';')],
     'a Python function with many imports': ['a.py', undefined, 80, lines(`def f():\n${members}`, () => ' import x\n')],
     'a Python function with many different imports': ['a.py', undefined, 60, lines(`def f():\n${members}`, (i) => ` import x${i} as x\n`)],
     'Python tuples in tuples': ['a.py', 'names', 60, inside('a = ', '(q, ', 'q', ')')],

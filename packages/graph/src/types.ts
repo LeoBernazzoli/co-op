@@ -96,7 +96,8 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
     if (!own || owner.split('.').length > MAX_NESTED) return;
     const name = owner ? `${owner}.${own}` : own;
     ((info.bases ??= {})[name] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
-    add(name, TYPES[node.type] as SymbolKind, node, space);
+    const symbol = add(name, TYPES[node.type] as SymbolKind, node, space);
+    if (!java && node.children.some((child) => child?.type === 'modifier' && child.text === 'static')) symbol.isStatic = true;
     if (node.type === 'record_declaration') {
       const parameters = node.childForFieldName('parameters') ?? named(node).find((child) => child.type === 'parameter_list');
       for (const parameter of named(parameters)) {

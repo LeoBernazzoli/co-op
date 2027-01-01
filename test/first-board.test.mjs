@@ -68,6 +68,53 @@ test('the first edit after the daemon starts is tried against a board that takes
   assert.equal(adopted.code, 0, adopted.stderr);
 });
 
+/** A file of alice's that uses what bob changes, and an edit of it. */
+const USES = { tool: 'Edit', file: 'src/b.ts', toolInput: { old_string: '=> a', new_string: '=> a + 1' } };
+async function usesIt({ alice, bob }) {
+  writeFileSync(join(alice.clone, USES.file), "import { a } from './a';\nexport const twice = () => a;\n");
+  await waitFor(async () => (await bob.who()).own[0]?.symbols?.join() === 'a', { what: "the name of bob's change" });
+}
+
+async function undo({ bob }) {
+  writeFileSync(join(bob.clone, FILE), TEXT);
+  await waitFor(async () => (await bob.who()).own.length === 0, { what: "bob's change undone" });
+}
+
+test('the edit that starts the daemon is told that a teammate changes what it uses: it waits for the code to be read', async (t) => {
+  const both = await start(t, undefined, 30);
+  await usesIt(both);
+  for (let i = 0; i < 3; i++) {
+    const { stdout } = await both.alice.hook('PreToolUse', { ...USES, session: `s${i}` });
+    assert.match(stdout, /uses `a` in src\/a\.ts, which bob/, `start ${i}`);
+    await both.alice.stop();
+  }
+  await undo(both);
+  assert.equal((await both.bob.coop('decide', `${FILE}#a`, 'Stays a number.')).code, 0);
+  assert.match((await both.alice.hook('PreToolUse', USES)).stdout, /decision about `a` in src\/a\.ts, which `twice` uses/);
+});
+
+for (const [what, more, before] of [
+  ['longer than its hook has', { COOP_TRIAL_WAIT_MS: '1200' }],
+  ['when the code is not read at all', { COOP_GRAPH: 'off' }],
+  ['when nobody else has unmerged work', {}, undo],
+  ['when it is read', {}, async ({ alice }) => {
+    await alice.hook('SessionStart');
+    await waitFor(async () => (await alice.who()).graph.indexed === 2, { what: 'the code graph' });
+  }],
+]) {
+  test(`an edit does not wait for the code ${what}`, { skip: process.platform === 'win32' }, async (t) => {
+    const both = await start(t, undefined, 0, 0.01, more);
+    await usesIt(both);
+    await before?.(both);
+    // The list of the files to read does not come: the tests let an edit wait 8 seconds, users 1.2.
+    both.slowGit(20, ' --cached --others ');
+    const from = Date.now();
+    const { stdout } = await both.alice.hook('PreToolUse', USES);
+    assert.ok(Date.now() - from < 5_000, `${Date.now() - from} ms`);
+    assert.equal(/uses `a`/.test(stdout), what === 'when it is read', stdout);
+  });
+}
+
 test('a relay that never answers holds up the call that started the daemon, and no later one', async (t) => {
   const { alice } = await start(t, 0, 0, 0, { COOP_FIRST_BOARD_MS: '500' });
   assert.equal((await alice.hook('PreToolUse', EDIT)).json, null);

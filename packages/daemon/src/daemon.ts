@@ -297,6 +297,8 @@ export interface HookInput {
   stop_hook_active?: unknown;
   /** On SessionStart: startup, resume, clear or compact. */
   source?: unknown;
+  /** Codex, on a call that changes a file on another machine: that file is not in this checkout. */
+  tool_target_is_remote?: unknown;
 }
 
 /** Whether the input of a hook after a call says that the call failed: Devin and Kiro in `tool_response`, Copilot in `tool_result`. What Cline, Amp, OpenCode and Antigravity say of it ends in their adapters. */
@@ -438,8 +440,10 @@ export interface GraphNode {
 export interface ListedDecision extends Decision {
   /** Commits to its file since it was recorded; null when unknown. */
   changes: number | null;
-  /** The declaration it is about no longer exists in this checkout. */
+  /** The declaration it is about is no longer in its file. */
   gone: boolean;
+  /** Its file is not in this checkout: deleted, or not here yet. */
+  noFile: boolean;
 }
 
 export interface DecisionsReport extends Link {
@@ -878,9 +882,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let code: LocalGraph | null = null;
   let graphLoading = true;
   let graphLoad: Promise<void> | null = null;
+  /** Until when an edit waits for the code to be read: what it uses is not known before. 0 until that began. */
+  let graphUntil = 0;
   /** Reads the whole code, so only once a board or a command needs it. Until it is there, and if it cannot load, lights are per file. */
   const loadGraph = (): void => {
-    graphLoad ??= LocalGraph.load(repo, log).then((loaded) => {
+    graphUntil ||= Date.now() + TRIAL_WAIT_MS;
+    graphLoad ??= LocalGraph.load(repo, log).then(async (loaded) => {
+      // Not left to the look at the files, which an edit would wait for too.
+      await loaded?.sync().catch((error) => log(`could not list the code: ${String(error)}`));
       code = loaded;
       graphLoading = false;
       if (loaded) void rescan();
@@ -1148,18 +1157,27 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const lookAtHead = (): { nr: number; on: string } => ({ nr: ++looks, on: headStamp() });
   /** The look that `ownCommits` is of. */
   let looked = { nr: 0, on: '' };
+  let beingRead: { key: string; found: Promise<[typeof ownCommits, typeof made, typeof mainCommits]> } | null = null;
   /** `look`: the one that gave `at`. What an earlier one gave does not replace what a later one did. */
   const readCommits = async (fork: string | null, at: string | null, look: typeof looked): Promise<void> => {
     const range = `${fork}..${at}`;
     const branch = branchOnDisk(repo.gitDir);
     // The end of a rebase moves the branch, and leaves HEAD at the same commit.
     const tip = `${rebasedBranch(repo.gitDir)}|${branch}@${at}`;
-    // Both or neither: beside this branch's commits, one made on the branch that was left would pass for one that was replaced.
-    const read = await Promise.all([
-      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((found) => ({ range, ...found })) : { range, commits: [], last: new Map() },
-      tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits })),
-      fork === mainCommits.fork ? mainCommits : { fork, commits: fork ? await commitsUpTo(repo.root, fork) : new Set<string>() },
-    ]);
+    const key = `${range}|${tip}`;
+    // The scan and the teammates who ask meanwhile wait for the same answer.
+    if (beingRead?.key !== key) {
+      // Both or neither: beside this branch's commits, one made on the branch that was left would pass for one that was replaced.
+      const found = Promise.all([
+        range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((found) => ({ range, ...found })) : { range, commits: [], last: new Map() },
+        tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits })),
+        fork === mainCommits.fork ? mainCommits : fork ? commitsUpTo(repo.root, fork).then((commits) => ({ fork, commits })) : { fork, commits: new Set<string>() },
+      ]).finally(() => {
+        if (beingRead?.found === found) beingRead = null;
+      });
+      beingRead = { key, found };
+    }
+    const read = await beingRead.found;
     if (look.nr < looked.nr) return;
     looked = look;
     [ownCommits, made, mainCommits] = read;
@@ -1439,6 +1457,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       asTaken = unchanged;
       ownGone = gone;
       scannedAt = started;
+      forgetEnded();
       // Only now: a trial does nothing for a file that is not on the board yet, and git can take longer than it waits (#498).
       for (const { path } of changed) queueTrial(path);
       queueMoved();
@@ -1571,6 +1590,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return [...named].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(b.online) - Number(a.online))[0] as Presence;
   };
 
+  /** A conflict that ended, in a file that is undone here too: made again on both sides it is news, whether or not a session was told that it ended. In the middle of a rebase the file is only away. */
+  const forgetEnded = (): void => {
+    if (own.rebasing) return;
+    const standing = new Set([...toldTrial.keys()].map((key) => `${own.branch}|${key}`));
+    for (const s of sessions.values()) for (const { heard } of [s, ...(s.subagents?.values() ?? [])]) for (const of of heard?.keys() ?? []) {
+      if (of.startsWith(`${own.branch}|`) && !standing.has(of) && !own.lights.some((light) => light.kind === 'edit' && of.endsWith(`|${light.path}`))) heard?.delete(of);
+    }
+  };
+
   /** What was said about a file they no longer have changes in no longer holds. On another branch, or in the middle of a rebase, that says nothing. */
   const noteTakenBack = (peer: Presence, previous = peer): void => {
     // What changed here is not known yet: asked at the end of the first scan.
@@ -1591,6 +1619,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
       }
     }
+    forgetEnded();
   };
 
   const acceptPeer = (raw: Presence): void => {
@@ -1958,7 +1987,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       code.refresh(path);
       gone = code.code.file(path) !== null && code.code.symbol(decision.node) === null;
     }
-    return { ...decision, changes, gone };
+    return { ...decision, changes, gone, noFile: !existsSync(join(repo.root, path)) };
   };
 
   /**
@@ -2237,6 +2266,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     while (Date.now() < until && opening()) await sleep(10);
   };
 
+  /**
+   * What an edit uses is known once that code is read. Soon after the daemon started the edit waits for it, where there is
+   * a change of a teammate or a decision to tell. Later only the files that count are read for it, before the rest.
+   */
+  const readFirst = async (paths: string[], until: number): Promise<void> => {
+    const changed = [...peers.values()].flatMap((peer) => peer.lights.flatMap((light) => (light.kind === 'edit' ? light.path : [])));
+    const others = [...changed, ...[...decisions.values()].map((decision) => splitNodeId(decision.node).path)];
+    if (!others.length || code?.complete) return;
+    const soon = Math.min(until, graphUntil);
+    while (graphLoading && Date.now() < soon) await sleep(10);
+    await code?.readFirst(paths, others, until);
+    // In these a name can be in any file.
+    while (code && !code.complete && paths.some((path) => /\.(java|cs|rs)$/.test(path)) && Date.now() < soon) await sleep(10);
+  };
+
   /** Adds, once per session, what Claude Code shows to the person and not to the agent: without it, co-op not connected looks like co-op with nothing to say, and a setting that does not count like one that does. */
   const tellPerson = (s: LocalSession, output: object | null): object | null => {
     const problem = relayProblem();
@@ -2510,7 +2554,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           return decision.deny ? deny(decision.deny) : null;
         }
         // The hook allows for two waits of this length in one call: the other is for the trial merges.
-        if (edits.length) await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
+        if (edits.length) {
+          const until = Date.now() + TRIAL_WAIT_MS;
+          await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
+          if (relay?.connected) await readFirst(edits.map((edit) => edit.path), until);
+        }
         if (!relay?.connected) return null;
         const now = serverNow();
         if (tool === 'Read' && path) {
@@ -4274,11 +4322,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
     if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...(unlisted.size ? { clean: unlisted.size } : {}) };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : 'you have no unmerged changes', files };
-    const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
+    const silent = [...peers.values()].filter((peer) => (!from || ids.has(peer.clientId)) && !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
     return {
       note: silent.length
         ? `${[...new Set(silent.map((peer) => peer.user))].join(', ')} changed the same files but did not switch on code sharing, so no merge can be tried`
-        : 'no teammate who is online has unmerged changes to the same files',
+        : `${from ? `no checkout of ${from}'s that` : 'no teammate who'} is online has unmerged changes to the same files`,
       files,
     };
   };
@@ -4990,6 +5038,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(', ')}`);
       // What was to be said is of the version before. One that moved since is looked at again.
       for (const { path } of writes) {
+        // A new file of theirs is no change of this branch: the scan would not look at it.
+        code?.refresh(path);
         edited.add(path);
         if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
       }

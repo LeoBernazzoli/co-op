@@ -1,7 +1,7 @@
 // The relay knows each person (#139): accesses made and taken back by commands, and what one can and cannot do with one.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,6 +16,8 @@ const ADDRESS = 'wss://relay.example.com:7667';
 const SHOP = 'github.com/acme/shop';
 const DOCS = 'github.com/acme/docs';
 const env = { COOP_TOKEN: '', COOP_DB: '', COOP_ADDRESS: '' };
+/** What the relay puts in front of each line of its log. */
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z /;
 
 function folder(t) {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-access-'));
@@ -199,7 +201,8 @@ test('a port in use, an old Node.js and the warning about SQLite do not get in t
   ]) {
     const busy = await second();
     assert.equal(busy.code, 1);
-    assert.equal(busy.stdout + busy.stderr, said);
+    assert.match(busy.stderr, TIME);
+    assert.equal(busy.stdout + busy.stderr.replace(TIME, ''), said);
     const { peers } = (await join1x(t, running, { token: '', user: 'carol' })).first;
     assert.equal(peers.find((peer) => peer.clientId === alice.clientId).online, true, 'who is connected to the first relay stays online');
   }
@@ -549,7 +552,100 @@ test('#820: the relay and its commands name the file SQLite could not read', asy
     assert.ok(answer.stderr.includes(db), answer.stderr);
     assert.match(answer.stderr, /file is not a database/, args.join(' '));
     assert.match(answer.stderr, /Restoring a copy/, args.join(' '));
+    // A person reads what a command says at once: only the relay's own line goes to a log.
+    assert.equal(TIME.test(answer.stderr), args[0] === '--port', answer.stderr);
     assert.deepEqual(readFileSync(db), original, args.join(' '));
+  }
+});
+
+test('#863: a mistyped option has the time in front when it is the relay that does not start, and not after a command', async (t) => {
+  const { command } = folder(t);
+  for (const [args, timed] of [
+    [['--prot', '7667'], true],
+    [['--port', 'none'], true],
+    [['invite', 'maya', '--repos', SHOP], false],
+    [['install', '--port', 'none'], false],
+    [['uninstall', 'maya'], false],
+    [['invte', 'maya'], false],
+  ]) {
+    const answer = await command(...args);
+    assert.equal(answer.code, 1, args.join(' '));
+    assert.equal(TIME.test(answer.stderr), timed, answer.stderr);
+    assert.match(answer.stderr.replace(TIME, ''), /^coop-server: /, args.join(' '));
+  }
+});
+
+// Windows has no SIGTERM, and ends a process that is sent a SIGINT at once.
+test('#863: a relay that is told to stop says so in its log, with the time', { skip: process.platform === 'win32' }, async (t) => {
+  const { db, running } = folder(t);
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    const child = spawn(process.execPath, [SERVER, '--port', '0', '--db', db], { env: { ...process.env, ...env } });
+    running.push({ stop: () => endProcess(child) });
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    const closed = new Promise((resolve) => child.on('close', resolve));
+    await waitFor(() => /listening on /.test(output), { what: 'relay to start' });
+    child.kill(signal);
+    assert.equal(await closed, 0, signal);
+    const last = output.trimEnd().split('\n').at(-1);
+    assert.match(last, TIME);
+    assert.equal(last.replace(TIME, ''), `coop-server was told to stop (${signal})`);
+  }
+});
+
+test('#813: a path that starts with ~/ is in the home folder, as an option and as a variable', async (t) => {
+  const { dir, running } = folder(t);
+  const home = join(dir, 'home');
+  const cwd = join(dir, 'elsewhere');
+  mkdirSync(home);
+  mkdirSync(cwd);
+  const own = { ...env, COOP_TLS_CERT: '', COOP_TLS_KEY: '', COOP_PORT: '', COOP_HOST: '', HOME: home, USERPROFILE: home };
+  const server = (args, more = {}) => run(process.execPath, [SERVER, ...args], { env: { ...own, ...more }, cwd });
+  const inviting = (name) => ['invite', name, '--repo', SHOP, '--address', ADDRESS];
+  const board = join(home, 'board.db');
+
+  const made = await server([...inviting('maya'), '--db=~/board.db']);
+  assert.equal(made.code, 0, made.stderr);
+  assert.ok(made.stderr.includes(`on ${board}, on:`), made.stderr);
+  assert.match((await server(['people'], { COOP_DB: '~/board.db' })).stdout, /^maya\n/);
+  assert.equal((await server(['allow', 'maya', '--repo', DOCS, '--db', '~/board.db'])).code, 0);
+  assert.match((await server(['people', '--db', board])).stdout, /acme\/docs/);
+  assert.ok((await server(['people', '--db=~/none.db'])).stderr.includes(`no database at ${join(home, 'none.db')}`));
+  if (process.platform === 'win32') assert.match((await server(['people', '--db=~\\board.db'])).stdout, /^maya\n/);
+
+  // The relay itself knows who was invited.
+  const child = spawn(process.execPath, [SERVER, '--port', '0', '--db=~/board.db'], { env: { ...process.env, ...own }, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  running.push({ stop: () => endProcess(child) });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  child.stderr.on('data', (chunk) => (output += chunk));
+  const port = await waitFor(() => /listening on ws:\/\/[^:]+:(\d+)/.exec(output)?.[1], { what: 'relay to start' });
+  const maya = await join1x(t, { url: `ws://127.0.0.1:${port}` }, { token: made.stdout.trim().split('#')[1], user: 'maya' });
+  assert.equal(maya.first.t, 'welcome', JSON.stringify(maya.first));
+  assert.equal((await server(['remove', 'maya', '--db=~/board.db'])).code, 0);
+
+  // The certificate is read first, so the key is asked for once there is one.
+  writeFileSync(join(home, 'cert.pem'), '');
+  const noCert = `cannot read the TLS certificate ${join(home, 'none.pem')}`;
+  const noKey = `cannot read the TLS key ${join(home, 'key.pem')}`;
+  for (const [args, more, said] of [
+    [['--tls-cert=~/none.pem', '--tls-key=~/key.pem'], {}, noCert],
+    [['--tls-cert=~/cert.pem', '--tls-key=~/key.pem'], {}, noKey],
+    [[], { COOP_TLS_CERT: '~/none.pem', COOP_TLS_KEY: '~/key.pem' }, noCert],
+    [[], { COOP_TLS_CERT: '~/cert.pem', COOP_TLS_KEY: '~/key.pem' }, noKey],
+  ]) {
+    const failed = await server([...args, '--db', board], more);
+    assert.equal(failed.code, 1);
+    assert.ok(failed.stderr.includes(said), failed.stderr);
+  }
+  assert.deepEqual(readdirSync(cwd), [], 'nothing was made where it was started');
+
+  // Anything else is taken as it is.
+  for (const path of ['./~/board.db', '~maya/board.db', 'board~.db', ':memory:']) {
+    const kept = await server([...inviting('ann'), '--db', path]);
+    assert.equal(kept.code, 0, kept.stderr);
+    assert.ok(kept.stderr.includes(`on ${path}, on:`), kept.stderr);
+    if (path !== ':memory:') assert.ok(statSync(join(cwd, path)).isFile(), path);
   }
 });
 
@@ -584,7 +680,8 @@ test('#763: bad --port and COOP_PORT name their source and value, and --port win
   ]) {
     const failed = await run(process.execPath, [SERVER, ...args, '--db', db], { env: { ...env, ...extraEnv } });
     assert.equal(failed.code, 1, JSON.stringify({ args, extraEnv }));
-    assert.equal(failed.stdout + failed.stderr, expected);
+    assert.match(failed.stderr, TIME);
+    assert.equal(failed.stdout + failed.stderr.replace(TIME, ''), expected);
   }
   const missing = await run(process.execPath, [SERVER, '--port'], { env });
   assert.equal(missing.code, 1);
@@ -801,7 +898,8 @@ test('a second relay does not start on the database of one that runs, and one th
   const a = await join1x(t, first, { token: maya });
   const second = await run(process.execPath, [SERVER, '--port', '0', '--db', db], { env });
   assert.equal(second.code, 1);
-  assert.equal(second.stderr.trim(), `coop-server: another relay already runs on ${db}: stop that one, or give this one a database of its own with --db`);
+  assert.match(second.stderr, TIME);
+  assert.equal(second.stderr.replace(TIME, '').trim(), `coop-server: another relay already runs on ${db}: stop that one, or give this one a database of its own with --db`);
   // The commands go on beside it, and nobody was marked as gone.
   const zoe = await join1x(t, first, { token: await invite('zoe', SHOP) });
   assert.deepEqual(zoe.first.peers.map(({ clientId, online }) => [clientId, online]), [[a.clientId, true]]);

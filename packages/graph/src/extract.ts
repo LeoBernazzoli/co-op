@@ -165,6 +165,87 @@ function withPlainTypeArguments(source: string, parser: Parser): string {
   return out + source.slice(done);
 }
 
+/** What `withPlainImportTypes` goes over as a whole: comments and texts, one without an end too, or each would be looked for to the end of the file; an import type, with the bracket after it; a list of types that is not written to its end; and the brackets. */
+const IMPORT_TYPE_PARTS =
+  /\/\/.*|\/\*[^]*?(?:\*\/|$)|\b(?:keyof|readonly)(?=\s+import\()|\bimport\(\s*(?:'[^'\n]*'|"[^"\n]*")\s*\)((?:\s*\.\s*[\p{L}\p{N}_$]+)+)(?:(?=\[)|(<)(?!\s*>))|'[^'\n]*'|"[^"\n]*"|`[^`]*(?:`|$)|=>|[<,]\s*>|[<>()[\]{}]/gu;
+
+/**
+ * `import('./a').Row[]` and `import('./a').Page<Item, Key>`, of which the grammar takes only what stands before the bracket, as `import('./a')   |[]`
+ * and `import('./a')    |[Item, Key]`: the names they use, in their places. In one pass, however deep they are in each other.
+ */
+function withPlainImportTypes(source: string): string {
+  const open: string[] = [];
+  let whole = true;
+  const plain = source.replace(IMPORT_TYPE_PARTS, (part: string, name?: string, angle?: string) => {
+    if (/^(keyof|readonly)$/.test(part)) return ' '.repeat(part.length);
+    if (name) {
+      if (angle) open.push('import');
+      return `${part.slice(0, part.lastIndexOf(name))}${name.replace(/[^\n]/g, ' ').slice(0, -1)}|${angle ? '[' : ''}`;
+    }
+    // Brackets count only between the `<` and the `>` of an import type.
+    if (!open.length) return part;
+    if (/^[<([{]$/.test(part)) open.push(part);
+    else if (/^[>)\]}]$/.test(part)) {
+      const from = open.pop();
+      if (from === 'import' && part === '>') return ']';
+      whole &&= /^(<>|\(\)|\[\]|\{\})$/.test(`${from}${part}`);
+    } else if (/^[<,]\s*>$/.test(part)) whole = false;
+    return part;
+  });
+  return whole && !open.length ? plain : source;
+}
+
+/** What `withOverloadsApart` goes over: comments and texts as a whole, one without an end too; words; and signs. */
+const TYPE_TOKENS = /(\/\/.*|\/\*[^]*?(?:\*\/|$))|'(?:[^'\\\n]+|\\.)*'?|"(?:[^"\\\n]+|\\.)*"?|`(?:[^`\\]+|\\[^])*`?|[\p{L}\p{N}_$]+|=>|\S/gu;
+/** The words in a type that it cannot end with. */
+const BEFORE_A_TYPE = /^(?:abstract|asserts|extends|import|infer|is|keyof|new|readonly|typeof|unique)$/;
+
+/**
+ * An `interface` or a `type` with `;` in the space before a line that starts with `<T>(`, where the line before it has none: for TypeScript the
+ * line break ends the type there, and the grammar takes `<T>` for a part of it. Only there: in a value, and in JSX, such a line goes on.
+ */
+function withOverloadsApart(source: string): string {
+  let out = '';
+  let done = 0;
+  // The brackets that are open since the `interface` or the `type`; null outside of one.
+  let open: string[] | null = null;
+  // Past the `=` of a `type`.
+  let assigned = false;
+  // What comes before the token, comments aside, and where that ends.
+  let last = '';
+  let end = 0;
+  for (const { 0: token, 1: comment, index } of source.matchAll(TYPE_TOKENS)) {
+    if (comment) continue;
+    const word = /^[\p{L}\p{N}_$]/u.test(token);
+    // Whether a type can end with what comes before.
+    const ended = last !== '=>' && /[\p{L}\p{N}_$'"`>)\]}]$/u.test(last) && !BEFORE_A_TYPE.test(last);
+    if (!open) {
+      if (word && /^(interface|type)$/.test(last)) {
+        open = [];
+        assigned = false;
+      }
+    } else if (!open.length && (assigned ? /^[;,=]$/.test(token) || (ended && (word ? !/^(extends|is)$/.test(token) : /^[({]$/.test(token))) : !word && !/^[<{.,=]$/.test(token))) {
+      // What cannot go on with it is the next statement: nothing else says where a `type` ends.
+      open = null;
+    } else if (/^[<([{]$/.test(token)) {
+      if (token === '<' && ended && open.at(-1) === '{') {
+        const gap = source.slice(end, index);
+        if (gap.includes('\n')) {
+          out += source.slice(done, end) + gap.replace(/[^\n]/g, ' ').replace(' ', ';');
+          done = index;
+        }
+      }
+      open.push(token);
+    } else if (/^[>)\]}]$/.test(token)) {
+      const pair = `${open.pop()}${token}`;
+      if (!/^(<>|\(\)|\[\]|\{\})$/.test(pair) || (pair === '{}' && !assigned && !open.length)) open = null;
+    } else if (token === '=' && !open.length) assigned = true;
+    last = token;
+    end = index + token.length;
+  }
+  return out + source.slice(done);
+}
+
 /** What `withoutUnsupportedJava` goes over as a whole, comments and strings; an import of a module, as from Java 25; a type-use annotation just before varargs `...`, which the grammar takes for an error; and where a type begins. Not `import module.Cart;`, where `module` is a package. */
 const JAVA_TOKEN =
   /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
@@ -220,16 +301,24 @@ function readableRust(source: string): string {
   });
 }
 
+/** `lazy import json`, `lazy from a import b`, as from Python 3.15: the word, which the grammar does not know. */
+const PYTHON_LAZY_IMPORT = /^([ \t]*)lazy([ \t]+)(import|from)\b/gm;
+
+/** The same code with the word `lazy` given up for spaces after the keyword: the indentation, which counts in Python, stays, and so does the line. */
+function withoutLazy(source: string): string {
+  return source.replace(PYTHON_LAZY_IMPORT, (_, indent: string, gap: string, keyword: string) => indent + keyword + ' '.repeat(4 + gap.length));
+}
+
 /** The same code, as long, without what a grammar takes for an error although the language does not. */
 function readable(source: string, grammar: Grammar, parser: Parser): string {
   // `len` takes any value, and is no name of the package either.
   if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
-  if (grammar === 'python') return withoutDefaults(source);
+  if (grammar === 'python') return withoutDefaults(withoutLazy(source));
   if (grammar === 'java') return withoutUnsupportedJava(source);
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
-  return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'))), parser);
 }
 
 /** How long a text with an error in it may hold the parser, which some of them slow down a hundred times: after that it is one that cannot be read. Of processor time: on a busy machine the same text gives the same answer. */
@@ -336,16 +425,25 @@ function requested(call: Node | null): string | null {
 }
 
 /** `const x = require('./a')`, `const { f, g: h } = await import('./a')`: an import under another spelling. */
-function requireInto(declarator: Node, info: FileInfo): boolean {
-  const from = requested(declarator.childForFieldName('value'));
+function requireInto(declarator: Node, info: FileInfo, nested = false): boolean {
+  const value = declarator.childForFieldName('value');
+  if (nested) {
+    const call = value?.type === 'await_expression' ? named(value)[0] : null;
+    if (call?.type !== 'call_expression' || call.childForFieldName('function')?.type !== 'import') return false;
+  }
+  const from = requested(value);
   const name = declarator.childForFieldName('name');
   if (!from || !name) return false;
-  if (name.type === 'identifier') info.imports.push({ local: name.text, imported: '*', from });
+  if (!nested && name.type === 'identifier') info.imports.push({ local: name.text, imported: '*', from });
   else if (name.type !== 'object_pattern') return false;
   for (const part of named(name)) {
-    if (part.type === 'shorthand_property_identifier_pattern') info.imports.push({ local: part.text, imported: part.text, from });
-    const [key, value] = [part.childForFieldName('key'), part.childForFieldName('value')];
-    if (part.type === 'pair_pattern' && key?.type === 'property_identifier' && value?.type === 'identifier') info.imports.push({ local: value.text, imported: key.text, from });
+    const [key, target] = [part.childForFieldName('key'), part.childForFieldName('value')];
+    const [imported, local] =
+      part.type === 'shorthand_property_identifier_pattern' ? [part.text, part.text]
+      : part.type === 'pair_pattern' && key?.type === 'property_identifier' && target?.type === 'identifier' ? [key.text, target.text]
+      : [];
+    // No identifier has a space: a nested binding stays apart from a top-level one of the same name.
+    if (imported && local) info.imports.push({ local: nested ? `import ${from} ${imported}` : local, imported, from });
   }
   return true;
 }
@@ -557,11 +655,17 @@ function extract(root: Node, check?: Check): FileInfo {
   const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === 'exports') info.namedExports = new Map();
   const localExports: LocalExports = [];
+  const topLevel = new Set<number>();
   for (const statement of named(root)) {
     if (statement.type === 'import_statement') importInto(statement, info);
     else if (check === 'imports') {
       if (statement.childForFieldName('source')) exportInto(statement, info, localExports);
-      for (const declarator of named(statement)) if (declarator.type === 'variable_declarator') requireInto(declarator, info);
+      for (const declarator of named(statement)) {
+        if (declarator.type === 'variable_declarator') {
+          topLevel.add(declarator.id);
+          requireInto(declarator, info);
+        }
+      }
     } else if (statement.type === 'export_statement') exportInto(statement, info, localExports);
     else if (statement.type === 'expression_statement') {
       // `namespace X {}` is wrapped in an expression statement.
@@ -585,14 +689,29 @@ function extract(root: Node, check?: Check): FileInfo {
   }
   if (check === 'imports') {
     const direct = importedFields(root, info.imports);
+    const seen = new Set<string>();
     // Passed on under no name of this file: `export { a } from './b'` needs `a` as an import does.
     for (const { imported, from } of info.reexports) info.imports.push({ local: '', imported, from });
     info.modules = [];
-    for (const node of root.descendantsOfType(['import_statement', 'import_require_clause', 'export_statement', 'call_expression'])) {
-      const from = node && (stringValue(node.childForFieldName('source')) || requested(node));
+    for (const node of root.descendantsOfType(['import_statement', 'import_require_clause', 'export_statement', 'call_expression', 'variable_declarator'])) {
+      if (!node) continue;
+      if (node.type === 'variable_declarator') {
+        if (!topLevel.has(node.id)) {
+          const before = info.imports.length;
+          requireInto(node, info, true);
+          for (let i = info.imports.length - 1; i >= before; i--) {
+            const item = info.imports[i]!;
+            const key = `${item.from}\0${item.imported}`;
+            if (seen.has(key)) info.imports.splice(i, 1);
+            else seen.add(key);
+          }
+        }
+        continue;
+      }
+      const from = stringValue(node.childForFieldName('source')) || requested(node);
       if (from) info.modules.push({ from, names: [] });
       // `const f = require('./a').f`: no identifier has a space, as above.
-      const name = node && direct.get(node.id);
+      const name = direct.get(node.id);
       if (from && name) info.imports.push({ local: `import ${from} ${name}`, imported: name, from });
     }
   }

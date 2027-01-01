@@ -3,12 +3,12 @@
  * commands people and agents run by hand to read the shared board.
  */
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { text, visible, type Light, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, ping, request, serves, type Origin } from './client.ts';
 import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
-import { TOP_LEVEL } from '@coop/graph/model';
+import { TOP_LEVEL, splitNodeId } from '@coop/graph/model';
 import {
   EDIT_TOOLS,
   MAX_CHECK_LINES,
@@ -16,6 +16,7 @@ import {
   runDaemon,
   type AdoptResult,
   type BoardReport,
+  type DaemonState,
   type DecideResult,
   type DecisionsReport,
   type GraphActivity,
@@ -32,7 +33,7 @@ import {
   type StackReport,
   TRIAL_WAIT_MS,
 } from './daemon.ts';
-import { fetchMain, forkNote, gitUserName } from './git.ts';
+import { fetchMain, forkNote, gitUserName, knownFiles } from './git.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
@@ -155,10 +156,11 @@ function parseArgs(args: string[], valued: string[], plain: string[] = [], maxRe
  * paths from the root, so in a subfolder too that is what one means when the root has that file, on disk or in a change on the
  * board; else it is of the subfolder, if that has it. `./` and `../` always say "from here", but for the `./-x` of `shellPath`.
  */
-async function nodeHere(typed: string): Promise<string> {
+async function nodeHere(typed: string, use: 'node' | 'file' | 'show' = 'node'): Promise<string> {
   typed = typed.replace(/^\.\/(?=-)/, '');
-  const hash = typed.indexOf('#');
-  const [given, symbol] = hash < 0 ? [typed, ''] : [typed.slice(0, hash), typed.slice(hash)];
+  // Not `asGit`, which on a Mac can change the length.
+  const given = typed.slice(0, splitNodeId(typed.replaceAll('\\', '/')).path.length);
+  const symbol = typed.slice(given.length);
   const repo = findRepo(process.cwd());
   if (!repo) return typed;
   if (isAbsolute(given)) {
@@ -167,17 +169,24 @@ async function nodeHere(typed: string): Promise<string> {
     return asGit(inside) + symbol;
   }
   const path = asGit(given);
-  if (!/[/.]/.test(path)) return typed;
+  const bare = !/[/.]/.test(path);
+  if (!path || (bare && use === 'node')) return typed;
   // Not the name on disk: co-op prints a teammate's file in the case they have it in, and a link by its own name.
   typed = path + symbol;
   if (realPath('.') === repo.root) return typed;
   const inside = asGit(repoRelative(repo, path) ?? '');
   if (!inside) return typed;
   if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
-  if (existsSync(join(repo.root, path))) return typed;
+  const hasFile = (file: string) => bare ? statSync(file, { throwIfNoEntry: false })?.isFile() : existsSync(file);
+  if (hasFile(join(repo.root, path))) return typed;
   const { own, peers } = await board();
   const changed = (file: string) => [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
-  return !changed(path) && (existsSync(path) || changed(inside)) ? inside + symbol : typed;
+  if (changed(path)) return typed;
+  if (bare && use === 'show') {
+    const edited = (light: Light) => light.path === inside && light.kind === 'edit';
+    return own.some(edited) || peers.some((peer) => peer.lights.some(edited)) ? inside + symbol : typed;
+  }
+  return hasFile(path) || changed(inside) ? inside + symbol : typed;
 }
 
 /**
@@ -507,15 +516,43 @@ async function msg(args: string[]): Promise<void> {
 function decisionLine(d: ListedDecision, now: number): string {
   const flags = [
     d.gone ? 'the declaration no longer exists here' : '',
+    d.noFile ? 'the file is not in this checkout' : '',
     d.changes ? `${d.changes} commit${d.changes === 1 ? '' : 's'} to the file since` : '',
   ].filter(Boolean);
   return `${quoted(d.text)} (${d.author}, ${ago(now - d.at)} ago${flags.length ? `; ${flags.join('; ')}` : ''}) [${d.id.slice(0, 8)}]`;
 }
 
+const GRAPH_NOT_READY = 'the code graph is still reading the repository; try again in a few seconds';
+
+async function decisionGraphReady(daemon: DaemonState, query: string): Promise<boolean> {
+  const deadline = Date.now() + GRAPH_WAIT_MS;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  let rescanned = false;
+  try {
+    for (let attempt = 0; Date.now() < deadline; attempt++) {
+      const graph = await request<GraphReport>(daemon, 'GET', '/graph', undefined, remaining());
+      if (!graph.loading && !graph.indexing && (!graph.available || graph.total > 0 || rescanned)) return true;
+      if (attempt === 0 && daemon.root && !splitNodeId(query).symbol && (await knownFiles(daemon.root)).includes(query)) return true;
+      if (graph.available && graph.total === 0 && !rescanned) {
+        rescanned = true;
+        await request<BoardReport>(daemon, 'POST', '/rescan', undefined, remaining());
+        continue;
+      }
+      if (attempt > 0) await new Promise((done) => setTimeout(done, Math.min(150, remaining())));
+    }
+  } catch (error) {
+    if (Date.now() < deadline) throw error;
+  }
+  return false;
+}
+
 async function decide(args: string[]): Promise<void> {
   const [node, ...words] = args;
   if (!node || words.length === 0) throw new Error('usage: coop decide <file | file#Symbol | Symbol> <what was decided, and why>');
-  const result = await request<DecideResult>(await daemonHere(), 'POST', '/decide', { node: await nodeHere(node), text: words.join(' ') }, 15_000);
+  const daemon = await daemonHere();
+  const query = await nodeHere(node);
+  if (!(await decisionGraphReady(daemon, query))) throw new Error(`decision not recorded: ${GRAPH_NOT_READY}`);
+  const result = await request<DecideResult>(daemon, 'POST', '/decide', { node: query, text: words.join(' ') }, 15_000);
   if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? 'unknown error'}`);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
 }
@@ -533,6 +570,12 @@ async function listDecisions(args: string[]): Promise<void> {
   const daemon = await daemonHere();
   const json = flags.has('--json');
   const query = await nodeHere(rest.join(' '));
+  if (query.trim() && !(await decisionGraphReady(daemon, query))) {
+    if (!json) throw new Error(GRAPH_NOT_READY);
+    const { server, connected, key, relayProblem, now } = await request<BoardReport>(daemon, 'GET', '/board', undefined, 1_000);
+    console.log(JSON.stringify({ server, connected, key, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    return;
+  }
   const r = await request<DecisionsReport>(daemon, 'GET', `/decisions?q=${encodeURIComponent(query)}`, undefined, 20_000);
   if (json) {
     console.log(JSON.stringify(r));
@@ -660,7 +703,7 @@ const HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugi
 async function show(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--diff', '--all'], 1);
   if (!rest[0]) throw new Error('usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]');
-  const node = await nodeHere(rest[0]);
+  const node = await nodeHere(rest[0], 'show');
   const r = await request<ShowResult>(await daemonHere(), 'POST', '/show', { node, from: flags.get('--from') ?? '', diff: flags.has('--diff') }, 12_000);
   if (!r.ok) throw new Error(`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`);
 
@@ -683,7 +726,7 @@ async function show(args: string[]): Promise<void> {
 async function mergeCheck(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--json'], 1);
   const json = flags.has('--json');
-  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? ''), from: flags.get('--from') ?? '' }, 90_000);
+  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? '', 'file'), from: flags.get('--from') ?? '' }, 90_000);
   if (json) {
     console.log(JSON.stringify(r));
     if (r.error) process.exitCode = 1;
@@ -747,7 +790,7 @@ const afterTheirs = async (): Promise<string> => `commit, ${await fetchHere()}, 
 async function adopt(args: string[]): Promise<void> {
   const { flags, rest: typed } = parseArgs(args, ['--from'], ['--all', '--drop', '--no-deps', '--json']);
   const rest: string[] = [];
-  for (const path of typed) rest.push(await nodeHere(path));
+  for (const path of typed) rest.push(await nodeHere(path, 'file'));
   const usage = 'usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all';
   if (flags.has('--drop')) {
     if (rest.length === 0 && !flags.has('--all')) throw new Error(usage);

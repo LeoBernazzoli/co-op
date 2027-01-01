@@ -18,6 +18,8 @@ export interface SymbolInfo {
   result?: string;
   /** Java, C#: the namespace its outermost type is in; none for the global one. */
   namespace?: string;
+  /** C#: a static class, which no value has as its type. */
+  isStatic?: true;
 }
 
 /** Go, only for an import check: a name the file uses and does not declare in a scope of its own. */
@@ -36,7 +38,7 @@ export interface Use {
   steps?: string[];
   held?: true;
   literals?: Literal[];
-  /** C#: its first name may be a property as well as a type; only that of an enum is surely one. */
+  /** C#: its first name may also be a property from a base: `typeImports` tells. */
   bare?: true;
   heir?: Heir;
 }
@@ -178,7 +180,8 @@ export const TOP_LEVEL = '(top level)';
 export const nodeId = (path: string, symbol?: string): string => (symbol ? `${path}#${symbol}` : path);
 
 export function splitNodeId(id: string): { path: string; symbol: string } {
-  const hash = id.indexOf('#');
+  // A folder can have a `#` in its name (`C#/Price.cs`), and a declaration has no `/`.
+  const hash = id.indexOf('#', id.lastIndexOf('/') + 1);
   return hash < 0 ? { path: id, symbol: '' } : { path: id.slice(0, hash), symbol: id.slice(hash + 1) };
 }
 

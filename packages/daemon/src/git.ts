@@ -485,7 +485,7 @@ export async function forkNote(root: string, key: string | null): Promise<string
       const refs = ((await tryGit(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes/upstream'])) ?? '').trim().split(/\r?\n/).filter(Boolean);
       if (refs.length === 0) return "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git fetch upstream and start a new session";
       // No upstream/HEAD: git older than 2.48 does not record which branch is main when fetching.
-      if (!refs.includes('refs/remotes/upstream/HEAD')) return "the project lists this fork in .coop.json, but its main branch has another name. To be on the project's board: git remote set-head upstream -a and start a new session";
+      if (!refs.some((ref) => /^refs\/remotes\/upstream\/(HEAD|main|master|trunk)$/.test(ref))) return "the project lists this fork in .coop.json, but its main branch has another name. To be on the project's board: git remote set-head upstream -a and start a new session";
     }
     return `on its own board, not on that of ${upstream} (remote upstream). To share that one, .coop.json on the project's main must have "board": "${upstream}" and "forks": ["${origin}"]; then git fetch upstream and start a new session`;
   }

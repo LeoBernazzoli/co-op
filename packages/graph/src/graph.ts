@@ -157,7 +157,7 @@ export class CodeGraph {
       }
       const resolved = this.canonical(target.file, target.name, 0);
       // A name no file of the package declares: a predeclared one, or one that is not there yet.
-      if (resolved.endsWith('/') || (target.maybe && !resolved.includes('#'))) continue;
+      if (resolved.endsWith('/') || (target.maybe && !splitNodeId(resolved).symbol)) continue;
       if (resolved !== id && splitNodeId(resolved).path !== (symbol ? '' : path)) found.add(resolved);
     }
     return [...found].sort();
@@ -176,7 +176,7 @@ export class CodeGraph {
       const shared = folder ? [...(this.entries.get(path)?.top.keys() ?? [])].map((name) => folder.get(name) ?? []) : [];
       for (const users of [...(this.incoming.get(path)?.values() ?? []), ...shared]) for (const user of users) if (splitNodeId(user).path !== path) found.add(user);
       if (this.entries.get(path)?.info.sees) for (const name of this.entries.get(path)!.top.keys()) if (!name.includes('.')) for (const user of this.usedBy(nodeId(path, name))) found.add(user);
-      return [...found].sort();
+      return this.withoutFiles(found);
     }
     const root = rootSymbol(symbol);
     for (const [file, name] of this.knownAs(path, root)) {
@@ -187,7 +187,13 @@ export class CodeGraph {
         found.add(user);
       }
     }
-    return [...found].sort();
+    return this.withoutFiles(found);
+  }
+
+  /** A file that uses it outside its declarations is named by its path, and not also when one of its declarations is named. */
+  private withoutFiles(found: Set<string>): string[] {
+    const named = new Set([...found].filter((id) => splitNodeId(id).symbol).map((id) => splitNodeId(id).path));
+    return [...found].filter((id) => splitNodeId(id).symbol || !named.has(id)).sort();
   }
 
   /** Node ids for a file path, a `path#Symbol`, or a bare symbol or member name. */
@@ -195,7 +201,7 @@ export class CodeGraph {
     this.refresh();
     const q = query.trim().replace(/^\.\//, '');
     if (!q) return [];
-    if (q.includes('#')) return this.symbol(q) ? [q] : [];
+    if (splitNodeId(q).symbol) return this.symbol(q) ? [q] : [];
     if (this.entries.has(q)) return [q];
     const found: string[] = [];
     for (const [path, entry] of this.entries) {
@@ -258,6 +264,8 @@ export class CodeGraph {
 
     const imports = new Map<string, RawTarget>();
     entry.fileOut = [];
+    /** What the file uses as a whole: its imports, but the names it only passes on (Rust `pub use`). */
+    const fileUses: RawTarget[] = [];
     /** Rust: `use super::*`. */
     const everything: string[] = [];
     // The types written inside others of this file, by their own name.
@@ -269,6 +277,7 @@ export class CodeGraph {
         const target = { file: language, name: rootSymbol(item.imported) };
         imports.set(item.local, target);
         entry.fileOut.push(target);
+        fileUses.push(target);
         continue;
       }
       // Python: `from pkg import mod` names a module when there is one.
@@ -279,7 +288,10 @@ export class CodeGraph {
       const target = { file, name: module || item.imported === '*' ? '' : item.imported };
       imports.set(item.local || this.packageName(item, file), target);
       entry.fileOut.push(target);
+      if (!path.endsWith('.rs') || !info.reexports.some((re) => re.from === item.from && re.imported === item.imported && re.exported === item.local)) fileUses.push(target);
     }
+    // A use outside every declaration of the file: the file itself is the user, by its path.
+    for (const target of fileUses) this.use(target.file, target.name, path);
 
     entry.out = new Map();
     for (const symbol of info.symbols) {
@@ -332,6 +344,7 @@ export class CodeGraph {
       const user = nodeId(path, symbol);
       for (const target of targets) this.incoming.get(target.file)?.get(target.name)?.delete(user);
     }
+    for (const target of entry.fileOut) this.incoming.get(target.file)?.get(target.name)?.delete(path);
     for (const file of entry.reexportFrom) if (file) this.reexporters.get(file)?.delete(path);
   }
 
@@ -441,7 +454,7 @@ export class CodeGraph {
       const source = entry.reexportFrom[index];
       if (!source || item.exported !== '*' || name === 'default') continue;
       const resolved = this.canonical(source, name, depth + 1);
-      if (resolved.includes('#')) return resolved;
+      if (splitNodeId(resolved).symbol) return resolved;
     }
     return file;
   }

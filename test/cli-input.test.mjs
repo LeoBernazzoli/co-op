@@ -8,7 +8,7 @@ import { asGit } from '../packages/daemon/src/repo.ts';
 import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'cli-token';
-const FILES = { 'src/a.ts': 'export const a = 1;\n', 'src/a.css': 'a {}\n', 'src/gone.css': 'b {}\n', 'b.ts': 'export const b = 1;\n', 'src/b.ts': 'export const inner = 1;\n', '-n.css': 'n {}\n', 'b.css': 'root {}\n', 'src/b.css': 'src {}\n' };
+const FILES = { 'build/keep.txt': 'root directory', 'src/inner': 'plain text', 'src/a.ts': 'export const a = 1;\n', 'src/a.css': 'a {}\n', 'src/gone.css': 'b {}\n', 'b.ts': 'export const b = 1;\n', 'src/b.ts': 'export const inner = 1;\n', '-n.css': 'n {}\n', 'b.css': 'root {}\n', 'src/b.css': 'src {}\n' };
 
 let world;
 let relay;
@@ -186,4 +186,80 @@ test('on a Mac a file is found also when its accent is a character of its own, a
   for (const [at, name] of [[bob.coop, `src/${apart}`], [bob.coop, join(bob.clone, 'src', apart)], [inSrc, `src/${apart}`], [inSrc, apart], [inSrc, `./${apart}`]]) {
     assert.match((await at('merge-check', name)).stdout, new RegExp(`^src/${composed} with alice's unmerged version: 1 conflict$`, 'm'), name);
   }
+});
+
+test('dotless paths in a subfolder resolve without hiding declarations', async () => {
+  write(alice, 'src/Makefile', 'all: one\n');
+  write(bob, 'src/Makefile', 'all: two\n');
+  await alice.who();
+  await waitFor(async () => /all: one/.test((await inSrc('show', './Makefile')).stdout), { what: "alice's Makefile" });
+  for (const name of ['./Makefile', 'Makefile']) {
+    assert.match((await inSrc('merge-check', name)).stdout, /^src\/Makefile with alice's unmerged version: 1 conflict$/m, name);
+  }
+  assert.match((await inSrc('show', 'Makefile', '--from', 'alice')).stdout, /all: one/);
+  rmSync(join(bob.clone, 'src/Makefile'));
+  const adopted = await inSrc('adopt', 'Makefile', '--from', 'alice');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  assert.equal(readFileSync(join(bob.clone, 'src/Makefile'), 'utf8'), 'all: one\n');
+  assert.match((await inSrc('adopt', '--drop', 'Makefile')).stdout, /^coop: src\/Makefile: no longer/);
+});
+
+test('a root file wins over a dotless path in the current folder', async () => {
+  write(alice, 'Dockerfile', 'FROM root\n');
+  write(alice, 'src/Dockerfile', 'FROM nested\n');
+  await alice.who();
+  await waitFor(async () => /FROM nested/.test((await inSrc('show', './Dockerfile')).stdout), { what: "alice's nested Dockerfile" });
+  assert.match((await inSrc('show', 'Dockerfile')).stdout, /FROM root/);
+});
+
+test('an unchanged file beside a declaration does not shadow it', async () => {
+  write(alice, 'src/b.ts', 'export const inner = 2;\n');
+  await alice.who();
+  await waitFor(async () => /inner = 2/.test((await inSrc('show', 'src/b.ts#inner', '--from', 'alice')).stdout), { what: "alice's declaration" });
+  assert.match((await inSrc('show', 'inner', '--from', 'alice')).stdout, /inner = 2/);
+  assert.match((await inSrc('graph', 'inner')).stdout, /^src\/b\.ts#inner /);
+  assert.match((await inSrc('decide', 'inner', 'Keep the name')).stdout, /recorded for src\/b\.ts#inner/);
+  await waitFor(async () => /Keep the name/.test((await inSrc('decisions', 'inner')).stdout), { what: 'declaration decision' });
+});
+
+test('a directory at the root does not shadow a file in the current folder', async () => {
+  write(alice, 'src/build', 'one\n');
+  write(bob, 'src/build', 'two\n');
+  await alice.who();
+  await waitFor(async () => /one/.test((await inSrc('show', './build')).stdout), { what: "alice's build file" });
+  assert.match((await inSrc('merge-check', 'build')).stdout, /^src\/build with alice's unmerged version: 1 conflict$/m);
+});
+
+test('a folder can have a # in its name', async (t) => {
+  const price = 'class Price {\n  public static int Of(int n) { return n * 2; }\n}\n';
+  const shop = await makeWorld({ 'C#/Price.cs': price, 'C#/Order.cs': 'class Order {\n  int Total(int n) { return Price.Of(n); }\n}\n', 'cart.ts': 'export class Cart {\n  #count = 1;\n}\n' }, ['ann', 'ben']);
+  const [ann, ben] = ['ann', 'ben'].map((name) => developer(name, shop.clones[name], relay, TOKEN, { COOP_SHARE_CODE: 'true' }));
+  t.after(async () => {
+    for (const dev of [ann, ben]) await dev.stop();
+    shop.cleanup();
+  });
+  const inFolder = (...args) => run(process.execPath, [COOP, ...args], { cwd: join(ben.clone, 'C#'), env: { ...env(), COOP_USER: 'ben' } });
+  write(ann, 'C#/Price.cs', price.replace('* 2', '* 3'));
+  await ann.who();
+  await waitFor(async () => (await ben.who()).peers.some((peer) => peer.lights.length), { what: "ann's change" });
+  const typed = [[ben.coop, 'C#/Price.cs'], [inFolder, 'C#/Price.cs'], [inFolder, 'Price.cs'], [inFolder, './Price.cs'], [ben.coop, join(ben.clone, 'C#', 'Price.cs')]];
+  if (process.platform === 'win32') typed.push([ben.coop, 'C#\\Price.cs'], [inFolder, '.\\Price.cs']);
+  for (const [at, path] of typed) {
+    assert.match((await at('graph', `${path}#Price.Of`)).stdout, /used by: .*C#\/Order\.cs#Order\.Total/, path);
+    assert.match((await at('graph', path)).stdout, /^C#\/Price\.cs {2}file/m, path);
+    for (const node of [path, `${path}#Price.Of`]) assert.match((await at('show', node, '--from', 'ann')).stdout, /\* 3/, node);
+  }
+  assert.match((await ben.coop('graph', 'cart.ts#Cart.#count')).stdout, /^cart\.ts#Cart\.#count {2}field/m, 'a private field');
+  assert.match((await ben.coop('decide', 'C#/Price.cs', 'Prices are in cents.')).stdout, /recorded for C#\/Price\.cs\./);
+  assert.match((await inFolder('decide', 'Price.cs#Price.Of', 'It doubles.')).stdout, /recorded for C#\/Price\.cs#Price\.Of\./);
+  assert.match((await inFolder('decisions', 'Price.cs')).stdout, /Prices are in cents\.[^]*It doubles\./);
+
+  // And an agent of ben's that edits what uses it is told of both.
+  await ben.hook('SessionStart');
+  const told = (await ben.hook('PreToolUse', { tool: 'Edit', file: 'C#/Order.cs', toolInput: { old_string: 'Price.Of(n)', new_string: 'Price.Of(n + 1)' } })).stdout;
+  assert.match(told, /uses `Price\.Of` in C#\/Price\.cs, which ann/);
+  assert.match(told, /decision about `Price\.Of` in C#\/Price\.cs, which `Order\.Total` uses/);
+  // A plan that names the declaration is a plan to change that file.
+  await ben.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: 'Round `Price.Of` down.' } });
+  await waitFor(async () => (await ann.who()).peers.some((peer) => peer.lights.some((light) => light.kind === 'intent' && light.path === 'C#/Price.cs' && light.symbols?.includes('Price.Of'))), { what: "ben's plan" });
 });

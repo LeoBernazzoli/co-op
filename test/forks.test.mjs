@@ -162,6 +162,18 @@ test('a listed fork is told to fetch, or to name a main that is called something
       assert.match(after.fork, /it is on that board and not on its own, and main is upstream's$/, main);
     }
   }
+
+  // The project's main is here and does not list the fork: the file is only in this checkout, and no other name of main would help.
+  const project = join(dir, 'unlisted', 'project');
+  await git(dir, 'init', '-q', '-b', 'main', project);
+  await git(project, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'one');
+  const fork = join(dir, 'unlisted', 'fork');
+  await git(dir, 'clone', '-q', project, fork);
+  writeFileSync(join(fork, '.coop.json'), JSON.stringify({ board: 'github.com/acme/widgets', forks: ['github.com/maya/widgets'] }));
+  await git(fork, 'remote', 'set-url', 'origin', 'https://github.com/maya/widgets.git');
+  await git(fork, 'remote', 'add', 'upstream', 'https://github.com/acme/widgets.git');
+  await git(fork, 'fetch', '-q', project, '+refs/heads/main:refs/remotes/upstream/main');
+  assert.match((await ask(fork)).fork, /^on its own board, not on that of github\.com\/acme\/widgets /);
 });
 
 test('a contributor whose fork lists the project as its own fork moves nobody who adds it as a remote', async () => {

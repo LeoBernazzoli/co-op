@@ -535,6 +535,8 @@ When in doubt co-op says nothing. So these conflicts are not told:
 
 A call that has to start the daemon waits for the relay's first answer. An edit waits half a second at most. A `coop` command, `coop adopt` too, waits three seconds at most. Neither waits when there is no relay or it cannot be reached. A daemon that does not answer has five seconds before another takes its place.
 
+To know what an edit uses, co-op has to read your code. Soon after a start an edit waits for that too, when a teammate has changes or the team has decisions: 1.2 seconds at most, the wait for the relay included. The edited file, the files it imports and those with a change or a decision are read first. Reading all of it took 7 seconds with 7,900 files on a Mac. Until then an edit is told nothing about a name that comes through more than one index file, and in Java and C# about any name it uses. What no longer builds is told at the end of the turn, once all is read.
+
 At each prompt co-op looks at your files again first. A branch you switched to or a stash you made in your own terminal then counts for the edits that follow. This took 20 to 60 ms with 5,000 files, more in a new clone, and waits 1.2 seconds at most. What you do there while the agent works on a prompt is seen after the agent's next edit or command, or within 20 seconds.
 
 ## Unmerged code on request
@@ -1245,10 +1247,11 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 
 **TypeScript and JavaScript**
 
-- co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path.
+- co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path, and the names in `const { load } = await import('./a')` inside a function or block.
 - It follows the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path or by the name of a package of the repository (`@repo/typescript-config/nextjs.json`), not of one in `node_modules`. A path there that starts with `${configDir}` begins at the folder of that nearest config. When it has neither, those of the first config beside it or in `.nuxt/` that it `references` (`./tsconfig.app.json`, `./.nuxt/tsconfig.app.json`).
 - After those, it looks for a package of the repository by its name (`@acme/ui`, from any `package.json` below the root). The import leads to the file its `exports`, `types` or `main` name. When that file is built and not in git, it leads to the package's `src/index` or `index`.
-- `@acme/ui/button` leads also to `button` in the package's folder or in its `src/`.
+- `@acme/ui/button` leads also to `button` in the package's folder.
+- When none of these is there, the import leads to what the built file is named after: for `dist/forms/button.js` that is `src/forms/button`, or else `forms/button` in the package's folder. Last comes `button` in the package's `src/`.
 - A name that starts with a `#` (`#lib/money`) leads to the file that `imports` names in the nearest `package.json` above the file, the one in the root included.
 
 **Python**
@@ -1530,6 +1533,7 @@ Later:
 - **Someone lost their secret, or you want to take a repository away.** `remove` and `invite` again under the same name. The person's checkouts and the notes waiting for them stay theirs.
 - **A new person comes.** Give them a name of their own, not the one of somebody you removed: the notes that wait under a name go to whoever has it. Upper and lower case do not tell two names apart.
 - **You removed someone.** What they left stays as for anyone who disconnects. Their plan and their lights (what they were changing) stay for 12 hours (`--offline-ttl-hours`), their notes for 7 days, their decisions for 180.
+- **A name was wrong, and you correct it.** There is no rename: `remove` the old name, then `invite` the right one, with every `--repo` again, and hand over the new line. After pasting it, the person does this in each clone that was used under the old name: `rm "$(git rev-parse --git-path coop/client-id)"`, then `coop stop`, then start a new session. Without that, each such checkout is refused (`client`, [below](#when-the-relay-refuses-someone)) and gets in by itself only once the old name is off the board, 12 hours after it last connected, or what `--offline-ttl-hours` says. What the person was changing, their notes and their decisions stay under the old name for the times above, and notes waiting under the old name do not reach them under the new one.
 - **A checkout connects for the first time, or after more than 7 days off the board.** It gets the notes to everyone of the last day only. Notes to its user wait the whole 7 days.
 
 #### Other ways to run the relay
@@ -1617,7 +1621,7 @@ Run `install` again to change an option, or from a newer `coop-server.cjs` to up
 - **To change the port** when you had given an `--address`, give that again too, with the new port.
 - **The Node.js it was installed with is gone**, as after an update with nvm or fnm. Run `install` again.
 - **The new port is in use or needs an administrator, `--host` is not an address of this machine, the certificate and key do not load as a pair, a file cannot be written (a full disk), or the new relay does not start.** `install` says so, and the relay that ran goes on as it was.
-- **To remove the service**, `coop-server uninstall` stops the relay and removes the three files above. The database and the log stay.
+- **To remove the service**, `coop-server uninstall` stops the relay and removes the three files above. The database and the log stay. When the relay cannot be stopped, it says so and removes nothing: run it again once that is solved.
 
 #### On each system
 
@@ -1647,6 +1651,10 @@ The log says who was refused, and why (also [in a container](#the-relay-in-a-con
 - `refused maya: auth (removed)`: you took that access back.
 - `refused maya: repository`: her access does not open that repository.
 - `refused someone unknown: auth (unknown)`: the relay does not know the secret.
+- `refused maya: client`: that checkout was first used with another person's invite, as after a name is corrected ([above](#inviting-and-removing-people)). Nothing to change on the relay: she does what that point says in that clone, or waits until the old name is off the board.
+- `refused maya: version`: her plugin and the relay speak different protocol versions. Update the older of the two.
+- `refused maya: checkouts`: she has as many checkouts on that board as one person can. She runs `coop stop` in the ones not in use; each leaves the board some hours after it disconnects (`--offline-ttl-hours`).
+- `refused maya: message`: the relay could not handle a message from her, something on its side, for example a full disk. Look in the relay's log at that time.
 
 A checkout that is refused tries again every half minute. So each of these is written once an hour at most, with how many more came since the last time.
 
@@ -1734,7 +1742,7 @@ node packages/server/dist/coop-server.cjs --host 0.0.0.0 \
 - **Each plugin's address** then starts with `wss://` and names a host the certificate is for: `wss://relay.example.com:7667`.
 - **The relay is [a service](#the-relay-as-a-service).** Give `install` the same two options, and `--address`.
 - **After a renewal**, run `kill -HUP <relay pid>`, or [the command for a service](#on-each-system). The relay reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why. Windows has no such signal: restart the relay there.
-- **Certificate expiry** is written to the relay's log at start and after each `SIGHUP`, with a warning if the certificate has expired.
+- **Certificate expiry** of the TLS certificate is written to the relay's log at start and after each `SIGHUP`, with a warning if the certificate has expired. A relay runs for months, so it looks at the certificate it uses once a day: from a fortnight before its end (or its last quarter, for a certificate that lasts a few days) the log says until when it is valid and that the relay has to be told once the files are renewed, with `SIGHUP` or by starting it again on Windows.
 - **A TLS-terminating proxy** in front of a plain relay works too. Invite someone before you start the relay, or start it with `--invited-only`. To a relay on loopback, whoever comes through a proxy on its machine is somebody on that machine, and with nobody invited it lets them in.
 - **A checkout cannot get in.** `coop status` says whether the certificate is not trusted, is for another host name or has expired. It also says when the address has `ws://` and the relay speaks TLS, or the other way round.
 
@@ -1780,6 +1788,7 @@ What is particular:
 
 - Codex reads files through its shell, so nothing is said at a read. A teammate's work on a file, or a decision about it, is told at the edit.
 - A patch over several files gets one answer for all of them. One that deletes or moves a file a teammate is changing is stopped once too.
+- Files on another machine that Codex works on are not covered.
 - Windows is not tried.
 
 This is checked with Codex 0.179.0: its plugin commands, its hook list and its sandbox were run. The test suite replays the hook inputs its source describes. One session with a model (GPT-6.3 Astra, on macOS, 27 December 2026) was followed from its hook log. Codex heard of a teammate's change, took it with `coop adopt` and built on it. An edit that would clash was stopped before it was written. Sent again, it passed, and the end of the turn was held until Codex had made it fit. After `coop restack` the two branches merged clean. The setup prompt of the README was not part of that session: its invite and rule were in place already.

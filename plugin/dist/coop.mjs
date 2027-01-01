@@ -1,6 +1,6 @@
 // packages/daemon/src/cli.ts
 import { spawn as spawn2 } from "node:child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync6, writeFileSync as writeFileSync6 } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync6, statSync as statSync6, writeFileSync as writeFileSync6 } from "node:fs";
 import { isAbsolute as isAbsolute2, join as join11, resolve as resolve4 } from "node:path";
 
 // packages/protocol/src/index.ts
@@ -600,7 +600,7 @@ async function forkNote(root, key2) {
     if (listed === upstream && await settingsOnMain(root, "upstream") === null) {
       const refs = (await tryGit(root, ["for-each-ref", "--format=%(refname)", "refs/remotes/upstream"]) ?? "").trim().split(/\r?\n/).filter(Boolean);
       if (refs.length === 0) return "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git fetch upstream and start a new session";
-      if (!refs.includes("refs/remotes/upstream/HEAD")) return "the project lists this fork in .coop.json, but its main branch has another name. To be on the project's board: git remote set-head upstream -a and start a new session";
+      if (!refs.some((ref) => /^refs\/remotes\/upstream\/(HEAD|main|master|trunk)$/.test(ref))) return "the project lists this fork in .coop.json, but its main branch has another name. To be on the project's board: git remote set-head upstream -a and start a new session";
     }
     return `on its own board, not on that of ${upstream} (remote upstream). To share that one, .coop.json on the project's main must have "board": "${upstream}" and "forks": ["${origin}"]; then git fetch upstream and start a new session`;
   }
@@ -1418,7 +1418,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+688713f830" : "dev";
+var BUILD = true ? "2.0.8+9ed4463653" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1680,7 +1680,7 @@ var shapeOf = (label) => label.replace(/\((.*)\)$/s, (_, params) => `/${params ?
 var TOP_LEVEL = "(top level)";
 var nodeId = (path, symbol) => symbol ? `${path}#${symbol}` : path;
 function splitNodeId(id) {
-  const hash = id.indexOf("#");
+  const hash = id.indexOf("#", id.lastIndexOf("/") + 1);
   return hash < 0 ? { path: id, symbol: "" } : { path: id.slice(0, hash), symbol: id.slice(hash + 1) };
 }
 var rootSymbol = (symbol) => symbol.split(".", 1)[0] ?? symbol;
@@ -1745,7 +1745,14 @@ function goPackage(from, specifier, modules = []) {
 function rustModule(from, specifier, candidates, crates2 = []) {
   const first = (paths) => paths.map((path) => posix.normalize(path)).find((path) => candidates.has(path)) ?? null;
   const rootIn = (dir) => crates2.find(([, file]) => posix.dirname(file) === dir && candidates.has(file))?.[1] ?? first([`${dir}/lib.rs`, `${dir}/main.rs`]);
-  const isRoot = (file) => /(^|\/)(lib|main|build)\.rs$|(^|\/)(tests|examples|benches|bin)\/[^/]+\.rs$/.test(file) || crates2.some(([, root2]) => root2 === file);
+  const isRoot = (file) => {
+    if (/(^|\/)(lib|main|build)\.rs$/.test(file) || crates2.some(([, root2]) => root2 === file)) return true;
+    const dir = posix.dirname(file);
+    if (!/(^|\/)(tests|examples|benches|bin)$/.test(dir)) return false;
+    if (/(^|\/)src\/bin$/.test(dir)) return true;
+    const parentDir = posix.dirname(dir);
+    return !/(^|\/)src(\/|$)/.test(parentDir) || rootIn(posix.join(parentDir, "src")) !== null;
+  };
   const child = (file, name) => {
     const dir = isRoot(file) || file.endsWith("/mod.rs") ? posix.dirname(file) : file.slice(0, -3);
     return first([`${dir}/${name}.rs`, `${dir}/${name}/mod.rs`]);
@@ -2358,6 +2365,11 @@ function packages(root, files, tree) {
     const name = config?.name;
     if (!config || typeof name !== "string" || !name || Object.hasOwn(found, name)) continue;
     const targets = (value) => typeof value === "string" ? [posix2.join(posix2.dirname(file), value)] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
+    const sources = (value) => targets(value).flatMap((path) => {
+      const dir = posix2.dirname(file);
+      const source = /^(?!src\/)[^/]+\/(.+?)((\.d)?\.[cm]?[jt]sx?)?$/.exec(posix2.relative(dir, path))?.[1];
+      return source ? [posix2.join(dir, "src", source), posix2.join(dir, source)] : [];
+    });
     const { exports } = config;
     const parts = exports && typeof exports === "object" && Object.keys(exports).some((key2) => key2.startsWith(".")) ? Object.entries(exports) : [[".", exports]];
     found[name] = [
@@ -2366,7 +2378,10 @@ function packages(root, files, tree) {
       aliasOf(name, targets([config.types, config.main ?? (exports ? [] : "index")])),
       aliasOf(`${name}/*`, targets(exports ? [] : "*")),
       { ...aliasOf(name, targets(["src/index", "index"])), guess: true },
-      { ...aliasOf(`${name}/*`, targets(["*", "src/*"])), guess: true }
+      // The root first: a folder there is often the entry that the build starts from, and passes on what is in `src/`.
+      { ...aliasOf(`${name}/*`, targets("*")), guess: true },
+      ...[...parts, [".", [config.types, config.main]]].map(([key2, value]) => ({ ...aliasOf(posix2.join(name, key2), sources(value)), guess: true })),
+      { ...aliasOf(`${name}/*`, targets("src/*")), guess: true }
     ];
   }
   return found;
@@ -2514,6 +2529,8 @@ var goPlatform = (path) => /((_(aix|android|darwin|dragonfly|freebsd|illumos|ios
 var LocalGraph = class _LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   known = [];
+  /** Whether every file was read once. Until then, what is not in the graph may only be unread. */
+  complete = false;
   stats = /* @__PURE__ */ new Map();
   queue = [];
   pumping = false;
@@ -2667,13 +2684,20 @@ var LocalGraph = class _LocalGraph {
     const result = /* @__PURE__ */ new Map();
     const info = this.inspect(path, text2, "imports");
     const before = [...also].filter((file) => file !== path && posix2.extname(file) === posix2.extname(path));
+    const inherited = /* @__PURE__ */ new Map();
     for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
       const [first = "", ...rest] = name.split(".");
       const imported = [info.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join(".");
       const root = rootSymbol(imported);
       const spaces = this.graph.spacesOf(path, root, info);
       const files = this.graph.declarers(path, root, info).filter((file) => file !== path && !this.graph.file(file)?.broken);
-      if (bare && !files.some((file) => this.graph.symbol(nodeId(file, root))?.kind === "enum")) continue;
+      const declared = (symbol) => files.flatMap((file) => this.graph.symbol(nodeId(file, symbol)) ?? []);
+      if (bare && !declared(root).some((symbol) => symbol.kind === "enum")) {
+        const members = rest.length ? [name] : info.uses.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
+        if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
+        if (!inherited.has(first)) inherited.set(first, [...new Set(Object.entries(info.bases ?? {}).flat(2))].some((type) => this.follow(this.graph.declarers(path, rootSymbol(type), info), type, [first]) !== null));
+        if (inherited.get(first)) continue;
+      }
       const dot = imported.lastIndexOf(".");
       const isMember = steps || dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split(".").at(-1) !== imported.slice(dot + 1);
       if (isMember) {
@@ -2695,17 +2719,19 @@ var LocalGraph = class _LocalGraph {
     const via = [];
     const rust = files[0]?.endsWith(".rs") === true;
     const isType = (symbol) => /^(class|interface|enum)$/.test(symbol?.kind ?? "");
-    const member = (at2, step, depth = 0) => {
+    const member = (at2, step, seen = /* @__PURE__ */ new Set()) => {
       const [last2, isCall] = [step.replace("()", ""), step.endsWith("()")];
       for (const path2 of at2.files) {
         const symbols = this.graph.file(path2)?.symbols.filter((symbol) => symbol.name === (at2.type ? `${at2.type}.${last2}` : last2)) ?? [];
         if (symbols.length) return { path: path2, type: at2.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind)) };
       }
-      if (rust || depth > 5) return null;
+      const key2 = `${at2.files[0]}#${at2.type}`;
+      if (rust || seen.has(key2)) return null;
+      seen.add(key2);
       for (const path2 of at2.files) {
         for (const base of this.graph.file(path2)?.bases?.[at2.type] ?? []) {
           const above = typeAt(path2, at2.type, base);
-          const found2 = above && member(above, step, depth + 1);
+          const found2 = above && member(above, step, seen);
           if (found2) return found2;
         }
       }
@@ -2916,6 +2942,7 @@ var LocalGraph = class _LocalGraph {
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf(".") + 1)];
     const has = (one, name2) => one.symbols.some((symbol) => symbol.name === name2);
     if (type === name) return uses.some((item) => item.imported === name && !stands(item));
+    if (!this.complete) return false;
     if (versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "type"))) return false;
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
     if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === "interface" && has(one, `${owner.name}.${last}`)))) return false;
@@ -2927,6 +2954,7 @@ var LocalGraph = class _LocalGraph {
   }
   /** Java, C#: the same for one name. A type may be declared by another file by now, or a member come from a type it extends, from code a tool writes, or in C# from an extension method. */
   typeSettled(name, path, info, source, uses, theirs, versionsOf, asks) {
+    if (!this.complete) return false;
     const java = source.endsWith(".java");
     const spaces = new Set(uses.flatMap((item) => item.spaces ?? []));
     const dot = name.lastIndexOf(".");
@@ -2961,7 +2989,7 @@ var LocalGraph = class _LocalGraph {
     if (!owner) return true;
     if (uses.every((item) => [...item.through ? [item.through] : [], ...item.heir?.bases ?? []].some((base) => lends(base, last, java)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
-    if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(id.slice(0, id.indexOf("#")))?.extensions?.includes(last))) return false;
+    if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(splitNodeId(id).path)?.extensions?.includes(last))) return false;
     const bare = uses.some((item) => item.calls?.includes(0));
     if (maker) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === "?" || bare && base === "System.Nullable"));
     return !owners.some((one) => inherits(one, owner));
@@ -3240,10 +3268,27 @@ var LocalGraph = class _LocalGraph {
     const slice = () => {
       const until = Date.now() + SLICE_MS;
       while (this.queue.length > 0 && Date.now() < until) this.refresh(this.queue.pop());
-      if (this.queue.length > 0) setImmediate(slice);
-      else this.pumping = false;
+      if (this.queue.length > 0) return void setImmediate(slice);
+      this.pumping = false;
+      this.complete = true;
     };
     setImmediate(slice);
+  }
+  /** Reads what an edit of `paths` is told about before the rest, until `until`: these files, those they import, then `others`. */
+  async readFirst(paths, others, until) {
+    if (this.complete) return;
+    const known = new Set(this.known.filter(this.supported));
+    for (const path of paths) if (known.has(path)) this.refresh(path);
+    const imported = paths.flatMap((path) => (this.graph.file(path)?.imports ?? []).map((item) => this.graph.resolveImport(path, item) ?? ""));
+    let pause = Date.now() + SLICE_MS;
+    for (const path of /* @__PURE__ */ new Set([...imported, ...others])) {
+      if (Date.now() >= until) return;
+      if (Date.now() >= pause) {
+        await new Promise((resolve5) => setImmediate(resolve5));
+        pause = Date.now() + SLICE_MS;
+      }
+      if (known.has(path)) this.refresh(path);
+    }
   }
   /** Re-read one file if it changed on disk since it was last parsed. */
   refresh(path) {
@@ -3381,7 +3426,7 @@ var LocalGraph = class _LocalGraph {
   /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */
   relations(path, targets) {
     const info = this.graph.file(path);
-    if (!info) return [];
+    if (!info || byNamespace(path) && !this.complete) return [];
     const names = (targets ?? outermost(info)).filter((name) => name !== TOP_LEVEL);
     return names.slice(0, MAX_RELATED_SYMBOLS).map((symbol) => {
       const id = nodeId(path, symbol);
@@ -3401,10 +3446,9 @@ var LocalGraph = class _LocalGraph {
       if (tried.size >= MAX_PLAN_NAMES) break;
       tried.add(name);
       const ids = this.graph.find(name, 2);
-      const hash = ids[0]?.indexOf("#") ?? -1;
-      if (ids.length !== 1 || !ids[0] || hash < 0) continue;
-      const path = ids[0].slice(0, hash);
-      found.set(path, [...found.get(path) ?? [], ids[0].slice(hash + 1)]);
+      const { path, symbol } = splitNodeId(ids[0] ?? "");
+      if (ids.length !== 1 || !symbol) continue;
+      found.set(path, [...found.get(path) ?? [], symbol]);
     }
     return found;
   }
@@ -5957,8 +6001,11 @@ async function runDaemon(repo, origin) {
   let code = null;
   let graphLoading = true;
   let graphLoad = null;
+  let graphUntil = 0;
   const loadGraph = () => {
-    graphLoad ??= LocalGraph.load(repo, log).then((loaded) => {
+    graphUntil ||= Date.now() + TRIAL_WAIT_MS;
+    graphLoad ??= LocalGraph.load(repo, log).then(async (loaded) => {
+      await loaded?.sync().catch((error) => log(`could not list the code: ${String(error)}`));
       code = loaded;
       graphLoading = false;
       if (loaded) void rescan();
@@ -6147,15 +6194,23 @@ async function runDaemon(repo, origin) {
   let looks = 0;
   const lookAtHead = () => ({ nr: ++looks, on: headStamp() });
   let looked2 = { nr: 0, on: "" };
+  let beingRead = null;
   const readCommits = async (fork, at, look2) => {
     const range = `${fork}..${at}`;
     const branch = branchOnDisk(repo.gitDir);
     const tip = `${rebasedBranch(repo.gitDir)}|${branch}@${at}`;
-    const read2 = await Promise.all([
-      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((found) => ({ range, ...found })) : { range, commits: [], last: /* @__PURE__ */ new Map() },
-      tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits })),
-      fork === mainCommits.fork ? mainCommits : { fork, commits: fork ? await commitsUpTo(repo.root, fork) : /* @__PURE__ */ new Set() }
-    ]);
+    const key3 = `${range}|${tip}`;
+    if (beingRead?.key !== key3) {
+      const found = Promise.all([
+        range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((found2) => ({ range, ...found2 })) : { range, commits: [], last: /* @__PURE__ */ new Map() },
+        tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits })),
+        fork === mainCommits.fork ? mainCommits : fork ? commitsUpTo(repo.root, fork).then((commits) => ({ fork, commits })) : { fork, commits: /* @__PURE__ */ new Set() }
+      ]).finally(() => {
+        if (beingRead?.found === found) beingRead = null;
+      });
+      beingRead = { key: key3, found };
+    }
+    const read2 = await beingRead.found;
     if (look2.nr < looked2.nr) return;
     looked2 = look2;
     [ownCommits, made, mainCommits] = read2;
@@ -6378,6 +6433,7 @@ ${state2}`;
       asTaken = unchanged;
       ownGone = gone;
       scannedAt = started;
+      forgetEnded();
       for (const { path } of changed) queueTrial(path);
       queueMoved();
       if (switched) for (const peer of peers.values()) {
@@ -6477,6 +6533,13 @@ ${state2}`;
     }
     return [...named3].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(b.online) - Number(a.online))[0];
   };
+  const forgetEnded = () => {
+    if (own.rebasing) return;
+    const standing = new Set([...toldTrial.keys()].map((key3) => `${own.branch}|${key3}`));
+    for (const s of sessions.values()) for (const { heard } of [s, ...s.subagents?.values() ?? []]) for (const of of heard?.keys() ?? []) {
+      if (of.startsWith(`${own.branch}|`) && !standing.has(of) && !own.lights.some((light) => light.kind === "edit" && of.endsWith(`|${light.path}`))) heard?.delete(of);
+    }
+  };
   const noteTakenBack = (peer, previous = peer) => {
     if (!own.branch) return;
     const edits = ({ lights }) => new Map(lights.filter((l) => l.kind === "edit").map((l) => [l.path, l.touchedAt]));
@@ -6493,6 +6556,7 @@ ${state2}`;
         }
       }
     }
+    forgetEnded();
   };
   const acceptPeer = (raw) => {
     if (!raw || raw.clientId === clientId) return;
@@ -6796,7 +6860,7 @@ ${state2}`;
       code.refresh(path);
       gone = code.code.file(path) !== null && code.code.symbol(decision.node) === null;
     }
-    return { ...decision, changes, gone };
+    return { ...decision, changes, gone, noFile: !existsSync5(join10(repo.root, path)) };
   };
   const decisionHits = async (s, path, targets, withNeighbours) => {
     if (decisions.size === 0) return [];
@@ -7000,6 +7064,15 @@ ${state2}`;
     const until = Date.now() + mostMs;
     const opening = () => !joinedAt || Date.now() < joinedAt + forMs && config?.server && !relay?.connected && !relayProblem();
     while (Date.now() < until && opening()) await sleep2(10);
+  };
+  const readFirst = async (paths, until) => {
+    const changed = [...peers.values()].flatMap((peer) => peer.lights.flatMap((light) => light.kind === "edit" ? light.path : []));
+    const others = [...changed, ...[...decisions.values()].map((decision) => splitNodeId(decision.node).path)];
+    if (!others.length || code?.complete) return;
+    const soon = Math.min(until, graphUntil);
+    while (graphLoading && Date.now() < soon) await sleep2(10);
+    await code?.readFirst(paths, others, until);
+    while (code && !code.complete && paths.some((path) => /\.(java|cs|rs)$/.test(path)) && Date.now() < soon) await sleep2(10);
   };
   const tellPerson = (s, output) => {
     const problem = relayProblem();
@@ -7207,7 +7280,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const decision = gatePlan(s, planOverlaps(now2, s), now2);
           return decision.deny ? deny(decision.deny) : null;
         }
-        if (edits.length) await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
+        if (edits.length) {
+          const until = Date.now() + TRIAL_WAIT_MS;
+          await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
+          if (relay?.connected) await readFirst(edits.map((edit) => edit.path), until);
+        }
         if (!relay?.connected) return null;
         const now = serverNow();
         if (tool === "Read" && path) {
@@ -8572,9 +8649,9 @@ ${toLf(theirs.text)}
     const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
     if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...unlisted.size ? { clean: unlisted.size } : {} };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : "you have no unmerged changes", files };
-    const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
+    const silent = [...peers.values()].filter((peer) => (!from || ids.has(peer.clientId)) && !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
     return {
-      note: silent.length ? `${[...new Set(silent.map((peer) => peer.user))].join(", ")} changed the same files but did not switch on code sharing, so no merge can be tried` : "no teammate who is online has unmerged changes to the same files",
+      note: silent.length ? `${[...new Set(silent.map((peer) => peer.user))].join(", ")} changed the same files but did not switch on code sharing, so no merge can be tried` : `${from ? `no checkout of ${from}'s that` : "no teammate who"} is online has unmerged changes to the same files`,
       files
     };
   };
@@ -9128,6 +9205,7 @@ ${toLf(theirs.text)}
       }
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(", ")}`);
       for (const { path } of writes) {
+        code?.refresh(path);
         edited.add(path);
         if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
       }
@@ -9757,6 +9835,7 @@ function applyChunks(text2, chunks) {
   };
 }
 function translate(input, cwd) {
+  if (input.tool_target_is_remote === true) return void 0;
   if (input.tool_name !== "apply_patch") return void 0;
   const patch = input.tool_input?.command;
   const hunks = typeof patch === "string" ? parsePatch(patch) : null;
@@ -10110,10 +10189,10 @@ function parseArgs(args, valued, plain2 = [], maxRest) {
   if (maxRest !== void 0 && rest.length > maxRest) throw new Error(`unexpected argument ${rest[maxRest]} (see coop help)`);
   return { flags, rest };
 }
-async function nodeHere(typed) {
+async function nodeHere(typed, use = "node") {
   typed = typed.replace(/^\.\/(?=-)/, "");
-  const hash = typed.indexOf("#");
-  const [given, symbol] = hash < 0 ? [typed, ""] : [typed.slice(0, hash), typed.slice(hash)];
+  const given = typed.slice(0, splitNodeId(typed.replaceAll("\\", "/")).path.length);
+  const symbol = typed.slice(given.length);
   const repo = findRepo(process.cwd());
   if (!repo) return typed;
   if (isAbsolute2(given)) {
@@ -10122,16 +10201,23 @@ async function nodeHere(typed) {
     return asGit(inside2) + symbol;
   }
   const path = asGit(given);
-  if (!/[/.]/.test(path)) return typed;
+  const bare = !/[/.]/.test(path);
+  if (!path || bare && use === "node") return typed;
   typed = path + symbol;
   if (realPath(".") === repo.root) return typed;
   const inside = asGit(repoRelative(repo, path) ?? "");
   if (!inside) return typed;
   if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
-  if (existsSync6(join11(repo.root, path))) return typed;
+  const hasFile = (file) => bare ? statSync6(file, { throwIfNoEntry: false })?.isFile() : existsSync6(file);
+  if (hasFile(join11(repo.root, path))) return typed;
   const { own, peers } = await board();
   const changed = (file) => [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
-  return !changed(path) && (existsSync6(path) || changed(inside)) ? inside + symbol : typed;
+  if (changed(path)) return typed;
+  if (bare && use === "show") {
+    const edited = (light) => light.path === inside && light.kind === "edit";
+    return own.some(edited) || peers.some((peer) => peer.lights.some(edited)) ? inside + symbol : typed;
+  }
+  return hasFile(path) || changed(inside) ? inside + symbol : typed;
 }
 function trace(input, output) {
   const file = process.env.COOP_TRACE;
@@ -10377,14 +10463,40 @@ async function msg(args) {
 function decisionLine(d, now) {
   const flags = [
     d.gone ? "the declaration no longer exists here" : "",
+    d.noFile ? "the file is not in this checkout" : "",
     d.changes ? `${d.changes} commit${d.changes === 1 ? "" : "s"} to the file since` : ""
   ].filter(Boolean);
   return `${quoted(d.text)} (${d.author}, ${ago(now - d.at)} ago${flags.length ? `; ${flags.join("; ")}` : ""}) [${d.id.slice(0, 8)}]`;
 }
+var GRAPH_NOT_READY = "the code graph is still reading the repository; try again in a few seconds";
+async function decisionGraphReady(daemon, query) {
+  const deadline = Date.now() + GRAPH_WAIT_MS;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  let rescanned = false;
+  try {
+    for (let attempt = 0; Date.now() < deadline; attempt++) {
+      const graph2 = await request(daemon, "GET", "/graph", void 0, remaining());
+      if (!graph2.loading && !graph2.indexing && (!graph2.available || graph2.total > 0 || rescanned)) return true;
+      if (attempt === 0 && daemon.root && !splitNodeId(query).symbol && (await knownFiles(daemon.root)).includes(query)) return true;
+      if (graph2.available && graph2.total === 0 && !rescanned) {
+        rescanned = true;
+        await request(daemon, "POST", "/rescan", void 0, remaining());
+        continue;
+      }
+      if (attempt > 0) await new Promise((done) => setTimeout(done, Math.min(150, remaining())));
+    }
+  } catch (error) {
+    if (Date.now() < deadline) throw error;
+  }
+  return false;
+}
 async function decide(args) {
   const [node, ...words] = args;
   if (!node || words.length === 0) throw new Error("usage: coop decide <file | file#Symbol | Symbol> <what was decided, and why>");
-  const result = await request(await daemonHere(), "POST", "/decide", { node: await nodeHere(node), text: words.join(" ") }, 15e3);
+  const daemon = await daemonHere();
+  const query = await nodeHere(node);
+  if (!await decisionGraphReady(daemon, query)) throw new Error(`decision not recorded: ${GRAPH_NOT_READY}`);
+  const result = await request(daemon, "POST", "/decide", { node: query, text: words.join(" ") }, 15e3);
   if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? "unknown error"}`);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
 }
@@ -10401,6 +10513,12 @@ async function listDecisions(args) {
   const daemon = await daemonHere();
   const json = flags.has("--json");
   const query = await nodeHere(rest.join(" "));
+  if (query.trim() && !await decisionGraphReady(daemon, query)) {
+    if (!json) throw new Error(GRAPH_NOT_READY);
+    const { server, connected, key: key2, relayProblem, now } = await request(daemon, "GET", "/board", void 0, 1e3);
+    console.log(JSON.stringify({ server, connected, key: key2, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    return;
+  }
   const r = await request(daemon, "GET", `/decisions?q=${encodeURIComponent(query)}`, void 0, 2e4);
   if (json) {
     console.log(JSON.stringify(r));
@@ -10512,7 +10630,7 @@ var HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin 
 async function show(args) {
   const { flags, rest } = parseArgs(args, ["--from"], ["--diff", "--all"], 1);
   if (!rest[0]) throw new Error("usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]");
-  const node = await nodeHere(rest[0]);
+  const node = await nodeHere(rest[0], "show");
   const r = await request(await daemonHere(), "POST", "/show", { node, from: flags.get("--from") ?? "", diff: flags.has("--diff") }, 12e3);
   if (!r.ok) throw new Error(`${r.error ?? "no answer"}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`);
   const what = r.symbol ? `\`${r.symbol}\` in ${r.path}` : r.path;
@@ -10533,7 +10651,7 @@ async function show(args) {
 async function mergeCheck(args) {
   const { flags, rest } = parseArgs(args, ["--from"], ["--json"], 1);
   const json = flags.has("--json");
-  const r = await request(await daemonHere(), "POST", "/merge-check", { path: await nodeHere(rest[0] ?? ""), from: flags.get("--from") ?? "" }, 9e4);
+  const r = await request(await daemonHere(), "POST", "/merge-check", { path: await nodeHere(rest[0] ?? "", "file"), from: flags.get("--from") ?? "" }, 9e4);
   if (json) {
     console.log(JSON.stringify(r));
     if (r.error) process.exitCode = 1;
@@ -10595,7 +10713,7 @@ var afterTheirs = async () => `commit, ${await fetchHere()}, coop restack`;
 async function adopt(args) {
   const { flags, rest: typed } = parseArgs(args, ["--from"], ["--all", "--drop", "--no-deps", "--json"]);
   const rest = [];
-  for (const path of typed) rest.push(await nodeHere(path));
+  for (const path of typed) rest.push(await nodeHere(path, "file"));
   const usage = "usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all";
   if (flags.has("--drop")) {
     if (rest.length === 0 && !flags.has("--all")) throw new Error(usage);
