@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { text, visible, type Light, type PlanTask } from '@coop/protocol';
-import { ensureDaemon, ORIGINS, request, serves, type Origin, type Running } from './client.ts';
+import { ensureDaemon, ORIGINS, ping, request, serves, type Origin, type Running } from './client.ts';
 import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
 import { TOP_LEVEL, splitNodeId } from '@coop/graph/model';
 import {
@@ -1133,12 +1133,13 @@ async function stop(args: string[]): Promise<void> {
   parseArgs(args, [], [], 0);
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error('not inside a git repository');
-  const daemon = await ensureDaemon(repo, { start: false, timeoutMs: 0, origin: 'command' });
-  // First: a tool call of a session open here would start another daemon in between.
+  // First: a tool call of a session open here would start another daemon in between, and one that is starting looks for it.
   makeStateDir(repo);
   writeFileSync(stoppedPath(repo), '');
-  if (daemon) await request(daemon, 'POST', '/stop', undefined, 2_000);
-  console.log(`coop: ${daemon ? 'daemon stopped' : 'no daemon running for this checkout'}. co-op is off here, for the sessions already open too, until the next one starts or a coop command is run.`);
+  // Longer than elsewhere: one that is only busy would go on sharing what changes here.
+  const running = await ping(repo, 5_000);
+  if (running) await request(running.state, 'POST', '/stop', undefined, 2_000);
+  console.log(`coop: ${running ? 'daemon stopped' : 'no daemon running for this checkout'}. co-op is off here, for the sessions already open too, until the next one starts or a coop command is run.`);
 }
 
 async function main(): Promise<void> {

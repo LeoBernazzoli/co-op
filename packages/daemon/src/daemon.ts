@@ -165,7 +165,7 @@ import { pushedBranches, pushedConflicts, type PushedBranch } from './pushed.ts'
 import { Relay } from './relay.ts';
 import { duringMerge, duringRebase, needsGit, onMain, restack, type Checkout } from './restack.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
-import { clientIdPath, clientPlacePath, findRepo, lockPath, logPath, makeStateDir, nameOnDisk, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
+import { clientIdPath, clientPlacePath, findRepo, lockPath, logPath, makeStateDir, nameOnDisk, placeOf, repoRelative, stateDir, statePath, stoppedPath, type Repo } from './repo.ts';
 import type { ToolCall } from './translate.ts';
 
 const IDLE_EXIT_MS = 30 * 60_000;
@@ -5629,6 +5629,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const state: DaemonState = { pid: process.pid, port: (http.address() as AddressInfo).port, secret, build: BUILD, root: place, proves: true };
   writeFileSync(statePath(repo), JSON.stringify(state), { mode: 0o600 });
   process.off('exit', unlock);
+  // `coop stop` came while this one was starting, and found none to stop.
+  if (existsSync(stoppedPath(repo))) return shutdown();
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === 'start' ? 'a session starting' : `a ${origin}`})`);
 
   void findGit();

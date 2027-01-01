@@ -1,7 +1,7 @@
 // A teammate's change that conflicts with the work of a session that has already ended (#6):
 // what the side still working is told, and what the next session of the other side hears.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -145,4 +145,48 @@ test('coop stop holds for the sessions that are open, and one that ends starts n
   assert.ok(!running());
   await bash();
   assert.ok(running());
+});
+
+test('coop stop holds also for a daemon that is starting or busy', async () => {
+  const at = (name) => join(world.dir, name);
+  writeFileSync(at('slow.mjs'), `import { existsSync, rmSync, writeFileSync } from 'node:fs';
+    import { Server } from 'node:http';
+    const at = (name) => new URL(name, import.meta.url);
+    const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    if (process.argv[2] === 'daemon') {
+      writeFileSync(at('pid'), String(process.pid));
+      while (existsSync(at('hold'))) wait(20);
+    }
+    const emit = Server.prototype.emit;
+    Server.prototype.emit = function (event, ...args) {
+      if (event === 'request' && existsSync(at('busy'))) {
+        rmSync(at('busy'));
+        wait(1_000);
+      }
+      return emit.call(this, event, ...args);
+    };`);
+  await bob.stop();
+  const slow = developer('bob', bob.clone, relay, TOKEN, { COOP_DAEMON_START_MS: '200', NODE_OPTIONS: `--import=${pathToFileURL(at('slow.mjs'))}` });
+  const running = () => existsSync(join(bob.clone, '.git', 'coop', 'daemon.json'));
+  const gone = () => {
+    try {
+      return !process.kill(Number(readFileSync(at('pid'), 'utf8')), 0);
+    } catch (error) {
+      return error.code === 'ESRCH';
+    }
+  };
+
+  writeFileSync(at('hold'), '');
+  await slow.hook('SessionStart', { session: 'bob-2' });
+  await waitFor(() => existsSync(at('pid')), { what: 'a daemon to begin' });
+  assert.match((await slow.coop('stop')).stdout, /no daemon running for this checkout\. co-op is off here/);
+  rmSync(at('hold'));
+  await waitFor(gone, { what: 'the one that was starting to end' });
+  assert.ok(!running());
+
+  await slow.hook('SessionStart', { session: 'bob-3' });
+  await waitFor(running, { what: "the next session's daemon" });
+  writeFileSync(at('busy'), '');
+  assert.match((await slow.coop('stop')).stdout, /daemon stopped/);
+  await waitFor(gone, { what: 'the busy one to end' });
 });
