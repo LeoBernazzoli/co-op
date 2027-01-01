@@ -22,10 +22,20 @@ function servicePath(): string {
   throw new Error('install works on macOS and Linux. Here, start the relay with --host 0.0.0.0 --invited-only from a task of your own (on Windows, Task Scheduler, without its limit of 3 days)');
 }
 
-/** What the service was last installed with; empty when there is none. The other commands use it too. */
+/** What the service was last installed with; empty when there is none. The other commands use it too. Some Windows editors put a byte order mark first. */
 export function installedSettings(): ServiceSettings {
-  if (!existsSync(settingsPath())) return {};
-  return JSON.parse(readFileSync(settingsPath(), 'utf8')) as ServiceSettings;
+  const path = settingsPath();
+  let settings: unknown;
+  try {
+    settings = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+  }
+  // Never as if there were no file: the commands would work on another database than the relay's.
+  if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) {
+    throw new Error(`${path} is not valid JSON, or cannot be read. It holds the options the relay was installed with, and must look like { "port": "7667", "host": "0.0.0.0" }: correct it, or delete it and run \`install\` again with those options`);
+  }
+  return settings as ServiceSettings;
 }
 
 export function systemdUnit(command: string[]): string {

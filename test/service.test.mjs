@@ -60,7 +60,7 @@ function machine(t) {
     if (pid()) process.kill(pid());
     removeTree(home);
   });
-  const env = { HOME: home, PATH: bin, XDG_CONFIG_HOME: '', COOP_TOKEN: '', COOP_DB: '', COOP_ADDRESS: '', COOP_PORT: '', COOP_HOST: '', COOP_TLS_CERT: '', COOP_TLS_KEY: '', NODE_NO_WARNINGS: '1' };
+  const env = { HOME: home, USERPROFILE: home, PATH: bin, XDG_CONFIG_HOME: '', COOP_TOKEN: '', COOP_DB: '', COOP_ADDRESS: '', COOP_PORT: '', COOP_HOST: '', COOP_TLS_CERT: '', COOP_TLS_KEY: '', NODE_NO_WARNINGS: '1' };
   return {
     home,
     env,
@@ -222,6 +222,40 @@ test('a read-only copy of the program is replaced by the next install', { skip }
   assert.equal((await install('--host', '127.0.0.1', '--port', await freePort())).code, 0);
   const again = await install();
   assert.equal(again.code, 0, again.stderr);
+});
+
+test('a settings file that is not whole is named with the way out, and no command goes on without it (#783)', async (t) => {
+  const m = machine(t);
+  const coop = join(m.home, '.coop');
+  const settings = join(coop, 'service.json');
+  const db = join(m.home, 'board.db');
+  const invite = (name) => m.server('invite', name, '--repo', 'github.com/acme/shop');
+  mkdirSync(coop);
+  // As an editor on Windows saves it, with a byte order mark: what is in it counts.
+  writeFileSync(settings, `\uFEFF${JSON.stringify({ db, address: 'wss://relay.example.com' })}`);
+  assert.match((await invite('maya')).stdout, /^wss:\/\/relay\.example\.com#/);
+  assert.match((await m.server('people')).stdout, /^maya\n/);
+
+  const refused = async (...args) => {
+    const { code, stdout, stderr } = await m.server(...args);
+    assert.deepEqual([code, stdout], [1, ''], args[0]);
+    assert.ok(stderr.startsWith(`coop-server: ${settings} `) && /the options the relay was installed with.*correct it, or delete it and run `install` again with those options\n$/.test(stderr), stderr);
+    assert.deepEqual(readdirSync(coop), ['service.json'], `${args[0]} made or removed a file`);
+  };
+  for (const text of ['', '{ "port": "7667", }', 'null', '["--port", "7667"]']) {
+    writeFileSync(settings, text);
+    await refused('people');
+    assert.equal(readFileSync(settings, 'utf8'), text);
+  }
+  for (const args of [['invite', 'zoe', '--repo', 'github.com/acme/shop'], ['allow', 'maya', '--repo', 'github.com/acme/docs'], ['remove', 'maya'], ['install'], ['uninstall']]) await refused(...args);
+  assert.ok(!existsSync(join(m.home, 'bin', 'calls')), 'no service was touched');
+  // A folder in its place cannot be read, on any system.
+  rmSync(settings);
+  mkdirSync(settings);
+  await refused('people');
+
+  rmSync(settings, { recursive: true });
+  assert.match((await m.server('people', '--db', db)).stdout, /^maya\n[^]*acme\/shop\n(?![^]*acme\/docs)/, 'without the file as before, and nothing was changed');
 });
 
 test("the service does not name fnm's folder of one shell, which goes away", { skip }, async (t) => {
