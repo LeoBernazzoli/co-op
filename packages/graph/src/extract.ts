@@ -165,6 +165,36 @@ function withPlainTypeArguments(source: string, parser: Parser): string {
   return out + source.slice(done);
 }
 
+/** What `withPlainImportTypes` goes over as a whole: comments and texts, one without an end too, or each would be looked for to the end of the file; an import type, with the bracket after it; a list of types that is not written to its end; and the brackets. */
+const IMPORT_TYPE_PARTS =
+  /\/\/.*|\/\*[^]*?(?:\*\/|$)|\b(?:keyof|readonly)(?=\s+import\()|\bimport\(\s*(?:'[^'\n]*'|"[^"\n]*")\s*\)((?:\s*\.\s*[\p{L}\p{N}_$]+)+)(?:(?=\[)|(<)(?!\s*>))|'[^'\n]*'|"[^"\n]*"|`[^`]*(?:`|$)|=>|[<,]\s*>|[<>()[\]{}]/gu;
+
+/**
+ * `import('./a').Row[]` and `import('./a').Page<Item, Key>`, of which the grammar takes only what stands before the bracket, as `import('./a')   |[]`
+ * and `import('./a')    |[Item, Key]`: the names they use, in their places. In one pass, however deep they are in each other.
+ */
+function withPlainImportTypes(source: string): string {
+  const open: string[] = [];
+  let whole = true;
+  const plain = source.replace(IMPORT_TYPE_PARTS, (part: string, name?: string, angle?: string) => {
+    if (/^(keyof|readonly)$/.test(part)) return ' '.repeat(part.length);
+    if (name) {
+      if (angle) open.push('import');
+      return `${part.slice(0, part.lastIndexOf(name))}${name.replace(/[^\n]/g, ' ').slice(0, -1)}|${angle ? '[' : ''}`;
+    }
+    // Brackets count only between the `<` and the `>` of an import type.
+    if (!open.length) return part;
+    if (/^[<([{]$/.test(part)) open.push(part);
+    else if (/^[>)\]}]$/.test(part)) {
+      const from = open.pop();
+      if (from === 'import' && part === '>') return ']';
+      whole &&= /^(<>|\(\)|\[\]|\{\})$/.test(`${from}${part}`);
+    } else if (/^[<,]\s*>$/.test(part)) whole = false;
+    return part;
+  });
+  return whole && !open.length ? plain : source;
+}
+
 /** What `withoutUnsupportedJava` goes over as a whole, comments and strings; an import of a module, as from Java 25; a type-use annotation just before varargs `...`, which the grammar takes for an error; and where a type begins. Not `import module.Cart;`, where `module` is a package. */
 const JAVA_TOKEN =
   /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
@@ -237,7 +267,7 @@ function readable(source: string, grammar: Grammar, parser: Parser): string {
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
-  return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'), parser);
+  return withPlainTypeArguments(withPlainImportTypes(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *')), parser);
 }
 
 /** How long a text with an error in it may hold the parser, which some of them slow down a hundred times: after that it is one that cannot be read. Of processor time: on a busy machine the same text gives the same answer. */

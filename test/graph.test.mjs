@@ -1066,6 +1066,73 @@ test('an import by the name of a package of the repository leads to its sources 
   for (const other of ['@acme/ui-kit', '@acme', 'acme', 'react', 'constructor', '3']) assert.equal(resolve(other), null, other);
 });
 
+test('an import of a package whose package.json names a built file leads to what that file is named after (#843)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = {
+    'packages/money/package.json': JSON.stringify({
+      name: '@shop/money',
+      main: 'dist/money.js',
+      exports: {
+        '.': './dist/money.js',
+        './format': { types: './dist/text/format.d.ts', import: './dist/text/format.mjs', default: './dist/text/format.cjs' },
+        './_internal/*': './dist/internal/*.js',
+        './_any/*': './dist/internal/*',
+        './kept': './dist/made/kept.js',
+        './near': './dist/far/near.js',
+        './agent': './dist/agent/index.js',
+        './both': './dist/two/both.js',
+        './gone': './dist/gone.js',
+      },
+    }),
+    'packages/money/src/money.ts': '',
+    'packages/money/src/text/format.ts': '',
+    'packages/money/src/internal/a/round.ts': '',
+    'packages/money/dist/made/kept.js': '',
+    'packages/money/src/made/kept.ts': '',
+    'packages/money/src/near.ts': '',
+    'packages/money/src/far/near.ts': '',
+    'packages/money/agent/index.ts': "export * from '../src/agent';\n",
+    'packages/money/src/agent/index.ts': '',
+    'packages/money/src/two/both.ts': '',
+    'packages/money/two/both.ts': '',
+    'packages/utils/package.json': '{ "name": "@shop/utils", "exports": { ".": "./dist/shared/index.js" } }',
+    'packages/utils/shared/index.ts': '',
+    'packages/index/package.json': '{ "name": "@shop/index", "main": "dist/start.js" }',
+    'packages/index/src/index.ts': '',
+    'packages/index/src/start.ts': '',
+    'packages/types/package.json': '{ "name": "@shop/types", "types": "dist/all.d.ts" }',
+    'packages/types/src/all.ts': '',
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const aliases = loadAliases(root, Object.keys(files));
+  const all = new Set(Object.keys(files));
+  const leads = {
+    '@shop/money': 'packages/money/src/money.ts',
+    '@shop/money/format': 'packages/money/src/text/format.ts',
+    '@shop/money/_internal/a/round': 'packages/money/src/internal/a/round.ts',
+    '@shop/money/_any/a/round.js': 'packages/money/src/internal/a/round.ts',
+    '@shop/utils': 'packages/utils/shared/index.ts',
+    '@shop/types': 'packages/types/src/all.ts',
+    // Before what the built file is named after: that file when it is in git, the package's index, and the same name at the package's root.
+    '@shop/money/kept': 'packages/money/dist/made/kept.js',
+    '@shop/index': 'packages/index/src/index.ts',
+    '@shop/money/agent': 'packages/money/agent/index.ts',
+    // After it: the same name in `src/`.
+    '@shop/money/near': 'packages/money/src/far/near.ts',
+    // A build takes its sources from `src/` where there is one.
+    '@shop/money/both': 'packages/money/src/two/both.ts',
+    '@shop/money/gone': null,
+  };
+  for (const [name, file] of Object.entries(leads)) assert.equal(resolveAmong('apps/web/cart.ts', name, all, aliases), file, name);
+  // Only package.json knows for sure: a source that moved with its build is no loss (#333).
+  for (const name of ['@shop/money', '@shop/money/format', '@shop/utils']) assert.equal(resolveAmong('apps/web/cart.ts', name, all, aliases, all, true), null, name);
+  assert.equal(resolveAmong('apps/web/cart.ts', '@shop/money/kept', all, aliases, all, true), 'packages/money/dist/made/kept.js');
+});
+
 test('a name with a # leads to the file that imports in the nearest package.json names (#717)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -2188,6 +2255,47 @@ test('TypeScript: a type in front of a backtick, or that of a module in front of
   assert.deepEqual(symbols('Page.tsx', page)?.map((symbol) => symbol.name), ['Page', 'T']);
 });
 
+test("TypeScript: what follows import('./row').Row in a type does not hide the file (#844)", async (t) => {
+  const page = (type) => `import type { Item, Key } from './row';\nimport { total } from './money';\n\nexport function page(rows: ${type}, more = total) {\n  return (await import('./list')).list[0] ?? import('./more').then((m) => m.rows[0]);\n}\nexport const last = 1;\n`;
+  const types = {
+    "import('./a').Row[]": [],
+    "import('./a').Row[][]": [],
+    'import("./a").Row[\'id\'][]': [],
+    "import('./a').Row[Key]": ['Key'],
+    "import('./a').Page<string>": [],
+    "import('./a').Page<Item, Key>[]": ['Item', 'Key'],
+    "import('./a').Page<import('./b').Page<{ of: Item }>, (key: Key) => '>'>": ['Item', 'Key'],
+    "import('./a').ui.Page<\n  Item, // one, >\n  Map<string, Key>\n>": ['Item', 'Key'],
+    "keyof import('./a').Row": [],
+    "readonly import('./a').Row[]": [],
+    "Promise<import('./a').Row[]> | import('./a').P<Item>['id']": ['Item'],
+  };
+  for (const ext of ['ts', 'tsx']) {
+    for (const [type, used] of Object.entries(types)) {
+      const code = page(type);
+      const read = extract(`page.${ext}`, code, 'imports');
+      assert(read, `${ext} ${type}`);
+      for (const from of ['./a', './list', './more']) assert(read.modules.some((item) => item.from === from), `${type} ${from}`);
+      const { symbols } = extract(`page.${ext}`, code);
+      const end = code.split('\n').length - 2;
+      assert.deepEqual(symbols.map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]), [['page', 4, end], ['last', end + 1, end + 1]], type);
+      assert.deepEqual(symbols[0].refs.filter((ref) => /^(Item|Key)$/.test(ref)).sort(), used, type);
+    }
+    // Of the file that has such a type, and of what it takes from another.
+    const files = { [`page.${ext}`]: page("import('./a').Page<Item>[]"), 'money.ts': 'export const total = 1;\n' };
+    const his = { [`page.${ext}`]: files[`page.${ext}`].replace('function page', 'function list'), 'money.ts': 'export const sum = 1;\n' };
+    assert.deepEqual(await told(t, files, his, 'use.ts', "import { page } from './page';\npage([]);\n"), ['page']);
+    assert.deepEqual(await told(t, files, his, `page.${ext}`, files[`page.${ext}`]), ['total']);
+    for (const half of ['Row[', "Row['id'", 'Row<Item', 'Row<Item)', 'Row<Item]', 'Row<>', 'Row<Item, >', 'Row<\n  Item\n  Key\n>', 'Row<Map<Item, >>', 'Row<{ of: }>', 'Row<(Item>)'])
+      assert.equal(extract(`half.${ext}`, `export let rows: import('./a').${half};\n`, 'imports'), null, half);
+  }
+  // One pass, however deep: with one that starts again at each, this takes longer than anybody waits.
+  const before = process.cpuUsage();
+  for (const [open, close] of [["import('./a').B<", '>'], ["import('./a').B<1 2, ", '>'], ["import('./a').B<", ''], ["import('./a').B[", ''], ['[', ''], [' ', '']])
+    extract('deep.ts', `let broken = ;\nlet a: import('./a').B${open.repeat(1000)}C${close.repeat(1000)};\n`, 'imports');
+  assert(process.cpuUsage(before).user < 2e6, `${process.cpuUsage(before).user / 1000} ms`);
+});
+
 test('the graph keeps the names of a file in memory, not its text', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-heap-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -2330,6 +2438,7 @@ test('a file eight times as large takes about eight times as long to read, whate
     'calls on a module in one another': ['a.js', 'imports', 600, inside("const api = require('./a');\n", 'api.f(', '1', ')', ';')],
     'names read on a require in one list': ['a.js', 'imports', 150, lines('f(', (i) => `require('./a').x${i}, `, '1);')],
     'calls on a require in one another': ['a.js', 'imports', 60, inside('', "require('./a').f(", '1', ')', ';')],
+    'import types in one another': ['a.ts', 'imports', 60, inside('let a: ', "import('./a').B<", 'C', '>', ';')],
     'a Python function with many imports': ['a.py', undefined, 80, lines(`def f():\n${members}`, () => ' import x\n')],
     'a Python function with many different imports': ['a.py', undefined, 60, lines(`def f():\n${members}`, (i) => ` import x${i} as x\n`)],
     'Python tuples in tuples': ['a.py', 'names', 60, inside('a = ', '(q, ', 'q', ')')],
