@@ -835,7 +835,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
   }
   const handled = new Set<ImportInfo>();
   const known = new Map<number, boolean>();
-  /** What has its name from Python's `enum` and from nowhere else: `Enum`, or `*` for the module. */
+  /** What has its name from Python's `enum` or `pydantic` and from nowhere else: `enum.Enum`, `pydantic.BaseModel`, or `enum.*` for the module. */
   const standard = new Map<string, string>();
   // A name bound twice is one or the other: what is known of it no longer holds.
   const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null, members: Set<string> | null = null): void => {
@@ -854,7 +854,13 @@ function extractPython(root: Node, check?: Check): FileInfo {
     const bases = (definition.childForFieldName('superclasses')?.namedChildren ?? []).map((base) => base?.text ?? '');
     const own = bases.filter((base) => !/^(str|int)$/.test(base) || info.namedExports?.has(base));
     const [local = '', ...rest] = own[0]?.split('.') ?? [];
-    return own.length === 1 && /^(\*\.)?(Enum|IntEnum|StrEnum|Flag|IntFlag)$/.test([standard.get(local), ...rest].join('.'));
+    return own.length === 1 && /^enum\.(\*\.)?(Enum|IntEnum|StrEnum|Flag|IntFlag)$/.test([standard.get(local), ...rest].join('.'));
+  };
+  /** Whether a class has no base but `BaseModel` from `pydantic`. */
+  const isModel = (definition: Node): boolean => {
+    const bases = (definition.childForFieldName('superclasses')?.namedChildren ?? []).map((base) => base?.text ?? '');
+    const [local = '', ...rest] = bases[0]?.split('.') ?? [];
+    return bases.length === 1 && /^pydantic\.(\*\.)?BaseModel$/.test([standard.get(local), ...rest].join('.'));
   };
   const visit = (block: Node, owner: string | null, top: boolean): void => {
     for (const statement of named(block)) {
@@ -866,9 +872,10 @@ function extractPython(root: Node, check?: Check): FileInfo {
           info.imports.push(item);
           // A name imported at module level can be imported from here in turn.
           if (item.imported !== '*') info.reexports.push({ exported: item.local, imported: item.imported, from: item.from });
-          const isOnly = !info.namedExports?.has(item.local) || standard.get(item.local) === item.imported;
+          const qualified = `${item.from}.${item.imported}`;
+          const isOnly = !info.namedExports?.has(item.local) || standard.get(item.local) === qualified;
           bind(item.local);
-          if (item.from === 'enum' && isOnly) standard.set(item.local, item.imported);
+          if ((item.from === 'enum' || item.from === 'pydantic') && isOnly) standard.set(item.local, qualified);
           if (check === 'imports' && isHandled(node, known)) handled.add(item);
         }
         const from = pythonModule(node.childForFieldName('module_name')?.text ?? '');
@@ -887,7 +894,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
         if (owner) continue;
         const decorators = named(statement).filter((child) => child.type === 'decorator');
         if (!top || !check) bind(name);
-        else if (kind === 'class') bind(name, pythonFields(node, decorators), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null);
+        else if (kind === 'class') bind(name, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null);
         else bind(name, null, decorators.length ? null : pythonSignature(node));
         const body = node.childForFieldName('body');
         if (top && kind === 'class' && body) visit(body, name, true);

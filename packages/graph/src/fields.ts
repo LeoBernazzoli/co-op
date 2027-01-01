@@ -542,13 +542,46 @@ export function commonNames(root: Node): Set<string> {
 
 const children = (node: Node | null | undefined): Node[] => (node?.namedChildren ?? []).filter((child): child is Node => child !== null && child.type !== 'comment' && child.type !== 'line_continuation');
 
+/** Whether a `model_config` value may add or rename fields (`extra`, `alias_generator`, or anything not read literally). */
+function hasModelConfig(value: Node | null): boolean {
+  if (!value) return true;
+  if (value.type === 'call') {
+    const callee = value.childForFieldName('function')?.text ?? '';
+    const args = value.childForFieldName('arguments');
+    if (!/(^|\.)ConfigDict$|^dict$/.test(callee) || args?.type !== 'argument_list') return true;
+    return children(args).some((arg) => arg.type !== 'keyword_argument' || /^(extra|alias_generator)$/.test(arg.childForFieldName('name')?.text ?? ''));
+  }
+  if (value.type === 'dictionary') {
+    return children(value).some((entry) => entry.type !== 'pair' || entry.childForFieldName('key')?.type !== 'string' || /^(extra|alias_generator)$/.test(entry.childForFieldName('key')!.text.replace(/^(["'])(.*)\1$/, '$2')));
+  }
+  return true;
+}
+
+/** Whether a nested `class Config:` may add or rename fields. */
+function hasModelConfigClass(definition: Node): boolean {
+  const body = definition.childForFieldName('body');
+  if (!body || children(definition.childForFieldName('superclasses')).length) return true;
+  for (const statement of children(body)) {
+    const inner = statement.type === 'expression_statement' ? children(statement)[0] : statement;
+    if (inner?.type === 'assignment') {
+      const left = inner.childForFieldName('left');
+      if (left?.type !== 'identifier' || /^(extra|alias_generator|fields)$/.test(left.text)) return true;
+    } else if (inner?.type !== 'string' && inner?.type !== 'pass_statement') return true;
+  }
+  return false;
+}
+
+/** Whether a field annotation or value gives the field another name (`alias`, `validation_alias`, `serialization_alias`). */
+const hasFieldAlias = (node: Node | null): boolean =>
+  node?.descendantsOfType('keyword_argument').some((arg) => /^(validation_|serialization_)?alias$/.test(arg?.childForFieldName('name')?.text ?? '')) ?? false;
+
 /**
  * The annotated attributes of a class whose shape its body tells in full; null for any other. What else it has
  * (methods, properties, plain attributes) is there as `name()`: a field may live on as one.
  */
-export function pythonFields(definition: Node, decorators: Node[], isEnum = false): Set<string> | null {
+export function pythonFields(definition: Node, decorators: Node[], isEnum = false, isModel = false): Set<string> | null {
   const body = definition.childForFieldName('body');
-  if (!body || (!isEnum && children(definition.childForFieldName('superclasses')).length)) return null;
+  if (!body || (!isEnum && !isModel && children(definition.childForFieldName('superclasses')).length)) return null;
   if (!decorators.every((item) => /^@\s*(dataclasses\.)?dataclass\s*(\(|$)/.test(item.text))) return null;
   // Attributes made by hand: any name may exist.
   if (/__(init|new|getattr|getattribute|setattr|dict)__|\bsetattr\(/.test(body.text)) return null;
@@ -560,10 +593,19 @@ export function pythonFields(definition: Node, decorators: Node[], isEnum = fals
     if (inner?.type === 'assignment') {
       const left = inner.childForFieldName('left');
       if (left?.type !== 'identifier' || inner.childForFieldName('right')?.type === 'assignment') return null;
+      if (isModel) {
+        if (left.text === 'model_config') {
+          if (hasModelConfig(inner.childForFieldName('right'))) return null;
+          fields.add('model_config()');
+          continue;
+        }
+        if (hasFieldAlias(inner.childForFieldName('type')) || hasFieldAlias(inner.childForFieldName('right'))) return null;
+      }
       const field = inner.childForFieldName('type') !== null;
       annotated ||= field;
       fields.add(field ? left.text : `${left.text}()`);
     } else if (inner?.type === 'function_definition' || inner?.type === 'class_definition') {
+      if (isModel && inner.type === 'class_definition' && inner.childForFieldName('name')?.text === 'Config' && hasModelConfigClass(inner)) return null;
       fields.add(`${inner.childForFieldName('name')?.text}()`);
       for (const item of inner.descendantsOfType('assignment')) {
         const set = /^self\.(\w+)$/.exec(item?.childForFieldName('left')?.text ?? '');

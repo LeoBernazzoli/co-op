@@ -2403,6 +2403,85 @@ test('Python: a renamed member of an enum is told, and only where the class can 
   assert.deepEqual(await ask('Status.title', titled, titled.replace('title', 'heading')), []);
 });
 
+test('Python: a renamed field of a pydantic model is told, and only where the model can no longer have it (#918)', async (t) => {
+  const body = '    total: int\n    note: str = ""\n';
+  const order = (base = 'BaseModel', head = 'from pydantic import BaseModel\n') => `${head}\n\nclass Order(${base}):\n${body}`;
+  const renamed = (text) => text.replace('total', 'amount');
+  const ask = (code, was = order(), now = renamed(was)) =>
+    told(t, { 'shop/__init__.py': '', 'shop/order.py': was }, { 'shop/order.py': now }, 'shop/mail.py', `${code.includes('import') ? '' : 'from .order import Order\n'}${code}\n`);
+
+  for (const code of [
+    'def line(order: Order) -> str:\n    return f"{order.total} EUR"',
+    'def lines(orders: list[Order]) -> list[int]:\n    return [order.total for order in orders]',
+    'def lines(orders: list[Order]):\n    for order in orders:\n        print(order.total)',
+    'def make() -> int:\n    order = Order(1)\n    return order.total',
+    'def make():\n    return Order(total=1)',
+  ]) assert.deepEqual(await ask(code), ['Order.total'], code);
+
+  // What the base gives, and untouched fields, are never told.
+  for (const code of [
+    'def line(order: Order):\n    return order.note, order.model_dump(), order.json()',
+    'def line(order: Order):\n    return order.model_validate({})',
+  ]) assert.deepEqual(await ask(code), [], code);
+
+  // Import aliases and qualified module imports.
+  for (const [base, head] of [
+    ['BM', 'from pydantic import BaseModel as BM\n'],
+    ['pydantic.BaseModel', 'import pydantic\n'],
+    ['pd.BaseModel', 'import pydantic as pd\n'],
+    ['BaseModel', 'from pydantic import BaseModel\nfrom pydantic import BaseModel\n'],
+  ]) assert.deepEqual(await ask('def line(order: Order): return order.total', order(base, head)), ['Order.total'], head);
+
+  // Safe configuration and non-alias Field() options still tell.
+  for (const was of [
+    'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(frozen=True)\n' + body,
+    'from pydantic import BaseModel, Field\n\nclass Order(BaseModel):\n    total: int = Field(default=0, description="alias of sum")\n    note: str = ""\n',
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        orm_mode = True\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    total: int\n    alias: str = ""\n    extra: str = ""\n',
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    total: int\n    note: str = ""\n    @property\n    def label(self): return self.note\n',
+  ]) assert.deepEqual(await ask('def line(order: Order): return order.total', was), ['Order.total'], was);
+
+  // Silent when base is not solely pydantic.BaseModel, decorated, or has aliases / extra / alias_generator.
+  for (const was of [
+    order('Base'),
+    order('BaseModel, Mixin'),
+    order('Mixin, BaseModel'),
+    order('BaseModel, metaclass=Meta'),
+    order('BaseModel', 'from .base import BaseModel\n'),
+    order('BaseModel', 'from .pydantic import BaseModel\n'),
+    order('BaseModel', 'try:\n    from pydantic import BaseModel\nexcept ImportError:\n    class BaseModel: pass\n'),
+    order('BaseModel', 'from .base import BaseModel\nfrom pydantic import BaseModel\n'),
+    order().replace('class', '@wrap\nclass'),
+    'from pydantic import BaseModel, Field\n\nclass Order(BaseModel):\n    total: int = Field(alias="t")\n',
+    'from typing import Annotated\nfrom pydantic import BaseModel, Field\n\nclass Order(BaseModel):\n    total: Annotated[int, Field(alias="t")]\n',
+    'from pydantic import BaseModel, Field\n\nclass Order(BaseModel):\n    total: int = Field(validation_alias="t")\n',
+    'from pydantic import BaseModel, Field\n\nclass Order(BaseModel):\n    total: int = Field(serialization_alias="t")\n',
+    'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(extra="allow")\n' + body,
+    'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(alias_generator=str)\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config = {"extra": "forbid"}\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config: dict = {"extra": "allow"}\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config = SHARED_CONFIG\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config = load_config()\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        extra = "allow"\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        alias_generator = str\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        fields = {"total": {"alias": "t"}}\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config(BaseConfig):\n        pass\n' + body,
+    `${order()}\nOrder.model_config = {"extra": "allow"}\n`,
+    `${order()}\nOrder = wrap(Order)\n`,
+  ]) assert.deepEqual(await ask('def line(order: Order): return order.total', was), [], was);
+
+  // Silent when the renamed version has an alias, extra, or keeps the field as a method or property.
+  for (const now of [
+    'from pydantic import BaseModel, Field\n\nclass Order(BaseModel):\n    amount: int = Field(alias="total")\n    note: str = ""\n',
+    'from typing import Annotated\nfrom pydantic import BaseModel, Field\n\nclass Order(BaseModel):\n    amount: Annotated[int, Field(alias="total")]\n    note: str = ""\n',
+    'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(extra="allow")\n    amount: int\n    note: str = ""\n',
+    `${renamed(order())}    @property\n    def total(self): return self.amount\n`,
+    `${renamed(order())}    def total(self): return self.amount\n`,
+    renamed(order('BaseModel, Mixin')),
+  ]) assert.deepEqual(await ask('def line(order: Order): return order.total', order(), now), [], now);
+  assert.deepEqual(await ask('def line(order: Order): return order.total', order('BaseModel, Mixin'), renamed(order())), [], 'the version before');
+});
+
 test('TypeScript, JavaScript: a lone & in the text of a component, or `export type *`, does not hide the file', async (t) => {
   const page = (jsx) => `import { Row } from './Row';\nimport type { A, B } from './Row';\ntype Both = A & B;\nexport function Page() {\n  return n > 0 && ${jsx};\n}\nexport const last = () => <Row />;\n`;
   const files = { 'Row.tsx': 'export const Row = () => <p>Terms & conditions</p>;\n' };

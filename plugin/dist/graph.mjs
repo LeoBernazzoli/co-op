@@ -4475,9 +4475,35 @@ function commonNames(root) {
   return names;
 }
 var children = (node) => (node?.namedChildren ?? []).filter((child) => child !== null && child.type !== "comment" && child.type !== "line_continuation");
-function pythonFields(definition, decorators, isEnum = false) {
+function hasModelConfig(value) {
+  if (!value) return true;
+  if (value.type === "call") {
+    const callee = value.childForFieldName("function")?.text ?? "";
+    const args2 = value.childForFieldName("arguments");
+    if (!/(^|\.)ConfigDict$|^dict$/.test(callee) || args2?.type !== "argument_list") return true;
+    return children(args2).some((arg) => arg.type !== "keyword_argument" || /^(extra|alias_generator)$/.test(arg.childForFieldName("name")?.text ?? ""));
+  }
+  if (value.type === "dictionary") {
+    return children(value).some((entry) => entry.type !== "pair" || entry.childForFieldName("key")?.type !== "string" || /^(extra|alias_generator)$/.test(entry.childForFieldName("key").text.replace(/^(["'])(.*)\1$/, "$2")));
+  }
+  return true;
+}
+function hasModelConfigClass(definition) {
   const body2 = definition.childForFieldName("body");
-  if (!body2 || !isEnum && children(definition.childForFieldName("superclasses")).length) return null;
+  if (!body2 || children(definition.childForFieldName("superclasses")).length) return true;
+  for (const statement of children(body2)) {
+    const inner = statement.type === "expression_statement" ? children(statement)[0] : statement;
+    if (inner?.type === "assignment") {
+      const left = inner.childForFieldName("left");
+      if (left?.type !== "identifier" || /^(extra|alias_generator|fields)$/.test(left.text)) return true;
+    } else if (inner?.type !== "string" && inner?.type !== "pass_statement") return true;
+  }
+  return false;
+}
+var hasFieldAlias = (node) => node?.descendantsOfType("keyword_argument").some((arg) => /^(validation_|serialization_)?alias$/.test(arg?.childForFieldName("name")?.text ?? "")) ?? false;
+function pythonFields(definition, decorators, isEnum = false, isModel = false) {
+  const body2 = definition.childForFieldName("body");
+  if (!body2 || !isEnum && !isModel && children(definition.childForFieldName("superclasses")).length) return null;
   if (!decorators.every((item) => /^@\s*(dataclasses\.)?dataclass\s*(\(|$)/.test(item.text))) return null;
   if (/__(init|new|getattr|getattribute|setattr|dict)__|\bsetattr\(/.test(body2.text)) return null;
   const fields = /* @__PURE__ */ new Set();
@@ -4488,10 +4514,19 @@ function pythonFields(definition, decorators, isEnum = false) {
     if (inner?.type === "assignment") {
       const left = inner.childForFieldName("left");
       if (left?.type !== "identifier" || inner.childForFieldName("right")?.type === "assignment") return null;
+      if (isModel) {
+        if (left.text === "model_config") {
+          if (hasModelConfig(inner.childForFieldName("right"))) return null;
+          fields.add("model_config()");
+          continue;
+        }
+        if (hasFieldAlias(inner.childForFieldName("type")) || hasFieldAlias(inner.childForFieldName("right"))) return null;
+      }
       const field2 = inner.childForFieldName("type") !== null;
       annotated ||= field2;
       fields.add(field2 ? left.text : `${left.text}()`);
     } else if (inner?.type === "function_definition" || inner?.type === "class_definition") {
+      if (isModel && inner.type === "class_definition" && inner.childForFieldName("name")?.text === "Config" && hasModelConfigClass(inner)) return null;
       fields.add(`${inner.childForFieldName("name")?.text}()`);
       for (const item of inner.descendantsOfType("assignment")) {
         const set = /^self\.(\w+)$/.exec(item?.childForFieldName("left")?.text ?? "");
@@ -6669,7 +6704,12 @@ function extractPython(root, check) {
     const bases = (definition.childForFieldName("superclasses")?.namedChildren ?? []).map((base) => base?.text ?? "");
     const own = bases.filter((base) => !/^(str|int)$/.test(base) || info2.namedExports?.has(base));
     const [local = "", ...rest] = own[0]?.split(".") ?? [];
-    return own.length === 1 && /^(\*\.)?(Enum|IntEnum|StrEnum|Flag|IntFlag)$/.test([standard.get(local), ...rest].join("."));
+    return own.length === 1 && /^enum\.(\*\.)?(Enum|IntEnum|StrEnum|Flag|IntFlag)$/.test([standard.get(local), ...rest].join("."));
+  };
+  const isModel = (definition) => {
+    const bases = (definition.childForFieldName("superclasses")?.namedChildren ?? []).map((base) => base?.text ?? "");
+    const [local = "", ...rest] = bases[0]?.split(".") ?? [];
+    return bases.length === 1 && /^pydantic\.(\*\.)?BaseModel$/.test([standard.get(local), ...rest].join("."));
   };
   const visit = (block, owner, top) => {
     for (const statement of named2(block)) {
@@ -6680,9 +6720,10 @@ function extractPython(root, check) {
         for (const item of pythonImports(node)) {
           info2.imports.push(item);
           if (item.imported !== "*") info2.reexports.push({ exported: item.local, imported: item.imported, from: item.from });
-          const isOnly = !info2.namedExports?.has(item.local) || standard.get(item.local) === item.imported;
+          const qualified = `${item.from}.${item.imported}`;
+          const isOnly = !info2.namedExports?.has(item.local) || standard.get(item.local) === qualified;
           bind(item.local);
-          if (item.from === "enum" && isOnly) standard.set(item.local, item.imported);
+          if ((item.from === "enum" || item.from === "pydantic") && isOnly) standard.set(item.local, qualified);
           if (check === "imports" && isHandled(node, known)) handled.add(item);
         }
         const from = pythonModule(node.childForFieldName("module_name")?.text ?? "");
@@ -6701,7 +6742,7 @@ function extractPython(root, check) {
         if (owner) continue;
         const decorators = named2(statement).filter((child) => child.type === "decorator");
         if (!top || !check) bind(name2);
-        else if (kind === "class") bind(name2, pythonFields(node, decorators), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null);
+        else if (kind === "class") bind(name2, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null);
         else bind(name2, null, decorators.length ? null : pythonSignature(node));
         const body2 = node.childForFieldName("body");
         if (top && kind === "class" && body2) visit(body2, name2, true);
