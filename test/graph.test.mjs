@@ -3871,3 +3871,35 @@ test('an example that changes where it takes a package from is seen at the next 
     assert.deepEqual(leads('examples/other/page.ts'), []);
   }
 });
+
+test('Python: app/openai.py that has openai from a library is not what `import openai` means beside it', async (t) => {
+  const wrapper = 'from openai import OpenAI\n\n\ndef client():\n    return OpenAI()\n';
+  const files = { 'app/openai.py': wrapper, 'app/prices.py': 'from decimal import Decimal\n\n\ndef total():\n    return Decimal(1)\n' };
+  const his = { 'app/openai.py': wrapper.replaceAll('OpenAI', 'AsyncOpenAI'), 'app/prices.py': files['app/prices.py'].replace('total', 'amount') };
+  const use = (code, path = 'app/chat.py', mine = files, other = his) => told(t, mine, other, path, `${code}\n`);
+  for (const path of ['app/chat.py', 'app/routes/chat.py']) {
+    assert.deepEqual(await use('from openai import OpenAI\n\nllm = OpenAI()', path), [], path);
+    assert.deepEqual(await use('import openai\n\nllm = openai.OpenAI()', path), [], path);
+  }
+  // The library is named in another way in there.
+  for (const head of ['import openai', 'import openai as ai', 'from openai.types import Model', 'def client():\n    from openai import OpenAI']) {
+    const text = `${head}\n\nOpenAI = 1\n`;
+    assert.deepEqual(await use('from openai import OpenAI', 'app/chat.py', { 'app/openai.py': text }, { 'app/openai.py': text.replace('OpenAI = 1', 'Other = 1') }), [], head);
+  }
+
+  // By its whole path, or from the folder it is in, the file is meant.
+  for (const code of ['from app.openai import OpenAI', 'from .openai import OpenAI', 'from . import openai\n\nopenai.OpenAI()']) assert.deepEqual(await use(code), ['OpenAI'], code);
+  assert.deepEqual(await use('from prices import total'), ['total'], 'a file beside a script');
+  // What a package imports of itself says nothing of a library.
+  const shop = { 'shop/__init__.py': 'from shop.cart import total\n\nVERSION = 1\n', 'shop/cart.py': 'def total():\n    return 1\n' };
+  assert.deepEqual(await use('from shop import VERSION', 'run.py', shop, { 'shop/__init__.py': 'from shop.cart import total\n\nRELEASE = 1\n' }), ['VERSION']);
+
+  // It can become such a file, and stop being one, while the daemon runs.
+  const code = new CodeGraph();
+  const set = (path, text) => code.set(path, extract(path, text));
+  set('app/chat.py', 'from openai import OpenAI\n\nllm = OpenAI()\n');
+  for (const [text, users] of [['class OpenAI:\n    pass\n', ['app/chat.py#llm']], [wrapper, []], ['class OpenAI:\n    pass\n', ['app/chat.py#llm']]]) {
+    set('app/openai.py', text);
+    assert.deepEqual(code.usedBy('app/openai.py'), users, text);
+  }
+});

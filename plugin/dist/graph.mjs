@@ -7135,6 +7135,7 @@ function extractPython(root, check) {
 }
 
 // packages/graph/src/graph.ts
+import { posix as posix2 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 var MAX_REEXPORT_DEPTH = 5;
 var languageOf = (path) => path.slice(path.lastIndexOf(".")).toLowerCase();
@@ -7174,6 +7175,7 @@ var CodeGraph = class {
   }
   set(path, info2) {
     if (!this.stale && this.entries.has(path)) this.unlink(path);
+    const wrapped = this.wraps(path);
     const top = /* @__PURE__ */ new Map();
     for (const symbol of info2.symbols) if (!top.has(symbol.name)) top.set(symbol.name, symbol);
     if (info2.sees) {
@@ -7187,6 +7189,7 @@ var CodeGraph = class {
       }
     }
     this.entries.set(path, { info: info2, top, out: /* @__PURE__ */ new Map(), fileOut: [], reexportFrom: [] });
+    if (this.wraps(path) !== wrapped) this.stale = true;
     if (info2.package) {
       const folder = packageFolder(path);
       let known = this.folders.get(folder);
@@ -7420,7 +7423,14 @@ ${name2}`;
   // ---- names to nodes ------------------------------------------------------------------------
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from, specifier, among = this.universe, sure = false) {
-    return resolveAmong(from, specifier, among, this.aliases, this.universe, sure);
+    const found = resolveAmong(from, specifier, among, this.aliases, this.universe, sure);
+    if (!found || specifier.includes("/") || !this.wraps(found)) return found;
+    return this.resolve(from, specifier, new Set([...among].filter((path) => path !== found)), sure);
+  }
+  /** Python: openai.py that imports `openai` itself. A bare `openai` beside it is the library too, not this file. */
+  wraps(path) {
+    const name2 = posix2.basename(path, ".py");
+    return path.endsWith(".py") && this.entries.get(path)?.info.imports.some(({ from }) => from === name2 || from.startsWith(`${name2}/`)) === true;
   }
   /** The same for an import of which the name is known too. */
   resolveImport(from, item) {
