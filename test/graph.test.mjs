@@ -1725,6 +1725,38 @@ test('Rust: what a file uses, and what it gives; silent where the text does not 
   for (const text of ['cfg_rt! { fn a() {} }', 'pub use x::*;']) assert(extract('a.rs', text, 'exports').namedExports.has('*'), text);
 });
 
+test('Rust: a path through super tells as much as one from crate, unless it stays in the file (#895)', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod stock;\npub mod cart;\n',
+    'src/stock.rs': 'pub struct Level { pub on_hand: u32 }\nimpl Level { pub fn free(&self) {} pub fn new() -> Self { todo!() } }\npub enum Kind { In, Out }\npub fn count() {}\n',
+    'src/cart.rs': 'mod line;\n',
+    'src/cart/line.rs': '\n',
+  };
+  const changed = { 'src/stock.rs': 'pub struct Level;\npub enum Kind { Out }\npub fn count(n: u32) {}\n' };
+  const cart = (text) => told(t, files, changed, 'src/cart.rs', text);
+  for (const start of ['crate', 'super']) {
+    const head = `use ${start}::stock::{count, Kind, Level};\n`;
+    assert.deepEqual((await cart(`${head}fn f(l: &Level) { l.free(); l.on_hand; Kind::In; Level::new(); count(); }\n`)).sort(), ['Kind.In', 'Level.free', 'Level.new', 'Level.on_hand', 'count without n'], start);
+    assert.deepEqual(await cart(`${head}fn f() { Level { on_hand: 1 }; }\n`), ['Level.on_hand'], start);
+  }
+  assert.deepEqual(await told(t, files, changed, 'src/cart/line.rs', 'use super::super::stock::Level;\nfn f(l: &Level) { l.free(); }\n'), ['Level.free']);
+  assert.deepEqual(await cart('fn f() { super::stock::Level::new(); }\n'), ['Level.new']);
+  const own = 'pub struct Level;\nimpl Level { pub fn free(&self) {} }\n';
+  assert.deepEqual(await told(t, { ...files, 'src/lib.rs': files['src/lib.rs'] + own }, { 'src/lib.rs': files['src/lib.rs'] }, 'src/cart.rs', `${own}mod tests { use super::Level; fn f(l: &Level) { l.free(); } }\n`), []);
+  assert.deepEqual(await cart('mod stock { pub struct Level; impl Level { pub fn free(&self) {} } }\nmod tests { use super::stock::Level; fn f(l: &Level) { l.free(); } }\n'), []);
+
+  const wire = 'pub struct Item; impl Item { pub fn free(&self) {} }\npub const ITEM: Item = Item;\npub fn fetch() -> Item { Item }\npub struct Desk { pub item: Item } impl Desk { pub fn fetch(&self) -> Item { Item } }\n';
+  const shop = { ...files, 'src/lib.rs': files['src/lib.rs'] + 'pub mod wire;\n', 'src/wire.rs': wire };
+  // The fields and return types of namesakes in an inline module are not those of the file.
+  const stock = 'mod stock { pub struct Level; }\n';
+  const inner = 'mod tests { struct Desk { item: super::stock::Level } impl Desk { fn fetch(&self) -> super::stock::Level { todo!() } } fn fetch() -> super::stock::Level { todo!() } }\n';
+  const body = 'impl Desk { fn f(&self) { self.item.free(); self.fetch().free(); fetch().free(); } }\n';
+  assert.deepEqual(await told(t, shop, changed, 'src/cart.rs', `use crate::wire::{Desk, fetch};\n${stock}${inner}${body}`), []);
+  const local = 'fn f() { mod tests { const ITEM: super::stock::Level = super::stock::Level; } use crate::wire::ITEM; ITEM.free(); }\n';
+  assert.deepEqual(await told(t, shop, changed, 'src/cart.rs', stock + local), []);
+});
+
 test('Rust: borrowing a variable called `raw`, or `unsafe extern`, does not hide the file (#778)', () => {
   const head = 'use crate::config::parse;\nuse crate::store::Loan;\n';
   const read = (code, check) => extract('a.rs', `${head}${code}\n`, check);
@@ -2617,6 +2649,47 @@ test('CommonJS: a name that no file gives any more is told, and never when one c
   assert.deepEqual(await told(t, { 'own.js': 'exports.save = 1;\nexports.hasOwnProperty(1);\n' }, { 'own.js': 'exports.save = 1;\n' }, 'use.js', "const api = require('./own');\napi.hasOwnProperty(2);\n"), [], 'every object has it');
   assert.deepEqual(await says('api.js', 'exports.save = 1;\n', "let api = require('./api');\nif (x) api = { load };\napi.load();\n"), []);
   assert.deepEqual(await says('api.js', 'exports.save = 1;\n', "function f() {\n  const api = require('./api');\n  return api.load();\n}\n"), [], 'in a function: only when it runs');
+});
+
+test('comments that are never closed do not hold the reading of a file (#900)', async (t) => {
+  const before = { 'a.ts': 'export const a = 1;\n', 'a.tsx': 'export const a = <b>/*</b>;\n', 'a.go': 'package a\nfunc a() {}\n', 'a.cs': 'class a { }\n', 'a.java': 'class a { }\n', 'a.rs': 'fn a() { }\n' };
+  const open = { '/* ': Object.keys(before), '/* x\n': Object.keys(before), 'r#" ': ['a.rs'], 'r##"\n': ['a.rs'] };
+  for (const [start, paths] of Object.entries(open)) {
+    for (const path of paths) {
+      await t.test(`${path} ${JSON.stringify(start)}`, () => {
+        // The parser looks for the end of each of them: 12 kB of Go took 12 seconds.
+        const text = before[path] + start.repeat(12_000 / start.length);
+        const from = process.cpuUsage();
+        assert.equal(extract(path, text, 'imports'), null, 'it has an error');
+        assert.deepEqual(extract(path, text).symbols.map((symbol) => symbol.name), ['a']);
+        assert(process.cpuUsage(from).user < 5e5, `${process.cpuUsage(from).user / 1000} ms`);
+      });
+    }
+  }
+});
+
+test('a file with many /* in its texts is read as it is written (#900)', () => {
+  const many = (line) => Array.from({ length: 50 }, (_, i) => line(i)).join('');
+  const files = {
+    'a.ts': `import b from './b';\nexport const a = [${many((i) => `'src/*${i}', \`lib/*\`, /[/*]${i}/, `)}];\n`,
+    'a.tsx': `import b from './b';\nexport const a = <p title="/*">${many(() => 'src/* ')}</p>;\n`,
+    'a.go': `package a\n\nimport "b"\n\nvar a = []string{${many((i) => `"src/*${i}", \`lib/*\`, `)}}\n`,
+    'a.java': `import b.B;\nclass a { String[] s = { ${many((i) => `"src/*${i}", `)} }; }\n`,
+    'a.cs': `using B;\nclass a { string[] s = { ${many((i) => `"src/*${i}", @"lib/*", `)} }; }\n`,
+    'a.rs': `use b::B;\nconst a: [&str; 100] = [${many((i) => `"src/*${i}", "r#", `)}];\n`,
+  };
+  for (const [path, text] of Object.entries(files)) {
+    // The same file with a comment after them, so that each of them has an end.
+    const closed = `${text}/* "# */\n`;
+    for (const check of [undefined, 'imports', 'exports']) {
+      const info = extract(path, text, check);
+      assert(info, `${path} ${check}`);
+      assert.deepEqual(info, extract(path, closed, check), `${path} ${check}`);
+    }
+  }
+  // What the texts say counts: a path with such signs in it stays one.
+  const paths = extract('a.ts', many((i) => `import a${i} from './*${i}';\n`)).imports.map((one) => one.from ?? one.source ?? one.path);
+  assert.deepEqual(paths, Array.from({ length: 50 }, (_, i) => `./*${i}`));
 });
 
 test('a file eight times as large takes about eight times as long to read, whatever is written in it', async (t) => {

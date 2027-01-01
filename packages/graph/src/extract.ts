@@ -321,6 +321,28 @@ function readable(source: string, grammar: Grammar, parser: Parser): string {
   return withPlainTypeArguments(withPlainImportTypes(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'))), parser);
 }
 
+/** What starts a comment, or a raw string of Rust, and what ends it. */
+const COMMENT = { start: /\/\*/g, end: '*/' };
+const RAW_STRING = { start: /r#+(?=")/g, end: '"#' };
+
+/** So many of them without an end take no time. In most files they are in a text, such as `'src/*'`, and need no second look. */
+const FEW_OPEN = 20;
+
+/**
+ * The same code, as long, with signs that no language knows for the starts of comments that never end. At each of those the parser looks for the end
+ * up to the end of the file, and it need not report an error while it does: 12 kB of Go took 12 seconds. In a text the signs change nothing but the text.
+ */
+function withoutOpenComments(source: string, grammar: Grammar): string {
+  if (grammar === 'python') return source;
+  // The comments of Rust are looked for in one pass by its grammar, but not by `RUST_TOKEN`.
+  return (grammar === 'rust' ? [COMMENT, RAW_STRING] : [COMMENT]).reduce((text, { start, end }) => {
+    const last = text.lastIndexOf(end);
+    const rest = text.slice(last < 0 ? 0 : last + end.length);
+    if ((rest.match(start)?.length ?? 0) <= FEW_OPEN) return text;
+    return text.slice(0, text.length - rest.length) + rest.replace(start, (open) => '\u0001'.repeat(open.length));
+  }, source);
+}
+
 /** How long a text with an error in it may hold the parser, which some of them slow down a hundred times: after that it is one that cannot be read. Of processor time: on a busy machine the same text gives the same answer. */
 const MAX_BROKEN_MS = 300;
 
@@ -358,13 +380,20 @@ export function loadExtractor(): Promise<Extractor> {
         if (!tree) parser.reset();
         return tree;
       };
-      let tree = parse(source);
-      if (!tree || tree.rootNode.hasError) {
-        const again = readable(source, grammar, parser);
-        if (again !== source) {
-          tree?.delete();
-          tree = parse(again);
-        }
+      const read = (text: string): Tree | null => {
+        const tree = parse(text);
+        if (tree && !tree.rootNode.hasError) return tree;
+        const again = readable(text, grammar, parser);
+        if (again === text) return tree;
+        tree?.delete();
+        return parse(again);
+      };
+      const closed = withoutOpenComments(source, grammar);
+      let tree = read(closed);
+      if (closed !== source && tree && !tree.rootNode.hasError) {
+        // They were all in texts, and what those say counts.
+        tree.delete();
+        tree = read(source);
       }
       if (!tree) return null;
       try {
