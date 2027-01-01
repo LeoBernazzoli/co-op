@@ -69,6 +69,33 @@ function relayAddress(raw: string): string {
   return raw;
 }
 
+/** The port the address spells out, or '' when it names none: a URL drops port 80 of a ws:// address, so the text is read. */
+function spelledPort(raw: string): string {
+  const authority = raw.slice(raw.indexOf('//') + 2).replace(/[/?#][\s\S]*$/, '');
+  const host = authority.slice(authority.lastIndexOf('@') + 1);
+  const at = host.lastIndexOf(':');
+  const digits = at === -1 ? '' : host.slice(at + 1);
+  return /^\d+$/.test(digits) ? digits : '';
+}
+
+/**
+ * What an invite's --address says about itself: an address that is nobody else's relay, and one that names no port.
+ * 0.0.0.0 and [::] are not loopback: a relay on them with nobody invited must still refuse to start.
+ */
+function addressWarnings(address: string): string {
+  const url = new URL(address);
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const nowhere = isLoopback(host) || host === '0.0.0.0' || host === '::';
+  return (
+    (nowhere
+      ? `\nThis invite works on this machine only: to anyone else, ${address} is their own computer. For a teammate, \`remove\` this access and \`invite\` again with --address ws://<this machine's address on your network>:<port>.\n`
+      : '') +
+    (url.protocol === 'ws:' && spelledPort(address) === ''
+      ? `\nThis address names no port, so it means port 80; the relay's own is ${DEFAULT_PORT}, unless it was started with another. For a teammate, \`remove\` this access and \`invite\` again with the port the relay listens on, as in --address ws://<this machine's address on your network>:${DEFAULT_PORT}.\n`
+      : '')
+  );
+}
+
 const time = (at: number): string => (at ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'never');
 
 /** One-line validity summary for the leaf TLS certificate, using Date.now() so tests can shift the clock. */
@@ -103,7 +130,7 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
           `The next line is a SECRET: whoever has it is ${made.name}. Hand it over privately, never in a prompt or a repository;\n` +
           `it is not shown again. In Claude Code: /plugin configure coop@coop, the whole line as the invite, the address left empty.\n` +
           `In any other agent: the whole line as team_token in ~/.coop/config.json.\n` +
-          (isLoopback(new URL(address).hostname) ? `\nThis invite works on this machine only: to anyone else, ${address} is their own computer. For a teammate, \`remove\` this access and \`invite\` again with --address ws://<this machine's address on your network>:<port>.\n` : ''),
+          addressWarnings(address),
       );
       console.log(`${address}#${made.secret}`);
     } else if (command === 'allow') {

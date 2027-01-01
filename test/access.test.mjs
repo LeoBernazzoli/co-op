@@ -99,6 +99,33 @@ test('invite prints one line, people shows no secret, and the database keeps onl
   assert.equal((await command('remove', 'bob')).code, 0);
   assert.doesNotMatch((await command('invite', 'bob', '--repo', SHOP, '--address', 'ws://192.168.1.20:7667')).stderr, only);
   assert.equal((await command('remove', 'bob')).code, 0);
+  // 0.0.0.0 and [::] are every address of this machine, [::1] its own: none of them is anyone else's relay.
+  for (const address of ['ws://0.0.0.0:7667', 'ws://[::]:7667', 'ws://[::1]:7667']) {
+    const made = await command('invite', 'bob', '--repo', SHOP, '--address', address);
+    assert.equal(made.code, 0, `${address}: ${made.stderr}`);
+    assert.match(made.stderr, only, address);
+    assert.equal(made.stdout.trim().split('#')[0], address, address);
+    assert.equal((await command('remove', 'bob')).code, 0, address);
+  }
+  // An address that names no port means 80, which is not where the relay listens.
+  const noPort = /names no port, so it means port 80/;
+  for (const address of ['ws://10.0.0.5', 'ws://192.168.1.20']) {
+    const made = await command('invite', 'bob', '--repo', SHOP, '--address', address);
+    assert.equal(made.code, 0, `${address}: ${made.stderr}`);
+    assert.match(made.stderr, noPort, address);
+    assert.match(made.stderr, /7667/, address);
+    assert.doesNotMatch(made.stderr, only, address);
+    assert.ok(made.stdout.trim().startsWith(`${address}#`), address);
+    assert.equal((await command('remove', 'bob')).code, 0, address);
+  }
+  // Port 80 said out loud, and wss:// behind a proxy, are quiet.
+  for (const address of ['ws://10.0.0.5:80', 'wss://relay.example.com']) {
+    const made = await command('invite', 'bob', '--repo', SHOP, '--address', address);
+    assert.equal(made.code, 0, `${address}: ${made.stderr}`);
+    assert.doesNotMatch(made.stderr, noPort, address);
+    assert.doesNotMatch(made.stderr, only, address);
+    assert.equal((await command('remove', 'bob')).code, 0, address);
+  }
   assert.equal((await command('remove', 'mAYA')).code, 0);
   assert.equal((await command('people')).stdout, '');
   assert.match((await command('invte', 'bob')).stderr, /unknown command/);
