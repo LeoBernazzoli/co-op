@@ -1,6 +1,6 @@
 // Adoption across different points on main. Both clones use the real plugin and a local relay.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
@@ -229,6 +229,8 @@ test('adopt --all leaves out a call with an argument more than the function here
     'mass/fmt.go': day(GO, 3).replace('v int', 'v int, unit string'),
     'show.ts': call,
     'mass/show.go': 'package mass\n\nvar show = Fmt(1, "kg")\n',
+    // Not Go: it says nothing of the package.
+    'mass/notes.txt': 'kg\n',
     // No error in JavaScript, nor of what `require` gives.
     'show.js': call,
     'old.ts': "const { fmt } = require('./fmt')\n\nfmt(1, 'kg')\n",
@@ -241,13 +243,39 @@ test('adopt --all leaves out a call with an argument more than the function here
   const some = await alice.coop('adopt', '--all', '--from', 'bob');
   assert.equal(some.code, 0, some.stderr);
   for (const [path, source] of [['show.ts', 'fmt.ts'], ['mass/show.go', 'mass/fmt.go']]) assert(some.stdout.includes(`\n  not taken: ${path} (waits for ${source}: without that one the build here would fail; taken all the same when named)\n`), some.stdout);
-  assert.deepEqual((await stack(alice)).builtOn.files.map((file) => file.path), ['old.ts', 'show.js']);
+  assert.deepEqual((await stack(alice)).builtOn.files.map((file) => file.path), ['mass/notes.txt', 'old.ts', 'show.js']);
   // Of the two that wait, the one she was stopped on.
   assert.match(some.stdout, /\nIf you were stopped on a file that waits, take it now, by name: coop adopt show\.ts --from bob\. The build here can then fail until fmt\.ts comes\.\n$/);
   const named = await alice.coop('adopt', 'show.ts', '--from', 'bob');
   assert.equal(named.code, 0, named.stderr);
   assert.doesNotMatch(named.stdout, /a file that waits/);
   assert.equal(readFileSync(join(alice.clone, 'show.ts'), 'utf8'), call);
+});
+
+test('adopt --all: a package that they moved to another folder is there for a file left out that imports it by name', async (t) => {
+  const asset = (day) => `import { log } from '@acme/log'\nimport { upload } from '@acme/sdk'\n\nconst day = ${day}\nlog(upload('a'))\n`;
+  const named = (name) => `{ "name": "@acme/${name}", "main": "src/index.ts" }\n`;
+  const sdk = { 'package.json': named('sdk'), 'src/index.ts': "export * from './client'\n", 'src/client.ts': 'export const upload = (name: string) => name\n' };
+  const log = { 'package.json': named('log'), 'src/index.ts': "export * from './write'\n", 'src/write.ts': 'export const log = (text: string) => text\n' };
+  const inside = (dir, files) => Object.fromEntries(Object.entries(files).map(([path, text]) => [`${dir}/${path}`, text]));
+  const { alice, bob, seed } = await setup(t, 'alice', { ...inside('open-api/sdk', sdk), ...inside('tools/log', log), 'cli/asset.ts': asset(1) });
+  writeFileSync(join(seed, 'cli/asset.ts'), asset(2));
+  await git(seed, 'commit', '-qam', 'the same line on main');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'merge', '--ff-only', 'origin/main');
+  // In the move `log` got another name: without it the file left out does not build.
+  const his = { ...inside('packages/sdk', sdk), ...inside('packages/log', { ...log, 'src/write.ts': log['src/write.ts'].replace('const log', 'const write') }), 'cli/asset.ts': asset(3).replace('{ log }', '{ write as log }') };
+  for (const dir of ['open-api', 'tools']) rmSync(join(bob.clone, dir), { recursive: true });
+  for (const dir of ['sdk', 'log']) mkdirSync(join(bob.clone, 'packages', dir, 'src'), { recursive: true });
+  for (const [path, text] of Object.entries(his)) writeFileSync(join(bob.clone, path), text);
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === Object.keys(his).length + 6, { what: 'their files' });
+  const some = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(some.code, 0, some.stderr);
+  assert.match(some.stdout, /\n {2}not taken: cli\/asset\.ts \(does not fit main yet: [^\n]+\n {2}not taken: [^\n]*tools\/log\/src\/write\.ts \(waits for cli\/asset\.ts: /);
+  assert.doesNotMatch(some.stdout, /not taken: [^\n]*open-api/);
+  assert(!existsSync(join(alice.clone, 'open-api/sdk/src/client.ts')) && existsSync(join(alice.clone, 'packages/sdk/src/client.ts')), 'the package is in one place');
 });
 
 test('adopt --all: a file that waits for one left out and conflicts with what was changed here does not stop the others (#371)', async (t) => {

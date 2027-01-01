@@ -155,6 +155,9 @@ test('go.sum: the lines of both are kept', async (t) => {
 
 test('what is said of a lock file: its manifests, and what to do when theirs cannot be taken', () => {
   assert.deepEqual(manifestsOf('web/yarn.lock', ['web/package.json', 'web/ui/package.json', 'api/package.json', 'web/src/a.ts']), ['web/package.json', 'web/ui/package.json']);
+  assert.deepEqual(manifestsOf('pnpm-lock.yaml', ['packages/ui/package.json', 'pnpm-workspace.yaml', 'src/a.ts']), ['packages/ui/package.json', 'pnpm-workspace.yaml']);
+  assert.deepEqual(manifestsOf('pnpm-lock.yaml', ['packages/ui/package.json', 'src/a.ts']), ['packages/ui/package.json']);
+  for (const manifest of ['deno.json', 'deno.jsonc']) assert.deepEqual(manifestsOf('deno.lock', [manifest, 'other.txt']), [manifest]);
   const report = { path: 'uv.lock', user: 'bob', conflicts: [{ lines: [3, 9], symbols: [] }] };
   assert.match(noteTrial(report, undefined, { adopt: 'again' }), /Now run `coop adopt uv\.lock --from bob` \(theirs replaces yours\), then your package manager's install or lock command, which adds your dependencies to it\.$/);
   assert.equal(

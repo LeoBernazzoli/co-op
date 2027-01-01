@@ -401,7 +401,7 @@ export interface Project {
 /** `board` in a `.coop.json` whose `forks` list the repository `origin`; else null. */
 function boardFor(origin: string, json: string | null): string | null {
   try {
-    const { board, forks } = JSON.parse(json ?? '{}') as { board?: unknown; forks?: unknown };
+    const { board, forks } = JSON.parse((json ?? '{}').replace(/^\uFEFF/, '')) as { board?: unknown; forks?: unknown };
     if (typeof board !== 'string' || !Array.isArray(forks)) return null;
     return forks.some((fork) => typeof fork === 'string' && writtenAddress(fork.trim()) === origin) ? writtenAddress(board.trim()) : null;
   } catch {

@@ -5041,7 +5041,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (!used || !used.waits === !file.waits) continue;
           // They deleted it and put another in its place: `./util` leads to util/index.ts now.
           if (gone.has(source) && !movesFreely(source) && uses.get(source)?.every((item) => graph.code.resolve(path, item.from, there))) continue;
-          const [was, is] = used.waits ? [used.there, used.here] : [used.here, used.there];
+          const [was, is] = used.waits ? [used.there, used.here] : [used.here, used.there ?? (movesFreely(source) ? null : graph.inMovedPackage(path, source, uses.get(source) ?? [], tree))];
           const { missing, gained } = await misfit(graph, { path, text }, source, was ?? '', is ?? '', uses.get(source) ?? [], undefined, undefined, tree);
           if (!lost.has(source) && !missing.length && !gained.size) continue;
           file.waits = used.waits = file.waits ?? used.waits;

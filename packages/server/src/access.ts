@@ -46,6 +46,9 @@ function personName(raw: string): string {
   return name;
 }
 
+/** An address a person could write: a host and a path, something with a scheme, or an scp-like `git@host:path`. */
+const looksLikeAddress = (part: string): boolean => bareAddress(part) || part.includes(':');
+
 /** The board a `--repo` stands for, named as `coop status` names it. */
 function boardOf(repo: string): string {
   const url = repo.trim();
@@ -53,8 +56,21 @@ function boardOf(repo: string): string {
   if (url.startsWith('root:')) throw new Error('--repo root: takes the whole hash of the first commit, as `git rev-list --max-parents=0 HEAD` prints it');
   const board = writtenAddress(url);
   const local = /^(\/|\\\\|[a-z]:[\\/])/i.test(board);
+  // Two addresses in one --repo, with a comma, a space or both between them: each is a --repo of its own.
+  if (!local && url.split(/[,\s]+/).filter(looksLikeAddress).length > 1) {
+    throw new Error('--repo takes one repository: write --repo again for each of them');
+  }
   if (!local && !((bareAddress(url) || url.includes(':')) && /^[^/]+\/./.test(board))) {
     throw new Error('--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop');
+  }
+  // On github.com a repository is an owner and a name: no page below it, and no owner alone.
+  const [host, ...path] = board.split('/');
+  if (host === 'github.com' && path.length !== 2) {
+    throw new Error(
+      path.length > 2
+        ? `--repo is not the address of a repository: write github.com/${path[0]}/${path[1]}`
+        : '--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop',
+    );
   }
   return board;
 }

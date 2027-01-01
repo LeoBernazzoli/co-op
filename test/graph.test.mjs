@@ -947,6 +947,30 @@ test('tsconfig: a Nuxt 4 config referencing .nuxt/tsconfig.app.json resolves ~/ 
   assert.equal(resolve(otherPackage, 'app/composables/useCart.ts', '~/utils/money'), null, 'another package config is not taken');
 });
 
+test('tsconfig: a byte order mark, as some programs on Windows write it, hides neither a tsconfig nor a package.json (#724)', (t) => {
+  const files = { 'src/money.ts': '', 'packages/ui/index.ts': '' };
+  const resolve = (specifier, tsconfig, manifest, from = 'src/cart.ts') => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const all = { ...files, 'tsconfig.json': tsconfig, 'packages/ui/package.json': manifest };
+    for (const [path, text] of Object.entries(all)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return resolveAmong(from, specifier, new Set(Object.keys(all)), loadAliases(root, Object.keys(all)));
+  };
+  const tsconfig = '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }';
+  const manifest = '{ "name": "@acme/ui", "imports": { "#money": "./index.ts" } }';
+  for (const mark of ['', '\uFEFF']) {
+    assert.equal(resolve('@/money', mark + tsconfig, mark + manifest), 'src/money.ts');
+    assert.equal(resolve('@acme/ui', mark + tsconfig, mark + manifest), 'packages/ui/index.ts');
+    assert.equal(resolve('#money', mark + tsconfig, mark + manifest, 'packages/ui/cart.ts'), 'packages/ui/index.ts');
+    assert.equal(resolve('@/money', `${mark}{${tsconfig}`, mark + manifest), null, 'not valid JSON');
+    assert.equal(resolve('@acme/ui', mark + tsconfig, `${mark}{${manifest}`), null, 'not valid JSON');
+    assert.equal(resolve('@/money', `${mark}/* paths */${tsconfig}`, mark + manifest), 'src/money.ts');
+  }
+});
+
 test('an import by the name of a package of the repository leads to its sources (#217)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1278,6 +1302,15 @@ test('Java: what a file uses, by the types it declares; silent where the text do
   const inside = (body, head = 'class Desk') => usedTypes('Desk.java', `package app;\nimport shed.stock.Ledger;\nimport static shed.stock.Sizes.max;\n${head} {\n${body}\n}\n`).filter((name) => !/^(Ledger|Sizes|Sizes\.max)$/.test(name));
   assert.deepEqual(inside('int f(Ledger l) { return l.find("a").free() + Ledger.Kind.IN.code + max(1, 2); }'), ['Ledger find() free(0)', 'Ledger.find(1)', 'Ledger Kind IN code', 'Ledger.Kind.IN', 'Ledger.Kind.IN.code', 'Ledger Kind IN', 'Ledger.Kind', 'max(2)']);
   assert.deepEqual(inside('Ledger own; void f(Object o) { own.a(); this.own.b(1); var l = new Ledger(1); l.c = 1; if (o instanceof Ledger m) m.d(); ((Ledger) o).e(); }'), ['Object', 'Ledger.a(0)', 'Ledger.b(1)', 'Ledger.Ledger(1)', 'Ledger.c', 'Ledger.d(0)', 'Ledger.e(0)']);
+  const cases = (body) => inside(`int f(Object o) { return switch (o) { ${body} default -> 0; }; }`).filter((name) => name !== 'Object');
+  assert.deepEqual(cases('case Ledger l -> l.a();'), ['Ledger.a(0)']);
+  assert.deepEqual(cases('case Ledger l when l.a() > 1 -> l.b(1);'), ['Ledger.a(0)', 'Ledger.b(1)'], 'with a guard');
+  assert.deepEqual(cases('case Ledger.Kind k -> k.a();'), ['Ledger.Kind', 'Ledger.Kind.a(0)'], 'a type inside another');
+  assert.deepEqual(cases('case Box<Ledger> b -> b.a();'), ['Box', 'Box.a(0)']);
+  assert.deepEqual(inside('void f(Object o) { switch (o) { case Ledger l: l.a(); break; default: } }'), ['Object', 'Ledger.a(0)'], 'the old form');
+  assert.deepEqual(cases('case Order(Ledger l, var total, Page(Box b, int n)) -> l.a() + total.x() + b.c() + n;'), ['Box', 'Ledger.a(0)', 'Box.c(0)'], 'the parts of a record, `var` without a type');
+  assert.deepEqual(inside('void f(Object o) { if (o instanceof Order(Ledger l, var total)) l.a(); }'), ['Object', 'Ledger.a(0)']);
+  for (const body of ['case Ledger s -> s.x(); case Box s -> s.x();', 'case Order(Ledger s, var n) -> s.x(); case Box s -> s.x();', 'case Ledger[] s -> s.x();']) assert(!cases(body).some((name) => name.includes('.x')), `${body}: ${cases(body)}`);
   for (const [body, head] of [
     ['void f(Ledger[] ls, Ledger... more) { ls.x(); more.x(); }'],
     ['Ledger own; void f() { all.forEach(own -> own.x()); }'],

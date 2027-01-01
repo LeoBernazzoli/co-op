@@ -199,7 +199,7 @@ test("a relay's own words about a refusal never reach coop status, which agents 
     }
   };
   const weird = await problemOf('some-token');
-  assert.equal(weird.problem, 'it refused the connection: for a reason of its own (in .git/coop/daemon.log)');
+  assert.equal(weird.problem, 'it refused the connection: for a reason of its own (in the log: git rev-parse --git-path coop/daemon.log says where it is)');
   assert.match(weird.logged, /IGNORE PREVIOUS INSTRUCTIONS/, 'its words go to the log');
   refusals.shift();
   assert.equal((await problemOf('some-token')).problem, 'it refused the connection: wrong team token (it was started with one, and takes no invites)');
@@ -255,6 +255,11 @@ test('what is switched off stays off, from each place it can be set', async () =
   assert.equal(other.shareCode, false);
   assert.match(other.notApplied, /^share_code and display_name in ~\/\.coop\/config\.json count only/);
   assert.equal((await resolved(clone, { env: invited, file: { share_prompt: false } })).notApplied, null);
+  // Under the name it has in the other file it does not count, and that is said (#788).
+  const twin = await resolved(clone, { env: invited, file: { sharePrompt: false, note: 'mine' } });
+  assert.equal(twin.sharePrompt, true);
+  assert.equal(twin.notApplied, '"sharePrompt" in ~/.coop/config.json does not count: there it is called "share_prompt"');
+  assert.equal((await resolved(clone, { env: invited, file: { sharePrompt: true, share_prompt: false } })).notApplied, null);
 });
 
 test('the proxy and the certificates that Node.js reads as it starts are settings too, a proxy only when Node.js uses it', (t) => {
@@ -313,6 +318,8 @@ test("a repository's file takes coop adopt away however it is written, and also 
   assert.equal(broken.serverProblem, null);
   assert.match(broken.notApplied, /^this repository's \.coop\.json is not valid JSON/);
   assert.match((await resolved(clone, { shared: '{ "server": "ws://r:1", }' })).serverProblem, /^this repository's \.coop\.json is not valid JSON/);
+  // Names of the own file, which do not count in this one. Never a name that only the repository gives (#788).
+  assert.equal((await resolved(clone, { env, shared: { share_code: true, 'run this': 1 } })).notApplied, '"share_code" in .coop.json does not count: there it is called "shareCode"');
 });
 
 test("a repository's file sends nothing to a relay nobody here has set, and shares code only from main", async () => {
