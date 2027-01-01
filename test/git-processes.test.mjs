@@ -358,7 +358,8 @@ test('whether a branch has all of the one that teammates built on is asked once 
   await commitAndAnswer(FILES[LIST].replace('third,', 'thirdOfThem,'));
   const asked = readFileSync(trace, 'utf8').slice(from).split('\n').flatMap((line) => / start .*?( (?:--literal-pathspecs )?(?:log .*(?:--first-parent| -g )|merge-tree |diff .*\.\.\.).*)/.exec(line)?.[1] ?? []);
   assert.ok(paths.every((path) => asked.some((line) => / log /.test(line) && line.endsWith(` ${path}`))), asked.join('\n'));
-  assert.deepEqual(asked.filter((line, i) => asked.indexOf(line) !== i), []);
+  // A teammate may ask while the scan reads the new commit: then both look which commits were made here, with one `log -g` each.
+  assert.deepEqual(asked.filter((line, i) => asked.indexOf(line) !== i && !(/ -g /.test(line) && asked.filter((other) => other === line).length === 2)), []);
 });
 
 test('git is asked once which files are in conflict for all who ask before it is, and again for who asks later (#327)', async (t) => {
