@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+727524e577" : "dev";
+var BUILD = true ? "2.0.8+e117c8835d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1675,7 +1675,7 @@ var shapeOf = (label) => label.replace(/\((.*)\)$/s, (_, params) => `/${params ?
 var TOP_LEVEL = "(top level)";
 var nodeId = (path, symbol) => symbol ? `${path}#${symbol}` : path;
 function splitNodeId(id) {
-  const hash = id.indexOf("#");
+  const hash = id.indexOf("#", id.lastIndexOf("/") + 1);
   return hash < 0 ? { path: id, symbol: "" } : { path: id.slice(0, hash), symbol: id.slice(hash + 1) };
 }
 var rootSymbol = (symbol) => symbol.split(".", 1)[0] ?? symbol;
@@ -2980,7 +2980,7 @@ var LocalGraph = class _LocalGraph {
     if (!owner) return true;
     if (uses.every((item) => [...item.through ? [item.through] : [], ...item.heir?.bases ?? []].some((base) => lends(base, last, java)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
-    if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(id.slice(0, id.indexOf("#")))?.extensions?.includes(last))) return false;
+    if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(splitNodeId(id).path)?.extensions?.includes(last))) return false;
     const bare = uses.some((item) => item.calls?.includes(0));
     if (maker) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === "?" || bare && base === "System.Nullable"));
     return !owners.some((one) => inherits(one, owner));
@@ -3420,10 +3420,9 @@ var LocalGraph = class _LocalGraph {
       if (tried.size >= MAX_PLAN_NAMES) break;
       tried.add(name);
       const ids = this.graph.find(name, 2);
-      const hash = ids[0]?.indexOf("#") ?? -1;
-      if (ids.length !== 1 || !ids[0] || hash < 0) continue;
-      const path = ids[0].slice(0, hash);
-      found.set(path, [...found.get(path) ?? [], ids[0].slice(hash + 1)]);
+      const { path, symbol } = splitNodeId(ids[0] ?? "");
+      if (ids.length !== 1 || !symbol) continue;
+      found.set(path, [...found.get(path) ?? [], symbol]);
     }
     return found;
   }
@@ -6815,7 +6814,7 @@ ${state2}`;
       code.refresh(path);
       gone = code.code.file(path) !== null && code.code.symbol(decision.node) === null;
     }
-    return { ...decision, changes, gone };
+    return { ...decision, changes, gone, noFile: !existsSync5(join10(repo.root, path)) };
   };
   const decisionHits = async (s, path, targets, withNeighbours) => {
     if (decisions.size === 0) return [];
@@ -8591,9 +8590,9 @@ ${toLf(theirs.text)}
     const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
     if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...unlisted.size ? { clean: unlisted.size } : {} };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : "you have no unmerged changes", files };
-    const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
+    const silent = [...peers.values()].filter((peer) => (!from || ids.has(peer.clientId)) && !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
     return {
-      note: silent.length ? `${[...new Set(silent.map((peer) => peer.user))].join(", ")} changed the same files but did not switch on code sharing, so no merge can be tried` : "no teammate who is online has unmerged changes to the same files",
+      note: silent.length ? `${[...new Set(silent.map((peer) => peer.user))].join(", ")} changed the same files but did not switch on code sharing, so no merge can be tried` : `${from ? `no checkout of ${from}'s that` : "no teammate who"} is online has unmerged changes to the same files`,
       files
     };
   };
@@ -9147,6 +9146,7 @@ ${toLf(theirs.text)}
       }
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(", ")}`);
       for (const { path } of writes) {
+        code?.refresh(path);
         edited.add(path);
         if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
       }
@@ -10132,8 +10132,8 @@ function parseArgs(args, valued, plain2 = [], maxRest) {
 }
 async function nodeHere(typed, use = "node") {
   typed = typed.replace(/^\.\/(?=-)/, "");
-  const hash = typed.indexOf("#");
-  const [given, symbol] = hash < 0 ? [typed, ""] : [typed.slice(0, hash), typed.slice(hash)];
+  const given = typed.slice(0, splitNodeId(typed.replaceAll("\\", "/")).path.length);
+  const symbol = typed.slice(given.length);
   const repo = findRepo(process.cwd());
   if (!repo) return typed;
   if (isAbsolute2(given)) {
@@ -10404,6 +10404,7 @@ async function msg(args) {
 function decisionLine(d, now) {
   const flags = [
     d.gone ? "the declaration no longer exists here" : "",
+    d.noFile ? "the file is not in this checkout" : "",
     d.changes ? `${d.changes} commit${d.changes === 1 ? "" : "s"} to the file since` : ""
   ].filter(Boolean);
   return `${quoted(d.text)} (${d.author}, ${ago(now - d.at)} ago${flags.length ? `; ${flags.join("; ")}` : ""}) [${d.id.slice(0, 8)}]`;
@@ -10417,7 +10418,7 @@ async function decisionGraphReady(daemon, query) {
     for (let attempt = 0; Date.now() < deadline; attempt++) {
       const graph2 = await request(daemon, "GET", "/graph", void 0, remaining());
       if (!graph2.loading && !graph2.indexing && (!graph2.available || graph2.total > 0 || rescanned)) return true;
-      if (attempt === 0 && daemon.root && !query.includes("#") && (await knownFiles(daemon.root)).includes(query)) return true;
+      if (attempt === 0 && daemon.root && !splitNodeId(query).symbol && (await knownFiles(daemon.root)).includes(query)) return true;
       if (graph2.available && graph2.total === 0 && !rescanned) {
         rescanned = true;
         await request(daemon, "POST", "/rescan", void 0, remaining());

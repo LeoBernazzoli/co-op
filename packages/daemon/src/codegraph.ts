@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
-import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
+import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
@@ -894,7 +894,7 @@ export class LocalGraph {
     if (!owner) return true;
     if (uses.every((item) => [...(item.through ? [item.through] : []), ...(item.heir?.bases ?? [])].some((base) => lends(base, last, java)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
-    if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(id.slice(0, id.indexOf('#')))?.extensions?.includes(last))) return false;
+    if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(splitNodeId(id).path)?.extensions?.includes(last))) return false;
     // A constructor is never one of another type, but a tool may write one more.
     // And a struct can always be made with nothing: `new Level()`.
     const bare = uses.some((item) => item.calls?.includes(0));
@@ -1393,10 +1393,9 @@ export class LocalGraph {
       if (tried.size >= MAX_PLAN_NAMES) break;
       tried.add(name);
       const ids = this.graph.find(name, 2);
-      const hash = ids[0]?.indexOf('#') ?? -1;
-      if (ids.length !== 1 || !ids[0] || hash < 0) continue;
-      const path = ids[0].slice(0, hash);
-      found.set(path, [...(found.get(path) ?? []), ids[0].slice(hash + 1)]);
+      const { path, symbol } = splitNodeId(ids[0] ?? '');
+      if (ids.length !== 1 || !symbol) continue;
+      found.set(path, [...(found.get(path) ?? []), symbol]);
     }
     return found;
   }

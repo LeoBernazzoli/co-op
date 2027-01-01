@@ -180,7 +180,8 @@ export const TOP_LEVEL = '(top level)';
 export const nodeId = (path: string, symbol?: string): string => (symbol ? `${path}#${symbol}` : path);
 
 export function splitNodeId(id: string): { path: string; symbol: string } {
-  const hash = id.indexOf('#');
+  // A folder can have a `#` in its name (`C#/Price.cs`), and a declaration has no `/`.
+  const hash = id.indexOf('#', id.lastIndexOf('/') + 1);
   return hash < 0 ? { path: id, symbol: '' } : { path: id.slice(0, hash), symbol: id.slice(hash + 1) };
 }
 

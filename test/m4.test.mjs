@@ -1,6 +1,6 @@
 // Decisions, end to end without Claude: the team's memory, attached to the code graph.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
@@ -149,6 +149,17 @@ test('a decision whose declaration is gone is listed as such and no longer pushe
   const told = context(await read(bob, 'bob-6', TOOLBAR));
   assert.match(told, /Keep the toolbar stateless/);
   assert.doesNotMatch(told, /spreadsheets/);
+});
+
+test('a decision whose file is gone is listed as such, and one about the whole file is still told to who makes it again (#874)', async () => {
+  for (const file of [BUTTON, README]) {
+    rmSync(join(bob.clone, file));
+    assert.match((await bob.coop('decisions', file)).stdout, /\(alice, moments ago; the file is not in this checkout[;)]/);
+    assert.doesNotMatch((await alice.coop('decisions', file)).stdout, /not in this checkout/);
+  }
+  assert.match(context(await bob.hook('PreToolUse', { session: 'bob-7', tool: 'Write', file: README, toolInput: { content: 'x\n' } })), /written in English/);
+  await git(bob.clone, 'checkout', '--quiet', '--', BUTTON, README);
+  assert.doesNotMatch((await bob.coop('decisions')).stdout, /not in this checkout/);
 });
 
 test('decisions outlive the daemon that recorded them', async () => {

@@ -230,7 +230,7 @@ test('#762: a TLS relay logs certificate validity at start and warns when expire
   }
 });
 
-test('#830: a relay that runs for months warns once a day when its certificate ends soon or has expired', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+test('#853: a relay that runs for months warns once a day when its certificate ends soon or has expired', { skip: !hasOpenssl && 'needs openssl' }, async () => {
   const dir = join(world.dir, 'months');
   mkdirSync(dir, { recursive: true });
   const live = { cert: join(dir, 'live.cert.pem'), key: join(dir, 'live.key.pem') };

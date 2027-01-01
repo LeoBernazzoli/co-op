@@ -216,6 +216,10 @@ test("adopt takes their file and the files of theirs it imports, merged with wha
   assert.deepEqual(await ownPaths(alice), [TYPES]);
   const light = (await alice.who()).own.find((l) => l.path === TYPES);
   assert.deepEqual(light.symbols, ['ToolbarProps']);
+  // The graph knows the new file at once, and what uses it (#874).
+  const menu = (await alice.coop('graph', 'FilterMenu')).stdout;
+  assert.match(menu, /^src\/FilterMenu\.tsx#FilterMenu {2}function, /);
+  assert.match(menu, /^ {2}used by: +src\/Toolbar\.tsx#Toolbar$/m);
   // Nothing was committed, staged or pushed for her.
   assert.equal((await git(alice.clone, 'log', '--oneline')).trim().split('\n').length, 1);
   assert.equal((await git(alice.clone, 'diff', '--cached', '--name-only')).trim(), '');

@@ -8,7 +8,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { text, visible, type Light, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, ping, request, serves, type Origin } from './client.ts';
 import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
-import { TOP_LEVEL } from '@coop/graph/model';
+import { TOP_LEVEL, splitNodeId } from '@coop/graph/model';
 import {
   EDIT_TOOLS,
   MAX_CHECK_LINES,
@@ -158,8 +158,9 @@ function parseArgs(args: string[], valued: string[], plain: string[] = [], maxRe
  */
 async function nodeHere(typed: string, use: 'node' | 'file' | 'show' = 'node'): Promise<string> {
   typed = typed.replace(/^\.\/(?=-)/, '');
-  const hash = typed.indexOf('#');
-  const [given, symbol] = hash < 0 ? [typed, ''] : [typed.slice(0, hash), typed.slice(hash)];
+  // Not `asGit`, which on a Mac can change the length.
+  const given = typed.slice(0, splitNodeId(typed.replaceAll('\\', '/')).path.length);
+  const symbol = typed.slice(given.length);
   const repo = findRepo(process.cwd());
   if (!repo) return typed;
   if (isAbsolute(given)) {
@@ -515,6 +516,7 @@ async function msg(args: string[]): Promise<void> {
 function decisionLine(d: ListedDecision, now: number): string {
   const flags = [
     d.gone ? 'the declaration no longer exists here' : '',
+    d.noFile ? 'the file is not in this checkout' : '',
     d.changes ? `${d.changes} commit${d.changes === 1 ? '' : 's'} to the file since` : '',
   ].filter(Boolean);
   return `${quoted(d.text)} (${d.author}, ${ago(now - d.at)} ago${flags.length ? `; ${flags.join('; ')}` : ''}) [${d.id.slice(0, 8)}]`;
@@ -530,7 +532,7 @@ async function decisionGraphReady(daemon: DaemonState, query: string): Promise<b
     for (let attempt = 0; Date.now() < deadline; attempt++) {
       const graph = await request<GraphReport>(daemon, 'GET', '/graph', undefined, remaining());
       if (!graph.loading && !graph.indexing && (!graph.available || graph.total > 0 || rescanned)) return true;
-      if (attempt === 0 && daemon.root && !query.includes('#') && (await knownFiles(daemon.root)).includes(query)) return true;
+      if (attempt === 0 && daemon.root && !splitNodeId(query).symbol && (await knownFiles(daemon.root)).includes(query)) return true;
       if (graph.available && graph.total === 0 && !rescanned) {
         rescanned = true;
         await request<BoardReport>(daemon, 'POST', '/rescan', undefined, remaining());

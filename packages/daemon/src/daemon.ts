@@ -440,8 +440,10 @@ export interface GraphNode {
 export interface ListedDecision extends Decision {
   /** Commits to its file since it was recorded; null when unknown. */
   changes: number | null;
-  /** The declaration it is about no longer exists in this checkout. */
+  /** The declaration it is about is no longer in its file. */
   gone: boolean;
+  /** Its file is not in this checkout: deleted, or not here yet. */
+  noFile: boolean;
 }
 
 export interface DecisionsReport extends Link {
@@ -1960,7 +1962,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       code.refresh(path);
       gone = code.code.file(path) !== null && code.code.symbol(decision.node) === null;
     }
-    return { ...decision, changes, gone };
+    return { ...decision, changes, gone, noFile: !existsSync(join(repo.root, path)) };
   };
 
   /**
@@ -4276,11 +4278,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
     if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...(unlisted.size ? { clean: unlisted.size } : {}) };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : 'you have no unmerged changes', files };
-    const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
+    const silent = [...peers.values()].filter((peer) => (!from || ids.has(peer.clientId)) && !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
     return {
       note: silent.length
         ? `${[...new Set(silent.map((peer) => peer.user))].join(', ')} changed the same files but did not switch on code sharing, so no merge can be tried`
-        : 'no teammate who is online has unmerged changes to the same files',
+        : `${from ? `no checkout of ${from}'s that` : 'no teammate who'} is online has unmerged changes to the same files`,
       files,
     };
   };
@@ -4992,6 +4994,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(', ')}`);
       // What was to be said is of the version before. One that moved since is looked at again.
       for (const { path } of writes) {
+        // A new file of theirs is no change of this branch: the scan would not look at it.
+        code?.refresh(path);
         edited.add(path);
         if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
       }
