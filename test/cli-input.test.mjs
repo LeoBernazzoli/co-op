@@ -8,7 +8,7 @@ import { asGit } from '../packages/daemon/src/repo.ts';
 import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'cli-token';
-const FILES = { 'build/keep.txt': 'root directory', 'src/inner': 'plain text', 'src/a.ts': 'export const a = 1;\n', 'src/a.css': 'a {}\n', 'src/gone.css': 'b {}\n', 'b.ts': 'export const b = 1;\n', 'src/b.ts': 'export const inner = 1;\n', '-n.css': 'n {}\n', 'b.css': 'root {}\n', 'src/b.css': 'src {}\n', 'src/notes:12': 'export const note = 1;\n' };
+const FILES = { 'build/keep.txt': 'root directory', 'src/inner': 'plain text', 'src/a.ts': 'export const a = 1;\n', 'src/a.css': 'a {}\n', 'src/gone.css': 'b {}\n', 'b.ts': 'export const b = 1;\n', 'src/b.ts': 'export const inner = 1;\n', '-n.css': 'n {}\n', 'b.css': 'root {}\n', 'src/b.css': 'src {}\n', ...(process.platform === 'win32' ? {} : { 'src/notes:12': 'export const note = 1;\n' }) };
 
 let world;
 let relay;
