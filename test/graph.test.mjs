@@ -835,7 +835,7 @@ test('require() and import() with a literal path are imports; anything else is i
   assert.deepEqual(js.usedBy('lib/b.ts#one'), ['main.js#direct']);
   assert.deepEqual(
     extract('main.js', files['main.js'], 'imports').imports.map((i) => `${i.local}=${i.imported}@${i.from}`),
-    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a'],
+    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a', 'import ./lib/b default=default@./lib/b'],
   );
   for (const value of ["require('./lib/a')", "import('./lib/a')"]) {
     const info = extract('m.js', `export const f = ${value};\n`, 'exports');
@@ -1190,6 +1190,17 @@ test('Go: a value given to new, as from Go 1.26, does not hide the file (#217)',
   assert.deepEqual(read('var Limit = new(old + 1)', 'imports').uses.at(-1), { of: '', name: 'old' });
   assert(read('var Limit = new(3)', 'exports').namedExports.has('Limit'));
   assert.equal(read('var Limit = new(3').broken, true, 'half written is still broken');
+});
+
+test('Python: a lazy import, as from Python 3.15, does not hide the file (#777)', () => {
+  const read = (code, check) => extract('app/report.py', code, check);
+  const plain = 'import json\nimport app.tax as tax\nfrom app.tax import rate\nif T:\n    from app.tax import (\n        a,\n        b as c,\n    )\nlazy = 1\nprint(lazy)\n';
+  const lazy = plain.replace(/^(\s*)(import|from)\b/gm, '$1lazy $2');
+  assert.deepEqual(read(lazy), read(plain));
+  assert.deepEqual(read(lazy, 'imports'), read(plain, 'imports'));
+  assert.notEqual(read(lazy, 'imports'), null);
+  assert.notEqual(read('lazy = 1\nprint(lazy)\n', 'imports'), null);
+  assert.equal(read('lazy import json\nx = 1 +\n', 'imports'), null, 'half written is still unreadable');
 });
 
 test('Go: modules, go.work and replace say which import paths are of this repository (#114)', (t) => {
@@ -1548,6 +1559,28 @@ test('Rust: declarations by their type, uses by the paths of modules (#140)', (t
   assert.equal(at('src/desk.rs', 'store'), null, 'a path starts from the module it is in');
   assert.equal(at('src/desk.rs', 'crate::store::Loan'), null);
   assert.equal(at('src/desk.rs', 'std::fmt'), null);
+});
+
+test('Rust: tests under src are modules, tests beside src are programs (#841)', () => {
+  for (const desk of ['src/desk.rs', 'src/desk/mod.rs']) {
+    for (const dir of ['src/tests', 'src/desk/tests', 'src/desk/examples', 'src/desk/benches', 'src/desk/bin']) {
+      const from = `${dir}/level.rs`;
+      const files = new Set(['src/lib.rs', 'src/store.rs', desk, from, `${dir}/mod.rs`, `${dir}/store.rs`, `${dir}/level/inner.rs`]);
+      const at = (path) => resolveAmong(from, path, files, { paths: [] });
+      assert.equal(at('crate::store'), 'src/store.rs', from);
+      assert.equal(at('self::inner'), `${dir}/level/inner.rs`, from);
+      assert.equal(at('super::store'), `${dir}/store.rs`, from);
+      assert.equal(at('super::super'), dir === 'src/tests' ? 'src/lib.rs' : desk, from);
+    }
+  }
+  for (const prefix of ['', 'crates/shed/']) {
+    for (const dir of ['tests', 'examples', 'benches', 'src/bin']) {
+      const from = `${prefix}${dir}/shop.rs`;
+      const files = new Set([from, `${prefix}src/lib.rs`, `${prefix}src/store.rs`]);
+      assert.equal(resolveAmong(from, 'crate', files, { paths: [] }), from);
+      assert.equal(resolveAmong(from, 'super', files, { paths: [] }), null);
+    }
+  }
 });
 
 test('Rust: what a file uses, and what it gives; silent where the text does not tell (#140)', () => {
@@ -2046,6 +2079,39 @@ test('Python: an import inside a function counts for that function, and is told 
     'def f():\n    from other.cart import total',
     'def f():\n    from . import cart',
   ]) assert.deepEqual(await use(code), [], code);
+});
+
+test("TypeScript: const { load } = await import('./api') inside a function is told when a teammate removed the name (#840)", async (t) => {
+  const base = { 'api.ts': 'export function load() { return 1; }\n', 'other.ts': 'export function load() { return 2; }\n' };
+  const after = { ...base, 'api.ts': 'export function fetchAll() { return 1; }\n' };
+  const use = (code) => told(t, base, after, 'page.ts', `${code}\n`, true);
+
+  for (const code of [
+    "export async function page() { const { load } = await import('./api'); return load(); }",
+    "class Page { async open() { const { load } = await import('./api'); return load(); } }",
+    "const open = async () => { const { load } = await import('./api'); return load(); };",
+    "if (ready) { const { load } = await import('./api'); load(); }",
+    "test('loads', async () => { const { load } = await import('./api'); load(); });",
+    "export async function page() { const { load: get } = await import('./api'); return get(); }",
+    "import { load } from './other';\nexport async function page() { const { load: get } = await import('./api'); return load() + get(); }",
+  ]) assert.deepEqual(await use(code), ['load'], code);
+
+  // Top-level await import is still reported once
+  assert.deepEqual(await use("const { load } = await import('./api');\nexport { load };"), ['load']);
+
+  // Silent where code handles a missing name, uses nested require(), or is out of scope
+  for (const code of [
+    "export async function page() { const { load = null } = await import('./api'); return load; }",
+    "export async function page() { const { load: get = null } = await import('./api'); return get; }",
+    "export async function page() { const { load } = await import('./api').catch(() => ({})); return load; }",
+    "export async function page() { const { ...all } = await import('./api'); return all; }",
+    "export function page() { const { load } = require('./api'); return load(); }",
+    "export async function page() { const api = await import('./api'); return api; }",
+  ]) assert.deepEqual(await use(code), [], code);
+
+  // Top-level import from './other' and nested await import from './api' stay apart
+  const mixed = extract('page.ts', "import { load } from './other';\nexport async function page() { const { load } = await import('./api'); return load(); }\n", 'imports');
+  assert.deepEqual(mixed.imports.map((i) => `${i.local}=${i.imported}@${i.from}`), ['load=load@./other', 'import ./api load=load@./api']);
 });
 
 test('Python: a name used through its module is told when a teammate removed it', async (t) => {

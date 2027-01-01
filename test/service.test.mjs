@@ -25,8 +25,10 @@ if (starts && existsSync(dir + '/refuses')) process.exit(1);
 const inPlist = (file) => JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8' })).ProgramArguments;
 const inUnit = (file) =>
   [.../^ExecStart=(.*)$/m.exec(readFileSync(file, 'utf8'))[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/([$%])\1/g, '$1').replace(/\\(.)/g, '$1'));
+if (args.includes('print') && !existsSync(pid)) process.exit(1);
+if (args.includes('show')) console.log(existsSync(pid) ? 'active' : 'inactive');
 if (args.includes('bootout') || args.includes('disable')) {
-  if (!existsSync(pid)) process.exit(1);
+  if (!existsSync(pid) || existsSync(dir + '/stays')) process.exit(1);
   process.kill(Number(readFileSync(pid, 'utf8')));
   rmSync(pid);
 } else if (starts) {
@@ -111,6 +113,14 @@ test('install starts the relay, says where everything is, keeps its options and 
   assert.ok(undone.stdout.includes(join(m.home, db)) && existsSync(join(m.home, db)));
   assert.match((await m.server('uninstall')).stderr, /nothing to uninstall/);
   assert.match(m.calls(), MAC ? /launchctl bootstrap gui\/\d+ / : /systemctl --user enable --now coop-server/);
+});
+
+test('#813: install keeps the whole path of a database given with ~/', { skip }, async (t) => {
+  const m = machine(t);
+  const made = await m.server('install', '--host', '127.0.0.1', '--port', await freePort(), '--db=~/board.db');
+  assert.equal(made.code, 0, made.stderr);
+  assert.equal(JSON.parse(readFileSync(join(m.home, '.coop', 'service.json'), 'utf8')).db, join(m.home, 'board.db'));
+  assert.ok(!existsSync(join(m.home, '~')));
 });
 
 test('install refuses what would not work, and leaves nothing behind', { skip }, async (t) => {
@@ -246,6 +256,51 @@ test('without a systemd that answers, install says what to start by hand, and ch
   assert.equal(m.pid(), pid);
   assert.ok((await fetch(`http://127.0.0.1:${port}/health`)).ok);
   writeFileSync(systemctl, working);
+});
+
+test('uninstall does not say that a relay was stopped which goes on, and removes nothing (#821)', { skip }, async (t) => {
+  const m = machine(t);
+  const port = await freePort();
+  assert.equal((await m.server('install', '--host', '127.0.0.1', '--port', port)).code, 0);
+  const files = [m.file, join(m.home, '.coop', 'service.json'), join(m.home, '.coop', 'coop-server.cjs')];
+  const refused = async (why) => {
+    const { code, stdout, stderr } = await m.installed('uninstall');
+    assert.deepEqual([code, stdout], [1, ''], stderr);
+    assert.match(stderr, why);
+    assert.ok((await fetch(`http://127.0.0.1:${port}/health`)).ok, 'the relay goes on');
+    for (const path of files) assert.ok(existsSync(path), path);
+  };
+  const stays = join(m.home, 'bin', 'stays');
+  writeFileSync(stays, '');
+  await refused(MAC ? /still runs.*`launchctl bootout gui\/\d+\/\S+`.*run uninstall again/ : /still runs.*`systemctl --user stop coop-server`.*run uninstall again/);
+  rmSync(stays);
+  if (!MAC) {
+    const systemctl = join(m.home, 'bin', 'systemctl');
+    const working = readFileSync(systemctl);
+    writeFileSync(systemctl, '#!/bin/sh\necho "Failed to connect to bus: No medium found" >&2\nexit 1\n');
+    await refused(/does not answer this user .*No medium found.*Nothing was changed/);
+    writeFileSync(systemctl, working);
+  }
+
+  const undone = await m.installed('uninstall');
+  assert.equal(undone.code, 0, undone.stderr);
+  for (const path of files) assert.ok(!existsSync(path), path);
+});
+
+test('a service that does not run is uninstalled, also when another program has its port', { skip }, async (t) => {
+  const m = machine(t);
+  const port = await freePort();
+  const health = () => fetch(`http://127.0.0.1:${port}/health`).then(() => true, () => false);
+  assert.equal((await m.server('install', '--host', '127.0.0.1', '--port', port)).code, 0);
+  process.kill(m.pid());
+  rmSync(join(m.home, 'bin', 'pid'));
+  await waitFor(async () => !(await health()), { what: 'the relay to stop' });
+  const other = createServer();
+  await new Promise((resolve, reject) => other.once('error', reject).listen(Number(port), '127.0.0.1', resolve));
+  t.after(() => other.close());
+  const { code, stderr } = await m.installed('uninstall');
+  assert.equal(code, 0, stderr);
+  assert.ok(!existsSync(m.file) && !existsSync(join(m.home, '.coop', 'service.json')));
 });
 
 test('a read-only copy of the program is replaced by the next install', { skip }, async (t) => {

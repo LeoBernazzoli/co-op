@@ -1,7 +1,7 @@
 // The relay knows each person (#139): accesses made and taken back by commands, and what one can and cannot do with one.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -550,6 +550,62 @@ test('#820: the relay and its commands name the file SQLite could not read', asy
     assert.match(answer.stderr, /file is not a database/, args.join(' '));
     assert.match(answer.stderr, /Restoring a copy/, args.join(' '));
     assert.deepEqual(readFileSync(db), original, args.join(' '));
+  }
+});
+
+test('#813: a path that starts with ~/ is in the home folder, as an option and as a variable', async (t) => {
+  const { dir, running } = folder(t);
+  const home = join(dir, 'home');
+  const cwd = join(dir, 'elsewhere');
+  mkdirSync(home);
+  mkdirSync(cwd);
+  const own = { ...env, COOP_TLS_CERT: '', COOP_TLS_KEY: '', COOP_PORT: '', COOP_HOST: '', HOME: home, USERPROFILE: home };
+  const server = (args, more = {}) => run(process.execPath, [SERVER, ...args], { env: { ...own, ...more }, cwd });
+  const inviting = (name) => ['invite', name, '--repo', SHOP, '--address', ADDRESS];
+  const board = join(home, 'board.db');
+
+  const made = await server([...inviting('maya'), '--db=~/board.db']);
+  assert.equal(made.code, 0, made.stderr);
+  assert.ok(made.stderr.includes(`on ${board}, on:`), made.stderr);
+  assert.match((await server(['people'], { COOP_DB: '~/board.db' })).stdout, /^maya\n/);
+  assert.equal((await server(['allow', 'maya', '--repo', DOCS, '--db', '~/board.db'])).code, 0);
+  assert.match((await server(['people', '--db', board])).stdout, /acme\/docs/);
+  assert.ok((await server(['people', '--db=~/none.db'])).stderr.includes(`no database at ${join(home, 'none.db')}`));
+  if (process.platform === 'win32') assert.match((await server(['people', '--db=~\\board.db'])).stdout, /^maya\n/);
+
+  // The relay itself knows who was invited.
+  const child = spawn(process.execPath, [SERVER, '--port', '0', '--db=~/board.db'], { env: { ...process.env, ...own }, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  running.push({ stop: () => endProcess(child) });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  child.stderr.on('data', (chunk) => (output += chunk));
+  const port = await waitFor(() => /listening on ws:\/\/[^:]+:(\d+)/.exec(output)?.[1], { what: 'relay to start' });
+  const maya = await join1x(t, { url: `ws://127.0.0.1:${port}` }, { token: made.stdout.trim().split('#')[1], user: 'maya' });
+  assert.equal(maya.first.t, 'welcome', JSON.stringify(maya.first));
+  assert.equal((await server(['remove', 'maya', '--db=~/board.db'])).code, 0);
+
+  // The certificate is read first, so the key is asked for once there is one.
+  writeFileSync(join(home, 'cert.pem'), '');
+  const noCert = `cannot read the TLS certificate ${join(home, 'none.pem')}`;
+  const noKey = `cannot read the TLS key ${join(home, 'key.pem')}`;
+  for (const [args, more, said] of [
+    [['--tls-cert=~/none.pem', '--tls-key=~/key.pem'], {}, noCert],
+    [['--tls-cert=~/cert.pem', '--tls-key=~/key.pem'], {}, noKey],
+    [[], { COOP_TLS_CERT: '~/none.pem', COOP_TLS_KEY: '~/key.pem' }, noCert],
+    [[], { COOP_TLS_CERT: '~/cert.pem', COOP_TLS_KEY: '~/key.pem' }, noKey],
+  ]) {
+    const failed = await server([...args, '--db', board], more);
+    assert.equal(failed.code, 1);
+    assert.ok(failed.stderr.includes(said), failed.stderr);
+  }
+  assert.deepEqual(readdirSync(cwd), [], 'nothing was made where it was started');
+
+  // Anything else is taken as it is.
+  for (const path of ['./~/board.db', '~maya/board.db', 'board~.db', ':memory:']) {
+    const kept = await server([...inviting('ann'), '--db', path]);
+    assert.equal(kept.code, 0, kept.stderr);
+    assert.ok(kept.stderr.includes(`on ${path}, on:`), kept.stderr);
+    if (path !== ':memory:') assert.ok(statSync(join(cwd, path)).isFile(), path);
   }
 });
 

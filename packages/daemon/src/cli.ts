@@ -16,6 +16,7 @@ import {
   runDaemon,
   type AdoptResult,
   type BoardReport,
+  type DaemonState,
   type DecideResult,
   type DecisionsReport,
   type GraphActivity,
@@ -32,7 +33,7 @@ import {
   type StackReport,
   TRIAL_WAIT_MS,
 } from './daemon.ts';
-import { fetchMain, forkNote, gitUserName } from './git.ts';
+import { fetchMain, forkNote, gitUserName, knownFiles } from './git.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
@@ -512,10 +513,37 @@ function decisionLine(d: ListedDecision, now: number): string {
   return `${quoted(d.text)} (${d.author}, ${ago(now - d.at)} ago${flags.length ? `; ${flags.join('; ')}` : ''}) [${d.id.slice(0, 8)}]`;
 }
 
+const GRAPH_NOT_READY = 'the code graph is still reading the repository; try again in a few seconds';
+
+async function decisionGraphReady(daemon: DaemonState, query: string): Promise<boolean> {
+  const deadline = Date.now() + GRAPH_WAIT_MS;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  let rescanned = false;
+  try {
+    for (let attempt = 0; Date.now() < deadline; attempt++) {
+      const graph = await request<GraphReport>(daemon, 'GET', '/graph', undefined, remaining());
+      if (!graph.loading && !graph.indexing && (!graph.available || graph.total > 0 || rescanned)) return true;
+      if (attempt === 0 && daemon.root && !query.includes('#') && (await knownFiles(daemon.root)).includes(query)) return true;
+      if (graph.available && graph.total === 0 && !rescanned) {
+        rescanned = true;
+        await request<BoardReport>(daemon, 'POST', '/rescan', undefined, remaining());
+        continue;
+      }
+      if (attempt > 0) await new Promise((done) => setTimeout(done, Math.min(150, remaining())));
+    }
+  } catch (error) {
+    if (Date.now() < deadline) throw error;
+  }
+  return false;
+}
+
 async function decide(args: string[]): Promise<void> {
   const [node, ...words] = args;
   if (!node || words.length === 0) throw new Error('usage: coop decide <file | file#Symbol | Symbol> <what was decided, and why>');
-  const result = await request<DecideResult>(await daemonHere(), 'POST', '/decide', { node: await nodeHere(node), text: words.join(' ') }, 15_000);
+  const daemon = await daemonHere();
+  const query = await nodeHere(node);
+  if (!(await decisionGraphReady(daemon, query))) throw new Error(`decision not recorded: ${GRAPH_NOT_READY}`);
+  const result = await request<DecideResult>(daemon, 'POST', '/decide', { node: query, text: words.join(' ') }, 15_000);
   if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? 'unknown error'}`);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
 }
@@ -533,6 +561,12 @@ async function listDecisions(args: string[]): Promise<void> {
   const daemon = await daemonHere();
   const json = flags.has('--json');
   const query = await nodeHere(rest.join(' '));
+  if (query.trim() && !(await decisionGraphReady(daemon, query))) {
+    if (!json) throw new Error(GRAPH_NOT_READY);
+    const { server, connected, key, relayProblem, now } = await request<BoardReport>(daemon, 'GET', '/board', undefined, 1_000);
+    console.log(JSON.stringify({ server, connected, key, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    return;
+  }
   const r = await request<DecisionsReport>(daemon, 'GET', `/decisions?q=${encodeURIComponent(query)}`, undefined, 20_000);
   if (json) {
     console.log(JSON.stringify(r));

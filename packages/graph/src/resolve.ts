@@ -71,7 +71,14 @@ function rustModule(from: string, specifier: string, candidates: ReadonlySet<str
   const first = (paths: string[]): string | null => paths.map((path) => posix.normalize(path)).find((path) => candidates.has(path)) ?? null;
   const rootIn = (dir: string): string | null => crates.find(([, file]) => posix.dirname(file) === dir && candidates.has(file))?.[1] ?? first([`${dir}/lib.rs`, `${dir}/main.rs`]);
   /** Each file of these folders is a program of its own. */
-  const isRoot = (file: string): boolean => /(^|\/)(lib|main|build)\.rs$|(^|\/)(tests|examples|benches|bin)\/[^/]+\.rs$/.test(file) || crates.some(([, root]) => root === file);
+  const isRoot = (file: string): boolean => {
+    if (/(^|\/)(lib|main|build)\.rs$/.test(file) || crates.some(([, root]) => root === file)) return true;
+    const dir = posix.dirname(file);
+    if (!/(^|\/)(tests|examples|benches|bin)$/.test(dir)) return false;
+    if (/(^|\/)src\/bin$/.test(dir)) return true;
+    const parentDir = posix.dirname(dir);
+    return !/(^|\/)src(\/|$)/.test(parentDir) || rootIn(posix.join(parentDir, 'src')) !== null;
+  };
   const child = (file: string, name: string): string | null => {
     const dir = isRoot(file) || file.endsWith('/mod.rs') ? posix.dirname(file) : file.slice(0, -3);
     return first([`${dir}/${name}.rs`, `${dir}/${name}/mod.rs`]);
