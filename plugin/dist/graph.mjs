@@ -5963,6 +5963,7 @@ function readable(source, grammar) {
   if (grammar !== "typescript" && grammar !== "tsx") return source;
   return source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *");
 }
+var MAX_BROKEN_MS = 300;
 var loading = null;
 var parsers = /* @__PURE__ */ new Map();
 async function loadGrammars(paths) {
@@ -5982,12 +5983,20 @@ function loadExtractor() {
     await Parser.init({ locateFile: () => wasm("web-tree-sitter.wasm", "web-tree-sitter") });
     return (path, source, check) => {
       const grammar = grammarOf(path);
-      let tree = grammar ? parsers.get(grammar)?.parse(source) : null;
-      if (grammar && tree?.rootNode.hasError) {
+      const parser = grammar && parsers.get(grammar);
+      if (!parser) return null;
+      const start2 = process.cpuUsage();
+      const parse = (text) => {
+        const tree2 = parser.parse(text, null, { progressCallback: ({ hasError }) => hasError && (check !== void 0 || process.cpuUsage(start2).user > MAX_BROKEN_MS * 1e3) });
+        if (!tree2) parser.reset();
+        return tree2;
+      };
+      let tree = parse(source);
+      if (!tree || tree.rootNode.hasError) {
         const again = readable(source, grammar);
         if (again !== source) {
-          tree.delete();
-          tree = parsers.get(grammar)?.parse(again);
+          tree?.delete();
+          tree = parse(again);
         }
       }
       if (!tree) return null;

@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
-import { Language, Parser, type Node } from 'web-tree-sitter';
+import { Language, Parser, type Node, type Tree } from 'web-tree-sitter';
 import { commonNames, declaredFields, freeNames, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
@@ -77,6 +77,9 @@ function readable(source: string, grammar: Grammar): string {
   return source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *');
 }
 
+/** How long a text with an error in it may hold the parser, which some of them slow down a hundred times: after that it is one that cannot be read. Of processor time: on a busy machine the same text gives the same answer. */
+const MAX_BROKEN_MS = 300;
+
 let loading: Promise<Extractor> | null = null;
 const parsers = new Map<Grammar, Parser>();
 
@@ -101,12 +104,22 @@ export function loadExtractor(): Promise<Extractor> {
     await Parser.init({ locateFile: () => wasm('web-tree-sitter.wasm', 'web-tree-sitter') });
     return (path, source, check) => {
       const grammar = grammarOf(path);
-      let tree = grammar ? parsers.get(grammar)?.parse(source) : null;
-      if (grammar && tree?.rootNode.hasError) {
+      const parser = grammar && parsers.get(grammar);
+      if (!parser) return null;
+      const start = process.cpuUsage();
+      const parse = (text: string): Tree | null => {
+        // A text without an error is read to its end, however long it takes. A check answers null for one with an error: it need not wait.
+        const tree = parser.parse(text, null, { progressCallback: ({ hasError }) => hasError && (check !== undefined || process.cpuUsage(start).user > MAX_BROKEN_MS * 1000) });
+        // Or the next text is taken for the rest of this one.
+        if (!tree) parser.reset();
+        return tree;
+      };
+      let tree = parse(source);
+      if (!tree || tree.rootNode.hasError) {
         const again = readable(source, grammar);
         if (again !== source) {
-          tree.delete();
-          tree = parsers.get(grammar)?.parse(again);
+          tree?.delete();
+          tree = parse(again);
         }
       }
       if (!tree) return null;

@@ -65,6 +65,15 @@ before(async () => {
 
 const names = (path) => graph.file(path).symbols.map((s) => `${s.kind} ${s.name} ${s.startLine}-${s.endLine}${s.exported ? ' exported' : ''}`);
 
+test('a text with an error that holds the parser is given up, one without is read however long it takes', (t) => {
+  // After this line every other costs a hundred times more: 1,000 of them took two seconds.
+  const line = "async function t<>(d,T?'':E?g:(e);.t?``:'';[rn((``:''+you\".'untitled'\"(())``('')\\nRead one with:";
+  const rest = Array.from({ length: 300 }, (_, i) => `const count${i} = (n: number): string => String(n + ${i});`).join('\n');
+  t.mock.method(process, 'cpuUsage', () => ({ user: 1e9, system: 0 }));
+  assert.equal(extract('a.ts', `${line}\n${rest}`), null);
+  assert.equal(extract('a.ts', rest).symbols.length, 300);
+});
+
 test('declarations are read with their kind, lines and members', () => {
   assert.deepEqual(names('src/Toolbar.tsx'), ['function Toolbar 5-7 exported', 'function count 9-9 exported']);
   assert.deepEqual(names('src/store/Store.ts'), [
