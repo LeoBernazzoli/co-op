@@ -558,13 +558,21 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     const info = this.inspect(path, text, 'imports');
     const before = [...also].filter((file) => file !== path && posix.extname(file) === posix.extname(path));
+    const inherited = new Map<string, boolean>();
     for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
       const [first = '', ...rest] = name.split('.');
       const imported = [info!.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join('.');
       const root = rootSymbol(imported);
       const spaces = this.graph.spacesOf(path, root, info as FileInfo);
       const files = this.graph.declarers(path, root, info).filter((file) => file !== path && !this.graph.file(file)?.broken);
-      if (bare && !files.some((file) => this.graph.symbol(nodeId(file, root))?.kind === 'enum')) continue;
+      const declared = (symbol: string): SymbolInfo[] => files.flatMap((file) => this.graph.symbol(nodeId(file, symbol)) ?? []);
+      if (bare && !declared(root).some((symbol) => symbol.kind === 'enum')) {
+        // A static class is meant when it has the member, unless a base in this repository has a property called like the class.
+        const members = rest.length ? [name] : info!.uses!.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
+        if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
+        if (!inherited.has(first)) inherited.set(first, [...new Set(Object.entries(info!.bases ?? {}).flat(2))].some((type) => this.follow(this.graph.declarers(path, rootSymbol(type), info as FileInfo), type, [first]) !== null));
+        if (inherited.get(first)) continue;
+      }
       const dot = imported.lastIndexOf('.');
       const isMember = steps || (dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split('.').at(-1) !== imported.slice(dot + 1));
       if (isMember) {
@@ -589,17 +597,20 @@ export class LocalGraph {
     const rust = files[0]?.endsWith('.rs') === true;
     const isType = (symbol: SymbolInfo | null): boolean => /^(class|interface|enum)$/.test(symbol?.kind ?? '');
     /** The declarations of a member, in the type or in the nearest one it extends. */
-    const member = (at: { files: string[]; type: string }, step: string, depth = 0): { path: string; type: string; symbols: SymbolInfo[] } | null => {
+    const member = (at: { files: string[]; type: string }, step: string, seen = new Set<string>()): { path: string; type: string; symbols: SymbolInfo[] } | null => {
       const [last, isCall] = [step.replace('()', ''), step.endsWith('()')];
       for (const path of at.files) {
         const symbols = this.graph.file(path)?.symbols.filter((symbol) => symbol.name === (at.type ? `${at.type}.${last}` : last)) ?? [];
         if (symbols.length) return { path, type: at.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind)) };
       }
-      if (rust || depth > 5) return null;
+      // `Store`, `Store<T>` and `Store<T, K>` are one name here, each made on the next.
+      const key = `${at.files[0]}#${at.type}`;
+      if (rust || seen.has(key)) return null;
+      seen.add(key);
       for (const path of at.files) {
         for (const base of this.graph.file(path)?.bases?.[at.type] ?? []) {
           const above = typeAt(path, at.type, base);
-          const found = above && member(above, step, depth + 1);
+          const found = above && member(above, step, seen);
           if (found) return found;
         }
       }

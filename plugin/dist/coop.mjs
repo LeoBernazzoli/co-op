@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+3aa6d46ae2" : "dev";
+var BUILD = true ? "2.0.8+b30759e286" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2677,13 +2677,20 @@ var LocalGraph = class _LocalGraph {
     const result = /* @__PURE__ */ new Map();
     const info = this.inspect(path, text2, "imports");
     const before = [...also].filter((file) => file !== path && posix2.extname(file) === posix2.extname(path));
+    const inherited = /* @__PURE__ */ new Map();
     for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
       const [first = "", ...rest] = name.split(".");
       const imported = [info.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join(".");
       const root = rootSymbol(imported);
       const spaces = this.graph.spacesOf(path, root, info);
       const files = this.graph.declarers(path, root, info).filter((file) => file !== path && !this.graph.file(file)?.broken);
-      if (bare && !files.some((file) => this.graph.symbol(nodeId(file, root))?.kind === "enum")) continue;
+      const declared = (symbol) => files.flatMap((file) => this.graph.symbol(nodeId(file, symbol)) ?? []);
+      if (bare && !declared(root).some((symbol) => symbol.kind === "enum")) {
+        const members = rest.length ? [name] : info.uses.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
+        if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
+        if (!inherited.has(first)) inherited.set(first, [...new Set(Object.entries(info.bases ?? {}).flat(2))].some((type) => this.follow(this.graph.declarers(path, rootSymbol(type), info), type, [first]) !== null));
+        if (inherited.get(first)) continue;
+      }
       const dot = imported.lastIndexOf(".");
       const isMember = steps || dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split(".").at(-1) !== imported.slice(dot + 1);
       if (isMember) {
@@ -2705,17 +2712,19 @@ var LocalGraph = class _LocalGraph {
     const via = [];
     const rust = files[0]?.endsWith(".rs") === true;
     const isType = (symbol) => /^(class|interface|enum)$/.test(symbol?.kind ?? "");
-    const member = (at2, step, depth = 0) => {
+    const member = (at2, step, seen = /* @__PURE__ */ new Set()) => {
       const [last2, isCall] = [step.replace("()", ""), step.endsWith("()")];
       for (const path2 of at2.files) {
         const symbols = this.graph.file(path2)?.symbols.filter((symbol) => symbol.name === (at2.type ? `${at2.type}.${last2}` : last2)) ?? [];
         if (symbols.length) return { path: path2, type: at2.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind)) };
       }
-      if (rust || depth > 5) return null;
+      const key2 = `${at2.files[0]}#${at2.type}`;
+      if (rust || seen.has(key2)) return null;
+      seen.add(key2);
       for (const path2 of at2.files) {
         for (const base of this.graph.file(path2)?.bases?.[at2.type] ?? []) {
           const above = typeAt(path2, at2.type, base);
-          const found2 = above && member(above, step, depth + 1);
+          const found2 = above && member(above, step, seen);
           if (found2) return found2;
         }
       }

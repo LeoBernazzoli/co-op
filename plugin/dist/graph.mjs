@@ -5630,7 +5630,8 @@ function extractTypes(root, language, check) {
     if (!own || owner.split(".").length > MAX_NESTED) return;
     const name2 = owner ? `${owner}.${own}` : own;
     ((info2.bases ??= {})[name2] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
-    add2(name2, TYPES[node.type], node, space);
+    const symbol = add2(name2, TYPES[node.type], node, space);
+    if (!java && node.children.some((child) => child?.type === "modifier" && child.text === "static")) symbol.isStatic = true;
     if (node.type === "record_declaration") {
       const parameters = node.childForFieldName("parameters") ?? named(node).find((child) => child.type === "parameter_list");
       for (const parameter of named(parameters)) {
