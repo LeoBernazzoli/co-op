@@ -606,6 +606,8 @@ interface LocalSession extends SessionState {
   toldLast?: Map<string, string>;
   /** What it last heard of a trial: `Notice.tried`, the state by what it is of. */
   heard?: Map<string, string>;
+  /** The `clientId|path` of each conflict it was told to leave to that teammate: `Notice.goOn`. At the end of its turn it is its own. */
+  left?: Set<string>;
   /** Edits whose check before them nobody has heard yet: the declarations they touch, by path. */
   unheard?: Map<string, string[] | null>;
   /** Its subagents, by `agent_id`. Each has a context of its own, so what one was told no other knows. */
@@ -2082,6 +2084,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Of a notice that a file does not merge: `clientId|path`. */
   const trialKey = (n: Notice): string | null => (n.hold && n.id.startsWith('trial|') ? n.id.slice('trial|'.length, n.id.lastIndexOf('|')) : null);
 
+  const trialOf = (n: Notice): { peer: Presence | undefined; path: string } => {
+    const [id = '', ...path] = trialKey(n)?.split('|') ?? [];
+    return { peer: peers.get(id), path: path.join('|') };
+  };
+
   /** A notice ages out, except that a file does not merge: that is news to a later session for as long as it holds (#6), and no longer (#218). */
   const isCurrent = (n: Notice): boolean => {
     const key = trialKey(n);
@@ -2141,6 +2148,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return key && !toldTrial.has(key) ? key : null;
   };
 
+  /** Whether a conflict on lines that both wrote is for that teammate to solve at this moment: at work, and with a copy of the file that can be built on this one. */
+  const isTheirs = (n: Notice): boolean => {
+    const { peer, path } = trialOf(n);
+    return !!n.goOn && !!peer && isCurrent(n) && isAtWork(peer) && !buildsOn(peer).some((on) => on.files.some((file) => file.path === path));
+  };
+
   /** The notices a session has yet to hear. That a conflict ended is news only to one that can have heard of it. */
   const unheardBy = (s: LocalSession): Notice[] => {
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !(n.at < s.began && endedKey(n)));
@@ -2175,8 +2188,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * Everything waiting for an agent in this checkout: notices from other
    * checkouts (once per session) and teammates' notes (once, then acknowledged
    * so the relay stops redelivering them). `edited`: the files the call it goes with changed. `visiting`: see HookInput.
+   * `ending`: the turn ends, and nothing is left to a teammate any more.
    */
-  const takeMail = (s: LocalSession, edited: string[] = [], visiting = false): string[] => {
+  const takeMail = (s: LocalSession, edited: string[] = [], visiting = false, ending = false): string[] => {
     notices = notices.filter((n) => {
       const key = trialKey(n);
       if (isCurrent(n)) return true;
@@ -2222,13 +2236,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // Two plans from one checkout can make the same sentence.
     const lines = [...new Set(fresh
       .filter((n) => !counted.has(n) && !older.has(n))
-      .map(({ id, text: first, again, goOn }) => {
-        const peer = goOn && peers.get(id.split('|')[1] ?? '');
-        const text = peer && isAtWork(peer) ? goOn : first;
+      .map((n) => {
+        const { text, again } = n;
         if (!again) return text;
-        if (s.toldLast?.get(again.topic) === again.state) return again.text;
-        (s.toldLast ??= new Map()).set(again.topic, again.state);
-        return text;
+        const goOn = !ending && isTheirs(n) ? n.goOn : undefined;
+        if (goOn) (s.left ??= new Set()).add(trialKey(n) as string);
+        else s.left?.delete(trialKey(n) ?? '');
+        // It is to undo that change for a third one: not to leave it as well.
+        if (goOn && notices.some((other) => other.again && trialOf(other).path === trialOf(n).path && isCurrent(other) && !isTheirs(other))) return again.text;
+        const state = goOn ? 'left' : again.state;
+        if (s.toldLast?.get(again.topic) === state) return again.text;
+        (s.toldLast ??= new Map()).set(again.topic, state);
+        return goOn ?? text;
       }))];
     // Several that say in full how to build one file on a teammate: one of them can be followed (#469). What is deleted here can be built on all.
     const ways = fresh.flatMap((n) => {
@@ -2443,7 +2462,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const editKey = editKeyOf(tool, call);
       // In conflict already with main, or not changed here, so that main did that: `coop adopt` leaves such a file out.
       const unchanged = !own.lights.some((light) => light.kind === 'edit' && light.path === path);
-      const adoptable = new Set(hits.filter((hit) => canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
+      // Who is told to build on this checkout is not one to build on, but for what they deleted (#910).
+      const follows = ({ peer }: Hit) => !!forecasts.get(peer.clientId)?.rewrite && notices.some((n) => n.id.startsWith(`trial|${peer.clientId}|`) && isTheirs(n));
+      const adoptable = new Set(hits.filter((hit) => !follows(hit) && canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
       const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
       if (decision.deny) {
         // What the stop just said is not said again when the edit goes through as it is. 0 for what it called not known yet, also when an earlier stop knew it (#353).
@@ -2571,6 +2592,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const stale = [told, holdAdded(s, followable(above.added.filter(({ peer }) => !over.has(peer)), ({ path }) => path, taken), told)].filter(Boolean).join('\n');
         // Of a branch built on this one, nothing: its agent is held for it.
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join('\n');
+        // The rest is done: what it was told to leave, and still conflicts, is news once more.
+        for (const n of notices) {
+          const { peer, path } = trialOf(n);
+          if (!peer || !canAdoptFrom(peer, path) || !s.left?.delete(trialKey(n) ?? '')) continue;
+          s.seen.delete(`notice|${n.id}`);
+          if (n.tried) s.heard?.delete(n.tried.of);
+        }
         const news = inbox.length > 0 || notices.some((n) => n.hold && !n.main && !isTrialOf(n, mains) && isCurrent(n) && isNews(s, n));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
         if (!news && !warning && !stale) return null;
@@ -2578,7 +2606,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Only when something arrived: takeMail marks what it returns as told.
         const arrived =
           (news || warning) &&
-          `coop: before you finish, this arrived since your last step:\n${[...takeMail(s), warning].filter(Boolean).join('\n')}\n` +
+          `coop: before you finish, this arrived since your last step:\n${[...takeMail(s, [], false, true), warning].filter(Boolean).join('\n')}\n` +
             `If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
         return { decision: 'block', reason: [stale, arrived].filter(Boolean).join('\n') };
       }

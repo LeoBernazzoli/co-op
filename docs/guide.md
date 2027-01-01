@@ -475,6 +475,7 @@ As it writes or edits such code, the agent is told which names, and in which fil
 co-op can only speak to an agent at a tool call. An agent that has made its last one would not hear that the other side has since moved. So the files both sides changed are tried once more when it is about to finish. The agent is kept from finishing, once for each of these:
 
 - a file stopped merging, and not only because `main` and the teammate's version conflict: that is theirs to solve, when they merge `main`;
+- a conflict that it was told [to leave to the teammate](#trials-after-the-edit) is still there, and it can build on the teammate's version;
 - a teammate's note arrived in the meantime;
 - the agent of a teammate who shares no code went ahead with an overlapping edit;
 - its code still uses [names that a teammate's version removed](#when-the-warning-comes), and that version can be built on. The agent is held for this even if it was told of the names earlier;

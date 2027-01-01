@@ -81,3 +81,54 @@ test('when both write the same lines at once, one is told to go on and the other
   assert.match(later, /build on their version: undo your change/);
   assert.doesNotMatch(later, /both at work/);
 });
+
+const GO_ON = /leave your change as it is and go on/;
+const buildOn = ({ name }) => new RegExp(`build on their version: undo your change to those lines, run \`coop adopt --all --from ${name}\``);
+
+test('the one told to go on is not sent to build on the other at its next edit, and is at the end of its turn, if it still conflicts', async (t) => {
+  const { alice, bob, write } = await setup(t, ['alice', 'bob']);
+  await write(bob, LIST, third(bob.name));
+  writeFileSync(join(alice.clone, LIST), third(alice.name));
+  assert.match(await said(alice), GO_ON);
+
+  await write(bob, NOTE, 'export const note = 2\n');
+  const edit = () => alice.hook('PreToolUse', { tool: 'Edit', file: NOTE, toolInput: { old_string: 'note = 1', new_string: 'note = 3' } });
+  const { permissionDecision, permissionDecisionReason } = (await edit()).json.hookSpecificOutput;
+  assert.equal(permissionDecision, 'deny');
+  assert.match(permissionDecisionReason, /note = 2[\s\S]*their version is not one to build on here\. If your task needs it, go on with it/);
+  assert.doesNotMatch(permissionDecisionReason, /coop adopt/);
+  assert.notEqual((await edit()).json?.hookSpecificOutput?.permissionDecision, 'deny');
+
+  const end = (await alice.hook('Stop')).json?.reason ?? '';
+  assert.match(end, buildOn(bob));
+  assert.doesNotMatch(end, GO_ON);
+  assert.equal((await alice.hook('Stop')).json, null, 'once');
+});
+
+test('of three who wrote the same lines, nobody is told both to undo that change and to leave it', async (t) => {
+  const { alice, bob, carol } = await setup(t);
+  for (const dev of [alice, bob, carol]) writeFileSync(join(dev.clone, LIST), third(dev.name));
+  for (const dev of [alice, bob, carol]) await dev.who();
+  // As a session that comes later hears it: all at once.
+  const hear = async (dev) => {
+    let heard = '';
+    await waitFor(async () => (heard += await said(dev)).split('would not merge').length === 3, { what: `${dev.name} to hear of both` });
+    return (await dev.hook('PostToolUse', { tool: 'Bash', session: 'later' })).stdout;
+  };
+  const heard = await hear(bob);
+  assert.match(heard, /would not merge with carol's/);
+  assert.match(heard, buildOn(alice));
+  assert.doesNotMatch(heard, GO_ON);
+  assert.match(await hear(alice), GO_ON);
+});
+
+test('nobody is told to leave it to a teammate whose copy of the file is from a third', async (t) => {
+  const { alice, bob, carol, write, adopt } = await setup(t);
+  await write(carol, LIST, FILES[LIST].replace('fifth', 'fifthOfCarol'));
+  await adopt(bob, '--all', '--from', carol.name);
+  await write(bob, LIST, third(bob.name).replace('fifth', 'fifthOfCarol'));
+  writeFileSync(join(alice.clone, LIST), third(alice.name));
+  const heard = await said(alice);
+  assert.match(heard, buildOn(bob));
+  assert.doesNotMatch(heard, GO_ON);
+});
