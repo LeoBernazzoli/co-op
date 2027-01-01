@@ -2470,6 +2470,17 @@ test('Python: a renamed field of a pydantic model is told, and only where the mo
 
   // Safe configuration and non-alias Field() options still tell.
   for (const was of [
+    'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(extra="forbid")\n' + body,
+    'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(extra="ignore")\n' + body,
+    'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(extra=\'forbid\')\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config = dict(extra="forbid")\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config = {"extra": "forbid"}\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config = {"extra": "ignore"}\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        extra = "forbid"\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        extra = "ignore"\n' + body,
+    'from pydantic import BaseModel, Extra\n\nclass Order(BaseModel):\n    class Config:\n        extra = Extra.forbid\n' + body,
+    'from pydantic import BaseModel, Extra\n\nclass Order(BaseModel):\n    class Config:\n        extra = Extra.ignore\n' + body,
+    'import pydantic\n\nclass Order(pydantic.BaseModel):\n    class Config:\n        extra = pydantic.Extra.forbid\n' + body,
     'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(frozen=True)\n' + body,
     'from pydantic import BaseModel, Field\n\nclass Order(BaseModel):\n    total: int = Field(default=0, description="alias of sum")\n    note: str = ""\n',
     'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        orm_mode = True\n' + body,
@@ -2477,7 +2488,7 @@ test('Python: a renamed field of a pydantic model is told, and only where the mo
     'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    total: int\n    note: str = ""\n    @property\n    def label(self): return self.note\n',
   ]) assert.deepEqual(await ask('def line(order: Order): return order.total', was), ['Order.total'], was);
 
-  // Silent when base is not solely pydantic.BaseModel, decorated, or has aliases / extra / alias_generator.
+  // Silent when base is not solely pydantic.BaseModel, decorated, or has aliases / open or unknown extra / alias_generator.
   for (const was of [
     order('Base'),
     order('BaseModel, Mixin'),
@@ -2493,12 +2504,15 @@ test('Python: a renamed field of a pydantic model is told, and only where the mo
     'from pydantic import BaseModel, Field\n\nclass Order(BaseModel):\n    total: int = Field(validation_alias="t")\n',
     'from pydantic import BaseModel, Field\n\nclass Order(BaseModel):\n    total: int = Field(serialization_alias="t")\n',
     'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(extra="allow")\n' + body,
+    'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(extra=MODE)\n' + body,
     'from pydantic import BaseModel, ConfigDict\n\nclass Order(BaseModel):\n    model_config = ConfigDict(alias_generator=str)\n' + body,
-    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config = {"extra": "forbid"}\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config = {"extra": MODE}\n' + body,
     'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config: dict = {"extra": "allow"}\n' + body,
     'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config = SHARED_CONFIG\n' + body,
     'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    model_config = load_config()\n' + body,
     'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        extra = "allow"\n' + body,
+    'from pydantic import BaseModel, Extra\n\nclass Order(BaseModel):\n    class Config:\n        extra = Extra.allow\n' + body,
+    'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        extra = MODE\n' + body,
     'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        alias_generator = str\n' + body,
     'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config:\n        fields = {"total": {"alias": "t"}}\n' + body,
     'from pydantic import BaseModel\n\nclass Order(BaseModel):\n    class Config(BaseConfig):\n        pass\n' + body,

@@ -964,7 +964,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **Python**
 
-- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `extra`, or `alias_generator` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` in a `for`, or a value made by it (`loan = Loan(...)`). Or they are given to it by name (`Loan(due=...)`).
+- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `alias_generator`, or an `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` in a `for`, or a value made by it (`loan = Loan(...)`). Or they are given to it by name (`Loan(due=...)`).
 - Members and methods of an imported enum, read on the enum itself: `Status.ACTIVE`. Its only base is `Enum`, `IntEnum`, `StrEnum`, `Flag` or `IntFlag` of the standard library, alone or with `str` or `int` beside it.
 - The parameters a function now requires or no longer has, against what each call gives by position and by name.
 
@@ -1041,7 +1041,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **Python**
 
-- A class with a base class, or whose attributes are made by code. The exceptions are an enum as described above, when it has no decorator and its file calls no `setattr()` on it, and a pydantic `BaseModel` as described above, when it has no decorator, aliases, `extra`, or `alias_generator`.
+- A class with a base class, or whose attributes are made by code. The exceptions are an enum as described above, when it has no decorator and its file calls no `setattr()` on it, and a pydantic `BaseModel` as described above, when it has no decorator, aliases, `alias_generator`, or `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore`.
 - A function with a decorator, `*args` or `**kwargs`, and a call with `*` or `**`.
 - A name that is assigned twice.
 - A field that a dataclass now requires, in a call that makes one without it.

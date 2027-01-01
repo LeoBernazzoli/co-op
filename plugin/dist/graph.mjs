@@ -4475,16 +4475,30 @@ function commonNames(root) {
   return names;
 }
 var children = (node) => (node?.namedChildren ?? []).filter((child) => child !== null && child.type !== "comment" && child.type !== "line_continuation");
+var isClosedExtra = (value) => {
+  if (!value) return false;
+  if (value.type === "string") return /^(["'])(forbid|ignore)\1$/.test(value.text);
+  if (value.type === "attribute") return /^(?:[A-Za-z_]\w*\.)*Extra\.(forbid|ignore)$/.test(value.text);
+  return false;
+};
 function hasModelConfig(value) {
   if (!value) return true;
   if (value.type === "call") {
     const callee = value.childForFieldName("function")?.text ?? "";
     const args2 = value.childForFieldName("arguments");
     if (!/(^|\.)ConfigDict$|^dict$/.test(callee) || args2?.type !== "argument_list") return true;
-    return children(args2).some((arg) => arg.type !== "keyword_argument" || /^(extra|alias_generator)$/.test(arg.childForFieldName("name")?.text ?? ""));
+    return children(args2).some((arg) => {
+      if (arg.type !== "keyword_argument") return true;
+      const name2 = arg.childForFieldName("name")?.text ?? "";
+      return name2 === "alias_generator" || name2 === "extra" && !isClosedExtra(arg.childForFieldName("value"));
+    });
   }
   if (value.type === "dictionary") {
-    return children(value).some((entry) => entry.type !== "pair" || entry.childForFieldName("key")?.type !== "string" || /^(extra|alias_generator)$/.test(entry.childForFieldName("key").text.replace(/^(["'])(.*)\1$/, "$2")));
+    return children(value).some((entry) => {
+      if (entry.type !== "pair" || entry.childForFieldName("key")?.type !== "string") return true;
+      const key = entry.childForFieldName("key").text.replace(/^(["'])(.*)\1$/, "$2");
+      return key === "alias_generator" || key === "extra" && !isClosedExtra(entry.childForFieldName("value"));
+    });
   }
   return true;
 }
@@ -4495,7 +4509,8 @@ function hasModelConfigClass(definition) {
     const inner = statement.type === "expression_statement" ? children(statement)[0] : statement;
     if (inner?.type === "assignment") {
       const left = inner.childForFieldName("left");
-      if (left?.type !== "identifier" || /^(extra|alias_generator|fields)$/.test(left.text)) return true;
+      if (left?.type !== "identifier" || /^(alias_generator|fields)$/.test(left.text)) return true;
+      if (left.text === "extra" && !isClosedExtra(inner.childForFieldName("right"))) return true;
     } else if (inner?.type !== "string" && inner?.type !== "pass_statement") return true;
   }
   return false;

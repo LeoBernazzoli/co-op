@@ -542,17 +542,33 @@ export function commonNames(root: Node): Set<string> {
 
 const children = (node: Node | null | undefined): Node[] => (node?.namedChildren ?? []).filter((child): child is Node => child !== null && child.type !== 'comment' && child.type !== 'line_continuation');
 
-/** Whether a `model_config` value may add or rename fields (`extra`, `alias_generator`, or anything not read literally). */
+/** Whether an `extra` configuration value forbids or ignores unknown fields (so no unstated names exist). */
+const isClosedExtra = (value: Node | null | undefined): boolean => {
+  if (!value) return false;
+  if (value.type === 'string') return /^(["'])(forbid|ignore)\1$/.test(value.text);
+  if (value.type === 'attribute') return /^(?:[A-Za-z_]\w*\.)*Extra\.(forbid|ignore)$/.test(value.text);
+  return false;
+};
+
+/** Whether a `model_config` value may add or rename fields (`extra` other than forbid/ignore, `alias_generator`, or anything not read literally). */
 function hasModelConfig(value: Node | null): boolean {
   if (!value) return true;
   if (value.type === 'call') {
     const callee = value.childForFieldName('function')?.text ?? '';
     const args = value.childForFieldName('arguments');
     if (!/(^|\.)ConfigDict$|^dict$/.test(callee) || args?.type !== 'argument_list') return true;
-    return children(args).some((arg) => arg.type !== 'keyword_argument' || /^(extra|alias_generator)$/.test(arg.childForFieldName('name')?.text ?? ''));
+    return children(args).some((arg) => {
+      if (arg.type !== 'keyword_argument') return true;
+      const name = arg.childForFieldName('name')?.text ?? '';
+      return name === 'alias_generator' || (name === 'extra' && !isClosedExtra(arg.childForFieldName('value')));
+    });
   }
   if (value.type === 'dictionary') {
-    return children(value).some((entry) => entry.type !== 'pair' || entry.childForFieldName('key')?.type !== 'string' || /^(extra|alias_generator)$/.test(entry.childForFieldName('key')!.text.replace(/^(["'])(.*)\1$/, '$2')));
+    return children(value).some((entry) => {
+      if (entry.type !== 'pair' || entry.childForFieldName('key')?.type !== 'string') return true;
+      const key = entry.childForFieldName('key')!.text.replace(/^(["'])(.*)\1$/, '$2');
+      return key === 'alias_generator' || (key === 'extra' && !isClosedExtra(entry.childForFieldName('value')));
+    });
   }
   return true;
 }
@@ -565,7 +581,8 @@ function hasModelConfigClass(definition: Node): boolean {
     const inner = statement.type === 'expression_statement' ? children(statement)[0] : statement;
     if (inner?.type === 'assignment') {
       const left = inner.childForFieldName('left');
-      if (left?.type !== 'identifier' || /^(extra|alias_generator|fields)$/.test(left.text)) return true;
+      if (left?.type !== 'identifier' || /^(alias_generator|fields)$/.test(left.text)) return true;
+      if (left.text === 'extra' && !isClosedExtra(inner.childForFieldName('right'))) return true;
     } else if (inner?.type !== 'string' && inner?.type !== 'pass_statement') return true;
   }
   return false;
