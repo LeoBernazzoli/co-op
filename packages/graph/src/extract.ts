@@ -220,11 +220,19 @@ function readableRust(source: string): string {
   });
 }
 
+/** `lazy import json`, `lazy from a import b`, as from Python 3.15: the word, which the grammar does not know. */
+const PYTHON_LAZY_IMPORT = /^([ \t]*)lazy([ \t]+)(import|from)\b/gm;
+
+/** The same code with the word `lazy` given up for spaces after the keyword: the indentation, which counts in Python, stays, and so does the line. */
+function withoutLazy(source: string): string {
+  return source.replace(PYTHON_LAZY_IMPORT, (_, indent: string, gap: string, keyword: string) => indent + keyword + ' '.repeat(4 + gap.length));
+}
+
 /** The same code, as long, without what a grammar takes for an error although the language does not. */
 function readable(source: string, grammar: Grammar, parser: Parser): string {
   // `len` takes any value, and is no name of the package either.
   if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
-  if (grammar === 'python') return withoutDefaults(source);
+  if (grammar === 'python') return withoutDefaults(withoutLazy(source));
   if (grammar === 'java') return withoutUnsupportedJava(source);
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
