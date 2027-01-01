@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+761443411e" : "dev";
+var BUILD = true ? "2.0.8+75915b0696" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1472,7 +1472,50 @@ function shownAddress(raw) {
 }
 var NOT_IN_OWN_FILE = { server: "server_url", serverUrl: "server_url", teamToken: "team_token", displayName: "display_name", sharePrompt: "share_prompt", sharePlan: "share_plan", shareCode: "share_code" };
 var NOT_IN_REPOSITORY_FILE = { server_url: "server", serverUrl: "server", share_code: "shareCode" };
+var SWITCHES = ["share_prompt", "share_plan", "share_code", "adopt"];
+var SWITCH_VALUES = /* @__PURE__ */ new Set(["true", "1", "yes", "on", "false", "0", "no", "off"]);
+var normKey = (name) => name.toLowerCase().replace(/[\s_-]+/g, "");
+var editDistance = (a, b) => {
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return row[b.length];
+};
+var nearSwitch = (key2) => {
+  if (SWITCHES.includes(key2) || Object.hasOwn(NOT_IN_OWN_FILE, key2)) return null;
+  const norm = normKey(key2);
+  let best = null;
+  for (const sw of SWITCHES) {
+    const swNorm = normKey(sw);
+    const maxDist = swNorm.length <= 5 ? 1 : 2;
+    const dist = editDistance(norm, swNorm);
+    if (dist <= maxDist && (!best || dist < best.dist)) best = { name: sw, dist };
+  }
+  return best?.name ?? null;
+};
 var misnamed = (file, names, where) => Object.entries(names).flatMap(([wrong, right]) => file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []);
+var ownSwitchNotes = (file, read) => {
+  if (!file) return [];
+  const notes = [];
+  for (const key2 of Object.keys(file)) {
+    const right = nearSwitch(key2);
+    if (right && !Object.hasOwn(file, right)) notes.push(`"${key2}" in ~/.coop/config.json does not count: there it is called "${right}"`);
+  }
+  for (const key2 of SWITCHES) {
+    const value = read(key2);
+    if (value !== void 0 && !SWITCH_VALUES.has(value.toLowerCase())) {
+      notes.push(`"${key2}" in ~/.coop/config.json is neither on nor off, so it counts as ${key2 === "share_code" ? "off" : "on"}`);
+    }
+  }
+  return notes;
+};
 function ownFile(server) {
   const file = readJson(join3(homedir(), ".coop", "config.json"));
   const read = (key2) => String(file?.[key2] ?? "").trim() || void 0;
@@ -1487,7 +1530,7 @@ function ownFile(server) {
     own,
     ignores: (key2) => read(key2) !== void 0 && own(key2) === void 0,
     problem: !file ? FILE_NOT_VALID : read("team_token") && !named2 ? INVITE_NOT_WHOLE : null,
-    unknown: misnamed(file, NOT_IN_OWN_FILE, "~/.coop/config.json")
+    unknown: [...misnamed(file, NOT_IN_OWN_FILE, "~/.coop/config.json"), ...ownSwitchNotes(file, read)]
   };
 }
 async function resolveConfig(repo) {
