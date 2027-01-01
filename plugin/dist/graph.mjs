@@ -6079,10 +6079,39 @@ function withPlainTypeArguments(source, parser) {
   }
   return out2 + source.slice(done);
 }
-var JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|\{/gu;
-function withoutModuleImports(source) {
+var JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
+var JAVA_ANNOTATION = /@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?/yu;
+var JAVA_SPACE = /\s*/y;
+function withoutUnsupportedJava(source) {
   let inType = false;
-  return source.replace(JAVA_TOKEN, (token) => {
+  const beforeVarargs = /* @__PURE__ */ new Map();
+  const scanVarargs = (start2) => {
+    let pos = start2;
+    const seen = [];
+    let result = false;
+    for (; ; ) {
+      if (beforeVarargs.has(pos)) {
+        result = beforeVarargs.get(pos);
+        break;
+      }
+      seen.push(pos);
+      JAVA_SPACE.lastIndex = pos;
+      pos += JAVA_SPACE.exec(source)[0].length;
+      if (source.startsWith("...", pos)) {
+        result = true;
+        break;
+      }
+      JAVA_ANNOTATION.lastIndex = pos;
+      if (!JAVA_ANNOTATION.test(source)) break;
+      pos = JAVA_ANNOTATION.lastIndex;
+    }
+    for (const at of seen) beforeVarargs.set(at, result);
+    return result;
+  };
+  return source.replace(JAVA_TOKEN, (token, offset) => {
+    if (token.startsWith("@")) {
+      return (beforeVarargs.has(offset) ? beforeVarargs.get(offset) : scanVarargs(offset)) ? token.replace(/./g, " ") : token;
+    }
     inType ||= token === "{";
     return token.startsWith("import") && !inType ? token.replace(/./g, " ") : token;
   });
@@ -6098,7 +6127,7 @@ function readableRust(source) {
 function readable(source, grammar, parser) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
   if (grammar === "python") return withoutDefaults(source);
-  if (grammar === "java") return withoutModuleImports(source);
+  if (grammar === "java") return withoutUnsupportedJava(source);
   if (grammar === "rust") return readableRust(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
   return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"), parser);

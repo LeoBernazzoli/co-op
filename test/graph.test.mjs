@@ -1330,6 +1330,27 @@ test('Java: an import of a module, as from Java 25, does not hide the file (#725
   assert(read('import module java.base;', 'imports', odd).symbols.some((symbol) => symbol.name === 'Cart.price'));
 });
 
+test('Java: a type-use annotation before varargs, as in JSpecify, does not hide the file (#799)', () => {
+  const read = (rest, check = 'imports') => extract('Labels.java', `package shop;\n${rest}`, check);
+  const pairs = [
+    ['a method', 'public class Labels { public static String all(String @Nullable ... names) { return Names.join("a"); } }', 'public class Labels { public static String all(String... names) { return Names.join("a"); } }'],
+    ['annotated type and varargs', 'public class Labels { public static @Nullable Object all(@Nullable Object @Nullable ... args) { return Names.join(args); } }', 'public class Labels { public static Object all(Object... args) { return Names.join(args); } }'],
+    ['wildcard and no space', 'public class Labels { public static Class<?> all(Class<?> @Nullable... types) { return Names.get(types); } }', 'public class Labels { public static Class<?> all(Class<?>... types) { return Names.get(types); } }'],
+    ['full name', 'public class Labels { public static String all(String @org.jspecify.annotations.Nullable ... names) { return Names.join("a"); } }', 'public class Labels { public static String all(String... names) { return Names.join("a"); } }'],
+    ['a chain of annotations', 'public class Labels { public static String all(String @Nullable @ReadOnly ... names) { return Names.join("a"); } }', 'public class Labels { public static String all(String... names) { return Names.join("a"); } }'],
+    ['a constructor', 'public class Labels { public Labels(String @Nullable ... names) { this.names = names; } }', 'public class Labels { public Labels(String... names) { this.names = names; } }'],
+    ['a record', 'public record Labels(String @Nullable ... names) { public String all() { return Names.join("a"); } }', 'public record Labels(String... names) { public String all() { return Names.join("a"); } }'],
+  ];
+  for (const [label, annotated, plain] of pairs) {
+    assert.deepEqual(read(annotated, 'imports'), read(plain, 'imports'), `${label}: what it uses`);
+    assert.deepEqual(read(annotated, 'exports'), read(plain, 'exports'), `${label}: what it exports`);
+  }
+  const called = read('public class Labels { public static String all(String @Nullable ... names) { return Names.join("a"); } void go() { Labels.all("a", "b", "c"); } }', 'exports');
+  assert.deepEqual(called.takes.get('Labels.all'), [{ params: ['...'], min: 0, max: Infinity }]);
+  assert.deepEqual(read('public class Labels { public static String all(String @Nullable ... names) { return Names.join("a"); }', 'imports'), null, 'half written');
+  assert.equal(extract('Labels.java', 'package shop;\npublic class Labels { public static String all(String @Nullable ... names) { return Names.join("a"); }', undefined).broken, true, 'half written');
+});
+
 test('Java: what a file uses, by the types it declares; silent where the text does not tell (#140)', () => {
   const inside = (body, head = 'class Desk') => usedTypes('Desk.java', `package app;\nimport shed.stock.Ledger;\nimport static shed.stock.Sizes.max;\n${head} {\n${body}\n}\n`).filter((name) => !/^(Ledger|Sizes|Sizes\.max)$/.test(name));
   assert.deepEqual(inside('int f(Ledger l) { return l.find("a").free() + Ledger.Kind.IN.code + max(1, 2); }'), ['Ledger find() free(0)', 'Ledger.find(1)', 'Ledger Kind IN code', 'Ledger.Kind.IN', 'Ledger.Kind.IN.code', 'Ledger Kind IN', 'Ledger.Kind', 'max(2)']);

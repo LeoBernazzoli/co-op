@@ -1617,7 +1617,7 @@ Run `install` again to change an option, or from a newer `coop-server.cjs` to up
 - **To change the port** when you had given an `--address`, give that again too, with the new port.
 - **The Node.js it was installed with is gone**, as after an update with nvm or fnm. Run `install` again.
 - **The new port is in use or needs an administrator, `--host` is not an address of this machine, the certificate and key do not load as a pair, a file cannot be written (a full disk), or the new relay does not start.** `install` says so, and the relay that ran goes on as it was.
-- **To remove the service**, `coop-server uninstall` stops the relay and removes the three files above. The database and the log stay.
+- **To remove the service**, `coop-server uninstall` stops the relay and removes the three files above. The database and the log stay. When the relay cannot be stopped, it says so and removes nothing: run it again once that is solved.
 
 #### On each system
 

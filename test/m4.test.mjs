@@ -178,3 +178,38 @@ test('decisions are few and lasting: the hourly limit is enforced', async () => 
   assert.ok(refused, 'the relay must refuse a checkout that records too many decisions');
   assert.match(refused.stderr, /limit reached: 30 decisions per hour/);
 });
+
+test('#831: a decision can name a declaration on the first command after a stop', async () => {
+  for (const query of [`${TOOLBAR}#Toolbar`, 'Toolbar']) {
+    await alice.stop();
+    const recorded = await alice.coop('decide', query, 'Keep the keyboard shortcuts.');
+    assert.equal(recorded.code, 0, recorded.stderr);
+    assert.match(recorded.stdout, /recorded for src\/Toolbar\.tsx#Toolbar/);
+  }
+
+  await alice.stop();
+  const found = await alice.coop('decisions', 'Toolbar', '--json');
+  assert.equal(found.code, 0, found.stderr);
+  const report = JSON.parse(found.stdout);
+  assert.equal(report.node, `${TOOLBAR}#Toolbar`);
+  assert.ok(report.decisions.some((d) => d.text === 'Keep the keyboard shortcuts.'));
+
+  await alice.stop();
+  const missing = await alice.coop('decide', `${TOOLBAR}#Missing`, 'x');
+  assert.equal(missing.code, 1, missing.stderr);
+  assert.match(missing.stderr, /src\/Toolbar\.tsx declares nothing called "Missing"/);
+});
+
+test('#831: a bare declaration still needs the graph', async () => {
+  const off = developer('alice', alice.clone, relay, TOKEN, { COOP_GRAPH: 'off' });
+  for (const args of [['decide', 'Toolbar', 'x'], ['decisions', 'Toolbar']]) {
+    await off.stop();
+    const result = await off.coop(...args);
+    assert.equal(result.code, 1, result.stderr);
+    assert.match(result.stderr, /no file or declaration called "Toolbar"/);
+  }
+  await off.stop();
+  const file = await off.coop('decide', README, 'Leave the examples in the guide.');
+  assert.equal(file.code, 0, file.stderr);
+  assert.match(file.stdout, /recorded for README\.md/);
+});
