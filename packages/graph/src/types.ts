@@ -425,7 +425,12 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       if (type) use(type);
       if (node.type !== 'generic_name') return;
     }
-    if (node.type === 'method_invocation' && !node.childForFieldName('object')) {
+    if (java && node.type === 'switch_label') {
+      // Both a switch rule and a statement group put the label directly under the switch block's child.
+      const expression = parent.parent?.parent;
+      const selector = expression?.type === 'switch_expression' ? expression.childForFieldName('condition') : null;
+      for (const label of named(node)) if (label.type === 'identifier') member(selector, label.text);
+    } else if (node.type === 'method_invocation' && !node.childForFieldName('object')) {
       // `max(1)` of a static import, unless a method of that name can be there without one.
       const name = node.childForFieldName('name')?.text ?? '';
       if (info.imports.some((item) => item.local === name) && !scopes.some((scope) => scope.open) && !info.symbols.some((symbol) => symbol.name.endsWith(`.${name}`))) use(name, argumentsOf(node));

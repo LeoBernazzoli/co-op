@@ -6005,7 +6005,11 @@ function usesOf2(root, java, info2) {
       if (type) use(type);
       if (node.type !== "generic_name") return;
     }
-    if (node.type === "method_invocation" && !node.childForFieldName("object")) {
+    if (java && node.type === "switch_label") {
+      const expression = parent.parent?.parent;
+      const selector = expression?.type === "switch_expression" ? expression.childForFieldName("condition") : null;
+      for (const label of named(node)) if (label.type === "identifier") member(selector, label.text);
+    } else if (node.type === "method_invocation" && !node.childForFieldName("object")) {
       const name2 = node.childForFieldName("name")?.text ?? "";
       if (info2.imports.some((item) => item.local === name2) && !scopes.some((scope) => scope.open) && !info2.symbols.some((symbol) => symbol.name.endsWith(`.${name2}`))) use(name2, argumentsOf(node));
     } else if (node.type === "method_invocation") member(node.childForFieldName("object"), node.childForFieldName("name")?.text, argumentsOf(node));

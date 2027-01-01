@@ -1554,6 +1554,29 @@ test('Java: what a file uses, by the types it declares; silent where the text do
   assert.deepEqual(extract('A.java', 'enum A { B }').bases, { A: ['java.lang.Object', 'java.lang.Enum'] });
 });
 
+test('Java: unqualified enum constants in switch labels follow the selector type (#923)', async (t) => {
+  const base = {
+    'shop/Kind.java': 'package shop;\npublic enum Kind { IN, OUT }\n',
+    'shop/Crate.java': 'package shop;\npublic class Crate { public Kind getKind() { return Kind.IN; } }\n',
+    'shop/Order.java': 'package shop;\npublic class Order { public enum Status { OPEN, CLOSED } }\n',
+  };
+  const renamed = {
+    'shop/Kind.java': 'package shop;\npublic enum Kind { RECEIVED, OUT }\n',
+    'shop/Order.java': 'package shop;\npublic class Order { public enum Status { NEW, CLOSED } }\n',
+  };
+  const check = (body) => told(t, base, renamed, 'shop/Row.java', `package shop;\nclass Row { ${body} }\n`);
+  assert.deepEqual(await check('void f(Kind k) { switch (k) { case IN: break; default: break; } }'), ['Kind.IN']);
+  assert.deepEqual(await check('void f(Kind k) { Kind v = k; switch (v) { case OUT, IN -> {} } }'), ['Kind.IN']);
+  for (const value of ['kind', 'this.kind', 'crate.getKind()']) {
+    assert.deepEqual(await check(`Kind kind; int f(Crate crate) { return switch (${value}) { case IN -> 1; default -> 0; }; }`), ['Kind.IN'], value);
+  }
+  assert.deepEqual(await check('void f(Order.Status s) { switch (s) { case OPEN -> {} } }'), ['Order.Status.OPEN']);
+  assert.deepEqual(await check('enum Kind { IN } void f(Kind k) { switch (k) { case IN -> {} } }'), []);
+  assert.deepEqual(await check('static final int IN = 1; void f(int k) { switch (k) { case IN -> {} } }'), []);
+  assert.deepEqual(await check('void f(Kind k) { switch (k) { case OUT -> {} } }'), []);
+});
+
+
 test('Java: members after one or more record components are followed, while class fields stay silent (#909)', async (t) => {
   assert.deepEqual(extract('A.java', 'record A(int x) { }').bases, { A: ['java.lang.Object', 'java.lang.Record'] });
 
