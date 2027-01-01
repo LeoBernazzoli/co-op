@@ -28,7 +28,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test --test-concurrency=4 \"test/*.test.mjs\"",
+    "test": "npm run build && node scripts/test-part.mjs 1/1",
     "server": "node packages/server/dist/coop-server.cjs"
   },
   "devDependencies": {

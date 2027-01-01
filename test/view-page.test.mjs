@@ -30,6 +30,7 @@ class El {
   isEqualNode(other) { return this.tag === other.tag && this.className === other.className && this.textContent === other.textContent; }
   setAttribute(name, value) { if (name === 'data-key') this.dataset.key = value; }
   addEventListener(name, handler) { this[`on${name}`] = handler; }
+  scrollIntoView() {}
   querySelectorAll() { return []; }
 }
 
@@ -52,6 +53,7 @@ function open() {
   }
   const $ = (id) => (ids[id] ??= new PageEl(id));
   let answer;
+  let graphAnswer;
   let next;
   const page = {
     document: {
@@ -67,9 +69,10 @@ function open() {
     sessionStorage: { setItem() {} },
     clearTimeout() {},
     setTimeout: (again) => next(again),
-    fetch: async () => {
-      if (!answer) throw new TypeError('Failed to fetch');
-      return { ok: true, json: async () => answer };
+    fetch: async (url) => {
+      const body = String(url).startsWith('/graph') && graphAnswer ? graphAnswer : answer;
+      if (!body) throw new TypeError('Failed to fetch');
+      return { ok: true, json: async () => body };
     },
   };
   let again = () => runInNewContext(SCRIPT, page);
@@ -77,7 +80,8 @@ function open() {
     $('search').value = q;
     answer = { available: true, matches };
     await page.search(q);
-  }, poll: async (state) => { answer = state; again = await new Promise((resolve) => { next = resolve; again(); }); } };
+  }, poll: async (state) => { answer = state; again = await new Promise((resolve) => { next = resolve; again(); }); },
+  graph: async (report) => { graphAnswer = report; } };
 }
 
 test('the button to remove files added by hand keeps focus on redraw and gives it to the legend on removal', async () => {
@@ -154,6 +158,29 @@ test('orange is for two people on the same code, not for one who uses what the o
   assert.match(orange('side')[0], /^Barbar\.ts/);
 });
 
+test('the page marks capped Uses, Used by and Declares lists as 40+ and leaves short lists alone', async () => {
+  const { $, page, poll, graph } = open();
+  const node = { id: 'src/many.ts', path: 'src/many.ts', symbol: null, kind: 'file', lines: null, missing: false, decisions: 0, context: false, lights: [] };
+  const report = (declares, uses, usedBy) => ({ node: {
+    id: node.id, path: node.path, symbol: null, kind: 'file', lines: null, exported: false,
+    declares: Array.from({ length: declares }, (_, i) => ({ name: `f${i}`, kind: 'function', lines: [1, 2], changing: [] })),
+    uses: Array.from({ length: uses }, (_, i) => `use${i}.ts`), usedBy: Array.from({ length: usedBy }, (_, i) => `user${i}.ts`),
+    changing: [], near: [], plans: [], decisions: [],
+  } });
+  await poll(board({ nodes: [node] }));
+  await graph(report(40, 40, 40));
+  await page.select(node.id);
+  assert.match($('side').textContent, /Uses \(40\+\)/);
+  assert.match($('side').textContent, /Used by \(40\+\)/);
+  assert.match($('side').textContent, /Declares \(40\+\)/);
+
+  await graph(report(1, 2, 1));
+  await page.select(node.id);
+  assert.match($('side').textContent, /Uses \(2\)/);
+  assert.match($('side').textContent, /Used by \(1\)/);
+  assert.doesNotMatch($('side').textContent, /Declares \(/);
+});
+
 test('the board page uses singular "file" for one file in the code graph', async () => {
   const { $, poll } = open();
   await poll(board({ graph: { available: true, indexing: false, loading: false, indexed: 1, total: 1 } }));
@@ -181,7 +208,7 @@ test('search announces a summary once, without reading out every path', async ()
   await search('seven', ['file-7.ts']);
   assert.equal(status.textContent, '1 result for seven.');
   await search('missing', []);
-  assert.match(status.textContent, /^Nothing with that name/);
+  assert.match(status.textContent, /^No name or path with that text/);
   assert.equal(status.textContent, $('results').textContent);
   await search('', []);
   assert.equal(status.textContent, '');

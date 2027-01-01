@@ -4,13 +4,26 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync, spawn } from 'node:child_process';
 import fs, { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const COOP = join(ROOT, 'plugin', 'dist', 'coop.mjs');
 export const SERVER = join(ROOT, 'packages', 'server', 'dist', 'coop-server.cjs');
+
+// Whoever runs the tests can be an agent that co-op knows by a variable, or use co-op themselves: neither must reach what a test starts (#742).
+// What one sets for the tests on purpose stays: a seed, a wait, a trace.
+for (const name of Object.keys(process.env)) {
+  if (/^(CLAUDE|CODEX|CURSOR|COPILOT|OPENCODE|ANTIGRAVITY|DROID|DEVIN|GROK|COOP_(?!\w+_MS$|RANDOM_SEED$|TRACE$|DEBUG$))/i.test(name)) delete process.env[name];
+}
+const { HOME, USERPROFILE, GIT_CONFIG_GLOBAL } = process.env;
+process.env.GIT_CONFIG_GLOBAL ??= join(HOME ?? homedir(), '.gitconfig');
+// A home folder without a .coop. Not a new one: on Windows a daemon works in it, and nobody could delete it until that has ended.
+const NO_COOP = join(ROOT, 'test', 'fixtures');
+process.env.HOME = process.env.USERPROFILE = NO_COOP;
+/** What never starts co-op keeps its settings and its caches, unless a test has set a home folder itself. */
+const homeOf = (command) => (process.env.HOME === NO_COOP && /^(git|go|np[mx]|python3)$/.test(command) ? { HOME, USERPROFILE, GIT_CONFIG_GLOBAL } : {});
 
 // Apple's /usr/bin/git looks up the real git at every call, which takes three times as long as the call: the tests start the real one.
 if (process.platform === 'darwin') process.env.PATH = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim() + delimiter + process.env.PATH;
@@ -37,7 +50,7 @@ if (process.platform === 'win32') {
 
 export function run(command, args, { cwd, env, input } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd, env: { ...process.env, ...homeOf(command), ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => (stdout += chunk));

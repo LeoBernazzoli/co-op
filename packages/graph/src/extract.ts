@@ -68,10 +68,46 @@ function wasm(file: string, pkg: string): string {
 const GO_NEW_VALUE =
   /(?<!\.|func |\) )\bnew\((?!\s*(?:(?:\*|\[\w*\]|map\[[\w.*]+\]|(?:<-)?chan(?:<-)? )*[\p{L}_]\w*(?:\.\w+)?(?:\[[\p{L}_*[][^{()"]*\])?|\w+ [\w.[\]]+|(?:struct|interface) ?\{[^}]*\})\s*\))/gu;
 
+/** What `withoutDefaults` goes over as a whole: strings, comments, where type parameters start, and the signs in them. */
+const PYTHON_TOKEN =
+  /("""|''')(?:\\[^]|[^\\])*?\1|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|#.*|\b(?:class|def|type)\s+[\p{L}_][\p{L}\p{N}_]*\s*\[|[:=!<>]=|=\s*\*|[[\](){},:=]/gu;
+
+/** The same code without the defaults of type parameters, as from Python 3.13. What one names still counts as used: `[T = A]` becomes `[T : A]`, and `[T: A = B]` becomes `[T: A | B]`. */
+function withoutDefaults(source: string): string {
+  let depth = 0;
+  let bounded = false;
+  let given = false;
+  return source.replace(PYTHON_TOKEN, (token) => {
+    if (/^(class|def|type)\b/.test(token)) {
+      if (depth === 0) bounded = given = false;
+      depth += 1;
+      return token;
+    }
+    if (depth === 0) return token;
+    if (token === '[' || token === '(' || token === '{') {
+      depth += 1;
+      return token;
+    }
+    if (token === ']' || token === ')' || token === '}') {
+      depth -= 1;
+      return token;
+    }
+    if (depth !== 1) return token;
+    if (token === ',') bounded = given = false;
+    else if (token === ':') bounded = true;
+    else if (token.startsWith('=') && token !== '==' && !given) {
+      given = true;
+      return (bounded ? '|' : ':') + token.slice(1).replace('*', ' ');
+    }
+    return token;
+  });
+}
+
 /** The same code, as long, without what a grammar takes for an error although the language does not. */
 function readable(source: string, grammar: Grammar): string {
   // `len` takes any value, and is no name of the package either.
   if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
+  if (grammar === 'python') return withoutDefaults(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
   return source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *');
