@@ -5792,7 +5792,10 @@ function usesOf2(root, java, info2) {
         const inferred = type?.text === "var";
         bind(names, item.childForFieldName("name")?.text, item.childForFieldName("dimensions") ? null : inferred ? typeOf(java ? item.childForFieldName("value") : named(item).at(-1)) : typeName(type));
       }
-    } else if (/^(lambda_expression|inferred_parameters|record_pattern_component|type_pattern|spread_parameter)$/.test(node.type)) {
+    } else if (/^(type_pattern|record_pattern_component)$/.test(node.type)) {
+      const [written, name2] = named(node);
+      if (name2?.type === "identifier") bind(names, name2.text, typeName(written));
+    } else if (/^(lambda_expression|inferred_parameters|spread_parameter)$/.test(node.type)) {
       for (const item of node.type === "lambda_expression" ? field(node, "parameters") : named(node)) {
         if (/^(identifier|implicit_parameter|variable_declarator)$/.test(item.type)) bind(names, item.childForFieldName("name")?.text ?? item.text, null);
       }

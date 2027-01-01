@@ -1249,6 +1249,15 @@ test('Java: what a file uses, by the types it declares; silent where the text do
   const inside = (body, head = 'class Desk') => usedTypes('Desk.java', `package app;\nimport shed.stock.Ledger;\nimport static shed.stock.Sizes.max;\n${head} {\n${body}\n}\n`).filter((name) => !/^(Ledger|Sizes|Sizes\.max)$/.test(name));
   assert.deepEqual(inside('int f(Ledger l) { return l.find("a").free() + Ledger.Kind.IN.code + max(1, 2); }'), ['Ledger find() free(0)', 'Ledger.find(1)', 'Ledger Kind IN code', 'Ledger.Kind.IN', 'Ledger.Kind.IN.code', 'Ledger Kind IN', 'Ledger.Kind', 'max(2)']);
   assert.deepEqual(inside('Ledger own; void f(Object o) { own.a(); this.own.b(1); var l = new Ledger(1); l.c = 1; if (o instanceof Ledger m) m.d(); ((Ledger) o).e(); }'), ['Object', 'Ledger.a(0)', 'Ledger.b(1)', 'Ledger.Ledger(1)', 'Ledger.c', 'Ledger.d(0)', 'Ledger.e(0)']);
+  const cases = (body) => inside(`int f(Object o) { return switch (o) { ${body} default -> 0; }; }`).filter((name) => name !== 'Object');
+  assert.deepEqual(cases('case Ledger l -> l.a();'), ['Ledger.a(0)']);
+  assert.deepEqual(cases('case Ledger l when l.a() > 1 -> l.b(1);'), ['Ledger.a(0)', 'Ledger.b(1)'], 'with a guard');
+  assert.deepEqual(cases('case Ledger.Kind k -> k.a();'), ['Ledger.Kind', 'Ledger.Kind.a(0)'], 'a type inside another');
+  assert.deepEqual(cases('case Box<Ledger> b -> b.a();'), ['Box', 'Box.a(0)']);
+  assert.deepEqual(inside('void f(Object o) { switch (o) { case Ledger l: l.a(); break; default: } }'), ['Object', 'Ledger.a(0)'], 'the old form');
+  assert.deepEqual(cases('case Order(Ledger l, var total, Page(Box b, int n)) -> l.a() + total.x() + b.c() + n;'), ['Box', 'Ledger.a(0)', 'Box.c(0)'], 'the parts of a record, `var` without a type');
+  assert.deepEqual(inside('void f(Object o) { if (o instanceof Order(Ledger l, var total)) l.a(); }'), ['Object', 'Ledger.a(0)']);
+  for (const body of ['case Ledger s -> s.x(); case Box s -> s.x();', 'case Order(Ledger s, var n) -> s.x(); case Box s -> s.x();', 'case Ledger[] s -> s.x();']) assert(!cases(body).some((name) => name.includes('.x')), `${body}: ${cases(body)}`);
   for (const [body, head] of [
     ['void f(Ledger[] ls, Ledger... more) { ls.x(); more.x(); }'],
     ['Ledger own; void f() { all.forEach(own -> own.x()); }'],
