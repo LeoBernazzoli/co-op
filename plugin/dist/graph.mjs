@@ -4494,7 +4494,7 @@ function importedFields(root, imports) {
       const given = (kind === "call_expression" ? args2?.type === "arguments" ? args2.namedChildren : null : node.childrenForFieldName("attribute"))?.filter((child) => child?.type !== "comment");
       if (item && given && !given.some((child) => child?.type === "jsx_expression" || child?.type === "spread_element")) {
         if (kind === "call_expression") (item.calls ??= []).push(given.length);
-        else (item.jsx ??= []).push([...given.map((child) => child?.firstNamedChild?.text ?? ""), ...filled && kind === "jsx_opening_element" ? ["children"] : []]);
+        else (item.jsx ??= []).push([...given.map((child) => child?.firstNamedChild ? memberName(child.firstNamedChild) : ""), ...filled && kind === "jsx_opening_element" ? ["children"] : []]);
       }
     }
     if (cursor.gotoFirstChild()) {

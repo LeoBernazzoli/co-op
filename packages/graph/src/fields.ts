@@ -562,7 +562,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       if (item && given && !given.some((child) => child?.type === 'jsx_expression' || child?.type === 'spread_element')) {
         if (kind === 'call_expression') (item.calls ??= []).push(given.length);
         // What stands between the tags is the `children` prop.
-        else (item.jsx ??= []).push([...given.map((child) => child?.firstNamedChild?.text ?? ''), ...(filled && kind === 'jsx_opening_element' ? ['children'] : [])]);
+        else (item.jsx ??= []).push([...given.map((child) => (child?.firstNamedChild ? memberName(child.firstNamedChild) : '')), ...(filled && kind === 'jsx_opening_element' ? ['children'] : [])]);
       }
     }
     if (cursor.gotoFirstChild()) {

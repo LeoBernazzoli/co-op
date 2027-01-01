@@ -3156,6 +3156,20 @@ test('TypeScript, JavaScript: a variable, parameter or property called using doe
   assert.equal(extract('half.ts', 'using.push("a");\nexport function broken(', 'imports'), null);
 });
 
+test('TypeScript: a prop called using is there under its own name, also in a file with a variable of that name (#876)', async (t) => {
+  const row = (props) => ({ 'Row.tsx': `export function Row({ title, using }: { title: string; ${props} }) { return title + using; }\n` });
+  for (const variable of ['', 'export const f = (using: string[]) => using.length;\n']) {
+    const use = (his, tag) => told(t, row('using?: string'), row(his), 'List.tsx', `import { Row } from './Row';\n${variable}export const list = (b: string, a: {}) => ${tag};\n`);
+    for (const given of ['using="b"', 'using={b}', 'using = {b}', 'using', 'id="1" using={b} key={b}']) {
+      assert.deepEqual(await use('using: string', `<Row title="a" ${given} />`), [], variable + given);
+      assert.deepEqual(await use('using: string', `<Row title="a" ${given}>b</Row>`), [], variable + given);
+      assert.deepEqual(await use('using?: string; size: number', `<Row title="a" ${given} />`), ['Row without size'], variable + given);
+    }
+    assert.deepEqual(await use('using: string', '<Row title="a" />'), ['Row without using'], variable);
+    assert.deepEqual(await use('using: string', '<Row title="a" {...a} />'), [], variable);
+  }
+});
+
 test('TypeScript: a line that starts with <T>, after one without a semicolon, does not hide the file (#867)', async (t) => {
   /** An interface and a type with these two lines, and what comes after them. */
   const get = (first, second, between = '\n  ') => `import type { Row } from './row'\n\nexport interface Get {\n  ${first}${between}${second}\n}\n\nexport type Load = Row & {\n  of: {\n    ${first}${between}  ${second}\n  }\n}\n\nexport const timeout = 1000\n`;
