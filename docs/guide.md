@@ -1726,7 +1726,7 @@ node packages/server/dist/coop-server.cjs --host 0.0.0.0 \
 - **The relay is [a service](#the-relay-as-a-service).** Give `install` the same two options, and `--address`.
 - **After a renewal**, run `kill -HUP <relay pid>`, or [the command for a service](#on-each-system). The relay reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why. Windows has no such signal: restart the relay there.
 - **Certificate expiry** is written to the relay's log at start and after each `SIGHUP`, with a warning if the certificate has expired.
-- **A TLS-terminating proxy** in front of a plain relay works too.
+- **A TLS-terminating proxy** in front of a plain relay works too. Invite someone before you start the relay, or start it with `--invited-only`. To a relay on loopback, whoever comes through a proxy on its machine is somebody on that machine, and with nobody invited it lets them in.
 - **A checkout cannot get in.** `coop status` says whether the certificate is not trusted, is for another host name or has expired. It also says when the address has `ws://` and the relay speaks TLS, or the other way round.
 
 #### A certificate your machines do not trust
