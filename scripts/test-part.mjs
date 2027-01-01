@@ -1,6 +1,7 @@
-// node scripts/test-part.mjs 2/6: the tests of one CI machine out of six. The slowest files are dealt first, each to the
-// part that has the least to do, and start first: the slowest part is what everybody waits for.
+// node scripts/test-part.mjs 2/6: the tests of one CI machine out of six; `npm test` runs 1/1, all of them. The slowest files are dealt
+// first, each to the part that has the least to do, and start first: the slowest part is what everybody waits for.
 import { readdirSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
 
@@ -36,8 +37,9 @@ const files = dealt[part - 1]?.files;
 
 if (!files?.length) throw new Error(`no tests for part ${process.argv[2]}`);
 // Four files at once do 1.09 times the work of three on Linux, and each test takes 1.2 times as long: more would only bring tests nearer to
-// their time limits. On Windows three took 1.4 times as long as two.
-run({ files, concurrency: system === 2 ? 4 : 3 })
+// their time limits. On Windows three took 1.4 times as long as two. CI's machines have four cores; a
+// larger one is as busy with half as many files as it has cores.
+run({ files, concurrency: Math.max(system === 2 ? 4 : 3, Math.floor(availableParallelism() / 2)) })
   .on('test:fail', () => { process.exitCode = 1; })
   .compose(spec)
   .pipe(process.stdout);
