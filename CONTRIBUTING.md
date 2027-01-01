@@ -4,7 +4,7 @@ Problems, questions and ideas are welcome as [issues](https://github.com/LeoBern
 
 ## Sending a change
 
-1. Start from an issue: open one, or comment on one you would like to take, such as a [good first issue](https://github.com/LeoBernazzoli/co-op/labels/good%20first%20issue). Who asks first gets it, two at a time at most. It is yours for 12 hours: by then open a pull request, a draft is enough, or say in the issue that you are still at it. Otherwise it is free again. When a pull request waits that long for a small correction, we make it on your branch, and it stays yours. For a typo, skip this.
+1. Start from an issue: open one, or comment on one you would like to take, such as a [good first issue](https://github.com/LeoBernazzoli/co-op/labels/good%20first%20issue). Who asks first gets it, one at a time, so that there is one for everybody. It is yours for 12 hours: by then open a pull request, a draft is enough, or say in the issue that you are still at it. Otherwise it is free again. When a pull request waits that long for a small correction, we make it on your branch, and it stays yours. For a typo, skip this.
 2. You need Node.js 22.18 or newer (the tests import TypeScript as it is) and git 2.40 or newer (three tests, of #214, #297 and #385, pass only with 2.44 or newer). In your fork:
 
    ```bash
