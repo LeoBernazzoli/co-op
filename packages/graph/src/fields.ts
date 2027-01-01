@@ -160,6 +160,9 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
   const functions: [string, Node, Node?][] = [];
   const overloaded = new Set<string>();
   for (const statement of root.namedChildren) {
+    const value = statement?.type === 'export_statement' ? statement.childForFieldName('value') : null;
+    // `export default ({ title }: Props) => ...`
+    if (value?.type === 'arrow_function' || value?.type === 'function_expression') functions.push(['default', value]);
     const node = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement;
     if (!node) continue;
     const name = node.childForFieldName('name')?.text;

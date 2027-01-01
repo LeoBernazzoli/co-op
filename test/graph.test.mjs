@@ -979,6 +979,30 @@ test('tsconfig: a Nuxt 4 config referencing .nuxt/tsconfig.app.json resolves ~/ 
   assert.equal(resolve(otherPackage, 'app/composables/useCart.ts', '~/utils/money'), null, 'another package config is not taken');
 });
 
+test('tsconfig: a byte order mark, as some programs on Windows write it, hides neither a tsconfig nor a package.json (#724)', (t) => {
+  const files = { 'src/money.ts': '', 'packages/ui/index.ts': '' };
+  const resolve = (specifier, tsconfig, manifest, from = 'src/cart.ts') => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const all = { ...files, 'tsconfig.json': tsconfig, 'packages/ui/package.json': manifest };
+    for (const [path, text] of Object.entries(all)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return resolveAmong(from, specifier, new Set(Object.keys(all)), loadAliases(root, Object.keys(all)));
+  };
+  const tsconfig = '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }';
+  const manifest = '{ "name": "@acme/ui", "imports": { "#money": "./index.ts" } }';
+  for (const mark of ['', '\uFEFF']) {
+    assert.equal(resolve('@/money', mark + tsconfig, mark + manifest), 'src/money.ts');
+    assert.equal(resolve('@acme/ui', mark + tsconfig, mark + manifest), 'packages/ui/index.ts');
+    assert.equal(resolve('#money', mark + tsconfig, mark + manifest, 'packages/ui/cart.ts'), 'packages/ui/index.ts');
+    assert.equal(resolve('@/money', `${mark}{${tsconfig}`, mark + manifest), null, 'not valid JSON');
+    assert.equal(resolve('@acme/ui', mark + tsconfig, `${mark}{${manifest}`), null, 'not valid JSON');
+    assert.equal(resolve('@/money', `${mark}/* paths */${tsconfig}`, mark + manifest), 'src/money.ts');
+  }
+});
+
 test('an import by the name of a package of the repository leads to its sources (#217)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1277,10 +1301,48 @@ test('Java: declarations by their type, uses through the package whatever its fo
   assert(code.uses(`${ledger}#Ledger`).includes('src/main/java/shed/stock/Sizes.java#Level'));
 });
 
+test('Java: an import of a module, as from Java 25, does not hide the file (#725)', () => {
+  const body = 'public class Cart {\n  int total(List<Integer> items) { int module = Prices.twice(1); return items.size() + module; }\n}\n';
+  const read = (imports, check, rest = body) => extract('Cart.java', `package shop;\n${imports}\n${rest}`, check);
+  const plain = read('import java.util.List;', 'imports');
+  assert(plain.uses.some((use) => use.name === 'Prices.twice'));
+  for (const line of ['import module java.base;', 'import  module\tjava.base ;', 'import module shop;', 'import module java.base; // List']) {
+    const info = read(line, 'imports');
+    assert.deepEqual(info?.uses, plain.uses, line);
+    assert.deepEqual(info.symbols, plain.symbols, line);
+    assert.deepEqual([info.imports, info.sees], [[], ['shop']], `${line} brings no type`);
+    assert.equal(read(line).broken, undefined, line);
+  }
+  // Around other imports, on one line and on two: what comes after keeps its number.
+  const among = (first, second) => read(`${first}\nimport java.util.List;\n${second}\nimport static shop.Rates.rate;`, 'imports');
+  assert.deepEqual(among('import module java.base;', 'import module\r\n  java.sql;'), among('', '\n'));
+  // `module` as the name of a package.
+  assert.deepEqual(read('import module.Cart;', 'imports').imports, [{ local: 'Cart', imported: 'Cart', from: 'module' }]);
+  assert.deepEqual(read('import module java.base;\nimport module.Rates;\nimport module.*;', 'imports').imports, [{ local: 'Rates', imported: 'Rates', from: 'module' }]);
+  // Half-written.
+  for (const line of ['import module java.base', 'import module java.base;\nimport java.util.', 'import java.util.List\nimport module java.base;']) assert.equal(read(line, 'imports'), null, line);
+  assert.equal(read('import module java.base;', 'imports', body.slice(0, -2)), null);
+  for (const line of ['import module java.;', 'import module java..base;']) assert.equal(read(line, 'imports'), null, line);
+  assert.equal(read('', 'imports', 'class A { import module java.base; }\n'), null, 'an import inside a type');
+  // Words of a comment or a string are not an import, and a type can be called `module`.
+  const odd = '/* { */\npublic class Cart { // import\n  module price;\n  String s = "import module a;";\n}\n';
+  assert.deepEqual(read('import module java.base; // import\n', 'imports', odd), read('\n', 'imports', odd));
+  assert(read('import module java.base;', 'imports', odd).symbols.some((symbol) => symbol.name === 'Cart.price'));
+});
+
 test('Java: what a file uses, by the types it declares; silent where the text does not tell (#140)', () => {
   const inside = (body, head = 'class Desk') => usedTypes('Desk.java', `package app;\nimport shed.stock.Ledger;\nimport static shed.stock.Sizes.max;\n${head} {\n${body}\n}\n`).filter((name) => !/^(Ledger|Sizes|Sizes\.max)$/.test(name));
   assert.deepEqual(inside('int f(Ledger l) { return l.find("a").free() + Ledger.Kind.IN.code + max(1, 2); }'), ['Ledger find() free(0)', 'Ledger.find(1)', 'Ledger Kind IN code', 'Ledger.Kind.IN', 'Ledger.Kind.IN.code', 'Ledger Kind IN', 'Ledger.Kind', 'max(2)']);
   assert.deepEqual(inside('Ledger own; void f(Object o) { own.a(); this.own.b(1); var l = new Ledger(1); l.c = 1; if (o instanceof Ledger m) m.d(); ((Ledger) o).e(); }'), ['Object', 'Ledger.a(0)', 'Ledger.b(1)', 'Ledger.Ledger(1)', 'Ledger.c', 'Ledger.d(0)', 'Ledger.e(0)']);
+  const cases = (body) => inside(`int f(Object o) { return switch (o) { ${body} default -> 0; }; }`).filter((name) => name !== 'Object');
+  assert.deepEqual(cases('case Ledger l -> l.a();'), ['Ledger.a(0)']);
+  assert.deepEqual(cases('case Ledger l when l.a() > 1 -> l.b(1);'), ['Ledger.a(0)', 'Ledger.b(1)'], 'with a guard');
+  assert.deepEqual(cases('case Ledger.Kind k -> k.a();'), ['Ledger.Kind', 'Ledger.Kind.a(0)'], 'a type inside another');
+  assert.deepEqual(cases('case Box<Ledger> b -> b.a();'), ['Box', 'Box.a(0)']);
+  assert.deepEqual(inside('void f(Object o) { switch (o) { case Ledger l: l.a(); break; default: } }'), ['Object', 'Ledger.a(0)'], 'the old form');
+  assert.deepEqual(cases('case Order(Ledger l, var total, Page(Box b, int n)) -> l.a() + total.x() + b.c() + n;'), ['Box', 'Ledger.a(0)', 'Box.c(0)'], 'the parts of a record, `var` without a type');
+  assert.deepEqual(inside('void f(Object o) { if (o instanceof Order(Ledger l, var total)) l.a(); }'), ['Object', 'Ledger.a(0)']);
+  for (const body of ['case Ledger s -> s.x(); case Box s -> s.x();', 'case Order(Ledger s, var n) -> s.x(); case Box s -> s.x();', 'case Ledger[] s -> s.x();']) assert(!cases(body).some((name) => name.includes('.x')), `${body}: ${cases(body)}`);
   for (const [body, head] of [
     ['void f(Ledger[] ls, Ledger... more) { ls.x(); more.x(); }'],
     ['Ledger own; void f() { all.forEach(own -> own.x()); }'],
@@ -1689,6 +1751,38 @@ test('TypeScript: a field a teammate renamed is told where the file takes the va
     'function f(item: Item) { const [tag, kind] = useState<Tag>(); const { id, ...rest } = item; return tag.kind + rest.kind; }',
     'function f([item]: [Tag, Item], items: Item[]) { const [first] = items; return item.kind + items.kind; }',
   ]) assert.deepEqual(await use(code), [], code);
+});
+
+test('TypeScript: what a default export now requires is told, by the name the file that imports it gives it (#790)', async (t) => {
+  const [was, his] = ['title: string', 'title: string; onDelete: () => void'].map((props) => (form) => `interface Props { ${props} }\n${form}\n`);
+  const list = "import Row from './Row';\nexport const List = () => <Row title=\"a\" />;\n";
+  const use = (form, text = list, more = {}) => told(t, { 'Row.tsx': was(form), ...more }, { 'Row.tsx': his(form) }, 'List.tsx', text);
+  const plain = 'export default function Row({ title }: Props) { return <b>{title}</b>; }';
+  for (const form of [
+    plain,
+    'export default function ({ title }: Props) { return <b>{title}</b>; }',
+    'export default async ({ title }: Props) => <b>{title}</b>;',
+    'const Row = ({ title }: Props) => <b>{title}</b>;\nexport default Row;',
+    'export default Row;\nfunction Row({ title }: Props) { return <b>{title}</b>; }',
+    'const Row: React.FC<Props> = ({ title }) => <b>{title}</b>;\nexport default Row;',
+    'const Row = ({ title }: Props) => <b>{title}</b>;\nexport { Row as default };',
+    'export const Row = ({ title }: Props) => <b>{title}</b>;\nexport default Row;',
+  ]) assert.deepEqual(await use(form), ['Row without onDelete'], form);
+  assert.deepEqual(await use(plain, list.replaceAll('Row ', 'Card ')), ['Card without onDelete']);
+  assert.deepEqual(await use(plain, list.replace('Row', '{ default as Row }')), ['Row without onDelete']);
+  assert.deepEqual(await use(plain, list.replace("Row from './Row'", "{ Row } from './parts'"), { 'parts.ts': "export { default as Row } from './Row';\n" }), ['Row without onDelete']);
+  assert.deepEqual(await told(t, { 'price.ts': 'export default function price(amount: number) {}\n' }, { 'price.ts': 'export default function price(amount: number, vat: number) {}\n' }, 'total.ts', "import total from './price';\ntotal(1);\n"), ['total without vat']);
+
+  for (const form of ['const Row = ({ title }: Props) => <b>{title}</b>;\nexport default memo(Row);', 'export default class Row extends Component<Props> {}', plain.replace('Props', 'Props & Other')]) assert.deepEqual(await use(form), [], form);
+  for (const text of [list.replace('/>', 'onDelete={go} />'), list.replace('title="a"', '{...row}'), list.replace('()', '(Row: Other)')]) assert.deepEqual(await use(plain, text), [], text);
+  assert.deepEqual(await told(t, { 'Row.tsx': was(plain) }, { 'Row.tsx': his(plain).replace('onDelete', 'onDelete?') }, 'List.tsx', list), []);
+  // Another thing has that name among the exports.
+  const other = 'const Cell = (a: string) => a;\nexport { Cell as Row };\nconst Row = ({ title }: Props) => <b>{title}</b>;\nexport default Row;';
+  assert.deepEqual(await use(other, list.replace('Row from', '{ Row } from')), []);
+  // An index that passed it on holds the component itself now.
+  const index = { 'Row/index.tsx': "export { default } from './Row';\n", 'Row/Row.tsx': was(plain) };
+  assert.deepEqual(await told(t, index, { 'Row/index.tsx': was(plain) }, 'List.tsx', list), []);
+  assert.deepEqual(await told(t, index, { 'Row/Row.tsx': his(plain) }, 'List.tsx', list), ['Row without onDelete']);
 });
 
 test('TypeScript: a member of an enum that a teammate renamed is told, and never when the name may be something else (#740)', async (t) => {

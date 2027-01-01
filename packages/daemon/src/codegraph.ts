@@ -40,7 +40,7 @@ export interface Relations {
 function parseLooseJson(text: string): unknown {
   let out = '';
   let inString = false;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = text.startsWith('\uFEFF') ? 1 : 0; i < text.length; i++) {
     const char = text[i] as string;
     if (inString) {
       out += char;
@@ -146,13 +146,13 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
  * What an import by the name of a package of this repository (npm, pnpm, Yarn or Bun workspaces) leads to: what its `exports`,
  * `types` or `main` say, and where that is built and not in git, the sources by a guess: `src/index` or `index`, for `name/a` `a` or `src/a`.
  */
-function packages(root: string, files: readonly string[]): NonNullable<Aliases['packages']> {
+function packages(root: string, files: readonly string[], tree?: ReadonlyMap<string, string | null>): NonNullable<Aliases['packages']> {
   const found: NonNullable<Aliases['packages']> = {};
   // Of two with one name (an example, a fixture) the one nearest to the root.
   for (const file of files.filter((file) => /\/package\.json$/.test(file)).sort((a, b) => a.split('/').length - b.split('/').length)) {
     let config: { name?: unknown; exports?: unknown; types?: unknown; main?: unknown } | null = null;
     try {
-      config = JSON.parse(readFileSync(join(root, file), 'utf8'));
+      config = JSON.parse((tree?.get(file) ?? readFileSync(join(root, file), 'utf8')).replace(/^\uFEFF/, ''));
     } catch {
       // Gone since it was listed, or a template.
     }
@@ -190,7 +190,7 @@ function ownImports(root: string, files: readonly string[]): NonNullable<Aliases
   const found = [...dirs].sort((a, b) => b.split('/').length - a.split('/').length || Number(a === '.') - Number(b === '.')).map((dir): [string, Aliases['paths']] => {
     let names: unknown;
     try {
-      names = (JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')) as { imports?: unknown } | null)?.imports;
+      names = (JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8').replace(/^\uFEFF/, '')) as { imports?: unknown } | null)?.imports;
     } catch {
       // None in the root, gone since it was listed, or a template.
     }
@@ -460,7 +460,8 @@ export class LocalGraph {
     const others = new Set(also);
     const objects = new Set<string>();
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
-      if (item.imported === 'default' || item.imported === '*' || (!item.local && !passed)) continue;
+      // Of a default import only what its signature asks is compared: nobody is asked about one that is not called or drawn.
+      if (item.imported === '*' || (item.imported === 'default' && !item.jsx && !item.calls) || (!item.local && !passed)) continue;
       const source = this.graph.resolveImport(path, item);
       // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
       const module = `${item.from}/${item.imported}`;
@@ -794,7 +795,7 @@ export class LocalGraph {
       }
       const dir = join(this.repo.root, folder);
       const there = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.go')).map((file) => posix.join(folder, file)) : [];
-      const files = [...new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
+      const files = [...new Set([...there, ...[...theirs.keys()].filter((file) => file.endsWith('.go') && packageFolder(file) === folder)])].filter((file) => file !== path);
       return names.filter((name) => {
         const items = uses.filter((item) => item.imported === name || (item.literals && item.imported === rootSymbol(name)));
         const own = items.some((item) => !item.local);
@@ -964,6 +965,19 @@ export class LocalGraph {
     return alone(names.filter((name) => has(other, name) && !has(had, name)));
   }
 
+  /** `source` as it is in `tree` for a file that imports its package by name: of a package that moved, package.json and all, the name leads to the new folder. */
+  inMovedPackage(path: string, source: string, uses: ImportInfo[], tree: ReadonlyMap<string, string | null>): string | null {
+    const files = [...tree.keys()].filter((file) => tree.get(file) !== null);
+    const aliases = { baseUrl: null, paths: [], packages: packages(this.repo.root, files, tree) };
+    const found = new Set(uses.map(({ from, index }) => {
+      const at = from.startsWith('.') ? null : resolveAmong(path, from, new Set(files), aliases);
+      // What an index passes on is as far from it as it was.
+      return at && posix.join(at, posix.relative(index?.path ?? source, source));
+    }));
+    const [at] = found;
+    return (found.size === 1 && at && tree.get(at)) || null;
+  }
+
   /**
    * The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93).
    * With `changed`, the files of both branches: gone once the two are merged, and nothing new stands in either. When the merge
@@ -1074,7 +1088,8 @@ export class LocalGraph {
       }
     }
     for (const { imported, fields = [], members = [], literals = [], indirect, index, spaces } of imports) {
-      if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
+      // `export { default } from './Row'` may be a default export of the file itself now.
+      if (imported === 'default' || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect || index) missing.add(imported);
       } else {
@@ -1139,7 +1154,7 @@ export class LocalGraph {
         const short = next.params.slice(count);
         for (const param of short.length === added.length ? added : short) parts.add(param);
       }
-      if (parts.size) found.set(imported, [...parts]);
+      if (parts.size) found.set(imported === 'default' ? item.local : imported, [...parts]);
     }
     return found;
   }
