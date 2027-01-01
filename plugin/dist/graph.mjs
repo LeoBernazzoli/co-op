@@ -5983,10 +5983,61 @@ function wasm(file, pkg) {
   return existsSync(bundled) ? bundled : createRequire(import.meta.url).resolve(`${pkg}/${file.replace(/\.br$/, "")}`);
 }
 var GO_NEW_VALUE = /(?<!\.|func |\) )\bnew\((?!\s*(?:(?:\*|\[\w*\]|map\[[\w.*]+\]|(?:<-)?chan(?:<-)? )*[\p{L}_]\w*(?:\.\w+)?(?:\[[\p{L}_*[][^{()"]*\])?|\w+ [\w.[\]]+|(?:struct|interface) ?\{[^}]*\})\s*\))/gu;
-function readable(source, grammar) {
+var TYPE_PARTS = /\/\/.*|\/\*[^]*?\*\/|'[^'\n]*'|"[^"\n]*"|`[^`]*`|=>|[<>()[\]{};]/g;
+var MAX_TYPE_ARGUMENTS = 2e3;
+function typeArgumentsEnd(source, start2) {
+  let depth = 0;
+  TYPE_PARTS.lastIndex = start2;
+  for (let part = TYPE_PARTS.exec(source); part && part.index < start2 + MAX_TYPE_ARGUMENTS; part = TYPE_PARTS.exec(source)) {
+    if (/^[<([{]$/.test(part[0])) depth++;
+    else if (/^[>)\]}]$/.test(part[0]) && --depth === 0) return part[0] === ">" ? part.index + 1 : -1;
+    else if (part[0] === ";" && depth === 1) return -1;
+  }
+  return -1;
+}
+function plainTypeArguments(text, parser) {
+  const tree = parser.parse(`type _ = _${text}`, null, { progressCallback: ({ hasError }) => hasError });
+  if (!tree) {
+    parser.reset();
+    return null;
+  }
+  try {
+    const args2 = tree.rootNode.descendantsOfType("type_arguments")[0];
+    if (tree.rootNode.hasError || !args2) return null;
+    const names = /* @__PURE__ */ new Set();
+    const visit = (node) => {
+      const whole = node.type === "call_expression" ? requested(node) !== null : /^(member_expression|nested_type_identifier|nested_identifier)$/.test(node.type) ? /^[\p{L}\p{N}_$.]+$/u.test(node.text) : REFERENCE_TYPES.has(node.type);
+      if (whole) names.add(node.text);
+      else for (const child of named2(node)) visit(child);
+    };
+    visit(args2);
+    const plain2 = [...names].join("|").replace(/^(?=import\b|$)/, (_, at, all) => all ? "0|" : "0");
+    const lines = "\n".repeat(text.split("\n").length - 1);
+    return `<${plain2.padEnd(text.length - 2 - lines.length)}${lines}>`;
+  } finally {
+    tree.delete();
+  }
+}
+function withPlainTypeArguments(source, parser) {
+  let out2 = "";
+  let done = 0;
+  for (const { index } of source.matchAll(/(?<=[\p{L}\p{N}_$)\]])</gu)) {
+    if (index < done) continue;
+    const end = typeArgumentsEnd(source, index);
+    if (end < 0) continue;
+    const text = source.slice(index, end);
+    if (!/^\s*`/.test(source.slice(end, end + 100)) && !(source[end] === "(" && /^<\s*(typeof\s+)?import\b/.test(text))) continue;
+    const plain2 = plainTypeArguments(text, parser);
+    if (plain2 === null) continue;
+    out2 += source.slice(done, index) + plain2;
+    done = end;
+  }
+  return out2 + source.slice(done);
+}
+function readable(source, grammar, parser) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
   if (grammar !== "typescript" && grammar !== "tsx") return source;
-  return source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *");
+  return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"), parser);
 }
 var MAX_BROKEN_MS = 300;
 var loading = null;
@@ -6018,7 +6069,7 @@ function loadExtractor() {
       };
       let tree = parse(source);
       if (!tree || tree.rootNode.hasError) {
-        const again = readable(source, grammar);
+        const again = readable(source, grammar, parser);
         if (again !== source) {
           tree?.delete();
           tree = parse(again);

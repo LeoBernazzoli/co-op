@@ -1767,6 +1767,42 @@ test('TypeScript, JavaScript: a lone & in the text of a component, or `export ty
   assert.deepEqual(index.reexports.map((item) => `${item.exported} ${item.from}`), ['* ./types', 'ui ./ui', '* ./lib']);
 });
 
+test('TypeScript: a type in front of a backtick, or that of a module in front of a call, does not hide the file', async (t) => {
+  const files = { 'theme.ts': 'export const space = (n: number) => n;\nexport interface User { id: number }\n' };
+  const his = { 'theme.ts': 'export const spacing = (n: number) => n;\nexport interface Person { id: number }\n' };
+  const tab = (type) => `import { space } from './theme';\n\nexport const Tab = styled.button<${type}>\`\n  padding: \${space(2)};\n  opacity: \${({ $active }) => ($active ? 1 : 0.6)};\n\`;\nexport const last = () => space(1);\n`;
+  /** What it declares; nothing when the file counts as half-written. */
+  const symbols = (path, code) => extract(path, code, 'imports') && extract(path, code).symbols;
+  for (const ext of ['ts', 'tsx']) {
+    for (const type of ['TabProps', '{ $active?: boolean }', '{\n  $active?: boolean; // it\'s "on" >\n  kind: \'>\' | "<";\n  on: (a: string[]) => void;\n}', 'Props & { a: 1 }', '{}', 'string[], [1, 2]']) {
+      const code = tab(type);
+      const line = code.split('\n').indexOf('export const last = () => space(1);') + 1;
+      assert.deepEqual(symbols(`Tab.${ext}`, code)?.map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]), [['Tab', 3, line - 1], ['last', line, line]], type);
+      assert.deepEqual(await told(t, files, his, `Tab.${ext}`, code), ['space'], type);
+    }
+    // What stands between `<` and `>` is used.
+    for (const type of ['User[]', '{ of: User[]; by: Map<string, User> }', "Pick<User, 'id'>[]", '[User, string]', '(user: User) => void']) {
+      const code = `import type { User } from './theme';\nexport const all = () => sql<${type}>\`select \${1}\`.execute();\n`;
+      assert.deepEqual(await told(t, files, his, `all.${ext}`, code), ['User'], type);
+      const all = symbols(`all.${ext}`, code.replace('{ User }', '* as theme').replaceAll('User', 'theme.User'));
+      assert(all?.[0].memberRefs.includes('theme.User'), `theme. ${type}`);
+    }
+    // Beside one: an arrow function that returns a text, a comparison, a component inside the text of another.
+    const beside = `import { space } from './theme';\nexport const a = (x) => \`a\${x}\`;\nexport const b = (x: number[]): Array<string> => \`b\`;\nexport const less = (n: number) => n < space(1) && n > 0;\nexport const B = styled.div<{ a: 1 }>\`\n  \${css<{ b: User[] }>\`x\`}\n\`;\nexport const last = 1;\n`;
+    assert.deepEqual(symbols(`beside.${ext}`, beside)?.map((symbol) => `${symbol.name} ${symbol.startLine}`), ['a 2', 'b 3', 'less 4', 'B 5', 'last 8'], ext);
+    assert(extract(`beside.${ext}`, beside).symbols.find((symbol) => symbol.name === 'B').refs.includes('User'));
+    for (const type of ["typeof import('./theme')", "import('./theme').User", "\n  typeof import('./theme'),\n  string\n"]) {
+      const mock = `vi.mock('./theme', async (importOriginal) => ({\n  ...(await importOriginal<${type}>()),\n  save: vi.fn(),\n}));\nexport const after = 1;\n`;
+      const read = extract(`a.test.${ext}`, mock, 'imports');
+      assert.equal(symbols(`a.test.${ext}`, mock)?.find((symbol) => symbol.name === 'after')?.startLine, mock.split('\n').length - 1, type);
+      assert(read.modules.some((item) => item.from === './theme'), type);
+    }
+    for (const half of ['styled.div<{ a: }>`x`', 'styled.div<{ a: 1 }>`x', 'styled.div<{ a: 1 >`x`', 'styled.div<>`x`', 'sql<User[]>`x`; const', "f<typeof import('./theme')>("]) assert.equal(extract(`half.${ext}`, `export const a = ${half}`, 'imports'), null, half);
+  }
+  const page = 'export const Page = () => <p title="a">`code` is <b>`b`</b> or<i className="c">`d`</i></p>;\nexport const T = styled.p<{ a: 1 }>`x`;\n';
+  assert.deepEqual(symbols('Page.tsx', page)?.map((symbol) => symbol.name), ['Page', 'T']);
+});
+
 test('the graph keeps the names of a file in memory, not its text', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-heap-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
