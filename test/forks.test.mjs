@@ -1,7 +1,8 @@
 // People who work from forks on the project's board (#141), end to end without Claude: a project, forks of it
 // listed and not, and a checkout of the project itself, on one relay.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { CLONE, SERVER, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
@@ -120,6 +121,47 @@ test('a listed fork without the project as a remote is told what to add', async 
   await wrong.hook('SessionStart', { session: 'elsewhere' });
   await waitFor(async () => /does not open this repository \(retrying; if this repository is your team's, ask whoever runs the relay to run `node ~\/\.coop\/coop-server\.cjs allow <the name you were invited under> --repo (\S+origin|<what the board: line says>)` there/.test(await line(wrong, 'relay')), { what: 'the refusal on the board' });
   await late.stop();
+});
+
+test('a listed fork is told to fetch, or to name a main that is called something else; a trunk main is found by fetch alone', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-fork-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A new process each time, as `coop status` is: the checkout's project is asked once per process.
+  const ask = async (cwd) => {
+    const module = new URL('../packages/daemon/src/git.ts', import.meta.url).href;
+    const script = `const { forkNote, repoKey } = await import(${JSON.stringify(module)});\nconst key = await repoKey(process.cwd());\nconsole.log(JSON.stringify({ board: key, fork: await forkNote(process.cwd(), key) }));`;
+    const result = await run(process.execPath, ['--input-type=module', '-e', script], { cwd });
+    assert.equal(result.code, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  for (const main of ['main', 'next', 'trunk']) {
+    // The project lists the fork on its main branch.
+    const project = join(dir, main, 'project');
+    await git(dir, 'init', '-q', '-b', main, project);
+    writeFileSync(join(project, '.coop.json'), JSON.stringify({ board: 'github.com/acme/widgets', forks: ['github.com/maya/widgets'] }));
+    await git(project, 'add', '-A');
+    await git(project, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'list the fork');
+
+    // The fork's checkout, with the project as upstream and not fetched yet: the file it has moves no board.
+    const fork = join(dir, main, 'fork');
+    await git(dir, 'clone', '-q', project, fork);
+    await git(fork, 'remote', 'set-url', 'origin', 'https://github.com/maya/widgets.git');
+    await git(fork, 'remote', 'add', 'upstream', 'https://github.com/acme/widgets.git');
+    const before = await ask(fork);
+    assert.equal(before.board, 'github.com/maya/widgets', main);
+    assert.match(before.fork, /but its main is not here\. To be on the project's board: git fetch upstream and start a new session$/, main);
+
+    // What `git fetch upstream` leaves with a git older than 2.48: the branch, without upstream/HEAD.
+    await git(fork, 'fetch', '-q', project, `+refs/heads/${main}:refs/remotes/upstream/${main}`);
+    const after = await ask(fork);
+    if (main === 'next') {
+      assert.equal(after.board, 'github.com/maya/widgets');
+      assert.match(after.fork, /main branch has another name\. To be on the project's board: git remote set-head upstream -a and start a new session$/, main);
+    } else {
+      assert.equal(after.board, 'github.com/acme/widgets', main);
+      assert.match(after.fork, /it is on that board and not on its own, and main is upstream's$/, main);
+    }
+  }
 });
 
 test('a contributor whose fork lists the project as its own fork moves nobody who adds it as a remote', async () => {
