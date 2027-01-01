@@ -625,6 +625,7 @@ The files both sides changed are tried once more when an agent is about to finis
 - **Your branches share commits that are not on `main` yet.** Both checkouts and the relay need 1.4.1 or later. With an older one the trial starts from `main`, and may report a conflict that git does not have.
 - **You amend or rebase commits that she has checked out.** What she still has of the ones you made in this clone, on that branch or on a lower one of its stack, does not count as her change. It does once you moved or copied the commit to another branch, or folded it into another one, and while that lower branch has commits yours does not have yet. Her agent can still be told of a conflict with yours, though she changed nothing, until she takes the new commits.
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
+- **With git older than 2.43** `.gitattributes` does not count for a file that one side moved or deleted: with `-merge` there, co-op may miss a conflict.
 - **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. For a file she moved, the new path counts, and with git older than 2.41 such a file is tried as text. A merge driver of your own is not run: the file is tried as text.
 
 **Files that cannot be compared, and large files**
