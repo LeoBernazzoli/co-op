@@ -176,7 +176,7 @@ function basesOf(node: Node, java: boolean): string[] {
 /** The types it has members from without writing it. */
 function givenBy(node: Node, java: boolean): string[] {
   const type = node.type === 'enum_declaration' ? 'Enum' : null;
-  if (java) return ['java.lang.Object', ...(type ? ['java.lang.Enum'] : [])];
+  if (java) return ['java.lang.Object', ...(type ? ['java.lang.Enum'] : []), ...(node.type === 'record_declaration' ? ['java.lang.Record'] : [])];
   const struct = type || node.type === 'struct_declaration' || node.children.some((child) => child?.type === 'struct');
   // `Level?` of a struct is another type, with members of its own.
   return ['System.Object', ...(type ? ['System.Enum'] : []), ...(struct ? ['System.Nullable'] : []), ...(node.type === 'record_declaration' ? ['record'] : [])];

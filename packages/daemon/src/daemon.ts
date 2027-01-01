@@ -1281,7 +1281,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const look = lookAtHead();
       const asked = treeStatus(repo.root);
       const refs = branchRefs(repo.root);
-      const [{ branch, rebasing, head: at, untracked, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head), refs)]);
+      const [{ branch, rebasing, head: at, untracked: listed, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head), refs)]);
       const fork = trunk?.base ?? null;
       head = at;
       if (!isDetached(branch)) await stack.arrive(branch);
@@ -1310,6 +1310,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
       // Not "nothing changed": the board stays as it was.
       if (base && !known && !tracked) throw new Error('git diff failed');
+      // One that is gone since the last look may have been moved after git said what is new: asked again, or it would pass for deleted (#627).
+      const later = tracked?.gone.some((path) => !ownGone.has(path)) ? await treeStatus(repo.root) : null;
+      const untracked = later?.untracked ?? listed;
       // Of the files changed here only: what else main changed is not read, which a partial clone would download.
       const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
       // Those that main had when this branch left it, and has no more.
@@ -1340,8 +1343,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       wasCut = cut;
       const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: new Map<string, FileHunks>(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      // Not when git wrote the files meanwhile, or still does: the status is of one branch then, and the differences may be of another (#338).
-      diffed = tracked && complete && !cut && !existsSync(join(repo.gitDir, 'index.lock')) && indexStamp() === index ? { key, files, gone, away, hunks: read } : null;
+      // Not when git wrote the files meanwhile, or still does: the status is of one branch then, and the differences may be of another (#338). Nor when they are of two moments.
+      diffed = tracked && complete && !cut && (later?.state ?? state) === state && !existsSync(join(repo.gitDir, 'index.lock')) && indexStamp() === index ? { key, files, gone, away, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
         // A file of theirs that git does not track here yet: git would call it deleted, so it is compared by hand.

@@ -329,6 +329,7 @@ const PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display
 const GIVEN: Record<string, string> = {
   'java.lang.Object': 'equals hashCode toString getClass notify notifyAll wait',
   'java.lang.Enum': 'name ordinal compareTo getDeclaringClass describeConstable values valueOf',
+  'java.lang.Record': '',
   AutoCloseable: 'close',
   Callable: 'call',
   Cloneable: '',
@@ -602,8 +603,13 @@ export class LocalGraph {
     const member = (at: { files: string[]; type: string }, step: string, seen = new Set<string>()): { path: string; type: string; symbols: SymbolInfo[] } | null => {
       const [last, isCall] = [step.replace('()', ''), step.endsWith('()')];
       for (const path of at.files) {
-        const symbols = this.graph.file(path)?.symbols.filter((symbol) => symbol.name === (at.type ? `${at.type}.${last}` : last)) ?? [];
-        if (symbols.length) return { path, type: at.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind)) };
+        const file = this.graph.file(path);
+        const symbols = file?.symbols.filter((symbol) => symbol.name === (at.type ? `${at.type}.${last}` : last)) ?? [];
+        if (symbols.length) {
+          // A Java record gives a zero-argument accessor method for each component stored as a field.
+          const isRecord = file?.bases?.[at.type]?.includes('java.lang.Record') === true;
+          return { path, type: at.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind) || (isRecord && symbol.kind === 'field')) };
+        }
       }
       // `Store`, `Store<T>` and `Store<T, K>` are one name here, each made on the next.
       const key = `${at.files[0]}#${at.type}`;

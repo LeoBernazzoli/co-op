@@ -226,7 +226,9 @@ export async function ensureDaemon(
     // moment is not, unless its git is too old: of two sessions that start together with different settings, one has to win.
     // One that was here before, and was only slow to answer the first ping, did not start with us.
     if (found?.origin === 'start' && found.build === BUILD && found.settings && found.state.pid !== before && !(await outdated(found))) return found.state;
-    const settled = found ? found.build !== BUILD || found.settings !== '' : Date.now() - spawnedAt > 1_000;
+    // While ours is alive it is only slow: a second one would stand behind it, and take the checkout when it is stopped.
+    const coming = child?.exitCode === null && child.signalCode === null;
+    const settled = found ? found.build !== BUILD || found.settings !== '' : !coming && Date.now() - spawnedAt > 1_000;
     if (!settled || respawns >= MAX_RESPAWNS) continue;
     if (found) await request(found.state, 'POST', '/stop', undefined, 300).catch(() => null);
     child = spawnDaemon(repo, script, options.origin);

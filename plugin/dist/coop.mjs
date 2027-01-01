@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+89788e8e30" : "dev";
+var BUILD = true ? "2.0.8+e739ca0e2a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1668,7 +1668,8 @@ async function ensureDaemon(repo, options) {
     if (failed && !found) return null;
     if (!starting) continue;
     if (found?.origin === "start" && found.build === BUILD && found.settings && found.state.pid !== before && !await outdated(found)) return found.state;
-    const settled = found ? found.build !== BUILD || found.settings !== "" : Date.now() - spawnedAt > 1e3;
+    const coming = child?.exitCode === null && child.signalCode === null;
+    const settled = found ? found.build !== BUILD || found.settings !== "" : !coming && Date.now() - spawnedAt > 1e3;
     if (!settled || respawns >= MAX_RESPAWNS) continue;
     if (found) await request(found.state, "POST", "/stop", void 0, 300).catch(() => null);
     child = spawnDaemon(repo, script, options.origin);
@@ -2497,6 +2498,7 @@ var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(
 var GIVEN = {
   "java.lang.Object": "equals hashCode toString getClass notify notifyAll wait",
   "java.lang.Enum": "name ordinal compareTo getDeclaringClass describeConstable values valueOf",
+  "java.lang.Record": "",
   AutoCloseable: "close",
   Callable: "call",
   Cloneable: "",
@@ -2725,8 +2727,12 @@ var LocalGraph = class _LocalGraph {
     const member = (at2, step, seen = /* @__PURE__ */ new Set()) => {
       const [last2, isCall] = [step.replace("()", ""), step.endsWith("()")];
       for (const path2 of at2.files) {
-        const symbols = this.graph.file(path2)?.symbols.filter((symbol) => symbol.name === (at2.type ? `${at2.type}.${last2}` : last2)) ?? [];
-        if (symbols.length) return { path: path2, type: at2.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind)) };
+        const file = this.graph.file(path2);
+        const symbols = file?.symbols.filter((symbol) => symbol.name === (at2.type ? `${at2.type}.${last2}` : last2)) ?? [];
+        if (symbols.length) {
+          const isRecord = file?.bases?.[at2.type]?.includes("java.lang.Record") === true;
+          return { path: path2, type: at2.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind) || isRecord && symbol.kind === "field") };
+        }
       }
       const key2 = `${at2.files[0]}#${at2.type}`;
       if (rust || seen.has(key2)) return null;
@@ -6316,7 +6322,7 @@ async function runDaemon(repo, origin) {
       const look2 = lookAtHead();
       const asked2 = treeStatus(repo.root);
       const refs = branchRefs(repo.root);
-      const [{ branch, rebasing, head: at, untracked, state: state2 }, trunk] = await Promise.all([asked2, trunkOf(repo.root, asked2.then((status3) => status3.head), refs)]);
+      const [{ branch, rebasing, head: at, untracked: listed2, state: state2 }, trunk] = await Promise.all([asked2, trunkOf(repo.root, asked2.then((status3) => status3.head), refs)]);
       const fork = trunk?.base ?? null;
       head = at;
       if (!isDetached(branch)) await stack.arrive(branch);
@@ -6342,6 +6348,8 @@ ${state2}`;
       const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
       const tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
       if (base && !known && !tracked) throw new Error("git diff failed");
+      const later = tracked?.gone.some((path) => !ownGone.has(path)) ? await treeStatus(repo.root) : null;
+      const untracked = later?.untracked ?? listed2;
       const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
       const away = known?.away ?? unlanded?.added.filter((path) => tracked?.files.includes(path) && !tracked.added.includes(path)) ?? [];
       const taken2 = stack.adopted(branch);
@@ -6365,7 +6373,7 @@ ${state2}`;
       wasCut = cut;
       const { hunks: read2, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && complete && !cut && !existsSync5(join10(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, away, hunks: read2 } : null;
+      diffed = tracked && complete && !cut && (later?.state ?? state2) === state2 && !existsSync5(join10(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, away, hunks: read2 } : null;
       const hunks = new Map(read2);
       if (taken2.length > 0) {
         const loose = new Set(untracked);
@@ -9822,7 +9830,8 @@ function parsePatch(patch) {
   }
   return hunks.some((hunk) => hunk.kind === "update" && (!hunk.chunks.length || hunk.chunks.some((chunk) => !chunk.lines.length))) ? null : hunks;
 }
-var plain = (text2) => text2.trim().replace(/[\u2010-\u2015\u2212]/g, "-").replace(/[\u2018-\u201b]/g, "'").replace(/[\u201c-\u201f]/g, '"').replace(/[\u00a0\u2002-\u200a\u202f\u205f\u3000]/g, " ");
+var typed = (text2) => text2.replace(/[\u2010-\u2015\u2212]/g, "-").replace(/[\u2018-\u201b]/g, "'").replace(/[\u201c-\u201f]/g, '"').replace(/[\u00a0\u2002-\u200a\u202f\u205f\u3000]/g, " ");
+var plain = (text2) => typed(text2.trim());
 function seek(lines, wanted, start, atEnd = false) {
   const last = lines.length - wanted.length;
   for (const same of [(text2) => text2, (text2) => text2.trimEnd(), (text2) => text2.trim(), plain]) {
@@ -9987,6 +9996,35 @@ function fromCopilot(input) {
   const content = withInserted(input, path, Number(call.insert_line), call.new_str);
   return content === null ? from : as("Write", { file_path: path, content });
 }
+function asInFile(path, old, all) {
+  let text2;
+  try {
+    text2 = readFileSync9(path, "utf8").replace(/\r\n/g, "\n");
+  } catch {
+    return old;
+  }
+  const wanted = old.replace(/\r\n/g, "\n");
+  if (!wanted || text2.includes(wanted)) return old;
+  const found = [];
+  const view2 = typed(text2);
+  const goal = typed(wanted);
+  for (let at = view2.indexOf(goal); at >= 0; at = view2.indexOf(goal, at + goal.length)) found.push(text2.slice(at, at + goal.length));
+  if (!found.length) {
+    const bare = (line) => typed(line.trimEnd());
+    const end = wanted.endsWith("\n") ? "\n" : "";
+    const rows = (end ? wanted.slice(0, -1) : wanted).split("\n").map(bare);
+    const lines = text2.split("\n");
+    const same = lines.map(bare);
+    const last = lines.length - rows.length - (end || text2.endsWith("\n") ? 1 : 0);
+    for (let at = 0; at <= last; at++) {
+      if (!rows.every((row, i) => same[at + i] === row)) continue;
+      found.push(lines.slice(at, at + rows.length).join("\n") + end);
+      at += rows.length - 1;
+    }
+  }
+  const [first] = found;
+  return first && (all || found.length === 1) && found.every((one) => one === first) && text2.split(first).length - 1 === found.length ? first : old;
+}
 function fromOpenCode(input) {
   if (input.agent !== "opencode") return input;
   const from = { ...input, agent: "copilot" };
@@ -9998,7 +10036,10 @@ function fromOpenCode(input) {
   const file = { file_path: resolve3(String(input.cwd ?? ""), call.path.replace(/^~(?=[/\\])/, homedir3())) };
   if (input.tool_name === "read") return as("Read", file);
   if (input.tool_name === "write") return as("Write", { ...file, content: call.content });
-  if (input.tool_name === "edit") return as("Edit", { ...file, old_string: call.oldString, new_string: call.newString, replace_all: call.replaceAll });
+  if (input.tool_name === "edit") {
+    const old = input.hook_event_name === "PreToolUse" && typeof call.oldString === "string" ? asInFile(file.file_path, call.oldString, call.replaceAll === true) : call.oldString;
+    return as("Edit", { ...file, old_string: old, new_string: call.newString, replace_all: call.replaceAll });
+  }
   return from;
 }
 function fromAmp(input) {
@@ -10246,12 +10287,12 @@ function parseArgs(args, valued, plain2 = [], maxRest) {
   if (maxRest !== void 0 && rest.length > maxRest) throw new Error(`unexpected argument ${rest[maxRest]} (see coop help)`);
   return { flags, rest };
 }
-async function nodeHere(typed, use = "node") {
-  typed = typed.replace(/^\.\/(?=-)/, "");
-  const given = typed.slice(0, splitNodeId(typed.replaceAll("\\", "/")).path.length);
-  const symbol = typed.slice(given.length);
+async function nodeHere(typed2, use = "node") {
+  typed2 = typed2.replace(/^\.\/(?=-)/, "");
+  const given = typed2.slice(0, splitNodeId(typed2.replaceAll("\\", "/")).path.length);
+  const symbol = typed2.slice(given.length);
   const repo = findRepo(process.cwd());
-  if (!repo) return typed;
+  if (!repo) return typed2;
   if (isAbsolute2(given)) {
     const inside2 = repoRelative(repo, given);
     if (!inside2) throw new Error(`${given} is not a file of this checkout (${repo.root})`);
@@ -10259,22 +10300,22 @@ async function nodeHere(typed, use = "node") {
   }
   const path = asGit(given);
   const bare = !/[/.]/.test(path);
-  if (!path || bare && use === "node") return typed;
-  typed = path + symbol;
-  if (realPath(".") === repo.root) return typed;
+  if (!path || bare && use === "node") return typed2;
+  typed2 = path + symbol;
+  if (realPath(".") === repo.root) return typed2;
   const inside = asGit(repoRelative(repo, path) ?? "");
-  if (!inside) return typed;
+  if (!inside) return typed2;
   if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
   const hasFile = (file) => bare ? statSync6(file, { throwIfNoEntry: false })?.isFile() : existsSync6(file);
-  if (hasFile(join11(repo.root, path))) return typed;
+  if (hasFile(join11(repo.root, path))) return typed2;
   const { own, peers } = await board();
   const changed = (file) => [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
-  if (changed(path)) return typed;
+  if (changed(path)) return typed2;
   if (bare && use === "show") {
     const edited = (light) => light.path === inside && light.kind === "edit";
-    return own.some(edited) || peers.some((peer) => peer.lights.some(edited)) ? inside + symbol : typed;
+    return own.some(edited) || peers.some((peer) => peer.lights.some(edited)) ? inside + symbol : typed2;
   }
-  return hasFile(path) || changed(inside) ? inside + symbol : typed;
+  return hasFile(path) || changed(inside) ? inside + symbol : typed2;
 }
 function trace(input, output) {
   const file = process.env.COOP_TRACE;
@@ -10777,9 +10818,9 @@ var ADOPT_STATE = {
 var fetchHere = async () => fetchMain(findRepo(process.cwd())?.root ?? ".");
 var afterTheirs = async () => `commit, ${await fetchHere()}, coop restack`;
 async function adopt(args) {
-  const { flags, rest: typed } = parseArgs(args, ["--from"], ["--all", "--drop", "--no-deps", "--json"]);
+  const { flags, rest: typed2 } = parseArgs(args, ["--from"], ["--all", "--drop", "--no-deps", "--json"]);
   const rest = [];
-  for (const path of typed) rest.push(await nodeHere(path, "file"));
+  for (const path of typed2) rest.push(await nodeHere(path, "file"));
   const usage = "usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all";
   if (flags.has("--drop")) {
     if (rest.length === 0 && !flags.has("--all")) throw new Error(usage);
