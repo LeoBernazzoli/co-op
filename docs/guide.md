@@ -1847,7 +1847,8 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
    exec env COOP_AGENT=Cursor ~/.cursor/plugins/local/coop/plugin/bin/coop "$@"
    If you skipped step 2, the second line is instead:
    exec env COOP_AGENT=Cursor "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
-5. In this repository's .cursor/permissions.json, add "coop" to terminalAllowlist, and in .cursor/cli.json add "Shell(coop)" to permissions.allow. Keep everything already there. Tell me that terminalAllowlist replaces the command allowlist in Cursor's settings, so that I can copy mine into it.
+5. Run `git fetch`. If .cursor/permissions.json allows coop on origin/main but not here, skip this step and tell me to run `git pull`. If it does in neither, add "coop" to its terminalAllowlist, and "Shell(coop)" to permissions.allow in .cursor/cli.json, keeping everything already there, and tell me to commit both files and push them to main, so that my teammates get the rule too.
+   In any case, tell me that terminalAllowlist replaces the command allowlist in Cursor's settings, and that I can copy mine into ~/.cursor/permissions.json: what is in the repository counts for everybody.
 6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to check that "Include Third-Party Plugins, Skills, and Other Configs" is on in Cursor's settings, under Agents, to restart Cursor, and then to ask you for `coop status`: it should say "relay: connected".
 ```
 
@@ -1860,7 +1861,7 @@ What each step is for:
 - **Settings.** Cursor does not pass on the options you gave the plugin in Claude Code. Without `~/.coop/config.json`, Cursor joins the board only while a Claude Code session has co-op running in the same checkout.
 - **The `coop` command.** Cursor does not put it on the `PATH`: the script of step 4 does.
 - **Permission to run `coop`.** Cursor runs most of its agent's commands in a sandbox that refuses connections to this machine. There `coop` cannot reach the checkout's [daemon](#how-it-works). Commands on the allowlist run outside it and without asking.
-  - In `.cursor/permissions.json`, in the repository or in your home folder: `{ "terminalAllowlist": ["coop"] }`. This list takes the place of the one in Cursor's settings, so copy into it what you had there.
+  - In `.cursor/permissions.json`, in the repository or in your home folder: `{ "terminalAllowlist": ["coop"] }`. This list takes the place of the one in Cursor's settings. Cursor puts the two files together: the one in the repository is for the whole team, so copy what you had in the settings into the one in your home folder.
   - `cursor-agent` reads `.cursor/cli.json` in the repository instead: `{ "permissions": { "allow": ["Shell(coop)"] } }`.
   - To approve `coop adopt` and `coop restack` yourself, allow the others one by one instead (`"coop who"`, `"coop status"`, as in the [narrower list](#which-coop-commands-an-agent-may-run)).
   - An allowlist your team's administrator set wins over yours.
@@ -1956,7 +1957,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
    { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
    If the file is already there, change nothing and tell me.
-4. In this repository's .factory/settings.json, add this rule to permissionRules (its version is 1), keeping everything already there, then run `droid rules check`:
+4. Run `git fetch`. If .factory/settings.json has a rule for coop on origin/main but not here, skip this step and tell me to run `git pull`. If it has one in neither, add this one to permissionRules (its version is 1), keeping everything already there, run `droid rules check`, and tell me to commit the file and push it to main, so that my teammates get the rule too:
    { "id": "coop", "decision": "allow", "match": { "prefix": ["coop"] }, "tests": { "match": ["coop status"], "noMatch": ["cooper"] } }
 5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Droid session here, and to ask you for `coop status`: it should say "relay: connected".
 ```
@@ -2091,7 +2092,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
    exec env COOP_AGENT=Devin ~/.config/devin/coop/plugin/bin/coop "$@"
-5. In this repository's .devin/config.json, add "Exec(coop)" to permissions.allow, keeping everything already there.
+5. Run `git fetch`. If .devin/config.json allows coop on origin/main but not here, skip this step and tell me to run `git pull`. If it does in neither, add "Exec(coop)" to its permissions.allow, keeping everything already there, and tell me to commit the file and push it to main, so that my teammates get the rule too.
 6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Devin session here, and to ask you for `coop status`: it should say "relay: connected".
 ```
 

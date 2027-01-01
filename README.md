@@ -176,7 +176,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
    exec env COOP_AGENT=Codex "$(ls -td "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
-5. In this repository, create .codex/rules/coop.rules with this line:
+5. Run `git fetch`. If .codex/rules/coop.rules is on origin/main but not here, skip this step and tell me to run `git pull`. If it is in neither, create it with this line, and tell me to commit it and push it to main, so that my teammates get the rule too:
    prefix_rule(pattern=["coop"], decision="allow")
 6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to quit and start Codex again here, to trust this repository if asked, to open `/hooks` and trust co-op's hooks, and then to ask you for `coop status`: it should say "relay: connected".
 ```
