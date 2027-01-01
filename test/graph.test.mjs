@@ -1551,6 +1551,45 @@ test('C#: what a file uses, by the types it declares; silent where the text does
   assert.deepEqual(extract('A.cs', 'struct A { } enum B { C } record D(int E); record struct F(int G);').bases, { A: ['System.Object', 'System.Nullable'], B: ['System.Object', 'System.Enum', 'System.Nullable'], D: ['System.Object', 'record'], F: ['System.Object', 'System.Nullable', 'record'] });
 });
 
+test('C#: a static class and its members are told in a class with a base class, unless that one may have a property of the name (#865)', async (t) => {
+  const policies = 'namespace Shop;\n\npublic static class Policies\n{\n    public const string Admin = "a";\n    public static readonly int Max = 1;\n    public static int Now { get; set; }\n    public static bool Has(string role) => true;\n}\n';
+  const files = { 'Policies.cs': policies, 'Kind.cs': 'namespace Shop;\n\npublic enum Kind { In }\n' };
+  const page = (body, base = 'ControllerBase') => `namespace Shop;\n\npublic class Orders : ${base}\n{\n    ${body}\n}\n`;
+  const use = (text, from, to, more = {}) => told(t, { ...files, ...more }, { 'Policies.cs': (more['Policies.cs'] ?? policies).replace(from, to), 'Kind.cs': files['Kind.cs'].replace(from, to) }, 'Orders.cs', text);
+  const admin = page('string F() => Policies.Admin;');
+
+  for (const [member, call] of [['Admin', ''], ['Max', ''], ['Now', ''], ['Has', '("a")']]) assert.deepEqual(await use(page(`object F() => Policies.${member}${call};`), member, 'Other'), [`Policies.${member}`]);
+  assert.deepEqual(await use(admin, /.*Admin.*\n/, ''), ['Policies.Admin'], 'removed');
+  for (const text of [admin, page('[Authorize(Policy = Policies.Admin)] void F() { }'), `namespace Shop;\n\n[Authorize(Policies.Admin)]\npublic class Orders : ControllerBase { }\n`]) {
+    assert.deepEqual(await use(text, 'Admin', 'Owner'), ['Policies.Admin'], text);
+    assert.deepEqual(await use(text, 'class Policies', 'class Rules'), ['Policies'], text);
+  }
+  assert.deepEqual(await use(page('bool F() => Policies.Has("a");'), 'string role', 'string role, int at'), ['Policies.Has without at']);
+
+  const silent = async (text, more, why) => {
+    for (const [from, to] of [['Admin', 'Owner'], ['class Policies', 'class Rules']]) assert.deepEqual(await use(text, from, to, more), [], `${why}: ${from}`);
+  };
+  await silent(page('int F() => Policies.Count;'), {}, 'a member it does not have');
+  await silent(page('Names Policies { get; } string F() => Policies.Admin;'), {}, 'a property of the file');
+  await silent(admin, { 'Policies.cs': policies.replace('static class', 'class') }, 'not a static class');
+  // Of a base in the repository it is known; the nearest may have it from another.
+  const names = { 'Names.cs': 'namespace Shop;\n\npublic class Names { public string Admin; }\n\npublic class Page\n{\n    protected Names Policies { get; }\n}\n' };
+  await silent(page('string F() => Policies.Admin;', 'Page'), names, 'a property of its base');
+  await silent(page('string F() => Policies.Admin;', 'Wide<int>'), { ...names, 'Wide.cs': 'namespace Shop;\n\npublic class Wide<T> : Page { }\n' }, 'a property of the base of its base');
+  await silent('namespace Shop;\n\npublic partial class Orders\n{\n    string F() => Policies.Admin;\n}\n', { 'Orders.Names.cs': 'namespace Shop;\n\npublic partial class Orders\n{\n    Names Policies { get; }\n}\n' }, 'a property of its other part');
+  assert.deepEqual(await use(page('string F() => Policies.Admin;', 'Page'), 'Admin', 'Owner', { 'Page.cs': 'namespace Shop;\n\npublic class Page { protected int Size; }\n' }), ['Policies.Admin'], 'a base without one');
+  // One name made on itself 16 times is followed once: each time again takes half a minute.
+  const stores = Array.from({ length: 16 }, (_, i) => `public class Store<${'T'.repeat(i + 1)}> : Store<${'T'.repeat(i + 2)}> { }`).join('\n');
+  const from = performance.now();
+  assert.deepEqual(await use(page('string F() => Policies.Admin;', 'Store<int>'), 'Admin', 'Owner', { 'Store.cs': `namespace Shop;\n\n${stores}\n` }), ['Policies.Admin']);
+  assert(performance.now() - from < 5000, `${performance.now() - from} ms`);
+
+  // Enums as before, and Java, where such a name is always the type.
+  assert.deepEqual(await use(page('object F() => Kind.In;'), 'In', 'Out'), ['Kind.In']);
+  const java = 'package shop;\n\npublic final class Policies { public static final String ADMIN = "a"; }\n';
+  assert.deepEqual(await told(t, { 'shop/Policies.java': java }, { 'shop/Policies.java': java.replace('ADMIN', 'OWNER') }, 'shop/Orders.java', 'package shop;\n\nclass Orders extends Page { String f() { return Policies.ADMIN; } }\n'), ['Policies.ADMIN']);
+});
+
 const RUST = {
   'Cargo.toml': '[package]\nname = "shed-app"\n\n[dependencies]\nserde = "1"\n',
   'stock/Cargo.toml': '[package]\nname = "shed-stock" # ours\nversion = "0.1.0"\n[lib]\npath = "src/stock.rs"\n',

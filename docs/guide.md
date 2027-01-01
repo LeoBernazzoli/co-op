@@ -1786,6 +1786,7 @@ What is particular:
 
 - Codex reads files through its shell, so nothing is said at a read. A teammate's work on a file, or a decision about it, is told at the edit.
 - A patch over several files gets one answer for all of them. One that deletes or moves a file a teammate is changing is stopped once too.
+- Files on another machine that Codex works on are not covered.
 - Windows is not tried.
 
 This is checked with Codex 0.179.0: its plugin commands, its hook list and its sandbox were run. The test suite replays the hook inputs its source describes. One session with a model (GPT-6.3 Astra, on macOS, 27 December 2026) was followed from its hook log. Codex heard of a teammate's change, took it with `coop adopt` and built on it. An edit that would clash was stopped before it was written. Sent again, it passed, and the end of the turn was held until Codex had made it fit. After `coop restack` the two branches merged clean. The setup prompt of the README was not part of that session: its invite and rule were in place already.

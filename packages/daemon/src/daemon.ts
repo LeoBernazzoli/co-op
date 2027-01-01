@@ -297,6 +297,8 @@ export interface HookInput {
   stop_hook_active?: unknown;
   /** On SessionStart: startup, resume, clear or compact. */
   source?: unknown;
+  /** Codex, on a call that changes a file on another machine: that file is not in this checkout. */
+  tool_target_is_remote?: unknown;
 }
 
 /** Whether the input of a hook after a call says that the call failed: Devin and Kiro in `tool_response`, Copilot in `tool_result`. What Cline, Amp, OpenCode and Antigravity say of it ends in their adapters. */

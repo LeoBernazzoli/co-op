@@ -3,7 +3,7 @@
  * commands people and agents run by hand to read the shared board.
  */
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { text, visible, type Light, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, ping, request, serves, type Origin } from './client.ts';
@@ -156,7 +156,7 @@ function parseArgs(args: string[], valued: string[], plain: string[] = [], maxRe
  * paths from the root, so in a subfolder too that is what one means when the root has that file, on disk or in a change on the
  * board; else it is of the subfolder, if that has it. `./` and `../` always say "from here", but for the `./-x` of `shellPath`.
  */
-async function nodeHere(typed: string): Promise<string> {
+async function nodeHere(typed: string, use: 'node' | 'file' | 'show' = 'node'): Promise<string> {
   typed = typed.replace(/^\.\/(?=-)/, '');
   const hash = typed.indexOf('#');
   const [given, symbol] = hash < 0 ? [typed, ''] : [typed.slice(0, hash), typed.slice(hash)];
@@ -168,17 +168,24 @@ async function nodeHere(typed: string): Promise<string> {
     return asGit(inside) + symbol;
   }
   const path = asGit(given);
-  if (!/[/.]/.test(path)) return typed;
+  const bare = !/[/.]/.test(path);
+  if (!path || (bare && use === 'node')) return typed;
   // Not the name on disk: co-op prints a teammate's file in the case they have it in, and a link by its own name.
   typed = path + symbol;
   if (realPath('.') === repo.root) return typed;
   const inside = asGit(repoRelative(repo, path) ?? '');
   if (!inside) return typed;
   if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
-  if (existsSync(join(repo.root, path))) return typed;
+  const hasFile = (file: string) => bare ? statSync(file, { throwIfNoEntry: false })?.isFile() : existsSync(file);
+  if (hasFile(join(repo.root, path))) return typed;
   const { own, peers } = await board();
   const changed = (file: string) => [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
-  return !changed(path) && (existsSync(path) || changed(inside)) ? inside + symbol : typed;
+  if (changed(path)) return typed;
+  if (bare && use === 'show') {
+    const edited = (light: Light) => light.path === inside && light.kind === 'edit';
+    return own.some(edited) || peers.some((peer) => peer.lights.some(edited)) ? inside + symbol : typed;
+  }
+  return hasFile(path) || changed(inside) ? inside + symbol : typed;
 }
 
 /**
@@ -694,7 +701,7 @@ const HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugi
 async function show(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--diff', '--all'], 1);
   if (!rest[0]) throw new Error('usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]');
-  const node = await nodeHere(rest[0]);
+  const node = await nodeHere(rest[0], 'show');
   const r = await request<ShowResult>(await daemonHere(), 'POST', '/show', { node, from: flags.get('--from') ?? '', diff: flags.has('--diff') }, 12_000);
   if (!r.ok) throw new Error(`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`);
 
@@ -717,7 +724,7 @@ async function show(args: string[]): Promise<void> {
 async function mergeCheck(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--json'], 1);
   const json = flags.has('--json');
-  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? ''), from: flags.get('--from') ?? '' }, 90_000);
+  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? '', 'file'), from: flags.get('--from') ?? '' }, 90_000);
   if (json) {
     console.log(JSON.stringify(r));
     if (r.error) process.exitCode = 1;
@@ -781,7 +788,7 @@ const afterTheirs = async (): Promise<string> => `commit, ${await fetchHere()}, 
 async function adopt(args: string[]): Promise<void> {
   const { flags, rest: typed } = parseArgs(args, ['--from'], ['--all', '--drop', '--no-deps', '--json']);
   const rest: string[] = [];
-  for (const path of typed) rest.push(await nodeHere(path));
+  for (const path of typed) rest.push(await nodeHere(path, 'file'));
   const usage = 'usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all';
   if (flags.has('--drop')) {
     if (rest.length === 0 && !flags.has('--all')) throw new Error(usage);
