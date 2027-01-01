@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+3709abe9f4" : "dev";
+var BUILD = true ? "2.0.9+1a3af5edd3" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -10595,7 +10595,9 @@ function lightLines(lights, now) {
   const width = Math.min(48, Math.max(0, ...shown.map((l) => l.path.length)));
   const lines = shown.map((l) => {
     const when = l.kind === "intent" ? "planned" : l.touchedAt > 0 ? `edited ${ago(now - l.touchedAt)} ago` : "";
-    const what = l.symbols?.length ? l.symbols.map(symbolLabel).join(", ") : l.areas.map(safeName).join(" | ");
+    const names = l.symbols?.map(symbolLabel).join(", ");
+    const capped = (l.symbols?.length ?? 0) >= LIMITS.maxSymbols ? ` and more (list capped at ${LIMITS.maxSymbols})` : "";
+    const what = names ? names + capped : l.areas.map(safeName).join(" | ");
     return ["  " + safeName(l.path).padEnd(width), when, what].filter(Boolean).join("  ").trimEnd();
   });
   if (lights.length > shown.length) lines.push(`  ... and ${lights.length - shown.length} more`);

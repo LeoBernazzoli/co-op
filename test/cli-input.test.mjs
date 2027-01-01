@@ -438,3 +438,13 @@ test('merge-check refuses a name that is no file (#967)', async () => {
   for (const name of ['b.ts', 'C#/notes.txt', 'src/hers.css']) assert.equal((await bob.coop('merge-check', name)).code, 0, name);
   assert.equal((await bob.coop('merge-check')).code, 0);
 });
+
+test('coop who says when it does not name every declaration that changed in a file', async () => {
+  const functions = (count) => Array.from({ length: count }, (_, i) => `export const f${i} = () => ${i};\n`).join('');
+  write(bob, 'src/many.ts', functions(30));
+  write(bob, 'src/few.ts', functions(3));
+  const { stdout } = await bob.coop('who');
+  assert.match(stdout, /^  src\/many\.ts .* f23 and more \(list capped at 24\)$/m);
+  assert.match(stdout, /^  src\/few\.ts .* f0, f1, f2$/m);
+  for (const file of ['src/many.ts', 'src/few.ts']) rmSync(join(bob.clone, file));
+});
