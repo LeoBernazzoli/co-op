@@ -270,6 +270,7 @@ var stoppedPath = (repo) => join(stateDir(repo), "stopped");
 var clientPlacePath = (repo) => join(stateDir(repo), "client-place");
 function makeStateDir(repo) {
   mkdirSync(stateDir(repo), { recursive: true, mode: 448 });
+  if (process.platform === "win32") return;
   for (const [path, mode] of [[stateDir(repo), 448], [logPath(repo), 384], [clientIdPath(repo), 384], [clientPlacePath(repo), 384]]) {
     try {
       chmodSync(path, mode);
@@ -1418,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+bc6d71cd5e" : "dev";
+var BUILD = true ? "2.0.8+77f5455e88" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6073,7 +6074,7 @@ async function runDaemon(repo, origin) {
     let one = s.subagents?.get(id);
     if (!one) {
       const seen = /* @__PURE__ */ new Set(["team", ...[...s.seen].filter((key3) => key3.startsWith("notice|"))]);
-      one = { ...s, ...newSessionState(), began: Date.now(), seen, filesTold: void 0, toldLast: void 0, heard: new Map(s.heard), subagents: void 0, isSubagent: true };
+      one = { ...s, ...newSessionState(), began: Date.now(), seen, unheard: void 0, filesTold: void 0, toldLast: void 0, heard: new Map(s.heard), subagents: void 0, isSubagent: true };
       (s.subagents ??= /* @__PURE__ */ new Map()).set(id, one);
     }
     return one;
@@ -6864,7 +6865,7 @@ ${state2}`;
     }
     return { ...decision, changes, gone, noFile: !existsSync5(join10(repo.root, path)) };
   };
-  const decisionHits = async (s, path, targets, withNeighbours) => {
+  const decisionHits = async (s, path, targets, withNeighbours, deadline) => {
     if (decisions.size === 0) return [];
     const relations = withNeighbours ? code?.relations(path, targets) ?? [] : [];
     const candidates = [];
@@ -6882,15 +6883,13 @@ ${state2}`;
       }
     }
     if (candidates.length === 0) return [];
-    head = await headCommit(repo.root);
+    head = await Promise.race([headCommit(repo.root), deadline]) ?? head;
     candidates.sort((a, b) => Number(b.relation === "same") - Number(a.relation === "same") || b.decision.at - a.decision.at);
-    const hits = [];
-    for (const candidate of candidates.slice(0, MAX_DECISIONS_CHECKED)) {
-      const { changes, gone } = await listed(candidate.decision);
-      if (gone || (changes ?? 0) >= STALE_AFTER_COMMITS) continue;
-      hits.push({ ...candidate, changes });
-    }
-    return hits;
+    const hits = await Promise.all(candidates.slice(0, MAX_DECISIONS_CHECKED).map(async (candidate) => {
+      const { changes, gone } = await Promise.race([listed(candidate.decision), deadline]) ?? { changes: null, gone: false };
+      return gone || (changes ?? 0) >= STALE_AFTER_COMMITS ? [] : [{ ...candidate, changes }];
+    }));
+    return hits.flat();
   };
   const decisionsReport = async (query) => {
     const report = { ...link(), now: serverNow(), node: null, decisions: [] };
@@ -7143,54 +7142,61 @@ ${state2}`;
     const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && (!isHere(light) || looked2.on !== headStamp()));
     const builtOn = new Set(within(path).map((on) => on.clientId));
     const targets = code?.editTargets(tool, call, path) ?? null;
+    (s.unheard ??= /* @__PURE__ */ new Map()).set(path, targets);
     const deadline = sleep2(TRIAL_WAIT_MS);
     const known = /* @__PURE__ */ new Map();
-    const [, broken, clashes] = await Promise.all([
+    const [, broken, clashes, decided] = await Promise.all([
       Promise.race([forecastEdit(tool, call, path, known), deadline]),
       checkImports(deadline, { path, tool, call }),
       checkPackage(path, deadline, { tool, call }),
+      decisionHits(s, path, targets, true, deadline),
       unknown && Promise.race([freshCommits(), deadline])
     ]);
     const forecasts = new Map(known);
-    const hits = hitsOf(path, now, s);
     await noteLanded([path], deadline, (id) => builtOn.add(id));
-    const editKey = editKeyOf(tool, call);
-    const unchanged = !own.lights.some((light) => light.kind === "edit" && light.path === path);
-    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
-    const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
-    if (decision.deny) {
-      const added = [...forecasts].flatMap(([id, { before, after }]) => after > before ? peers.get(id) ?? [] : []);
-      const first = await Promise.race([fetchFirst(path, added), deadline.then(() => void 0)]);
-      for (const [peerClientId, forecast] of forecasts) {
-        const said = !forecast.unsure || decision.deny.includes("This edit conflicts at merge time");
-        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? forecast.count ?? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
-      }
-      return { path, deny: [first, decision.deny].filter(Boolean).join("\n"), notes: [], overlapWith: [] };
-    }
     const near = nearHits(path, targets);
     const landed = /* @__PURE__ */ new Set();
     await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
-    return {
-      path,
-      notes: [
-        decision.note,
-        noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
-        noteImports(s, followableImports(broken)),
-        noteNear(s, path, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
-        noteDecisions(s, await decisionHits(s, path, targets, true), now)
-      ],
-      overlapWith: decision.overlapWith
+    const added = [...forecasts].flatMap(([id, { before, after }]) => after > before ? peers.get(id) ?? [] : []);
+    const first = await Promise.race([fetchFirst(path, added), deadline.then(() => void 0)]);
+    return () => {
+      s.unheard?.delete(path);
+      const hits = hitsOf(path, now, s);
+      const editKey = editKeyOf(tool, call);
+      const unchanged = !own.lights.some((light) => light.kind === "edit" && light.path === path);
+      const adoptable = new Set(hits.filter((hit) => canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
+      const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
+      if (decision.deny) {
+        for (const [peerClientId, forecast] of forecasts) {
+          const said = !forecast.unsure || decision.deny.includes("This edit conflicts at merge time");
+          if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? forecast.count ?? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
+        }
+        return { path, deny: [first, decision.deny].filter(Boolean).join("\n"), notes: [], overlapWith: [] };
+      }
+      return {
+        path,
+        notes: [
+          decision.note,
+          noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
+          noteImports(s, followableImports(broken)),
+          noteNear(s, path, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
+          noteDecisions(s, decided, now)
+        ],
+        overlapWith: decision.overlapWith
+      };
     };
   };
   const checkMoved = (s, { tool, call, path: at }, now) => [...new Set([...moving].flatMap(([key3, to]) => to === at ? key3.slice(key3.indexOf("|") + 1) : []))].map(async (path) => {
     const known = /* @__PURE__ */ new Map();
     await Promise.race([forecastEdit(tool, call, path, known, at), sleep2(TRIAL_WAIT_MS)]);
-    const hits = hitsOf(path, now, s).filter(({ peer, light }) => light.kind === "edit" && known.has(peer.clientId));
-    const adoptable = new Set(hits.filter(({ peer }) => canAdoptFrom(peers.get(peer.clientId) ?? peer, path)).map(({ peer }) => peer.clientId));
-    const { deny: deny2, overlapWith } = gateEdit(s, path, hits, now, code?.editTargets(tool, call, at) ?? null, { forecasts: known, editKey: editKeyOf(tool, call), adoptable, at });
-    return { path, ...deny2 ? { deny: deny2 } : {}, notes: [], overlapWith };
+    return () => {
+      const hits = hitsOf(path, now, s).filter(({ peer, light }) => light.kind === "edit" && known.has(peer.clientId));
+      const adoptable = new Set(hits.filter(({ peer }) => canAdoptFrom(peers.get(peer.clientId) ?? peer, path)).map(({ peer }) => peer.clientId));
+      const { deny: deny2, overlapWith } = gateEdit(s, path, hits, now, code?.editTargets(tool, call, at) ?? null, { forecasts: known, editKey: editKeyOf(tool, call), adoptable, at });
+      return { path, ...deny2 ? { deny: deny2 } : {}, notes: [], overlapWith };
+    };
   });
-  const handleHook = async (input) => {
+  const handleHook = async (input, isThere) => {
     const sessionId = typeof input.session_id === "string" ? input.session_id : "unknown";
     const s = typeof input.agent_id === "string" ? subagent(session(sessionId), input.agent_id) : session(sessionId);
     const tool = input.tool_name ?? "";
@@ -7220,6 +7226,7 @@ ${state2}`;
           publish();
         }
         await scanBeforeNews(s, relay?.connected);
+        await isThere();
         return tellPerson(s, context("UserPromptSubmit", [takeTeam(s), ...takeMail(s)]));
       }
       case "Stop": {
@@ -7230,7 +7237,7 @@ ${state2}`;
         const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const [, imports, above, clashes] = await Promise.all([
           Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path, false, true))), deadline]),
-          Promise.race([checkImports(deadline), deadline.then(() => [])]),
+          checkImports(deadline),
           checkAbove(deadline).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
             return { hits: [], unfit: [], added: [] };
@@ -7240,17 +7247,19 @@ ${state2}`;
             return [];
           })
         ]);
+        const over = new Set([...peers.values()].filter(isOver));
+        const fetchIt = over.size ? await fetchMain(repo.root) : "";
+        await isThere();
         const unfit2 = above.unfit.filter(({ path: path2, count: count2 }) => count2 > 0 && own.lights.some((light) => light.kind === "edit" && light.path === path2));
         const taken2 = /* @__PURE__ */ new Map();
         const broken = followableImports(imports, taken2);
         const hits = followable(above.hits, ({ consumer }) => consumer, taken2);
         const held = followable(unfit2, ({ path: path2, whole }) => whole === "deleted-here" ? "" : path2, taken2);
         const open = unfit2.filter((item) => !held.includes(item) && !held.some(({ path: path2, whole }) => path2 === item.path && whole === "deleted-there" && whole === item.whole));
-        const over = new Set([...peers.values()].filter(isOver));
         const onTop = [holdAbove(s, hits, held, over), holdLeft(s, above.hits.filter((hit) => !hits.includes(hit)), open)].filter(Boolean).join("\n");
         const isTrialOf = (n, files) => files.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`));
         const first = onTop ? [...new Set(notices.flatMap((n) => isTrialOf(n, unfit2) && n.first || []))] : [];
-        for (const peer of over) if ([...hits, ...held].some((item) => item.peer === peer) && onTop) first.unshift(`coop: ${leftBranch(peer.user, "your branch", await fetchMain(repo.root))}`);
+        for (const peer of over) if ([...hits, ...held].some((item) => item.peer === peer) && onTop) first.unshift(`coop: ${leftBranch(peer.user, "your branch", fetchIt)}`);
         if (onTop) notices = notices.filter((n) => !isTrialOf(n, unfit2));
         if (onTop) {
           for (const { peer, whole } of held) if (whole === "deleted-there" && !over.has(peer)) (s.toldLast ??= /* @__PURE__ */ new Map()).set(`way|true|${peer.clientId}`, "");
@@ -7278,6 +7287,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (tool === "ExitPlanMode") {
           if (typeof input.tool_input?.plan === "string" && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan, input.tool_input.planFilePath);
           if (ownPlan?.sessionId !== sessionId || !relay?.connected) return null;
+          await isThere();
           const now2 = serverNow();
           const decision = gatePlan(s, planOverlaps(now2, s), now2);
           return decision.deny ? deny(decision.deny) : null;
@@ -7292,11 +7302,16 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (tool === "Read" && path) {
           const builtOn = new Set(within(path).map((on) => on.clientId));
           for (const { peer, light } of sharingOn(path)) prepareTrial(path, peer, light).catch((error) => log(`could not prepare a trial of ${path}: ${String(error)}`));
-          await noteLanded([path], sleep2(TRIAL_WAIT_MS), (id) => builtOn.add(id));
-          return context("PreToolUse", [...takeMail(s, [], input.visiting), noteRead(s, path, hitsOf(path, now, s), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
+          const deadline = sleep2(TRIAL_WAIT_MS);
+          await noteLanded([path], deadline, (id) => builtOn.add(id));
+          const decided = await decisionHits(s, path, null, false, deadline);
+          await isThere();
+          return context("PreToolUse", [...takeMail(s, [], input.visiting), noteRead(s, path, hitsOf(path, now, s), now, builtOn).note, noteDecisions(s, decided, now)]);
         }
         if (!edits.length) return null;
-        const verdicts = await Promise.all(edits.flatMap((edit) => [checkEdit(s, edit, now), ...checkMoved(s, edit, now)]));
+        const checked = await Promise.all(edits.flatMap((edit) => [checkEdit(s, edit, now), ...checkMoved(s, edit, now)]));
+        await isThere();
+        const verdicts = checked.map((tell) => tell());
         const stops = verdicts.flatMap((verdict) => verdict.deny ?? []);
         const notes = verdicts.flatMap((verdict) => verdict.notes);
         for (const { path: edited2, overlapWith } of verdicts) {
@@ -7319,8 +7334,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
             log(`could not read plan file: ${String(error)}`);
           }
           if (ownPlan?.sessionId === sessionId && relay?.connected) {
-            const now = serverNow();
-            planNote = notePlan(s, planOverlaps(now, s), now).note;
+            planNote = () => notePlan(s, planOverlaps(serverNow(), s), serverNow()).note;
           }
         } else if (tool === "TodoWrite") {
           const tasks = tasksFromTodos(input.tool_input?.todos);
@@ -7340,12 +7354,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
         if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
         const beside = Promise.race([Promise.all([...new Set(edits.map((edit) => edit.path))].slice(0, MAX_FILES_TOLD).map((path2) => besidePushed(s, path2))), sleep2(TRIAL_WAIT_MS)]).catch((error) => void log(`could not try the pushed branches: ${String(error)}`));
+        const unsaid = Promise.all(edits.flatMap(({ path: path2 }) => {
+          const targets = s.unheard?.get(path2);
+          return targets === void 0 ? [] : [decisionHits(s, path2, targets, true, sleep2(TRIAL_WAIT_MS)).then((decided) => () => (s.unheard?.delete(path2), [noteNear(s, path2, nearHits(path2, targets), serverNow()), noteDecisions(s, decided, serverNow())]))];
+        })).catch((error) => void log(`could not check an edit again: ${String(error)}`));
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
         if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, s))), sleep2(TRIAL_WAIT_MS)]);
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
         const waiting2 = (await beside ?? []).flat();
+        const missed2 = await unsaid ?? [];
+        await isThere();
         for (const [key3] of waiting2) s.seen.add(key3);
-        const news = context("PostToolUse", [input.visiting ? void 0 : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), planNote]);
+        const news = context("PostToolUse", [input.visiting ? void 0 : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), ...missed2.flatMap((tell) => tell()), planNote?.()]);
         return input.visiting || lostLink ? news : tellPerson(session(sessionId), news);
       }
       default:
@@ -7353,8 +7373,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
   };
   const answered = /* @__PURE__ */ new Set();
-  const answerHook = async (input) => {
-    if (!input.agent) return handleHook(input);
+  const answerHook = async (input, isThere) => {
+    if (!input.agent) return handleHook(input, isThere);
     if (input.call_id) {
       if (answered.has(input.call_id)) return null;
       answered.add(input.call_id);
@@ -7365,7 +7385,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (event === "SessionStart" ? input.source !== "compact" : !sessions.has(id)) await readAgain();
     const s = event === "SessionEnd" ? null : session(id);
     if (event === "UserPromptSubmit" && s?.followup && typeof input.prompt === "string" && input.prompt.trim() === s.followup.trim()) input = { ...input, prompt: void 0 };
-    const output = await handleHook(input);
+    const output = await handleHook(input, isThere);
     if (!s) return null;
     if (output?.systemMessage) (s.later ??= []).push(`Tell your user: ${output.systemMessage}`);
     if (output?.decision === "block") s.followup = output.reason;
@@ -8281,12 +8301,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
             pending.set(key3, version3);
           }
           const dropped = (reply2) => reply2?.status === "deleted" && !movesFreely(source);
-          checks.push(Promise.race([version3, deadline]).then((found) => dropped(found?.reply) ? lookFor(consumer, peer) : []));
+          checks.push(Promise.race([version3, deadline]).then((found2) => dropped(found2?.reply) ? lookFor(consumer, peer) : []));
           checks.push(
-            Promise.race([version3, deadline]).then(async (found) => {
-              if (!found) return [];
-              const { reply: reply2 } = found;
-              let [was, there] = [found.was, reply2.text];
+            Promise.race([version3, deadline]).then(async (found2) => {
+              if (!found2) return [];
+              const { reply: reply2 } = found2;
+              let [was, there] = [found2.was, reply2.text];
               const told = (names2) => names2.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...await comesAfter(peer) ? { follows: true } : {} };
               const against = async (uses2, as, path = consumer) => {
@@ -8323,7 +8343,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
       }
     }
-    return (await Promise.all(checks)).flat();
+    const found = [];
+    await Promise.race([Promise.all(checks.map(async (check, i) => void (found[i] = await check))), deadline]);
+    return found.flat();
   };
   const leadNowhere = async (graph2, all, consumer, whose2, peer, edited2) => {
     const changed = [...peer.lights, ...own.lights].map((light) => light.path).concat(edited2 ?? []);
@@ -9622,8 +9644,13 @@ ${toLf(theirs.text)}
           loadGraph();
         }
         if (route === "GET /ping") reply(res, { ok: true, build: BUILD, settings: settings2, origin, oldGit });
-        else if (route === "POST /hook") reply(res, { output: await answerHook(JSON.parse(await readBody(req))) });
-        else if (route === "GET /board") reply(res, board2());
+        else if (route === "POST /hook") {
+          const isThere = async () => {
+            for (let i = 0; i < 2; i++) await new Promise((resolve5) => setImmediate(resolve5));
+            if (req.socket.readableEnded || req.socket.destroyed) throw new Error("the hook did not wait for its answer, and what it was to be told waits for the next one");
+          };
+          reply(res, { output: await answerHook(JSON.parse(await readBody(req)), isThere) });
+        } else if (route === "GET /board") reply(res, board2());
         else if (route === "GET /view/key") reply(res, { key: viewKey });
         else if (route === "GET /view/state") reply(res, await viewState((url.searchParams.get("focus") ?? "").split(",").filter(Boolean)));
         else if (route === "GET /graph") reply(res, await graphReport(url.searchParams.get("q") ?? ""));

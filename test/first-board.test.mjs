@@ -262,6 +262,80 @@ for (const [what, only, hers, his] of [
   });
 }
 
+/** Alice as her hooks have it once her daemon knows bob's change and has read the code, with the waits that users have. `delay`: of her link to the relay, and then her git is as it is. */
+async function settledIn(t, delay = 0) {
+  const both = await start(t, undefined, delay, delay ? 0 : 0.01, { COOP_TRIAL_WAIT_MS: '1200' });
+  await both.alice.hook('SessionStart');
+  await waitFor(async () => { const { peers, graph } = await both.alice.who(); return peers[0]?.lights[0]?.symbols && graph.indexed >= 1; }, { what: "bob's change and the code graph" });
+  return both;
+}
+
+test('before an edit, what is known is told when git never answers about what it imports: the rest is told at the end of the turn', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, bob, gitWith } = await settledIn(t);
+  writeFileSync(join(bob.clone, FILE), TEXT.replace('export const b = 1;\n', ''));
+  await bob.who();
+  await waitFor(async () => (await alice.who()).peers[0]?.lights[0]?.symbols?.includes('b'), { what: 'his change' });
+  await bob.coop('msg', 'send', 'alice', 'the build is red');
+  const answer = silentGit(bob, gitWith, ' cat-file blob ');
+  t.after(answer);
+  const content = "import { b } from './a';\nexport const n = b;\n";
+  const { stdout } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/new.ts', toolInput: { content } });
+  assert.match(stdout, /the build is red/);
+  assert.doesNotMatch(stdout, /no longer has/);
+  writeFileSync(join(alice.clone, 'src/new.ts'), content);
+  answer();
+  await waitFor(async () => /no longer has/.test((await alice.hook('Stop')).json?.reason), { what: 'the rest' });
+});
+
+test('a decision is told before an edit also when git never says how old it is', { skip: process.platform === 'win32' }, async (t) => {
+  const both = await settledIn(t);
+  const { alice, bob, gitWith } = both;
+  await undo(both);
+  assert.equal((await bob.coop('decide', `${FILE}#a`, 'Stays a number.')).code, 0);
+  await waitFor(async () => /Stays a number/.test((await alice.coop('decisions')).stdout), { what: 'the decision' });
+  // Another commit than the one that list asked about.
+  await git(alice.clone, 'commit', '-q', '--allow-empty', '-m', 'next');
+  t.after(silentGit(bob, gitWith, ' rev-list --count '));
+  assert.match((await alice.hook('PreToolUse', EDIT)).stdout, /decision about `a` in src\/a\.ts[^]*Stays a number/);
+});
+
+/** Her hook waits a tenth of a second and bob's version takes six to come: nobody hears the answer. */
+async function unheard({ alice }) {
+  const hasty = developer('alice', alice.clone, { url: 'ws://127.0.0.1:1' }, 'tok', { COOP_TRIAL_WAIT_MS: '1' });
+  assert.equal((await hasty.hook('PreToolUse', EDIT)).stdout, '');
+  await waitFor(() => readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8').includes('did not wait for its answer'), { what: 'the answer' });
+}
+
+test('an answer that comes after its hook has gone does not count as told: the next hook works it out again, and once', async (t) => {
+  const both = await settledIn(t, 300);
+  const { alice, bob } = both;
+  await bob.coop('msg', 'send', 'alice', 'the build is red');
+  await waitFor(async () => (await alice.who()).notes.length === 1, { what: 'the note' });
+  await unheard(both);
+  assert.equal((await alice.hook('PreToolUse', EDIT)).json?.hookSpecificOutput.permissionDecision, 'deny');
+  // A note goes with the call that is let through.
+  const through = (await alice.hook('PreToolUse', EDIT)).stdout;
+  assert.match(through, /the build is red/);
+  assert.doesNotMatch(through, /"deny"/);
+  assert.doesNotMatch((await alice.hook('PreToolUse', EDIT)).stdout, /"deny"|the build is red/);
+});
+
+test('what nobody heard before an edit is told after it, as it is then', async (t) => {
+  const both = await settledIn(t, 300);
+  const { alice, bob } = both;
+  assert.equal((await bob.coop('decide', `${FILE}#a`, 'Stays a number.')).code, 0);
+  await waitFor(async () => /Stays a number/.test((await alice.coop('decisions')).stdout), { what: 'the decision' });
+  await unheard(both);
+  // By then bob has taken his change back: the stop that nobody heard would be untrue.
+  await undo(both);
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 0, { what: 'that alice knows' });
+  writeFileSync(join(alice.clone, FILE), TEXT.replace('const a = 1;', 'const a = 3;'));
+  const after = (await alice.hook('PostToolUse', EDIT)).stdout;
+  assert.match(after, /Stays a number/);
+  assert.doesNotMatch(after, /conflict|no longer merges|stop before/);
+  assert.doesNotMatch((await alice.hook('PostToolUse', EDIT)).stdout, /Stays a number/);
+});
+
 test('a plan is stopped when git never answers what changed here', { skip: process.platform === 'win32' }, async (t) => {
   const { alice, bob, gitWith } = await start(t, undefined, 0, 0.01, { COOP_TRIAL_WAIT_MS: '3000' });
   await alice.hook('SessionStart');
