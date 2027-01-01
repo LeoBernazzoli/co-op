@@ -14,6 +14,8 @@ export interface Aliases {
   nested?: [string, Aliases][];
   /** The packages of this repository by the name in their package.json, each with what it leads to: after a file's own `paths` and `baseUrl`. */
   packages?: Record<string, Aliases['paths']>;
+  /** Of those that some folder takes from npm, and not from here: the folders whose package.json asks for it, each with whether it is such a one. */
+  published?: Map<string, Map<string, boolean>>;
   /** The names with a `#` that a package.json gives to files of its own, `[folder, its names]`, deepest folder first. A file takes only those of the nearest one above it. */
   imports?: [string, Aliases['paths']][];
   /** Go: every folder with a go.mod, deepest first. */
@@ -192,7 +194,10 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
     follow(paths);
     if (baseUrl !== null) bases.push(posix.join(baseUrl, specifier));
     const name = /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? '';
-    if (aliases.packages && Object.hasOwn(aliases.packages, name)) follow(aliases.packages[name] as Aliases['paths']);
+    const asked = aliases.published?.get(name);
+    let asks = posix.dirname(from);
+    while (asked && asks !== '.' && !asked.has(asks)) asks = posix.dirname(asks);
+    if (aliases.packages && Object.hasOwn(aliases.packages, name) && !asked?.get(asks)) follow(aliases.packages[name] as Aliases['paths']);
     // Only the first name that fits, as in Node.js: see `ownImports` for their order.
     const own = specifier.startsWith('#') ? aliases.imports?.find(([dir]) => dir === '.' || from.startsWith(`${dir}/`))?.[1].find(fits) : undefined;
     if (own) follow([own]);

@@ -5,6 +5,7 @@ import { before, test } from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { LocalGraph, loadAliases } from '../packages/daemon/src/codegraph.ts';
@@ -3652,6 +3653,67 @@ test('Go: a variable of the package has the type of the value it is made with (#
   ]) assert.deepEqual(await use(vars, body), [], `${vars}: ${body}`);
 });
 
+test('Go: the elements of a slice or map type with a name of its own are followed to their type', async (t) => {
+  const level = 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc (l *Level) Free() int { return 0 }\n\ntype Other struct{ OnHand int }\n';
+  const list = 'package stock\n\ntype Levels []*Level\n\ntype ByBin map[string]Level\n\ntype Rows []Levels\n\ntype Others []Other\n\ntype Best = Levels\n\ntype List[T any] []T\n\nfunc (l Levels) Len() int { return len(l) }\n\nfunc Load() Levels { return nil }\n';
+  const sort = 'package app\n\nimport "shop/stock"\n\ntype byHand []stock.Level\n\ntype shelf struct{ levels stock.Levels }\n';
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': level, 'stock/list.go': list, 'app/sort.go': sort };
+  const use = (code, from = 'OnHand int }\n\nfunc', to = 'Count int }\n\nfunc', more = {}) => told(t, files, { 'stock/level.go': level.replace(from, to), ...more }, 'app/sort.go', `${sort}\n${code}\n`);
+  for (const code of [
+    // As today.
+    'func f(ls []stock.Level) { _ = ls[0].OnHand }',
+
+    'func f(ls stock.Levels) { _ = ls[0].OnHand }',
+    'func f(ls stock.Levels) { for _, l := range ls { _ = l.OnHand } }',
+    'func f(ls *stock.Levels) { _ = (*ls)[0].OnHand }',
+    'func f(ls stock.Best) { _ = ls[0].OnHand }',
+    'func f(all []stock.Levels) { _ = all[0][0].OnHand }',
+    'func (b byHand) Less(i, j int) bool { return b[i].OnHand < b[j].OnHand }',
+    'func f(m stock.ByBin) { _ = m["a"].OnHand }',
+    'func f(m stock.ByBin) { for _, l := range m { _ = l.OnHand } }',
+    'func f() { for _, l := range stock.Load() { _ = l.OnHand } }',
+    'func (s shelf) f() { _ = s.levels[0].OnHand }',
+    'func f(rows stock.Rows) { for _, ls := range rows { _ = ls[0].OnHand } }',
+    'var ls = stock.Levels{{OnHand: 1}}',
+    'var m = stock.ByBin{"a": {OnHand: 1}}',
+  ]) assert.deepEqual(await use(code), ['Level.OnHand'], code);
+  assert.deepEqual(await use('func f(ls stock.Levels) { ls[0].Free() }', 'Free()', 'Left()'), ['Level.Free'], 'a method');
+
+  for (const code of [
+    'func f(ls stock.Levels) { _ = ls.OnHand }',
+    'func f(ls stock.Levels) { for l := range ls { _ = l.OnHand } }',
+    'func f(ls stock.Others) { _ = ls[0].OnHand }',
+    'func f(rows stock.Rows) { _ = rows[0].OnHand }',
+    'func f(ls stock.List[stock.Other]) { _ = ls[0].OnHand }',
+    'func f() { type Levels []stock.Other; var ls Levels; _ = ls[0].OnHand }',
+    'func f(ls stock.Levels) { { ls := others(); _ = ls[0].OnHand } }',
+  ]) assert.deepEqual(await use(code), [], code);
+  // The file being written has another `byHand` than the one on disk.
+  assert.deepEqual(await told(t, files, { 'stock/level.go': level.replace('OnHand', 'Count') }, 'app/sort.go', `${sort.replace('[]stock.Level', '[]stock.Other')}\nfunc f(b byHand) { _ = b[0].OnHand }\n`), []);
+
+  // What the teammate's version of the types on the way says.
+  const root = mkdtempSync(join(tmpdir(), 'coop-levels-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const graph = new LocalGraph({ root }, await import('../packages/graph/src/index.ts'), extract, () => {});
+  await graph.sync();
+  while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
+  const settled = (text, his) => {
+    const uses = graph.imports('app/sort.go', text).get('stock/level.go') ?? [];
+    return graph.settled('app/sort.go', text, 'stock/level.go', ['Level.OnHand'], uses, new Map(Object.entries({ 'stock/level.go': level.replace('OnHand', 'Count'), ...his })), new Set());
+  };
+  const rows = `${sort}\nfunc f(rows stock.Rows) { _ = rows[0][0].OnHand }\n`;
+  assert.deepEqual(settled(rows, {}), ['Level.OnHand']);
+  assert.deepEqual(settled(rows, { 'stock/list.go': `${list}\nvar size = 1\n` }), ['Level.OnHand'], 'a change beside them');
+  for (const [from, to] of [['Levels []*Level', 'Levels []*Other'], ['Rows []Levels', 'Rows []Others'], ['type Rows []Levels', '']]) {
+    assert.deepEqual(settled(rows, { 'stock/list.go': list.replace(from, to) }), [], to || 'gone');
+  }
+});
+
 test('Java: Level::new is a use of the class Level (#968)', async (t) => {
   const level = 'package shop;\npublic record Level(String sku) { public static Level of(String sku) { return null; } }\n';
   const files = { 'shop/Level.java': level, 'shop/Shelf.java': 'package shop;\npublic class Shelf { public static class Level { } }\n' };
@@ -3783,63 +3845,90 @@ test('a teammate moves a member to a nested base of a generic type, or removes i
   }
 });
 
-test('Go: the elements of a slice or map type with a name of its own are followed to their type', async (t) => {
-  const level = 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc (l *Level) Free() int { return 0 }\n\ntype Other struct{ OnHand int }\n';
-  const list = 'package stock\n\ntype Levels []*Level\n\ntype ByBin map[string]Level\n\ntype Rows []Levels\n\ntype Others []Other\n\ntype Best = Levels\n\ntype List[T any] []T\n\nfunc (l Levels) Len() int { return len(l) }\n\nfunc Load() Levels { return nil }\n';
-  const sort = 'package app\n\nimport "shop/stock"\n\ntype byHand []stock.Level\n\ntype shelf struct{ levels stock.Levels }\n';
-  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': level, 'stock/list.go': list, 'app/sort.go': sort };
-  const use = (code, from = 'OnHand int }\n\nfunc', to = 'Count int }\n\nfunc', more = {}) => told(t, files, { 'stock/level.go': level.replace(from, to), ...more }, 'app/sort.go', `${sort}\n${code}\n`);
-  for (const code of [
-    // As today.
-    'func f(ls []stock.Level) { _ = ls[0].OnHand }',
+test('an example that takes the published package is not told of a change to the one in the repository', async (t) => {
+  const core = { 'packages/core/package.json': '{ "name": "@shop/core", "version": "2.1.0", "main": "src/index.ts" }', 'packages/core/src/index.ts': 'export function open() {}\n' };
+  const his = { 'packages/core/src/index.ts': 'export function start() {}\n' };
+  const asks = (version, where = 'dependencies') => JSON.stringify({ name: 'app', [where]: { '@shop/core': version } });
+  const use = (files, path) => told(t, { ...core, ...files }, his, path, "import { open } from '@shop/core';\nopen();\n");
+  const npm = (workspaces) => ({ 'package.json': JSON.stringify({ name: 'root', workspaces }) });
+  const pnpm = (text) => ({ 'package.json': '{ "name": "root" }', 'pnpm-workspace.yaml': text });
+  const roots = [npm(['packages/*', 'apps/**']), npm({ packages: ['./packages/*', 'apps/**/'] }), pnpm("packages:\n  # all of them\n  - 'packages/*'\n  - \"apps/**\"\n\ncatalog:\n  react: ^19.0.0\n")];
+  for (const root of roots) {
+    for (const version of ['latest', '^2.0.0', '2.1.0', '*']) {
+      // No workspace has it: npm takes the package from the registry.
+      assert.deepEqual(await use({ ...root, 'examples/cart/package.json': asks(version) }, 'examples/cart/src/page.ts'), [], version);
+      // This one is in the workspace, and gets the folder itself.
+      assert.deepEqual(await use({ ...root, 'apps/shop/web/package.json': asks(version) }, 'apps/shop/web/src/page.ts'), ['open'], version);
+    }
+    for (const version of ['file:../../packages/core', 'link:../../packages/core', 'workspace:*']) assert.deepEqual(await use({ ...root, 'examples/cart/package.json': asks(version) }, 'examples/cart/page.ts'), ['open'], version);
+    assert.deepEqual(await use({ ...root, 'examples/cart/package.json': asks('latest', 'devDependencies') }, 'examples/cart/page.ts'), []);
+    // It does not say where it has it from, or its tsconfig does.
+    assert.deepEqual(await use({ ...root, 'examples/cart/package.json': '{ "name": "app" }' }, 'examples/cart/page.ts'), ['open']);
+    assert.deepEqual(await use({ ...root, 'examples/cart/package.json': asks('latest'), 'examples/cart/tsconfig.json': '{ "compilerOptions": { "paths": { "@shop/core": ["../../packages/core/src/index.ts"] } } }' }, 'examples/cart/page.ts'), ['open']);
+    assert.deepEqual(await use(root, 'packages/core/test/open.test.ts'), ['open'], 'a package by its own name');
+  }
+  // Left out of the workspace by a `!`.
+  assert.deepEqual(await use({ ...npm(['packages/*', 'apps/*', '!apps/old']), 'apps/old/package.json': asks('^2.0.0') }, 'apps/old/page.ts'), []);
+  // An example that is a workspace of its own.
+  const own = { 'examples/cart/package.json': '{ "name": "cart", "workspaces": ["web"] }', 'examples/cart/web/package.json': asks('^2.0.0') };
+  assert.deepEqual(await use({ ...roots[0], ...own }, 'examples/cart/web/page.ts'), []);
+  const cart = (version, root, where) => use({ ...root, 'examples/cart/package.json': asks(version, where) }, 'examples/cart/page.ts');
+  // No workspace at all: npm links no folder by itself, and takes what a peer asks for from the registry too.
+  for (const where of ['dependencies', 'peerDependencies', 'optionalDependencies']) assert.deepEqual(await cart('^2.0.0', {}, where), [], where);
+  assert.deepEqual(await cart('npm:@shop/core@^2.0.0', roots[0]), []);
+  // A path is one without `file:` too, also as Windows writes it, and beside a version for those who install it.
+  for (const path of ['../../packages/core', '..\\..\\packages\\core', '..', 'catalog:']) assert.deepEqual(await cart(path, roots[0]), ['open'], path);
+  const both = JSON.stringify({ peerDependencies: { '@shop/core': '^2.0.0' }, devDependencies: { '@shop/core': 'link:../../packages/core' } });
+  assert.deepEqual(await use({ ...roots[0], 'examples/cart/package.json': both }, 'examples/cart/page.ts'), ['open']);
+  for (const where of ['resolutions', 'overrides']) assert.deepEqual(await use({ ...roots[0], 'examples/cart/package.json': JSON.stringify({ dependencies: { '@shop/core': '^2.0.0' }, [where]: { '@shop/core': 'link:../../packages/core' } }) }, 'examples/cart/page.ts'), ['open'], where);
+  assert.deepEqual(await use({ 'examples/package.json': asks('file:../packages/core'), 'examples/cart/package.json': asks('^2.0.0') }, 'examples/cart/page.ts'), [], 'the nearest counts');
+  assert.deepEqual(await use({ 'package.json': asks('^1.0.0', 'devDependencies') }, 'packages/core/test/open.test.ts'), ['open'], 'the package itself, under a root that builds with the last one');
+  // npm has no private package.
+  assert.deepEqual(await cart('*', { 'packages/core/package.json': core['packages/core/package.json'].replace('{', '{ "private": true,') }), ['open']);
+  // Lines as Windows ends them, and a list that is not indented.
+  assert.deepEqual(await cart('latest', pnpm("packages: # all\r\n- 'packages/*'\r\n# and\r\n- apps/*\r\nsaveExact: true\r\n")), []);
+  // What is not read here is as if every folder were in the workspace.
+  const unread = ['packages: ["packages/*"]\n', 'packages: &all\n  - packages/*\n', 'packages:\n  - packages/*\n  - *more\n', 'packages:\n  - "packages/{core,ui}"\n', 'saveExact: true\n', ''].map(pnpm);
+  unread.push(npm({ nohoist: ['react'] }), npm(['packages/@(core|ui)']), { 'package.json': '<<<<<<< HEAD\n{}\n' }, { 'lerna.json': '{ "packages": ["packages/*"] }' }, { 'rush.json': '{}' });
+  for (const root of unread) assert.deepEqual(await cart('^2.0.0', root), ['open'], JSON.stringify(root));
+  assert.deepEqual(await use({ 'package.json': asks('^2.0.0'), 'examples/cart/package.json': '{{ name }}' }, 'examples/cart/page.ts'), ['open']);
+  assert.deepEqual(await cart('^2.0.0', { ...roots[0], 'lerna.json': '{}' }), [], 'the workspaces say it');
+  // This repository: its packages ask for each other, and nothing of it is from npm.
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  assert.equal(loadAliases(root, ['packages/daemon/package.json', 'packages/graph/package.json', 'packages/protocol/package.json']).published, undefined);
+  // Yarn: a workspace in one is of both. A workspace may also begin below the root, and take from above itself.
+  const shop = { 'apps/shop/package.json': '{ "name": "shop", "workspaces": ["plugins/*"] }', 'apps/shop/plugins/pay/package.json': asks('^2.0.0') };
+  assert.deepEqual(await use({ ...npm(['packages/*', 'apps/*']), ...shop }, 'apps/shop/plugins/pay/page.ts'), ['open']);
+  assert.deepEqual(await cart('^2.0.0', { 'web/pnpm-workspace.yaml': "packages:\n  - '../packages/*'\n  - '../examples/**'\n" }), ['open']);
+  assert.deepEqual(await cart('^2.0.0', { 'web/pnpm-workspace.yaml': "packages:\n  - '../packages/*'\n" }), []);
+});
 
-    'func f(ls stock.Levels) { _ = ls[0].OnHand }',
-    'func f(ls stock.Levels) { for _, l := range ls { _ = l.OnHand } }',
-    'func f(ls *stock.Levels) { _ = (*ls)[0].OnHand }',
-    'func f(ls stock.Best) { _ = ls[0].OnHand }',
-    'func f(all []stock.Levels) { _ = all[0][0].OnHand }',
-    'func (b byHand) Less(i, j int) bool { return b[i].OnHand < b[j].OnHand }',
-    'func f(m stock.ByBin) { _ = m["a"].OnHand }',
-    'func f(m stock.ByBin) { for _, l := range m { _ = l.OnHand } }',
-    'func f() { for _, l := range stock.Load() { _ = l.OnHand } }',
-    'func (s shelf) f() { _ = s.levels[0].OnHand }',
-    'func f(rows stock.Rows) { for _, ls := range rows { _ = ls[0].OnHand } }',
-    'var ls = stock.Levels{{OnHand: 1}}',
-    'var m = stock.ByBin{"a": {OnHand: 1}}',
-  ]) assert.deepEqual(await use(code), ['Level.OnHand'], code);
-  assert.deepEqual(await use('func f(ls stock.Levels) { ls[0].Free() }', 'Free()', 'Left()'), ['Level.Free'], 'a method');
-
-  for (const code of [
-    'func f(ls stock.Levels) { _ = ls.OnHand }',
-    'func f(ls stock.Levels) { for l := range ls { _ = l.OnHand } }',
-    'func f(ls stock.Others) { _ = ls[0].OnHand }',
-    'func f(rows stock.Rows) { _ = rows[0].OnHand }',
-    'func f(ls stock.List[stock.Other]) { _ = ls[0].OnHand }',
-    'func f() { type Levels []stock.Other; var ls Levels; _ = ls[0].OnHand }',
-    'func f(ls stock.Levels) { { ls := others(); _ = ls[0].OnHand } }',
-  ]) assert.deepEqual(await use(code), [], code);
-  // The file being written has another `byHand` than the one on disk.
-  assert.deepEqual(await told(t, files, { 'stock/level.go': level.replace('OnHand', 'Count') }, 'app/sort.go', `${sort.replace('[]stock.Level', '[]stock.Other')}\nfunc f(b byHand) { _ = b[0].OnHand }\n`), []);
-
-  // What the teammate's version of the types on the way says.
-  const root = mkdtempSync(join(tmpdir(), 'coop-levels-'));
+test('an example that changes where it takes a package from is seen at the next sync, while another still takes the published one', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const [path, text] of Object.entries(files)) {
+  const put = (path, text) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
-  }
-  execFileSync('git', ['init', '-q'], { cwd: root });
-  const graph = new LocalGraph({ root }, await import('../packages/graph/src/index.ts'), extract, () => {});
-  await graph.sync();
-  while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
-  const settled = (text, his) => {
-    const uses = graph.imports('app/sort.go', text).get('stock/level.go') ?? [];
-    return graph.settled('app/sort.go', text, 'stock/level.go', ['Level.OnHand'], uses, new Map(Object.entries({ 'stock/level.go': level.replace('OnHand', 'Count'), ...his })), new Set());
   };
-  const rows = `${sort}\nfunc f(rows stock.Rows) { _ = rows[0][0].OnHand }\n`;
-  assert.deepEqual(settled(rows, {}), ['Level.OnHand']);
-  assert.deepEqual(settled(rows, { 'stock/list.go': `${list}\nvar size = 1\n` }), ['Level.OnHand'], 'a change beside them');
-  for (const [from, to] of [['Levels []*Level', 'Levels []*Other'], ['Rows []Levels', 'Rows []Others'], ['type Rows []Levels', '']]) {
-    assert.deepEqual(settled(rows, { 'stock/list.go': list.replace(from, to) }), [], to || 'gone');
+  const names = ['@shop/core', 'constructor'];
+  const asks = (version) => `{ "dependencies": { ${names.map((name) => `"${name}": "${version}"`).join(', ')} } }`;
+  names.forEach((name, i) => {
+    put(`packages/p${i}/package.json`, `{ "name": "${name}", "main": "index.ts" }`);
+    put(`packages/p${i}/index.ts`, 'export function open() {}\n');
+  });
+  // Folders with the names of what every object has: no package.json in them asks for anything.
+  const pages = ['examples/cart/page.ts', 'examples/cart/constructor/page.ts', 'examples/cart/__proto__/page.ts'];
+  for (const page of [...pages, 'examples/other/page.ts']) put(page, '');
+  put('examples/other/package.json', asks('^2.0.0'));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+  const leads = (page) => [...graph.imports(page, names.map((name, i) => `import { open as o${i} } from '${name}';\no${i}();\n`).join('')).keys()].sort();
+  const here = names.map((_, i) => `packages/p${i}/index.ts`);
+  for (const [version, to] of [['^2.0.0', []], ['file:../../packages/p0', here], ['latest', []], ['workspace:*', here]]) {
+    put('examples/cart/package.json', asks(version));
+    await graph.sync();
+    while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
+    for (const page of pages) assert.deepEqual(leads(page), to, `${page} ${version}`);
+    assert.deepEqual(leads('examples/other/page.ts'), []);
   }
 });

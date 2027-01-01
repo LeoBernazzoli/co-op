@@ -142,28 +142,44 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
   return null;
 }
 
+/** Null: none there, or gone since it was listed. */
+function textOf(root: string, file: string): string | null {
+  try {
+    return readFileSync(join(root, file), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** What each package.json says by its folder, the root first, which may have none, and then the nearest to it. Null: not to be read, as a template. */
+type Manifests = Map<string, Record<string, unknown> | null>;
+
+function manifests(root: string, files: readonly string[], tree?: ReadonlyMap<string, string | null>): Manifests {
+  const paths = files.filter((file) => file.endsWith('/package.json')).sort((a, b) => a.split('/').length - b.split('/').length);
+  return new Map(['package.json', ...paths].map((file) => {
+    try {
+      return [posix.dirname(file), JSON.parse((tree?.get(file) ?? textOf(root, file) ?? '{}').replace(/^\uFEFF/, ''))];
+    } catch {
+      return [posix.dirname(file), null];
+    }
+  }));
+}
+
 /**
  * What an import by the name of a package of this repository (npm, pnpm, Yarn or Bun workspaces) leads to: what its `exports`,
  * `types` or `main` say, and where that is built and not in git, the sources by a guess: `src/index` or `index` for the name alone,
  * `a` for `name/a`, then what the built file is named after, and last `src/a`.
  */
-function packages(root: string, files: readonly string[], tree?: ReadonlyMap<string, string | null>): NonNullable<Aliases['packages']> {
+function packages(all: Manifests): NonNullable<Aliases['packages']> {
   const found: NonNullable<Aliases['packages']> = {};
-  // Of two with one name (an example, a fixture) the one nearest to the root.
-  for (const file of files.filter((file) => /\/package\.json$/.test(file)).sort((a, b) => a.split('/').length - b.split('/').length)) {
-    let config: { name?: unknown; exports?: unknown; types?: unknown; main?: unknown } | null = null;
-    try {
-      config = JSON.parse((tree?.get(file) ?? readFileSync(join(root, file), 'utf8')).replace(/^\uFEFF/, ''));
-    } catch {
-      // Gone since it was listed, or a template.
-    }
+  for (const [dir, config] of all) {
     const name = config?.name;
-    if (!config || typeof name !== 'string' || !name || Object.hasOwn(found, name)) continue;
-    const targets = (value: unknown): string[] => (typeof value === 'string' ? [posix.join(posix.dirname(file), value)] : value && typeof value === 'object' ? Object.values(value).flatMap(targets) : []);
+    // Of two with one name (an example, a fixture) the one nearest to the root.
+    if (dir === '.' || !config || typeof name !== 'string' || !name || Object.hasOwn(found, name)) continue;
+    const targets = (value: unknown): string[] => (typeof value === 'string' ? [posix.join(dir, value)] : value && typeof value === 'object' ? Object.values(value).flatMap(targets) : []);
     // `dist/text/format.js` is most often built from `src/text/format.ts`, and without a `src/` from `text/format.ts`.
     const sources = (value: unknown): string[] =>
       targets(value).flatMap((path) => {
-        const dir = posix.dirname(file);
         const source = /^(?!src\/)[^/]+\/(.+?)((\.d)?\.[cm]?[jt]sx?)?$/.exec(posix.relative(dir, path))?.[1];
         return source ? [posix.join(dir, 'src', source), posix.join(dir, source)] : [];
       });
@@ -184,6 +200,58 @@ function packages(root: string, files: readonly string[], tree?: ReadonlyMap<str
   return found;
 }
 
+/** The globs under `packages:` of a pnpm-workspace.yaml, one on each line as most are written. Another way of writing takes in every folder. */
+function pnpmGlobs(text: string): string[] {
+  const body = text.split(/^packages:[ \t]*(?:#.*)?\r?$/m)[1]?.split(/^[^\s#-]/m)[0] ?? '';
+  const globs = body.split(/\r?\n/).filter((line) => !/^\s*(#.*)?$/.test(line)).map((line) => /^\s*-\s+(?:'([^']+)'|"([^"\\]+)"|([^\s'"!&*|>%@`{[]\S*))\s*(?:#.*)?$/.exec(line)?.slice(1).find(Boolean));
+  return globs.length && globs.every((glob) => glob !== undefined) ? globs : ['**'];
+}
+
+/** The folders that each workspace of the repository joins, its own the first. One that is not read here, such as an old lerna.json, has every folder below. */
+function workspaces(root: string, files: readonly string[], all: Manifests): Set<string>[] {
+  const beside = new Set(files.filter((file) => /(^|\/)(pnpm-workspace\.yaml|lerna\.json|rush\.json)$/.test(file)));
+  const found = [...new Set([...all.keys(), ...[...beside].map((file) => posix.dirname(file))])].flatMap((top): Set<string>[] => {
+    const said = all.get(top) === null ? '**' : all.get(top)?.workspaces;
+    const list = (said as { packages?: unknown } | undefined)?.packages ?? said;
+    const globs: unknown[] = Array.isArray(list) ? [...list] : said ? ['**'] : [];
+    const [yaml, ...others] = ['pnpm-workspace.yaml', 'lerna.json', 'rush.json'].map((name) => posix.join(top, name)) as [string, string, string];
+    if (beside.has(yaml)) globs.push(...pnpmGlobs(textOf(root, yaml) ?? ''));
+    else if (!said && others.some((file) => beside.has(file))) globs.push('**');
+    const rules = globs.map(String).flatMap((glob) => {
+      const [leaves, odd] = [glob.startsWith('!'), /[?{}()[\]\\]/.test(glob)];
+      if (leaves && odd) return [];
+      const pattern = posix.join(top, odd ? '**' : glob.slice(Number(leaves)), '/').replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+      return [{ leaves, fits: new RegExp(`^${pattern.replace(/(\*\*\/)+|\*+/g, (stars) => (stars.endsWith('/') ? '(.+/)?' : '[^/]*'))}$`) }];
+    });
+    // Of the globs that fit the last one counts, as in npm.
+    return rules.length ? [new Set([top, ...[...all.keys()].filter((dir) => rules.findLast(({ fits }) => fits.test(`${dir}/`))?.leaves === false)])] : [];
+  });
+  // Yarn: what a folder of a workspace joins as one itself is in the outer one too.
+  for (const inner of found) for (const outer of found) if (outer.has(inner.values().next().value as string)) for (const dir of inner) outer.add(dir);
+  return found;
+}
+
+/** See `Aliases.published`: asked for by a version or a tag, from a folder that is in no workspace with the package. npm has no package that is private. */
+function published(joined: Set<string>[], all: Manifests): NonNullable<Aliases['published']> {
+  const home = new Map<unknown, string>([...all].slice(1).reverse().map(([dir, config]) => [config?.name, dir]));
+  const found: NonNullable<Aliases['published']> = new Map();
+  for (const [dir, config] of all) {
+    const around = joined.filter((one) => one.has(dir));
+    const asked = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'overrides', 'resolutions'].flatMap((list) => Object.entries(config?.[list] ?? {}));
+    // To its own files a package is itself, and a package.json that cannot be read may ask for any.
+    const here = [...(config ? [config.name] : home.keys())].map((name) => [name, null]);
+    for (const [name, version] of [...here, ...asked] as [string, unknown][]) {
+      const at = home.get(name);
+      if (at === undefined) continue;
+      const taken = typeof version === 'string' && /^(npm:.*|(?!\.)[^:/\\]*)$/.test(version) && all.get(at)?.private !== true && !around.some((one) => one.has(at));
+      const dirs = found.get(name) ?? new Map<string, boolean>();
+      found.set(name, dirs.set(dir, taken && dirs.get(dir) !== false));
+    }
+  }
+  for (const [name, dirs] of found) if (![...dirs.values()].includes(true)) found.delete(name);
+  return found;
+}
+
 /** See `Shared`: what the package.json says, with or without the `.json`, and for the name alone the package's tsconfig.json. */
 function sharedConfigs(files: readonly string[], packages: NonNullable<Aliases['packages']>): Shared {
   const configs = new Set(files.filter((file) => file.endsWith('.json') && !/(^|\/)node_modules\//.test(file)));
@@ -196,15 +264,9 @@ function sharedConfigs(files: readonly string[], packages: NonNullable<Aliases['
  * A folder whose package.json has none is there as well: its files do not get those of a folder above. As in Node.js, a name
  * without a `*` comes before a pattern, and the longer of two patterns before the shorter.
  */
-function ownImports(root: string, files: readonly string[]): NonNullable<Aliases['imports']> {
-  const dirs = new Set(['.', ...files.filter((file) => /\/package\.json$/.test(file)).map((file) => posix.dirname(file))]);
-  const found = [...dirs].sort((a, b) => b.split('/').length - a.split('/').length || Number(a === '.') - Number(b === '.')).map((dir): [string, Aliases['paths']] => {
-    let names: unknown;
-    try {
-      names = (JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8').replace(/^\uFEFF/, '')) as { imports?: unknown } | null)?.imports;
-    } catch {
-      // None in the root, gone since it was listed, or a template.
-    }
+function ownImports(all: Manifests): NonNullable<Aliases['imports']> {
+  const found = [...all].sort(([a], [b]) => b.split('/').length - a.split('/').length || Number(a === '.') - Number(b === '.')).map(([dir, config]): [string, Aliases['paths']] => {
+    const names = config?.imports;
     // What does not start with `./` is an npm package.
     const targets = (value: unknown): string[] =>
       typeof value === 'string' ? (value.startsWith('./') ? [posix.join(dir, value)] : []) : value && typeof value === 'object' ? Object.values(value).flatMap(targets) : [];
@@ -307,16 +369,18 @@ function projects(files: readonly string[]): Record<string, string> {
 export function loadAliases(root: string, files: readonly string[] = [], theirs: Iterable<string> = []): Aliases {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
   const nested: [string, Aliases][] = [];
-  const npm = packages(root, files);
+  const all = manifests(root, files);
+  const npm = packages(all);
   const shared = sharedConfigs(files, npm);
   for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
     const aliases = aliasesIn(root, dir, shared);
     if (aliases) nested.push([dir, aliases]);
   }
   const rust = crates(root, files);
-  const imports = ownImports(root, files);
+  const imports = ownImports(all);
+  const taken = published(workspaces(root, files, all), all);
   const python = projects([...files, ...theirs]);
-  return { ...(aliasesIn(root, '.', shared) ?? { baseUrl: null, paths: [] }), nested, packages: npm, modules: goModules(root, files), ...(imports.length && { imports }), ...(rust.length && { crates: rust }), ...(Object.keys(python).length && { projects: python }) };
+  return { ...(aliasesIn(root, '.', shared) ?? { baseUrl: null, paths: [] }), nested, packages: npm, ...(taken.size && { published: taken }), modules: goModules(root, files), ...(imports.length && { imports }), ...(rust.length && { crates: rust }), ...(Object.keys(python).length && { projects: python }) };
 }
 
 /** Rust: functions that a type also has by a derive, or by a trait everyone has in scope. */
@@ -1018,7 +1082,7 @@ export class LocalGraph {
   /** `source` as it is in `tree` for a file that imports its package by name: of a package that moved, package.json and all, the name leads to the new folder. */
   inMovedPackage(path: string, source: string, uses: ImportInfo[], tree: ReadonlyMap<string, string | null>): string | null {
     const files = [...tree.keys()].filter((file) => tree.get(file) !== null);
-    const aliases = { baseUrl: null, paths: [], packages: packages(this.repo.root, files, tree) };
+    const aliases = { baseUrl: null, paths: [], packages: packages(manifests(this.repo.root, files, tree)) };
     const found = new Set(uses.map(({ from, index }) => {
       const at = from.startsWith('.') ? null : resolveAmong(path, from, new Set(files), aliases);
       // What an index passes on is as far from it as it was.

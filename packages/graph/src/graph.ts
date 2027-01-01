@@ -14,6 +14,7 @@
  * declares it is looked up when asked. Where a namespace is in no path at all (Java, C#), it is an edge to the
  * language (`*.java`), and `declarers` tells whose it is.
  */
+import { isDeepStrictEqual } from 'node:util';
 import { nodeId, rootSymbol, splitNodeId, type FileInfo, type ImportInfo, type SymbolInfo } from './model.ts';
 import { besideScript, packageFolder, resolveAmong, type Aliases } from './resolve.ts';
 
@@ -74,7 +75,7 @@ export class CodeGraph {
 
   setAliases(aliases: Aliases): void {
     // Set again at every sync: every edge would be recomputed at the next edit.
-    if (JSON.stringify(aliases) === JSON.stringify(this.aliases)) return;
+    if (isDeepStrictEqual(aliases, this.aliases)) return;
     this.aliases = aliases;
     this.stale = true;
   }
