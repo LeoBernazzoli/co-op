@@ -98,7 +98,7 @@ function stripInlineMarkdown(text: string): string {
 export function planTitle(text: string): string {
   const lines = text.split('\n').map((line) => line.trim());
   const heading = lines.find((line) => /^#{1,6}\s+\S/.test(line));
-  const title = stripInlineMarkdown((heading ?? lines.find(Boolean) ?? '').replace(/^#{1,6}\s+/, ''));
+  const title = stripInlineMarkdown((heading ?? lines.find(Boolean) ?? '').replace(/^#{1,6}\s+/, '').slice(0, 4 * LIMITS.maxPlanTitle));
   return title.slice(0, LIMITS.maxPlanTitle);
 }
 

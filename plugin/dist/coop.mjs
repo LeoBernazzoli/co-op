@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+f1e5c597cd" : "dev";
+var BUILD = true ? "2.0.9+3302e40c71" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5165,7 +5165,7 @@ function stripInlineMarkdown(text2) {
 function planTitle(text2) {
   const lines = text2.split("\n").map((line) => line.trim());
   const heading = lines.find((line) => /^#{1,6}\s+\S/.test(line));
-  const title = stripInlineMarkdown((heading ?? lines.find(Boolean) ?? "").replace(/^#{1,6}\s+/, ""));
+  const title = stripInlineMarkdown((heading ?? lines.find(Boolean) ?? "").replace(/^#{1,6}\s+/, "").slice(0, 4 * LIMITS.maxPlanTitle));
   return title.slice(0, LIMITS.maxPlanTitle);
 }
 function mentionedFiles(text2, files) {
@@ -10874,7 +10874,25 @@ async function show(args) {
 async function mergeCheck(args) {
   const { flags, rest } = parseArgs(args, ["--from"], ["--json"], 1);
   const json = flags.has("--json");
-  const r = await request(await daemonHere(), "POST", "/merge-check", { path: await nodeHere(rest[0] ?? "", "file"), from: flags.get("--from") ?? "" }, 9e4);
+  const target = rest[0] ? await nodeHere(rest[0], "file") : "";
+  if (target) {
+    const repo = findRepo(process.cwd());
+    const file = repo ? statSync6(join11(repo.root, target), { throwIfNoEntry: false })?.isFile() : false;
+    if (!file) {
+      const { own, peers } = await board();
+      const changed = [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === target);
+      if (!changed) {
+        const message = `${target} is not a file of this checkout or a changed file (merge-check takes a file, not a declaration or folder)`;
+        if (json) {
+          console.log(JSON.stringify({ files: [], error: message }));
+          process.exitCode = 1;
+          return;
+        }
+        throw new Error(message);
+      }
+    }
+  }
+  const r = await request(await daemonHere(), "POST", "/merge-check", { path: target, from: flags.get("--from") ?? "" }, 9e4);
   if (json) {
     console.log(JSON.stringify(r));
     if (r.error) process.exitCode = 1;

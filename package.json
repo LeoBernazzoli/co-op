@@ -1,6 +1,6 @@
 {
   "name": "coop",
-  "version": "2.0.8",
+  "version": "2.0.9",
   "private": true,
   "description": "Real-time coordination between the coding agents of different developers working on the same repository.",
   "license": "MIT",
