@@ -629,7 +629,15 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     const info = this.inspect(path, text, 'imports');
     const before = [...also].filter((file) => file !== path && posix.extname(file) === posix.extname(path));
-    const inherited = new Map<string, boolean>();
+    // A partial class itself too: another part may have it.
+    const above = new Set(Object.entries(info?.bases ?? {}).flatMap(([own, bases]) => (bases.includes('?') ? [own, ...bases] : bases)));
+    const bases = [...above].map((type) => ({ type, files: this.graph.declarers(path, rootSymbol(type), info as FileInfo) }));
+    const inherited = new Map<string, SymbolInfo[]>();
+    /** What a type of this file has of that name from those it is made on, in this repository. */
+    const lent = (name: string): SymbolInfo[] => {
+      if (!inherited.has(name)) inherited.set(name, bases.flatMap(({ type, files }) => this.follow(files, type, [name]) ?? []).flatMap((at) => this.graph.symbol(nodeId(at.path, at.name)) ?? []));
+      return inherited.get(name) as SymbolInfo[];
+    };
     for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
       const [first = '', ...rest] = name.split('.');
       const imported = [info!.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join('.');
@@ -641,9 +649,11 @@ export class LocalGraph {
         // A static class is meant when it has the member, unless a base in this repository has a property called like the class.
         const members = rest.length ? [name] : info!.uses!.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
         if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
-        if (!inherited.has(first)) inherited.set(first, [...new Set(Object.entries(info!.bases ?? {}).flat(2))].some((type) => this.follow(this.graph.declarers(path, rootSymbol(type), info as FileInfo), type, [first]) !== null));
-        if (inherited.get(first)) continue;
+        if (lent(first).length) continue;
       }
+      // A type inside one of those is nearer than one of the namespace; but what the file imports by name has to be there.
+      const isImported = info!.imports.some((item) => item.local === first || rootSymbol(item.imported) === first);
+      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && /^(class|interface|enum|type)$/.test(symbol.kind))) continue;
       const dot = imported.lastIndexOf('.');
       const isMember = steps || (dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split('.').at(-1) !== imported.slice(dot + 1));
       if (isMember) {
@@ -672,7 +682,9 @@ export class LocalGraph {
       const [last, isCall] = [step.replace('()', ''), step.endsWith('()')];
       for (const path of at.files) {
         const file = this.graph.file(path);
-        const symbols = file?.symbols.filter((symbol) => symbol.name === (at.type ? `${at.type}.${last}` : last)) ?? [];
+        const full = at.type ? `${at.type}.${last}` : last;
+        // Asked first whether there is one: a base can have thousands of members.
+        const symbols = file && this.graph.symbol(nodeId(path, full)) ? file.symbols.filter((symbol) => symbol.name === full) : [];
         if (symbols.length) {
           // A Java record gives a zero-argument accessor method for each component stored as a field.
           const isRecord = file?.bases?.[at.type]?.includes('java.lang.Record') === true;

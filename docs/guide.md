@@ -1102,6 +1102,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 - A member that the type may still have from one it extends or implements, or from Lombok. The same goes for another part of a partial class, an extension method and an `#else`.
 - A member that every type of its kind has: `toString`, the `name` of an enum.
+- A type that shares its name with one inside a type that the file's classes extend or implement (`Line` beside `Base.Line`), unless the file imports it by name.
 - One of several methods of the same name, when another still takes as many arguments.
 - A value whose type is worked out and not written: what a generic method gives, a lambda's parameter.
 - A name that one method declares with two types.

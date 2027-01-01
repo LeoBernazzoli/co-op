@@ -1714,6 +1714,45 @@ test('C#: what a file uses, by the types it declares; silent where the text does
   assert.deepEqual(extract('A.cs', 'struct A { } enum B { C } record D(int E); record struct F(int G);').bases, { A: ['System.Object', 'System.Nullable'], B: ['System.Object', 'System.Enum', 'System.Nullable'], D: ['System.Object', 'record'], F: ['System.Object', 'System.Nullable', 'record'] });
 });
 
+test('Java and C#: a type that a class has from its base is nearer than one of the package', async (t) => {
+  const files = {
+    'shop/Base.java': 'package shop;\npublic class Base extends Root implements Named {\n  public Base() { }\n  public static class Line { public int count() { return 1; } }\n  private static class Row { }\n}\n',
+    'shop/Root.java': 'package shop;\npublic class Root { public enum Kind { NEW } }\n',
+    'shop/Named.java': 'package shop;\npublic interface Named { interface Label { } }\n',
+    'shop/Line.java': 'package shop;\npublic class Line { public int count() { return 1; } }\n',
+    'shop/Row.java': 'package shop;\npublic class Row { }\n',
+    'shop/Kind.java': 'package shop;\npublic enum Kind { NEW }\n',
+    'shop/Label.java': 'package shop;\npublic interface Label { }\n',
+    'shop/Ring.java': 'package shop;\npublic class Ring extends Loop { }\n',
+    'shop/Loop.java': 'package shop;\npublic class Loop extends Ring { }\n',
+  };
+  const java = (code, file, from, to, head = 'package shop;') => told(t, files, { [file]: files[file].replaceAll(from, to) }, 'shop/Report.java', `${head}\n${code}\n`);
+  const heir = 'class Report extends Base { Line line = new Line(); int f() { return line.count(); } Kind kind = Kind.NEW; Label label; Row row; }';
+  assert.deepEqual(await java(heir, 'shop/Line.java', 'Line', 'Item'), [], 'from the base class');
+  assert.deepEqual(await java(heir, 'shop/Line.java', 'count', 'size'), [], 'a member of it');
+  assert.deepEqual(await java(heir, 'shop/Kind.java', 'Kind', 'Sort'), [], 'from the base of the base');
+  assert.deepEqual(await java(heir, 'shop/Label.java', 'Label', 'Title'), [], 'from an interface');
+  assert.deepEqual(await java(heir, 'shop/Line.java', 'Line {', 'Line { public Line(int count) { }'), [], 'its constructor');
+  for (const code of ['class Report extends Base { static class Total extends Line { } }', 'class Report { static class Page extends Base { } static class Last extends Page { Line line; } }']) {
+    assert.deepEqual(await java(code, 'shop/Line.java', 'Line', 'Item'), [], code);
+  }
+
+  // The one of the package is meant.
+  assert.deepEqual(await java(heir, 'shop/Row.java', 'Row', 'Tier'), ['Row'], 'the base has one for itself only');
+  assert.deepEqual(await java('class Report { Line line; }', 'shop/Line.java', 'Line', 'Item'), ['Line'], 'no base');
+  assert.deepEqual(await java('class Report extends Base { Base base = new Base(); }', 'shop/Base.java', 'Base', 'Floor'), ['Base'], 'the base itself');
+  assert.deepEqual(await java('class Report extends Base { Line line; }', 'shop/Line.java', 'Line', 'Item', 'package app;\nimport shop.Base;\nimport shop.Line;'), ['Line'], 'an import that leads nowhere');
+  assert.deepEqual(await java('class Report extends Base { Line line; }', 'shop/Base.java', 'Line', 'Item', 'package shop;\nimport shop.Base.Line;'), ['Base.Line'], 'imported and inherited, the same one');
+  for (const base of ['Ring', 'java.util.ArrayList<String>']) assert.deepEqual(await java(`class Report extends ${base} { Line line; }`, 'shop/Line.java', 'Line', 'Item'), ['Line'], base);
+
+  const line = 'namespace Shop;\npublic class Line { public int Count; }\n';
+  const sharp = { 'Shop.csproj': '<Project/>', 'Base.cs': 'namespace Shop;\npublic class Base { public class Line { public int Count; } }\n', 'Line.cs': line, 'Part.cs': 'namespace Shop;\npublic partial class Part : Base { }\n' };
+  const cs = (code) => told(t, sharp, { 'Line.cs': line.replace('Line', 'Item') }, 'Report.cs', `namespace Shop;\n${code}\n`);
+  assert.deepEqual(await cs('class Report : Base { Line line = new Line { Count = 1 }; }'), [], 'C#');
+  assert.deepEqual(await cs('partial class Part { Line line; }'), [], 'C#, the other part has the base');
+  assert.deepEqual(await cs('class Report { Line line; }'), ['Line'], 'C#, no base');
+});
+
 test('C#: the statements of a file without a class are read as a method, apart from the types below them (#897)', async (t) => {
   const files = { 'Ledger.cs': 'namespace Shop;\n\npublic class Ledger\n{\n    public int Count() => 1;\n}\n', 'Other.cs': 'namespace Shop;\n\npublic class Other\n{\n    public int Count() => 1;\n}\n' };
   const his = { 'Ledger.cs': files['Ledger.cs'].replace('Count', 'Total') };

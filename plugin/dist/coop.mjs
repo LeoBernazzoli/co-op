@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+d10d647222" : "dev";
+var BUILD = true ? "2.0.9+4a17955623" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2753,7 +2753,13 @@ var LocalGraph = class _LocalGraph {
     const result = /* @__PURE__ */ new Map();
     const info = this.inspect(path, text2, "imports");
     const before = [...also].filter((file) => file !== path && posix2.extname(file) === posix2.extname(path));
+    const above = new Set(Object.entries(info?.bases ?? {}).flatMap(([own, bases2]) => bases2.includes("?") ? [own, ...bases2] : bases2));
+    const bases = [...above].map((type) => ({ type, files: this.graph.declarers(path, rootSymbol(type), info) }));
     const inherited = /* @__PURE__ */ new Map();
+    const lent = (name) => {
+      if (!inherited.has(name)) inherited.set(name, bases.flatMap(({ type, files }) => this.follow(files, type, [name]) ?? []).flatMap((at) => this.graph.symbol(nodeId(at.path, at.name)) ?? []));
+      return inherited.get(name);
+    };
     for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
       const [first = "", ...rest] = name.split(".");
       const imported = [info.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join(".");
@@ -2764,9 +2770,10 @@ var LocalGraph = class _LocalGraph {
       if (bare && !declared(root).some((symbol) => symbol.kind === "enum")) {
         const members = rest.length ? [name] : info.uses.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
         if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
-        if (!inherited.has(first)) inherited.set(first, [...new Set(Object.entries(info.bases ?? {}).flat(2))].some((type) => this.follow(this.graph.declarers(path, rootSymbol(type), info), type, [first]) !== null));
-        if (inherited.get(first)) continue;
+        if (lent(first).length) continue;
       }
+      const isImported = info.imports.some((item) => item.local === first || rootSymbol(item.imported) === first);
+      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && /^(class|interface|enum|type)$/.test(symbol.kind))) continue;
       const dot = imported.lastIndexOf(".");
       const isMember = steps || dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split(".").at(-1) !== imported.slice(dot + 1);
       if (isMember) {
@@ -2792,7 +2799,8 @@ var LocalGraph = class _LocalGraph {
       const [last2, isCall] = [step.replace("()", ""), step.endsWith("()")];
       for (const path2 of at2.files) {
         const file = this.graph.file(path2);
-        const symbols = file?.symbols.filter((symbol) => symbol.name === (at2.type ? `${at2.type}.${last2}` : last2)) ?? [];
+        const full = at2.type ? `${at2.type}.${last2}` : last2;
+        const symbols = file && this.graph.symbol(nodeId(path2, full)) ? file.symbols.filter((symbol) => symbol.name === full) : [];
         if (symbols.length) {
           const isRecord = file?.bases?.[at2.type]?.includes("java.lang.Record") === true;
           return { path: path2, type: at2.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind) || isRecord && symbol.kind === "field") };
