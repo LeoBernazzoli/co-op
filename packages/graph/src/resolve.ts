@@ -20,6 +20,8 @@ export interface Aliases {
   modules?: GoModule[];
   /** Rust: the name of every library crate, and the file it starts from. */
   crates?: [string, string][];
+  /** Python: what the folders with a pyproject.toml have at their top, each name with the folder it is in: after those above a file. */
+  projects?: Record<string, string>;
 }
 
 /** `sees`: the import paths that lead into this repository from the files of this module, each with the folder it stands for. */
@@ -163,6 +165,12 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
     // The file's own folder counts for a script run from it: last.
     if (dirs[0] === own) dirs.push(dirs.shift() as string);
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, 'src', specifier)]));
+    const name = specifier.split('/', 1)[0] as string;
+    if (aliases.projects && Object.hasOwn(aliases.projects, name)) {
+      // Not when the import is of a file nearer by, which may be none of `candidates`.
+      const near = dirs.flatMap((dir) => [posix.join(dir, name), posix.join(dir, 'src', name)]);
+      if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(aliases.projects[name] as string, specifier));
+    }
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
     const fits = (alias: Aliases['paths'][number]): boolean =>

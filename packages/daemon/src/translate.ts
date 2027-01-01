@@ -26,6 +26,9 @@ type Hunk = { path: string; to?: string } & ({ kind: 'add'; content: string } | 
  */
 function parsePatch(patch: string): Hunk[] | null {
   let lines = patch.trim().split(/\r?\n/);
+  // `cat <<'EOF'` and on the last line `EOF`, with any word: OpenCode takes that off (packages/util/src/patch.ts, 2.6.7).
+  const word = /^(?:cat\s+)?<<(['"]?)(\w+)\1\s*$/.exec(lines[0] as string)?.[2];
+  if (word && lines.at(-1) === word) lines = lines.slice(1, -1);
   if (lines.length >= 4 && /^<<(['"]?)EOF\1$/.test(lines[0] as string) && lines.at(-1)?.endsWith('EOF')) lines = lines.slice(1, -1);
   if (lines.length < 2 || lines[0]?.trim() !== '*** Begin Patch' || lines.at(-1)?.trim() !== '*** End Patch') return null;
   lines = lines.slice(lines[1]?.trim().startsWith('*** Environment ID:') ? 2 : 1, -1);
