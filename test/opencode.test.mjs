@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { fromOpenCode } from '../packages/daemon/src/translate.ts';
+import { fromOpenCode, translate } from '../packages/daemon/src/translate.ts';
 import { COOP, developer, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'opencode-token';
@@ -125,6 +125,7 @@ test('every way OpenCode has to write a file is checked, in Code Mode too', asyn
   const patchText = ['*** Begin Patch', '*** Update File: src/two.ts', '@@', '-export const two5 = 5;', '+export const two5 = 55;', '*** End Patch'].join('\n');
   assert.match(await host.call('patch', { patchText }), /two5 = 500;/);
   assert.equal(await host.call('patch', { patchText }), null, 'once');
+  assert.match(await host.call('patch', { patchText: `cat <<'EOF'\n${patchText.replace('= 55;', '= 56;')}\nEOF` }), /two5 = 500;/, 'in a heredoc');
   assert.match(await host.call('write', { path: at('src/three.ts'), content: lines('three').replace('three5 = 5;', 'three5 = 55;') }), /three5 = 500;/);
   await host.step('main');
   assert.match(await host.call('edit', change('four', 5, 55), { codemode: true }), /four5 = 500;/);
@@ -173,6 +174,20 @@ test("OpenCode's arguments become Claude Code's", () => {
   assert.doesNotMatch(as('read', { path: '~/a.ts' })[1].file_path, /~/);
   const claudes = { hook_event_name: 'PreToolUse', tool_name: 'Edit' };
   assert.equal(fromOpenCode(claudes), claudes);
+});
+
+test('a patch in a heredoc is read as the patch without it (#786)', () => {
+  const read = (patchText) => translate(fromOpenCode({ agent: 'opencode', hook_event_name: 'PreToolUse', cwd: world.dir, tool_name: 'patch', tool_input: { patchText } }), world.dir);
+  const patch = ['*** Begin Patch', '*** Add File: a.ts', '+export const a = 1;', '+EOF', '*** End Patch'].join('\n');
+  const plain = read(patch);
+  assert.equal(plain.length, 1);
+  for (const [first, last] of [['<<EOF', 'EOF'], ["<<'EOF'", 'EOF'], ["cat <<'EOF'", 'EOF'], ['cat <<EOF', 'EOF'], ['<<PATCH', 'PATCH'], ['<<"END"', 'END']]) {
+    assert.deepEqual(read(`${first}\n${patch}\n${last}\n`), plain, first);
+    assert.deepEqual(read(`${first}\n${patch}\n${last}`.replaceAll('\n', '\r\n')), plain, `${first}, with CRLF`);
+  }
+  for (const [first, last] of [["cat <<'EOF'", 'END'], ['<<PATCH', 'EOF'], ['<<PATCH', 'A PATCH'], ['<<"END\'', 'END'], ['tee <<EOF', 'EOF'], ['cat <<EOF', '']]) {
+    assert.deepEqual(read(`${first}\n${patch}\n${last}`), [], `${first} ... ${last}`);
+  }
 });
 
 test('without Node.js, or with a program that says nonsense, every call goes through', async () => {
