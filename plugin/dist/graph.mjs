@@ -5321,10 +5321,18 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
     if (dirs[0] === own) dirs.push(dirs.shift());
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
-    const name2 = specifier.split("/", 1)[0];
-    if (aliases.projects && Object.hasOwn(aliases.projects, name2)) {
-      const near = dirs.flatMap((dir) => [posix.join(dir, name2), posix.join(dir, "src", name2)]);
-      if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(aliases.projects[name2], specifier));
+    if (aliases.projects) {
+      const parts2 = specifier.split("/");
+      const name2 = parts2[0];
+      let project;
+      for (let i2 = parts2.length; i2 > 0 && !project; i2--) {
+        const key = parts2.slice(0, i2).join("/");
+        if (Object.hasOwn(aliases.projects, key)) project = aliases.projects[key];
+      }
+      if (project) {
+        const near = dirs.flatMap((dir) => [posix.join(dir, name2), posix.join(dir, "src", name2)]);
+        if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(project, specifier));
+      }
     }
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;

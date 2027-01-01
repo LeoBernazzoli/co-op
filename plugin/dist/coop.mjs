@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+d175ce04cc" : "dev";
+var BUILD = true ? "2.0.9+d2f4a16954" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1819,10 +1819,18 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
     if (dirs[0] === own) dirs.push(dirs.shift());
     bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
-    const name = specifier.split("/", 1)[0];
-    if (aliases.projects && Object.hasOwn(aliases.projects, name)) {
-      const near = dirs.flatMap((dir) => [posix.join(dir, name), posix.join(dir, "src", name)]);
-      if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(aliases.projects[name], specifier));
+    if (aliases.projects) {
+      const parts = specifier.split("/");
+      const name = parts[0];
+      let project;
+      for (let i = parts.length; i > 0 && !project; i--) {
+        const key2 = parts.slice(0, i).join("/");
+        if (Object.hasOwn(aliases.projects, key2)) project = aliases.projects[key2];
+      }
+      if (project) {
+        const near = dirs.flatMap((dir) => [posix.join(dir, name), posix.join(dir, "src", name)]);
+        if (![...near, ...bases].some((path) => known.has(`${path}.py`) || known.has(`${path}/__init__.py`))) bases.push(posix.join(project, specifier));
+      }
     }
   } else {
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
@@ -2476,15 +2484,36 @@ function projects2(files) {
     const src = posix2.join(dir, "src");
     const top = file.startsWith(`${src}/`) && !packaged.has(src) ? src : dir;
     if (packaged.has(top)) continue;
-    const name = (top === "." ? file : file.slice(top.length + 1)).split("/", 1)[0];
-    tops.set(top, (tops.get(top) ?? /* @__PURE__ */ new Set()).add(name.replace(/\.py$/, "")));
+    const parts = (top === "." ? file : file.slice(top.length + 1)).split("/");
+    const names = tops.get(top) ?? /* @__PURE__ */ new Set();
+    tops.set(top, names);
+    if (parts.length === 1) {
+      names.add(parts[0].replace(/\.py$/, ""));
+    } else {
+      let prefix = parts[0];
+      names.add(prefix);
+      for (let i = 1; i < parts.length - 1; i++) {
+        if (packaged.has(posix2.join(top, prefix))) break;
+        prefix = `${prefix}/${parts[i]}`;
+        names.add(prefix);
+      }
+    }
   }
   const found = /* @__PURE__ */ new Map();
   for (const [top, names] of tops) {
     if (tops.has(posix2.join(top, "src"))) continue;
     for (const name of names) found.set(name, found.has(name) ? null : top);
   }
-  return Object.fromEntries([...found].filter((item) => item[1] !== null && item[1] !== "."));
+  const unique = new Map([...found].filter((item) => item[1] !== null));
+  return Object.fromEntries(
+    [...unique].filter(([name, top]) => {
+      if (top === ".") return false;
+      for (let cut = name.lastIndexOf("/"); cut > 0; cut = name.lastIndexOf("/", cut - 1)) {
+        if (unique.get(name.slice(0, cut)) === top) return false;
+      }
+      return true;
+    })
+  );
 }
 function loadAliases(root, files = [], theirs = []) {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix2.dirname(file)));

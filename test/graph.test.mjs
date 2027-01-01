@@ -3782,3 +3782,30 @@ test('a teammate moves a member to a nested base of a generic type, or removes i
     assert.deepEqual(await told(t, java, changed, 'shop/Report.java', use), present ? [] : ['Request.required']);
   }
 });
+
+test('Python: an absolute import leads to another project of the repository that has its packages in the same namespace', async (t) => {
+  const resolve = (from, specifier, files, among = files) => resolveAmong(from, specifier, new Set(among), loadAliases('.', files), new Set(files));
+  const price = 'packages/core/src/acme/core/price.py';
+  const cart = 'packages/api/src/acme/api/cart.py';
+  const files = ['pyproject.toml', 'packages/core/pyproject.toml', 'packages/core/src/acme/core/__init__.py', price, 'packages/core/tests/unit/test_price.py', 'packages/api/pyproject.toml', 'packages/api/src/acme/api/__init__.py', cart, 'packages/api/tests/unit/test_cart.py'];
+  assert.equal(resolve(cart, 'acme/core/price', files), price);
+  assert.equal(resolve(cart, 'acme/core', files), 'packages/core/src/acme/core/__init__.py');
+  assert.equal(resolve('tools/run.py', 'acme/core/price', files), price, 'from a file of no project');
+  assert.equal(resolve('packages/core/tests/unit/test_price.py', 'acme/api/cart', files), cart, 'and the other way');
+  // The namespace has as many folders as it likes, and no src/.
+  const cloud = ['storage/pyproject.toml', 'storage/acme/cloud/storage/blob.py', 'queue/pyproject.toml', 'queue/acme/cloud/queue/job.py'];
+  assert.equal(resolve('queue/acme/cloud/queue/job.py', 'acme/cloud/storage/blob', cloud), 'storage/acme/cloud/storage/blob.py');
+  const his = { [price]: 'def order_total(n): ...\n' };
+  const texts = { ...Object.fromEntries(files.map((file) => [file, ''])), [price]: 'def total(n): ...\n' };
+  assert.deepEqual(await told(t, texts, his, cart, 'from acme.core.price import total\n\ntotal(1)\n'), ['total']);
+
+  // Two services with an `app` each: what one of them lacks is not the other's.
+  const services = ['a/pyproject.toml', 'a/app/main.py', 'a/app/core/log.py', 'b/pyproject.toml', 'b/app/main.py', 'b/app/settings.py', 'b/app/core/config.py'];
+  assert.equal(resolve('a/app/main.py', 'app/settings', services), null, 'a file that git does not have here');
+  assert.equal(resolve('a/app/main.py', 'app/core/config', services), null, 'in a folder that both have');
+  assert.equal(resolve('a/app/main.py', 'app/core/log', services), 'a/app/core/log.py');
+  // `acme` is a package of its own here, and hides the others.
+  assert.equal(resolve(cart, 'acme/core/price', [...files, 'packages/api/src/acme/__init__.py']), null);
+  const twice = [...files, 'packages/old/pyproject.toml', 'packages/old/src/acme/core/price.py'];
+  assert.equal(resolve(cart, 'acme/core/price', twice), null, 'two projects have it');
+});

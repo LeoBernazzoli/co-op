@@ -271,7 +271,7 @@ function crates(root: string, files: readonly string[]): [string, string][] {
 }
 
 /**
- * The modules and packages that the Python projects of this repository (a uv workspace) have at their top, each with its folder:
+ * The modules, packages and namespace folders that the Python projects of this repository (a uv workspace) have, each with its folder:
  * the project's `src/`, or the project itself when nothing is in there. Not one that two of them have: which is meant, no path tells.
  */
 function projects(files: readonly string[]): Record<string, string> {
@@ -286,8 +286,21 @@ function projects(files: readonly string[]): Record<string, string> {
     const top = file.startsWith(`${src}/`) && !packaged.has(src) ? src : dir;
     // What is in a package is never imported by its bare name.
     if (packaged.has(top)) continue;
-    const name = (top === '.' ? file : file.slice(top.length + 1)).split('/', 1)[0] as string;
-    tops.set(top, (tops.get(top) ?? new Set()).add(name.replace(/\.py$/, '')));
+    const parts = (top === '.' ? file : file.slice(top.length + 1)).split('/');
+    const names = tops.get(top) ?? new Set<string>();
+    tops.set(top, names);
+    if (parts.length === 1) {
+      names.add((parts[0] as string).replace(/\.py$/, ''));
+    } else {
+      let prefix = parts[0] as string;
+      names.add(prefix);
+      // Descend through namespace folders only; stop at the first real package (`__init__.py`).
+      for (let i = 1; i < parts.length - 1; i++) {
+        if (packaged.has(posix.join(top, prefix))) break;
+        prefix = `${prefix}/${parts[i] as string}`;
+        names.add(prefix);
+      }
+    }
   }
   const found = new Map<string, string | null>();
   for (const [top, names] of tops) {
@@ -295,8 +308,17 @@ function projects(files: readonly string[]): Record<string, string> {
     if (tops.has(posix.join(top, 'src'))) continue;
     for (const name of names) found.set(name, found.has(name) ? null : top);
   }
-  // The root is above every file: its own are found without this.
-  return Object.fromEntries([...found].filter((item): item is [string, string] => item[1] !== null && item[1] !== '.'));
+  const unique = new Map([...found].filter((item): item is [string, string] => item[1] !== null));
+  // Drop a deeper prefix when a shorter one already names the same project, and drop the root (found without this).
+  return Object.fromEntries(
+    [...unique].filter(([name, top]) => {
+      if (top === '.') return false;
+      for (let cut = name.lastIndexOf('/'); cut > 0; cut = name.lastIndexOf('/', cut - 1)) {
+        if (unique.get(name.slice(0, cut)) === top) return false;
+      }
+      return true;
+    }),
+  );
 }
 
 /**
