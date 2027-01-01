@@ -649,7 +649,11 @@ function overlapItem({ uses, ids, lights }) {
 }
 
 function nodeLink(id) {
-  return h('button', { class: 'link', 'data-key': `link|${id}`, onclick: () => select(id) }, id);
+  return h('button', { class: 'link', 'data-key': `link|${id}`, onclick: () => {
+    const details = select(id);
+    $('side').focus({ preventScroll: true });
+    return details;
+  } }, id);
 }
 
 function renderSide() {
