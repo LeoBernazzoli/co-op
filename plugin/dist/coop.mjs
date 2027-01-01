@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+3ca4736a90" : "dev";
+var BUILD = true ? "2.0.9+5ec36bcf24" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5214,18 +5214,21 @@ function mentionedFiles(text2, files) {
     if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
     return candidates !== void 0;
   };
-  const stripLineSuffix = (value) => value.replace(/^\.\//, "").replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, "");
+  const stripLineSuffix = (value) => value.replace(/^\.\//, "").replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?|\(\d+(?:,\d+)?\))$/, "");
+  const matchCandidate = (candidate) => match(candidate) || candidate.startsWith("@") && match(candidate.slice(1));
   const tryToken = (raw) => {
     const norm = raw.replaceAll("\\", "/");
     if (!norm.includes(".") && !norm.includes("/")) return false;
     const plain2 = stripLineSuffix(norm);
-    if (match(plain2)) return true;
-    const trimmed = stripLineSuffix(norm.replace(/^[*<"']+/, "").replace(/[*>"'.,:;!?]+$/, ""));
-    if (match(trimmed)) return true;
+    if (matchCandidate(plain2)) return true;
+    const trimmed = norm.replace(/^[*<"']+/, "").replace(/[*>"'.,:;!?]+$/, "");
+    if (matchCandidate(stripLineSuffix(trimmed))) return true;
+    const inner = trimmed.replace(/^\((.*)\)$/, "$1").replace(/^\[(.*)\]$/, "$1");
+    if (inner !== trimmed && matchCandidate(stripLineSuffix(inner))) return true;
     const unwrapped = stripLineSuffix(
-      trimmed.replace(/^[([]+/, "").replace(/[.,:;!?)\]]+$/, "")
+      stripLineSuffix(trimmed).replace(/^[([]+/, "").replace(/[.,:;!?)\]]+$/, "")
     );
-    return match(unwrapped);
+    return matchCandidate(unwrapped);
   };
   const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? " " : span);
   for (const raw of rest.replaceAll("](", " ").match(/[^\s`]+/g) ?? []) {

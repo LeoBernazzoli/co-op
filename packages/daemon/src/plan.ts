@@ -133,22 +133,26 @@ export function mentionedFiles(text: string, files: string[]): string[] {
     return candidates !== undefined;
   };
   const stripLineSuffix = (value: string): string =>
-    value.replace(/^\.\//, '').replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '');
+    value.replace(/^\.\//, '').replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?|\(\d+(?:,\d+)?\))$/, '');
+  const matchCandidate = (candidate: string): boolean =>
+    match(candidate) || (candidate.startsWith('@') && match(candidate.slice(1)));
   /** Whether the repository has that name, also when two files share it. */
   const tryToken = (raw: string): boolean => {
     const norm = raw.replaceAll('\\', '/');
     if (!norm.includes('.') && !norm.includes('/')) return false;
     const plain = stripLineSuffix(norm);
-    if (match(plain)) return true;
+    if (matchCandidate(plain)) return true;
     // Shed outer Markdown emphasis, quotes and sentence punctuation before brackets, so `(shop)/cart.ts` and `[id]/page.tsx` stay intact.
-    const trimmed = stripLineSuffix(norm.replace(/^[*<"']+/, '').replace(/[*>"'.,:;!?]+$/, ''));
-    if (match(trimmed)) return true;
+    const trimmed = norm.replace(/^[*<"']+/, '').replace(/[*>"'.,:;!?]+$/, '');
+    if (matchCandidate(stripLineSuffix(trimmed))) return true;
+    const inner = trimmed.replace(/^\((.*)\)$/, '$1').replace(/^\[(.*)\]$/, '$1');
+    if (inner !== trimmed && matchCandidate(stripLineSuffix(inner))) return true;
     const unwrapped = stripLineSuffix(
-      trimmed
+      stripLineSuffix(trimmed)
         .replace(/^[([]+/, '')
         .replace(/[.,:;!?)\]]+$/, ''),
     );
-    return match(unwrapped);
+    return matchCandidate(unwrapped);
   };
 
   // Backticked spans can name files with spaces, such as `my app/cart.ts`.
