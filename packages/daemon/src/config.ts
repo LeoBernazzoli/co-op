@@ -117,9 +117,46 @@ function shownAddress(raw: string): string {
 const NOT_IN_OWN_FILE = { server: 'server_url', serverUrl: 'server_url', teamToken: 'team_token', displayName: 'display_name', sharePrompt: 'share_prompt', sharePlan: 'share_plan', shareCode: 'share_code' };
 const NOT_IN_REPOSITORY_FILE = { server_url: 'server', serverUrl: 'server', share_code: 'shareCode' };
 
+/** The four switches `~/.coop/config.json` has, and the words that count as on and off for them. */
+const SWITCHES = ['share_prompt', 'share_plan', 'share_code', 'adopt'];
+const ON = ['true', '1', 'yes', 'on'];
+const OFF = ['false', '0', 'no', 'off'];
+
 /** What is said of them, in these words only: anyone can write a `.coop.json` in a repository they get others to clone. */
 const misnamed = (file: Record<string, unknown> | null, names: Record<string, string>, where: string): string[] =>
   Object.entries(names).flatMap(([wrong, right]) => (file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []));
+
+/** How many letters, added, left out or changed, turn one name into the other. */
+function edits(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length]!;
+}
+
+/** A name nearly one of the four switches and none of them: another case, `-` for `_`, a letter too many. It does not count, and that is said with the four names (#915). */
+const nearly = (file: Record<string, unknown> | null, where: string): string[] => {
+  const correct = SWITCHES.map((name) => name.replace(/_/g, ''));
+  return Object.keys(file ?? {})
+    .filter((key) => !SWITCHES.includes(key) && !Object.hasOwn(NOT_IN_OWN_FILE, key))
+    .filter((key) => {
+      const plain = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+      return correct.some((name) => edits(plain, name) <= 1);
+    })
+    .map((key) => `"${key}" in ${where} does not count: the settings are ${SWITCHES.map((name) => `"${name}"`).join(', ').replace(/, ([^,]*)$/, ' and $1')}`);
+};
+
+/** A switch set to something that is neither on nor off, and what it counts as. Never the value itself: the invite is in that file too (#915). */
+const unclear = (file: Record<string, unknown> | null, where: string): string[] =>
+  SWITCHES.flatMap((key) => {
+    if (!file || !Object.hasOwn(file, key)) return [];
+    const word = String(file[key] ?? '').trim().toLowerCase();
+    if (!word || ON.includes(word) || OFF.includes(word)) return [];
+    return [`"${key}" in ${where} is neither on nor off, so it counts as ${enabled(word) ? 'on' : 'off'}`];
+  });
 
 /**
  * `~/.coop/config.json`, which a user of an agent without plugin options (Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie, Kiro) makes: the same
@@ -140,7 +177,7 @@ function ownFile(server: string | undefined): { own: (key: string) => string | u
     own,
     ignores: (key) => read(key) !== undefined && own(key) === undefined,
     problem: !file ? FILE_NOT_VALID : read('team_token') && !named ? INVITE_NOT_WHOLE : null,
-    unknown: misnamed(file, NOT_IN_OWN_FILE, '~/.coop/config.json'),
+    unknown: [...misnamed(file, NOT_IN_OWN_FILE, '~/.coop/config.json'), ...nearly(file, '~/.coop/config.json'), ...unclear(file, '~/.coop/config.json')],
   };
 }
 

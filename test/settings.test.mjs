@@ -279,6 +279,32 @@ test('what is switched off stays off, from each place it can be set', async () =
   assert.equal((await resolved(clone, { env: invited, file: { sharePrompt: true, share_prompt: false } })).notApplied, null);
 });
 
+test('#915: a switch with a name nearly right, or a value neither on nor off, is said; what it counts as stays as it was', async () => {
+  const clone = world.clones.erin;
+  const invited = { COOP_TOKEN: INVITE };
+  const four = '"share_prompt", "share_plan", "share_code" and "adopt"';
+  // A name nearly one of the four switches does not count, and the line names the four.
+  for (const name of ['share_plans', 'share-plan', 'Share_Plan', 'sharePlans']) {
+    const near = await resolved(clone, { env: invited, file: { [name]: false } });
+    assert.equal(near.notApplied, `"${name}" in ~/.coop/config.json does not count: the settings are ${four}`, name);
+  }
+  assert.equal((await resolved(clone, { env: invited, file: { share_plans: false } })).sharePlan, true, 'a typo switches nothing off');
+  // A value that is neither on nor off counts as it did, and the line says so, never the value.
+  const never = await resolved(clone, { env: invited, file: { team_token: INVITE, share_prompt: 'never', share_plan: 'disabled' } });
+  assert.equal(never.sharePrompt, true);
+  assert.equal(never.sharePlan, true);
+  assert.equal(never.notApplied, '"share_prompt" in ~/.coop/config.json is neither on nor off, so it counts as on; "share_plan" in ~/.coop/config.json is neither on nor off, so it counts as on');
+  assert.doesNotMatch(never.notApplied, /never|disabled/);
+  // Those that count today say nothing: the words in capitals too, a number, true, an empty one or null.
+  for (const file of [{ team_token: INVITE, share_prompt: 'OFF', share_plan: 0 }, { team_token: INVITE, share_prompt: false, share_plan: true, adopt: 'yes' }, { team_token: INVITE, share_prompt: '', share_plan: null, adopt: '1' }]) {
+    assert.equal((await resolved(clone, { env: invited, file })).notApplied, null, JSON.stringify(file));
+  }
+  // A name with nothing to do with them says nothing: people keep notes in that file.
+  assert.equal((await resolved(clone, { env: invited, file: { note: 'mine' } })).notApplied, null);
+  // A switch set to something else stays switched on or off as before.
+  assert.equal((await resolved(clone, { env: invited, file: { team_token: INVITE, share_prompt: 'never' } })).sharePrompt, true);
+});
+
 test('the proxy and the certificates that Node.js reads as it starts are settings too, a proxy only when Node.js uses it', (t) => {
   const before = { ...process.env };
   const names = ['NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'NODE_USE_ENV_PROXY', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy'];

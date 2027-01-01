@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+05be22bd9d" : "dev";
+var BUILD = true ? "2.0.8+0533780baf" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1472,7 +1472,32 @@ function shownAddress(raw) {
 }
 var NOT_IN_OWN_FILE = { server: "server_url", serverUrl: "server_url", teamToken: "team_token", displayName: "display_name", sharePrompt: "share_prompt", sharePlan: "share_plan", shareCode: "share_code" };
 var NOT_IN_REPOSITORY_FILE = { server_url: "server", serverUrl: "server", share_code: "shareCode" };
+var SWITCHES = ["share_prompt", "share_plan", "share_code", "adopt"];
+var ON = ["true", "1", "yes", "on"];
+var OFF = ["false", "0", "no", "off"];
 var misnamed = (file, names, where) => Object.entries(names).flatMap(([wrong, right]) => file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []);
+function edits(a, b) {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length];
+}
+var nearly = (file, where) => {
+  const correct = SWITCHES.map((name) => name.replace(/_/g, ""));
+  return Object.keys(file ?? {}).filter((key2) => !SWITCHES.includes(key2) && !Object.hasOwn(NOT_IN_OWN_FILE, key2)).filter((key2) => {
+    const plain2 = key2.toLowerCase().replace(/[^a-z0-9]/g, "");
+    return correct.some((name) => edits(plain2, name) <= 1);
+  }).map((key2) => `"${key2}" in ${where} does not count: the settings are ${SWITCHES.map((name) => `"${name}"`).join(", ").replace(/, ([^,]*)$/, " and $1")}`);
+};
+var unclear = (file, where) => SWITCHES.flatMap((key2) => {
+  if (!file || !Object.hasOwn(file, key2)) return [];
+  const word = String(file[key2] ?? "").trim().toLowerCase();
+  if (!word || ON.includes(word) || OFF.includes(word)) return [];
+  return [`"${key2}" in ${where} is neither on nor off, so it counts as ${enabled(word) ? "on" : "off"}`];
+});
 function ownFile(server) {
   const file = readJson(join3(homedir(), ".coop", "config.json"));
   const read = (key2) => String(file?.[key2] ?? "").trim() || void 0;
@@ -1487,7 +1512,7 @@ function ownFile(server) {
     own,
     ignores: (key2) => read(key2) !== void 0 && own(key2) === void 0,
     problem: !file ? FILE_NOT_VALID : read("team_token") && !named2 ? INVITE_NOT_WHOLE : null,
-    unknown: misnamed(file, NOT_IN_OWN_FILE, "~/.coop/config.json")
+    unknown: [...misnamed(file, NOT_IN_OWN_FILE, "~/.coop/config.json"), ...nearly(file, "~/.coop/config.json"), ...unclear(file, "~/.coop/config.json")]
   };
 }
 async function resolveConfig(repo) {
@@ -3371,10 +3396,10 @@ var LocalGraph = class _LocalGraph {
    */
   editTargets(tool, input, path) {
     if (!this.supported(path)) return null;
-    const edits = tool === "Edit" ? [{ old: input.old_string, now: input.new_string, all: input.replace_all }] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits.map((edit) => ({ old: edit?.old_string, now: edit?.new_string, all: edit?.replace_all })) : [];
+    const edits2 = tool === "Edit" ? [{ old: input.old_string, now: input.new_string, all: input.replace_all }] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits.map((edit) => ({ old: edit?.old_string, now: edit?.new_string, all: edit?.replace_all })) : [];
     const known = Array.isArray(input.lines) ? input.lines : [];
     const content = tool === "Write" && known.length === 0 ? input.content : void 0;
-    if (edits.length === 0 && known.length === 0 && typeof content !== "string") return null;
+    if (edits2.length === 0 && known.length === 0 && typeof content !== "string") return null;
     let text2;
     try {
       text2 = readFileSync6(join5(this.repo.root, path), "utf8");
@@ -3394,7 +3419,7 @@ var LocalGraph = class _LocalGraph {
     const lines = text2.split("\n");
     let top = false;
     const ranges = [...known];
-    for (const edit of edits) {
+    for (const edit of edits2) {
       const all = edit.all;
       const old = crlf && typeof edit.old === "string" ? edit.old.replace(/\r\n/g, "\n") : edit.old;
       if (typeof old !== "string" || !old.trim()) return null;
@@ -6580,8 +6605,8 @@ ${state2}`;
   };
   const noteTakenBack = (peer, previous = peer) => {
     if (!own.branch) return;
-    const edits = ({ lights }) => new Map(lights.filter((l) => l.kind === "edit").map((l) => [l.path, l.touchedAt]));
-    const [mine, theirs] = [edits(own), edits(peer)];
+    const edits2 = ({ lights }) => new Map(lights.filter((l) => l.kind === "edit").map((l) => [l.path, l.touchedAt]));
+    const [mine, theirs] = [edits2(own), edits2(peer)];
     for (const [key3, told] of toldTrial) {
       const [id, ...rest] = key3.split("|");
       const path = rest.join("|");
@@ -7237,12 +7262,12 @@ ${state2}`;
     const tool = input.tool_name ?? "";
     const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
     const path = typeof file === "string" ? await pathOf(file) : null;
-    const edits = (await Promise.all((input.calls ?? [input]).map(async ({ tool_name: name = "", tool_input: call = {} }) => {
+    const edits2 = (await Promise.all((input.calls ?? [input]).map(async ({ tool_name: name = "", tool_input: call = {} }) => {
       const edited2 = call.file_path ?? call.notebook_path;
       const at = EDIT_TOOLS.has(name) && typeof edited2 === "string" ? await pathOf(edited2) : null;
       return at ? [{ tool: name, call, path: at }] : [];
     }))).flat();
-    for (const edit of edits) {
+    for (const edit of edits2) {
       written.add(edit.path);
       if (input.hook_event_name !== "PostToolUse" || hasFailed(input)) continue;
       if (existsSync5(join10(repo.root, edit.path))) edited.add(edit.path);
@@ -7327,10 +7352,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const decision = gatePlan(s, planOverlaps(now2, s), now2);
           return decision.deny ? deny(decision.deny) : null;
         }
-        if (edits.length) {
+        if (edits2.length) {
           const until = Date.now() + TRIAL_WAIT_MS;
           await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
-          if (relay?.connected) await readFirst(edits.map((edit) => edit.path), until);
+          if (relay?.connected) await readFirst(edits2.map((edit) => edit.path), until);
         }
         if (!relay?.connected) return null;
         const now = serverNow();
@@ -7343,8 +7368,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
           await isThere();
           return context("PreToolUse", [...takeMail(s, [], input.visiting), noteRead(s, path, hitsOf(path, now, s), now, builtOn).note, noteDecisions(s, decided, now)]);
         }
-        if (!edits.length) return null;
-        const checked = await Promise.all(edits.flatMap((edit) => [checkEdit(s, edit, now), ...checkMoved(s, edit, now)]));
+        if (!edits2.length) return null;
+        const checked = await Promise.all(edits2.flatMap((edit) => [checkEdit(s, edit, now), ...checkMoved(s, edit, now)]));
         await isThere();
         const verdicts = checked.map((tell) => tell());
         const stops = verdicts.flatMap((verdict) => verdict.deny ?? []);
@@ -7388,19 +7413,19 @@ If it changes what you are about to hand over, deal with it now or say so in you
           }
         }
         if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
-        const beside = Promise.race([Promise.all([...new Set(edits.map((edit) => edit.path))].slice(0, MAX_FILES_TOLD).map((path2) => besidePushed(s, path2))), sleep2(TRIAL_WAIT_MS)]).catch((error) => void log(`could not try the pushed branches: ${String(error)}`));
-        const unsaid = Promise.all(edits.flatMap(({ path: path2 }) => {
+        const beside = Promise.race([Promise.all([...new Set(edits2.map((edit) => edit.path))].slice(0, MAX_FILES_TOLD).map((path2) => besidePushed(s, path2))), sleep2(TRIAL_WAIT_MS)]).catch((error) => void log(`could not try the pushed branches: ${String(error)}`));
+        const unsaid = Promise.all(edits2.flatMap(({ path: path2 }) => {
           const targets = s.unheard?.get(path2);
           return targets === void 0 ? [] : [decisionHits(s, path2, targets, true, sleep2(TRIAL_WAIT_MS)).then((decided) => () => (s.unheard?.delete(path2), [noteNear(s, path2, nearHits(path2, targets), serverNow()), noteDecisions(s, decided, serverNow())]))];
         })).catch((error) => void log(`could not check an edit again: ${String(error)}`));
-        const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
+        const tried = relay?.connected ? edits2.filter((edit) => sharingOn(edit.path).length > 0) : [];
         if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, s))), sleep2(TRIAL_WAIT_MS)]);
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
         const waiting2 = (await beside ?? []).flat();
         const missed2 = await unsaid ?? [];
         await isThere();
         for (const [key3] of waiting2) s.seen.add(key3);
-        const news = context("PostToolUse", [input.visiting ? void 0 : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), ...missed2.flatMap((tell) => tell()), planNote?.()]);
+        const news = context("PostToolUse", [input.visiting ? void 0 : takeTeam(s, true), ...takeMail(s, edits2.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), ...missed2.flatMap((tell) => tell()), planNote?.()]);
         return input.visiting || lostLink ? news : tellPerson(session(sessionId), news);
       }
       default:
@@ -8179,12 +8204,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const afterEdit = (tool, input, current) => {
     if (tool === "Write") return typeof input.content === "string" || input.content === null ? input.content : void 0;
-    const edits = tool === "Edit" ? [input] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits : [];
-    if (edits.length === 0 || current === null) return void 0;
+    const edits2 = tool === "Edit" ? [input] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits : [];
+    if (edits2.length === 0 || current === null) return void 0;
     const crlf = lineEnds(current) === "crlf";
     const lf = (value) => crlf && typeof value === "string" ? value.replace(/\r\n/g, "\n") : value;
     let text2 = lf(current);
-    for (const edit of edits) {
+    for (const edit of edits2) {
       const from = lf(edit?.old_string);
       const to = lf(edit?.new_string);
       if (typeof from !== "string" || typeof to !== "string" || !from || !text2.includes(from)) return void 0;
@@ -9844,7 +9869,7 @@ function applyChunks(text2, chunks) {
   const full = text2.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? [];
   const bare = full.map((line) => line.replace(/[\r\n]+$/, ""));
   const end = /\r\n|\r|\n/.exec(text2)?.[0] ?? "\n";
-  const edits = [];
+  const edits2 = [];
   let from = 0;
   for (const { after, lines, atEnd } of chunks) {
     if (after !== void 0) {
@@ -9855,7 +9880,7 @@ function applyChunks(text2, chunks) {
     let marked = lines;
     let old = marked.filter((line) => line[0] !== "+").map((line) => line.slice(1));
     if (!old.length) {
-      edits.push({ at: bare.length, removed: 0, added: marked.map((line) => line.slice(1)) });
+      edits2.push({ at: bare.length, removed: 0, added: marked.map((line) => line.slice(1)) });
       continue;
     }
     let at = seek(bare, old, from, atEnd);
@@ -9878,7 +9903,7 @@ function applyChunks(text2, chunks) {
         at++;
         continue;
       }
-      if (!edit) edits.push(edit = { at, removed: 0, added: [] });
+      if (!edit) edits2.push(edit = { at, removed: 0, added: [] });
       if (line[0] === "+") edit.added.push(line.slice(1));
       else {
         edit.removed++;
@@ -9886,10 +9911,10 @@ function applyChunks(text2, chunks) {
       }
     }
   }
-  edits.sort((a, b) => a.at - b.at);
+  edits2.sort((a, b) => a.at - b.at);
   const out = [];
   let done = 0;
-  for (const { at, removed, added } of edits) {
+  for (const { at, removed, added } of edits2) {
     out.push(...full.slice(done, at), ...added.map((line) => line + end));
     done = at + removed;
   }
@@ -9897,7 +9922,7 @@ function applyChunks(text2, chunks) {
   return {
     content: out.map((line) => /[\r\n]$/.test(line) ? line : line + end).join(""),
     // An insertion ends before it starts: see `editTargets`.
-    lines: edits.map(({ at, removed }) => [at + 1, at + removed])
+    lines: edits2.map(({ at, removed }) => [at + 1, at + removed])
   };
 }
 function translate(input, cwd) {
