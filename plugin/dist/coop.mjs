@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+aaaaf62be7" : "dev";
+var BUILD = true ? "2.0.7+647e9cd3ea" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2330,12 +2330,12 @@ function aliasesIn(root, dir, shared2) {
   }
   return null;
 }
-function packages(root, files) {
+function packages(root, files, tree) {
   const found = {};
   for (const file of files.filter((file2) => /\/package\.json$/.test(file2)).sort((a, b) => a.split("/").length - b.split("/").length)) {
     let config = null;
     try {
-      config = JSON.parse(readFileSync6(join5(root, file), "utf8"));
+      config = JSON.parse(tree?.get(file) ?? readFileSync6(join5(root, file), "utf8"));
     } catch {
     }
     const name = config?.name;
@@ -2854,7 +2854,7 @@ var LocalGraph = class _LocalGraph {
       }
       const dir = join5(this.repo.root, folder);
       const there = existsSync3(dir) ? readdirSync(dir).filter((file) => file.endsWith(".go")).map((file) => posix2.join(folder, file)) : [];
-      const files = [.../* @__PURE__ */ new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
+      const files = [.../* @__PURE__ */ new Set([...there, ...[...theirs.keys()].filter((file) => file.endsWith(".go") && packageFolder(file) === folder)])].filter((file) => file !== path);
       return names.filter((name) => {
         const items = uses.filter((item) => item.imported === name || item.literals && item.imported === rootSymbol(name));
         const own = items.some((item) => !item.local);
@@ -2998,6 +2998,17 @@ var LocalGraph = class _LocalGraph {
     const has = (info, name) => info?.symbols.some((symbol) => symbol.name === name) === true;
     if (mine.package === "main" && has(mine, "main") && has(other, "main")) return [];
     return alone(names.filter((name) => has(other, name) && !has(had, name)));
+  }
+  /** `source` as it is in `tree` for a file that imports its package by name: of a package that moved, package.json and all, the name leads to the new folder. */
+  inMovedPackage(path, source, uses, tree) {
+    const files = [...tree.keys()].filter((file) => tree.get(file) !== null);
+    const aliases = { baseUrl: null, paths: [], packages: packages(this.repo.root, files, tree) };
+    const found = new Set(uses.map(({ from, index }) => {
+      const at2 = from.startsWith(".") ? null : resolveAmong(path, from, new Set(files), aliases);
+      return at2 && posix2.join(at2, posix2.relative(index?.path ?? source, source));
+    }));
+    const [at] = found;
+    return found.size === 1 && at && tree.get(at) || null;
   }
   /**
    * The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93).
@@ -9121,7 +9132,7 @@ ${toLf(theirs.text)}
           const used = sides.get(source);
           if (!used || !used.waits === !file.waits) continue;
           if (gone.has(source) && !movesFreely(source) && uses.get(source)?.every((item) => graph2.code.resolve(path, item.from, there))) continue;
-          const [was, is] = used.waits ? [used.there, used.here] : [used.here, used.there];
+          const [was, is] = used.waits ? [used.there, used.here] : [used.here, used.there ?? (movesFreely(source) ? null : graph2.inMovedPackage(path, source, uses.get(source) ?? [], tree))];
           const { missing, gained } = await misfit(graph2, { path, text: text2 }, source, was ?? "", is ?? "", uses.get(source) ?? [], void 0, void 0, tree);
           if (!lost.has(source) && !missing.length && !gained.size) continue;
           file.waits = used.waits = file.waits ?? used.waits;
