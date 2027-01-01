@@ -11,7 +11,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
 import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
-import { byNamespace, packageFolder, rewrites } from '@coop/graph/resolve';
+import { byNamespace, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
 import { inMerge, lineEnds, type Together } from './merge.ts';
@@ -69,6 +69,9 @@ interface Options {
   references?: string[];
 }
 
+/** The config that an `extends` by the name of a package of this repository means; null for any other. */
+type Shared = (name: string) => string | null;
+
 const CONFIG_DIR = '${configDir}';
 
 /** Where a path of a config leads: from `dir`, or from `configDir` when it starts with `${configDir}`, as in TypeScript. */
@@ -79,20 +82,20 @@ function pathFrom(dir: string, configDir: string, path: string): string {
 
 /**
  * `baseUrl` and `paths` of one config, repository-relative, with those it `extends`
- * by a relative path underneath: what the child declares wins, as in TypeScript.
+ * underneath, by a relative path or through `shared`: what the child declares wins, as in TypeScript.
  * `configDir` is the folder of the config that was asked for first.
- * shortcut: `extends` naming a package (`@tsconfig/node22`) is skipped, read node_modules when one with `paths` shows up.
+ * shortcut: `extends` naming a package that is not in the repository (`@tsconfig/node22`) is skipped, read node_modules when one with `paths` shows up.
  */
-function readOptions(root: string, file: string, configDir = posix.dirname(file), depth = 0): Options {
+function readOptions(root: string, file: string, shared: Shared, configDir = posix.dirname(file), depth = 0): Options {
   const config = parseLooseJson(readFileSync(join(root, file), 'utf8')) as { extends?: unknown; references?: { path?: unknown }[]; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
   const dir = posix.dirname(file);
   const merged: Options = {};
   for (const parent of [config.extends].flat()) {
     // The depth limit also ends a cycle.
-    if (typeof parent !== 'string' || !/^\.\.?\//.test(parent) || depth >= 8) continue;
-    const path = posix.join(dir, parent.endsWith('.json') ? parent : `${parent}.json`);
+    if (typeof parent !== 'string' || depth >= 8) continue;
+    const path = /^\.\.?\//.test(parent) ? posix.join(dir, parent.endsWith('.json') ? parent : `${parent}.json`) : shared(parent);
     try {
-      if (!path.startsWith('../')) Object.assign(merged, readOptions(root, path, configDir, depth + 1));
+      if (path && !path.startsWith('../')) Object.assign(merged, readOptions(root, path, shared, configDir, depth + 1));
     } catch {
       // A parent that cannot be read takes nothing from the child.
     }
@@ -110,18 +113,18 @@ function aliasOf(pattern: string, targets: string[]): Aliases['paths'][number] {
   return { prefix: star < 0 ? pattern : pattern.slice(0, star), suffix: star < 0 ? '' : pattern.slice(star + 1), exact: star < 0, targets };
 }
 
-function aliasesIn(root: string, dir: string): Aliases | null {
+function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
   const says = (options: Options) => options.paths !== undefined || options.baseUrl !== undefined;
   for (const name of ['tsconfig.json', 'jsconfig.json']) {
     try {
-      let options = readOptions(root, posix.join(dir, name));
+      let options = readOptions(root, posix.join(dir, name), shared);
       // A config that only lists others (Vite's, Nuxt 4's): the first beside it or in `.nuxt/` that says where imports lead.
       const dirName = posix.normalize(dir);
       const nuxtDir = posix.join(dir, '.nuxt');
       for (const file of says(options) ? [] : (options.references ?? [])) {
         const refDir = posix.dirname(file);
         if (!file.endsWith('.json') || (refDir !== dirName && refDir !== nuxtDir) || !existsSync(join(root, file))) continue;
-        const beside = readOptions(root, file);
+        const beside = readOptions(root, file, shared);
         if (!says(beside)) continue;
         options = beside;
         break;
@@ -168,6 +171,13 @@ function packages(root: string, files: readonly string[]): NonNullable<Aliases['
     ];
   }
   return found;
+}
+
+/** See `Shared`: what the package.json says, with or without the `.json`, and for the name alone the package's tsconfig.json. */
+function sharedConfigs(files: readonly string[], packages: NonNullable<Aliases['packages']>): Shared {
+  const configs = new Set(files.filter((file) => file.endsWith('.json') && !/(^|\/)node_modules\//.test(file)));
+  const find = (name: string) => resolveAmong('', name, configs, { baseUrl: null, paths: [], packages }, configs);
+  return (name) => (/^[./]/.test(name) ? null : (find(name) ?? find(`${name}.json`) ?? find(`${name}/tsconfig.json`)));
 }
 
 /**
@@ -256,13 +266,15 @@ function crates(root: string, files: readonly string[]): [string, string][] {
 export function loadAliases(root: string, files: readonly string[] = []): Aliases {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
   const nested: [string, Aliases][] = [];
+  const npm = packages(root, files);
+  const shared = sharedConfigs(files, npm);
   for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
-    const aliases = aliasesIn(root, dir);
+    const aliases = aliasesIn(root, dir, shared);
     if (aliases) nested.push([dir, aliases]);
   }
   const rust = crates(root, files);
   const imports = ownImports(root, files);
-  return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested, packages: packages(root, files), modules: goModules(root, files), ...(imports.length && { imports }), ...(rust.length && { crates: rust }) };
+  return { ...(aliasesIn(root, '.', shared) ?? { baseUrl: null, paths: [] }), nested, packages: npm, modules: goModules(root, files), ...(imports.length && { imports }), ...(rust.length && { crates: rust }) };
 }
 
 /** Rust: functions that a type also has by a derive, or by a trait everyone has in scope. */

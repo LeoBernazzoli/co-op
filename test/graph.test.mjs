@@ -119,6 +119,19 @@ test('a name finds its node', () => {
   assert.deepEqual(graph.find('nothing'), []);
 });
 
+test('a part of a name or of a path finds what contains it, only for who searches (#715)', () => {
+  assert.deepEqual(graph.containing('toolbar'), ['src/Toolbar.tsx', 'src/Toolbar.tsx#Toolbar'], 'other capitals');
+  assert.deepEqual(graph.containing('ELP'), ['src/store/helpers.ts', 'src/store/helpers.ts#helper'], 'the middle of a name');
+  assert.deepEqual(graph.containing('store.AD'), ['src/store/Store.ts#Store.add'], 'a member with its class');
+  assert.deepEqual(graph.containing('ad'), ['src/store/Store.ts#Store.add'], 'a member by its own name');
+  assert.deepEqual(graph.containing('./src/lib'), ['src/lib/format.ts'], 'a folder');
+  assert.deepEqual(graph.containing('l', 3), ['src/lib/format.ts', 'src/lib/format.ts#lower', 'src/Toolbar.tsx'], 'those that start with it first, up to the limit');
+  assert.deepEqual(graph.containing('l', 1), ['src/lib/format.ts']);
+  for (const none of ['nothing', '', ' ', './', 'src/Button.tsx#But']) assert.deepEqual(graph.containing(none), [], `"${none}"`);
+  // Decisions, plans and coop show take what find gives as the thing that was named.
+  for (const part of ['toolbar', 'Tool', 'Store.ad', 'src/lib', 'button.tsx']) assert.deepEqual(graph.find(part), [], `"${part}" is not a whole name`);
+});
+
 test('re-reading one file updates its edges without touching the others', () => {
   const local = new CodeGraph();
   local.setUniverse(Object.keys(FILES));
@@ -808,6 +821,42 @@ test('tsconfig: a relative extends is followed, the child wins, and a file takes
   assert.equal(code.resolve('packages/ui/src/Button.tsx', '@/a'), null, 'the root config is not this package\'s');
   assert.equal(code.resolve('packages/api/server.ts', '@/a'), null);
   assert.deepEqual(loadAliases(root), { ...aliases, nested: [] });
+});
+
+test('tsconfig: an extends by the name of a package of the repository is followed (#745)', (t) => {
+  const shared = 'packages/typescript-config';
+  const own = '{ "compilerOptions": { "paths": { "@/*": ["${configDir}/src/*"] } } }';
+  /** Where `@/lib/money` leads in an app whose config is `config`, with `files` beside it in the repository. */
+  const money = (config, files = {}, inGit = (path) => !path.startsWith('node_modules/')) => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const all = { 'apps/web/tsconfig.json': config, 'apps/web/src/lib/money.ts': '', [`${shared}/package.json`]: '{ "name": "@repo/typescript-config" }', [`${shared}/nextjs.json`]: own, ...files };
+    for (const [path, text] of Object.entries(all)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    // As git lists them: what an install wrote is on the disk only.
+    const known = Object.keys(all).filter(inGit);
+    return resolveAmong('apps/web/src/cart.ts', '@/lib/money', new Set(known), loadAliases(root, known));
+  };
+  const here = 'apps/web/src/lib/money.ts';
+  const exported = (exports) => ({ [`${shared}/package.json`]: JSON.stringify({ name: '@repo/typescript-config', exports }) });
+  assert.equal(money('{ "extends": "@repo/typescript-config/nextjs.json" }'), here);
+  assert.equal(money('{ "extends": "@repo/typescript-config/nextjs" }'), here, 'without .json');
+  assert.equal(money('{ "extends": ["@tsconfig/strictest", "@repo/typescript-config/nextjs.json"] }'), here, 'in a list');
+  assert.equal(money('{ "extends": "@repo/typescript-config" }', { [`${shared}/tsconfig.json`]: own }), here, 'the name alone is its tsconfig.json');
+  assert.equal(money('{ "extends": "@repo/typescript-config" }'), null, 'which it does not have');
+  assert.equal(money('{ "extends": "@repo/typescript-config/nextjs.json" }', exported({ './*': './*' })), here, 'with exports');
+  assert.equal(money('{ "extends": "@repo/typescript-config/app" }', exported({ './app': { default: './nextjs.json' } })), here, 'under the name that exports gives it');
+  assert.equal(money('{ "extends": "@repo/typescript-config" }', exported({ '.': './nextjs.json' })), here, 'exports of the name alone');
+  assert.equal(money('{ "extends": "@repo/typescript-config/next/app.json" }', { [`${shared}/next/app.json`]: '{ "extends": "../nextjs.json" }' }), here, 'from one shared config to another');
+  assert.equal(money('{ "extends": "@repo/typescript-config/a.json" }', { [`${shared}/a.json`]: '{ "extends": "@repo/typescript-config/a.json" }' }), null, 'a ring ends');
+  // Not in the repository: passed over, and what the config says itself counts.
+  const elsewhere = { 'node_modules/@tsconfig/node22/package.json': '{ "name": "@tsconfig/node22" }', 'node_modules/@tsconfig/node22/tsconfig.json': own };
+  assert.equal(money('{ "extends": "@tsconfig/node22/tsconfig.json" }', elsewhere), null);
+  assert.equal(money('{ "extends": "@tsconfig/node22/tsconfig.json" }', elsewhere, () => true), null, 'also when node_modules is in git');
+  assert.equal(money('{ "extends": "@tsconfig/node22/tsconfig.json", "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }', elsewhere), here);
+  assert.equal(money('{ "extends": "@repo/typescript-config/nextjs.json", "compilerOptions": { "paths": { "~/*": ["./src/*"] } } }'), null, 'the paths of the child replace those');
 });
 
 test('tsconfig: ${configDir} is the folder of the config that was asked for, not of the one it is written in (#677)', (t) => {

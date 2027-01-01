@@ -642,7 +642,7 @@ ${listed}`;
     if (name === remoteHead) defaultRef = target || name;
     if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
-  const mergeBase = async (tip) => (await tryGit(root, ["merge-base", tip, ...heads]))?.trim() ?? "";
+  const mergeBase = async (tip) => heads.includes(tip) ? tip : (await tryGit(root, ["merge-base", tip, ...heads]))?.trim() ?? "";
   const leftAt = async (tip, had) => {
     const missing = await tryGit(root, ["rev-list", "--first-parent", "--parents", tip, ...had]);
     return missing === "" ? tip : missing?.trim().split("\n").pop()?.split(" ")[1];
@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+b62a3ab77f" : "dev";
+var BUILD = true ? "2.0.7+5175b99bcc" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2274,15 +2274,15 @@ function pathFrom(dir, configDir, path) {
   const slashed = path.replace(/\\/g, "/");
   return slashed.startsWith(CONFIG_DIR) ? posix2.join(configDir, slashed.slice(CONFIG_DIR.length)) : posix2.join(dir, slashed);
 }
-function readOptions(root, file, configDir = posix2.dirname(file), depth = 0) {
+function readOptions(root, file, shared2, configDir = posix2.dirname(file), depth = 0) {
   const config = parseLooseJson(readFileSync6(join5(root, file), "utf8"));
   const dir = posix2.dirname(file);
   const merged = {};
   for (const parent of [config.extends].flat()) {
-    if (typeof parent !== "string" || !/^\.\.?\//.test(parent) || depth >= 8) continue;
-    const path = posix2.join(dir, parent.endsWith(".json") ? parent : `${parent}.json`);
+    if (typeof parent !== "string" || depth >= 8) continue;
+    const path = /^\.\.?\//.test(parent) ? posix2.join(dir, parent.endsWith(".json") ? parent : `${parent}.json`) : shared2(parent);
     try {
-      if (!path.startsWith("../")) Object.assign(merged, readOptions(root, path, configDir, depth + 1));
+      if (path && !path.startsWith("../")) Object.assign(merged, readOptions(root, path, shared2, configDir, depth + 1));
     } catch {
     }
   }
@@ -2296,17 +2296,17 @@ function aliasOf(pattern, targets) {
   const star = pattern.indexOf("*");
   return { prefix: star < 0 ? pattern : pattern.slice(0, star), suffix: star < 0 ? "" : pattern.slice(star + 1), exact: star < 0, targets };
 }
-function aliasesIn(root, dir) {
+function aliasesIn(root, dir, shared2) {
   const says = (options) => options.paths !== void 0 || options.baseUrl !== void 0;
   for (const name of ["tsconfig.json", "jsconfig.json"]) {
     try {
-      let options = readOptions(root, posix2.join(dir, name));
+      let options = readOptions(root, posix2.join(dir, name), shared2);
       const dirName = posix2.normalize(dir);
       const nuxtDir = posix2.join(dir, ".nuxt");
       for (const file of says(options) ? [] : options.references ?? []) {
         const refDir = posix2.dirname(file);
         if (!file.endsWith(".json") || refDir !== dirName && refDir !== nuxtDir || !existsSync3(join5(root, file))) continue;
-        const beside = readOptions(root, file);
+        const beside = readOptions(root, file, shared2);
         if (!says(beside)) continue;
         options = beside;
         break;
@@ -2345,6 +2345,11 @@ function packages(root, files) {
     ];
   }
   return found;
+}
+function sharedConfigs(files, packages2) {
+  const configs = new Set(files.filter((file) => file.endsWith(".json") && !/(^|\/)node_modules\//.test(file)));
+  const find = (name) => resolveAmong("", name, configs, { baseUrl: null, paths: [], packages: packages2 }, configs);
+  return (name) => /^[./]/.test(name) ? null : find(name) ?? find(`${name}.json`) ?? find(`${name}/tsconfig.json`);
 }
 function ownImports(root, files) {
   const dirs = /* @__PURE__ */ new Set([".", ...files.filter((file) => /\/package\.json$/.test(file)).map((file) => posix2.dirname(file))]);
@@ -2412,13 +2417,15 @@ function crates(root, files) {
 function loadAliases(root, files = []) {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix2.dirname(file)));
   const nested = [];
+  const npm = packages(root, files);
+  const shared2 = sharedConfigs(files, npm);
   for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
-    const aliases = aliasesIn(root, dir);
+    const aliases = aliasesIn(root, dir, shared2);
     if (aliases) nested.push([dir, aliases]);
   }
   const rust = crates(root, files);
   const imports = ownImports(root, files);
-  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, packages: packages(root, files), modules: goModules(root, files), ...imports.length && { imports }, ...rust.length && { crates: rust } };
+  return { ...aliasesIn(root, ".", shared2) ?? { baseUrl: null, paths: [] }, nested, packages: npm, modules: goModules(root, files), ...imports.length && { imports }, ...rust.length && { crates: rust } };
 }
 var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
 var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
@@ -6097,7 +6104,8 @@ async function runDaemon(repo, origin) {
   const freshCommits = () => {
     if (readingCommits?.on === headStamp()) return readingCommits.fork;
     const look2 = lookAtHead();
-    const fork = Promise.all([baseCommit(repo.root), headCommit(repo.root)]).then(([base, at]) => readCommits(base, at, look2).then(() => base)).finally(() => {
+    const now = headCommit(repo.root);
+    const fork = Promise.all([trunkOf(repo.root, now).then((trunk) => trunk?.base ?? null), now]).then(([base, at]) => readCommits(base, at, look2).then(() => base)).finally(() => {
       if (readingCommits?.fork === fork) readingCommits = null;
     });
     readingCommits = { on: look2.on, fork };
@@ -9307,9 +9315,14 @@ ${toLf(theirs.text)}
   };
   const graphState = () => code ? { available: true, loading: false, ...code.progress } : { available: false, loading: graphLoading, indexed: 0, total: 0, leftOut: 0, indexing: false };
   const graphReport = async (query) => {
-    const report = { ...graphState(), now: serverNow(), query, matches: [], node: null };
+    const report = { ...graphState(), now: serverNow(), query, matches: [], part: false, node: null };
     if (!code) return report;
     report.matches = code.code.find(query, MAX_GRAPH_LIST);
+    if (!report.matches.length) {
+      report.matches = code.code.containing(query, MAX_GRAPH_LIST);
+      report.part = report.matches.length > 0;
+      return report;
+    }
     const id = report.matches.length === 1 ? report.matches[0] : void 0;
     if (!id) return report;
     const { path, symbol } = splitNodeId(id);
@@ -10359,10 +10372,13 @@ async function view(args) {
   }
 }
 var GRAPH_WAIT_MS = 15e3;
+var GRAPH_LIST_LIMIT = 40;
 var MAX_IDS_SHOWN = 12;
 function idList(ids) {
   if (ids.length === 0) return "nothing in this repository";
-  return ids.slice(0, MAX_IDS_SHOWN).join(", ") + (ids.length > MAX_IDS_SHOWN ? ` and ${ids.length - MAX_IDS_SHOWN} more` : "");
+  const shown = ids.slice(0, MAX_IDS_SHOWN).join(", ");
+  if (ids.length >= GRAPH_LIST_LIMIT) return `${shown} and more (list capped at ${GRAPH_LIST_LIMIT})`;
+  return shown + (ids.length > MAX_IDS_SHOWN ? ` and ${ids.length - MAX_IDS_SHOWN} more` : "");
 }
 function activityLabel(a, now) {
   const who3 = a.own ? "you" : a.user;
@@ -10373,14 +10389,18 @@ function activityLabel(a, now) {
 function graphLines(r) {
   const node = r.node;
   if (!node) {
-    if (r.matches.length > 1) return [`coop: "${r.query}" names ${r.matches.length}${r.matches.length >= 40 ? "+" : ""} declarations; ask for one of:`, ...r.matches.map((id) => `  ${id}`)];
-    return [`coop: nothing called "${r.query}" in the code graph (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
+    const many = `${r.matches.length}${r.matches.length >= GRAPH_LIST_LIMIT ? "+" : ""}`;
+    const list = r.matches.map((id) => `  ${id}`);
+    if (r.part) return [`coop: nothing called "${r.query}" in the code graph; names and paths that contain it: ${many}. Ask for one of:`, ...list];
+    if (r.matches.length > 1) return [`coop: "${r.query}" names ${many} declarations; ask for one of:`, ...list];
+    return [`coop: nothing called "${r.query}" in the code graph, and no name or path contains it (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
   }
   const lines = [];
   const range = (l) => l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]}-${l[1]}`;
   if (node.symbol) lines.push(`${node.id}  ${node.kind}, ${node.lines ? range(node.lines) : "unknown lines"}${node.exported ? ", exported" : ""}`);
   else {
-    lines.push(`${node.id}  file, ${node.declares.length} declaration(s)`);
+    const moreDeclarations = node.declares.length >= GRAPH_LIST_LIMIT ? "+" : "";
+    lines.push(`${node.id}  file, ${node.declares.length}${moreDeclarations} declaration(s)`);
     const width = Math.min(40, Math.max(0, ...node.declares.map((d) => d.name.length)));
     for (const d of node.declares) {
       const by = d.changing.length ? `  <- ${d.changing.map((a) => activityLabel(a, r.now)).join("; ")}` : "";
