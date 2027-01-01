@@ -241,15 +241,16 @@ test('a file he moved since co-op looked at his files is told neither as deleted
   assert.deepEqual(merge.stdout.trim().split('\n').slice(1), ['src/Moved.tsx'], 'as git does');
 });
 
-test('a file he moves while co-op looks at his files is not told as deleted: git was asked what is new before it said what is gone (#627)', { skip: process.platform === 'win32' }, async (t) => {
+test('a file he moves while co-op looks at his files is not told as deleted: git was asked what is new before it said what is gone, or again only once the index had the new name (#627)', { skip: process.platform === 'win32' }, async (t) => {
   const bin = mkdtempSync(join(tmpdir(), 'coop-git-'));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
-  const [hold, asked] = [join(bin, 'hold'), join(bin, 'asked')];
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *"/bob "*" diff --raw "*) while [ -e '${hold}' ]; do : > '${asked}'; sleep 0.05; done;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
-  const [edited, kept] = ['src/Edited.tsx', 'src/Kept.tsx'];
-  const { alice, bob, sees } = await setup(t, { [edited]: long, [kept]: long.replaceAll('const ', 'const the_') }, { ...PATIENT, PATH: `${bin}:${process.env.PATH}` });
-  t.after(() => rmSync(hold, { force: true }));
-  for (const [path, next] of [[edited, 'src/Elsewhere.tsx'], [kept, 'src/There.tsx']]) {
+  const [hold, asked, wait, said] = ['hold', 'asked', 'wait', 'said'].map((name) => join(bin, name));
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nPATH="\${PATH#*:}"\ncase " $* " in\n*"/bob "*" diff --raw "*) while [ -e '${hold}' ]; do : > '${asked}'; sleep 0.05; done; git "$@"; code=$?; : > '${said}'; exit $code;;\n*"/bob "*" status "*) while [ -e '${wait}' ] && [ -e '${said}' ]; do sleep 0.05; done;;\nesac\nexec git "$@"\n`, { mode: 0o755 });
+  const [edited, kept, moved, added] = ['src/Edited.tsx', 'src/Kept.tsx', 'src/Moved.tsx', 'src/Added.tsx'];
+  const { alice, bob, sees } = await setup(t, { [edited]: long, ...Object.fromEntries([kept, moved, added].map((path) => [path, long.replaceAll('const ', `const ${path.slice(4, -4)}_`)])) }, { ...PATIENT, PATH: `${bin}:${process.env.PATH}` });
+  t.after(() => [hold, wait].forEach((path) => rmSync(path, { force: true })));
+  const lock = join(bob.clone, '.git/index.lock');
+  for (const [path, next] of [[edited, 'src/Elsewhere.tsx'], [kept, 'src/There.tsx'], [moved, 'src/Mv.tsx'], [added, 'src/Add.tsx']]) {
     if (path === edited) put(bob.clone, path, long.replace("'two'", "'2'"));
     await bob.who();
     // The look that this new file brings about has asked git what is new, and waits for what is gone.
@@ -257,8 +258,19 @@ test('a file he moves while co-op looks at his files is not told as deleted: git
     put(bob.clone, `${path}.md`, 'new\n');
     const look = bob.who();
     await waitFor(() => existsSync(asked), { what: 'git to be asked what is gone' });
+    const indexed = path === moved || path === added;
+    if (indexed) writeFileSync(wait, '');
+    rmSync(said, { force: true });
+    // As `git mv` does: the file first, and the index after, which it keeps locked meanwhile.
+    if (path === moved) writeFileSync(lock, '');
     renameSync(join(bob.clone, path), join(bob.clone, next));
     rmSync(hold);
+    if (indexed) {
+      await waitFor(() => existsSync(said), { what: 'git to say what is gone' });
+      rmSync(lock, { force: true });
+      await git(bob.clone, 'add', '-A', '--', path, next);
+      rmSync(wait);
+    }
     rmSync(asked, { force: true });
     await look;
     await sees(alice, bob, [`${path}.md`, path]);

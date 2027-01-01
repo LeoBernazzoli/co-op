@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+e739ca0e2a" : "dev";
+var BUILD = true ? "2.0.8+edb2a734db" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6346,10 +6346,17 @@ ${trunk?.tip}
 ${state2}`;
       const known = diffed?.key === key3 ? diffed : null;
       const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
-      const tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
+      let tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
+      let [untracked, latest] = [listed2, state2];
+      for (const settled = new Set(ownGone); base && tracked?.gone.some((path) => !settled.has(path)); ) {
+        for (const path of tracked.gone) settled.add(path);
+        const later = await treeStatus(repo.root);
+        untracked = later.untracked;
+        if (later.state === latest) break;
+        latest = later.state;
+        tracked = await changedFiles(repo.root, base);
+      }
       if (base && !known && !tracked) throw new Error("git diff failed");
-      const later = tracked?.gone.some((path) => !ownGone.has(path)) ? await treeStatus(repo.root) : null;
-      const untracked = later?.untracked ?? listed2;
       const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
       const away = known?.away ?? unlanded?.added.filter((path) => tracked?.files.includes(path) && !tracked.added.includes(path)) ?? [];
       const taken2 = stack.adopted(branch);
@@ -6373,7 +6380,7 @@ ${state2}`;
       wasCut = cut;
       const { hunks: read2, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && complete && !cut && (later?.state ?? state2) === state2 && !existsSync5(join10(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, away, hunks: read2 } : null;
+      diffed = tracked && complete && !cut && latest === state2 && !existsSync5(join10(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, away, hunks: read2 } : null;
       const hunks = new Map(read2);
       if (taken2.length > 0) {
         const loose = new Set(untracked);
@@ -9046,6 +9053,12 @@ ${toLf(theirs.text)}
           return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who3);
         }
         const reply2 = asked2 ?? await ask(path);
+        const newest2 = peers.get(peer.clientId);
+        for (const light of newest2?.branch === peer.branch ? newest2.lights : []) {
+          if (light.kind !== "edit" || theirs.has(light.path)) continue;
+          theirs.add(light.path);
+          if (all) add(light.path, "");
+        }
         bytes += [reply2.text, ...reply2.under ?? []].reduce((sum, text2) => sum + text2.length, 0);
         if (bytes > MAX_ADOPTED_BYTES) return fail(`the files of ${peer.user} are too large to take together: nothing was taken. Take the ones you need by name, a few at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))}`, who3);
         const left = reply2.apart ? takenElsewhere(peer, path, reply2.apart) : null;

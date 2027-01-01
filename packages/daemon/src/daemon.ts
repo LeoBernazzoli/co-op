@@ -1307,12 +1307,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const known = diffed?.key === key ? diffed : null;
       // A file that is as main has it by now holds nothing unmerged, whatever this branch's history says: it was squashed, or main was rewritten.
       const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
-      const tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
+      let tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
+      // One that is gone since the last look may have been moved after git said what is new, or got its new name in the index after git said what is gone,
+      // as `git mv` does: if anything changed meanwhile both are asked again, or it would pass for deleted (#627).
+      let [untracked, latest] = [listed, state];
+      for (const settled = new Set(ownGone); base && tracked?.gone.some((path) => !settled.has(path)); ) {
+        for (const path of tracked.gone) settled.add(path);
+        const later = await treeStatus(repo.root);
+        untracked = later.untracked;
+        if (later.state === latest) break;
+        latest = later.state;
+        tracked = await changedFiles(repo.root, base);
+      }
       // Not "nothing changed": the board stays as it was.
       if (base && !known && !tracked) throw new Error('git diff failed');
-      // One that is gone since the last look may have been moved after git said what is new: asked again, or it would pass for deleted (#627).
-      const later = tracked?.gone.some((path) => !ownGone.has(path)) ? await treeStatus(repo.root) : null;
-      const untracked = later?.untracked ?? listed;
       // Of the files changed here only: what else main changed is not read, which a partial clone would download.
       const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
       // Those that main had when this branch left it, and has no more.
@@ -1344,7 +1352,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: new Map<string, FileHunks>(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
       // Not when git wrote the files meanwhile, or still does: the status is of one branch then, and the differences may be of another (#338). Nor when they are of two moments.
-      diffed = tracked && complete && !cut && (later?.state ?? state) === state && !existsSync(join(repo.gitDir, 'index.lock')) && indexStamp() === index ? { key, files, gone, away, hunks: read } : null;
+      diffed = tracked && complete && !cut && latest === state && !existsSync(join(repo.gitDir, 'index.lock')) && indexStamp() === index ? { key, files, gone, away, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
         // A file of theirs that git does not track here yet: git would call it deleted, so it is compared by hand.
@@ -4809,6 +4817,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
         }
         const reply = asked ?? (await ask(path));
+        // One they moved since this began has its new name on their board by now, which they send before the answer (#627).
+        const newest = peers.get(peer.clientId);
+        for (const light of newest?.branch === peer.branch ? newest.lights : []) {
+          if (light.kind !== 'edit' || theirs.has(light.path)) continue;
+          theirs.add(light.path);
+          if (all) add(light.path, '');
+        }
         bytes += [reply.text, ...(reply.under ?? [])].reduce((sum, text) => sum + text.length, 0);
         if (bytes > MAX_ADOPTED_BYTES) return fail(`the files of ${peer.user} are too large to take together: nothing was taken. Take the ones you need by name, a few at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))}`, who);
         // They can be on another branch since the look, or that one failed: this answer goes with the text.
