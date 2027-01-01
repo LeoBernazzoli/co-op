@@ -67,10 +67,14 @@ export function repoRelative(repo: Repo, file: string, real = realpathSync as (p
   return posix;
 }
 
-/** `repoRelative` with the name the file has on disk: on a Mac and on Windows many names open one file. Accents composed, as git does on a Mac. */
+/** A path spelled as git does: with `/` also on Windows, and on a Mac with an accent as part of its letter, which the disk can have as a character of its own. */
+export const asGit = (path: string, platform: string = process.platform): string =>
+  platform === 'win32' ? path.replaceAll('\\', '/') : platform === 'darwin' ? path.normalize('NFC') : path;
+
+/** `repoRelative` with the name the file has on disk: on a Mac and on Windows many names open one file. */
 export function nameOnDisk(repo: Repo, file: string): string | null {
   const path = repoRelative(repo, file, realpathSync.native);
-  return process.platform === 'darwin' ? (path?.normalize('NFC') ?? null) : path;
+  return path && asGit(path);
 }
 
 /** Where this checkout really is, in one spelling: what its state files are marked with, since a copied folder brings them along. */

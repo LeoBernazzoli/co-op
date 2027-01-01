@@ -4,6 +4,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { shellPath } from '../packages/daemon/src/policy.ts';
+import { asGit } from '../packages/daemon/src/repo.ts';
 import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'cli-token';
@@ -156,4 +157,33 @@ test('a path as co-op prints it is the same file from any folder', async () => {
   assert.match(readFileSync(join(bob.clone, 'b.css'), 'utf8'), /red/);
   assert.equal(readFileSync(join(bob.clone, 'src/b.css'), 'utf8'), FILES['src/b.css']);
   for (const from of [bob.coop, inSrc]) assert.match((await from('show', shellPath('-n.css'))).stdout, /n \{ color: red/);
+});
+
+test('a path is spelled as git spells it on each system', () => {
+  const apart = 'src/caffe\u0300.ts';
+  assert.deepEqual(['win32', 'darwin', 'linux'].map((system) => asGit('.\\src\\a.ts', system)), ['./src/a.ts', '.\\src\\a.ts', '.\\src\\a.ts']);
+  assert.deepEqual(['win32', 'darwin', 'linux'].map((system) => asGit(apart, system)), [apart, 'src/caff\u00e8.ts', apart]);
+});
+
+test('on Windows a file is found as PowerShell completes its name', { skip: process.platform !== 'win32' && 'elsewhere a \\ is part of a name' }, async () => {
+  for (const at of [bob.coop, inSrc]) assert.match((await at('merge-check', 'src\\a.ts')).stdout, /^src\/a\.ts with alice's unmerged version: 1 conflict$/m);
+  for (const [at, name] of [[bob.coop, '.\\src\\a.ts'], [bob.coop, join(bob.clone, 'src\\a.ts')], [inSrc, '.\\a.ts'], [inSrc, '..\\src\\a.ts']]) {
+    assert.match((await at('merge-check', name)).stdout, /^src\/a\.ts with alice's unmerged version: 1 conflict$/m, name);
+  }
+  assert.match((await bob.coop('show', 'src\\a.ts#a')).stdout, /a = 2/);
+  write(alice, 'src/new.css', 'd {}\n');
+  await alice.who();
+  await waitFor(async () => /d \{\}/.test((await bob.coop('show', '.\\src\\new.css')).stdout), { what: 'a file only the teammate has' });
+  assert.match((await bob.coop('graph', '.\\src\\b.ts')).stdout, /^src\/b\.ts /);
+});
+
+test('on a Mac a file is found also when its accent is a character of its own, as on the disk', { skip: process.platform !== 'darwin' && 'elsewhere these are two names' }, async () => {
+  const [composed, apart] = ['caff\u00e8.ts', 'caffe\u0300.ts'];
+  write(alice, `src/${composed}`, 'export const c = 1;\n');
+  await alice.who();
+  await waitFor(async () => /c = 1/.test((await bob.coop('show', `src/${apart}`)).stdout), { what: 'a file only the teammate has' });
+  write(bob, `src/${apart}`, 'export const c = 2;\n');
+  for (const [at, name] of [[bob.coop, `src/${apart}`], [bob.coop, join(bob.clone, 'src', apart)], [inSrc, `src/${apart}`], [inSrc, apart], [inSrc, `./${apart}`]]) {
+    assert.match((await at('merge-check', name)).stdout, new RegExp(`^src/${composed} with alice's unmerged version: 1 conflict$`, 'm'), name);
+  }
 });

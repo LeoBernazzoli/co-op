@@ -82,7 +82,8 @@ test('install starts the relay, says where everything is, keeps its options and 
   assert.equal(first.code, 0, first.stderr);
   for (const said of [`ws://127.0.0.1:${port}\n`, m.file, join(m.home, '.coop', 'coop-server.cjs'), join(m.home, '.coop', 'service.json'), join(m.home, db)]) assert.ok(first.stdout.includes(said), said);
   if (MAC) execFileSync('/usr/bin/plutil', ['-lint', m.file]);
-  assert.match(m.log(), /only people who were invited get in/, 'nobody invited yet, and it is not open');
+  // Written after the port answers, which is all that install waits for.
+  await waitFor(() => /only people who were invited get in/.test(m.log()), { what: 'nobody invited yet, and it is not open' });
   assert.equal(statSync(join(m.home, '.coop')).mode & 0o077, 0);
 
   // Its address and database are known from then on.
