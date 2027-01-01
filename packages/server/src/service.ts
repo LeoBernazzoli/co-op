@@ -105,6 +105,15 @@ const attempt = (...command: [string, ...string[]]): boolean => {
   }
 };
 
+/** Asked before anything is stopped or written. `show-environment` changes nothing, and only the user's own systemd can answer it. */
+function requireSystemd(): void {
+  try {
+    run('systemctl', '--user', 'show-environment');
+  } catch (error) {
+    throw new Error(`install needs systemd on Linux, and here it does not answer this user (${(error as Error).message}). Start the relay with --host 0.0.0.0 --invited-only from a service of your own`);
+  }
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check: () => boolean | Promise<boolean>, timeoutMs: number): Promise<boolean> {
   for (const deadline = Date.now() + timeoutMs; ; await sleep(200)) {
@@ -159,6 +168,7 @@ function nodePath(): string {
 /** Makes the relay a service of this user, or replaces the one there is. `settings` are complete, their paths absolute. */
 export async function install(settings: ServiceSettings & { host: string; port: string; db: string }): Promise<void> {
   const file = servicePath();
+  if (process.platform === 'linux') requireSystemd();
   const address = addressOf(settings);
   if (!address) throw new Error(`say where teammates reach the relay: --address ${settings['tls-cert'] ? 'wss' : 'ws'}://<this machine>:${settings.port}`);
   const command = [nodePath(), programPath(), '--invited-only'];

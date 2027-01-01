@@ -212,6 +212,35 @@ test('an update that fails leaves the relay that ran as it was, and says when it
   await asBefore();
 });
 
+test('without a systemd that answers, install says what to start by hand, and changes nothing', { skip: process.platform !== 'linux' && 'systemd is on Linux' }, async (t) => {
+  const m = machine(t);
+  const systemctl = join(m.home, 'bin', 'systemctl');
+  const working = readFileSync(systemctl);
+  const silent = () => writeFileSync(systemctl, '#!/bin/sh\necho "Failed to connect to bus: No medium found" >&2\nexit 1\n');
+  const port = await freePort();
+  const refused = async (why) => {
+    const { code, stderr } = await m.server('install', '--host', '127.0.0.1', '--port', port);
+    assert.equal(code, 1);
+    assert.match(stderr, why);
+    assert.match(stderr, /--host 0\.0\.0\.0 --invited-only/);
+  };
+  silent();
+  await refused(/No medium found/);
+  rmSync(systemctl);
+  await refused(/ENOENT/);
+  assert.ok(!existsSync(m.file) && !existsSync(join(m.home, '.coop')));
+
+  // A relay that runs already is not stopped.
+  writeFileSync(systemctl, working, { mode: 0o755 });
+  assert.equal((await m.server('install', '--host', '127.0.0.1', '--port', port)).code, 0);
+  const pid = m.pid();
+  silent();
+  await refused(/No medium found/);
+  assert.equal(m.pid(), pid);
+  assert.ok((await fetch(`http://127.0.0.1:${port}/health`)).ok);
+  writeFileSync(systemctl, working);
+});
+
 test('a read-only copy of the program is replaced by the next install', { skip }, async (t) => {
   const m = machine(t);
   const program = join(m.home, 'download.cjs');

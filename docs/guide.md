@@ -1586,7 +1586,7 @@ Both sides have to say it: the project by listing the fork, the developer by hav
 
 ### The relay as a service
 
-`coop-server install` makes the relay a service of yours that starts again by itself. [Install](#the-relay-once-per-team) has the commands. It works on Linux (a systemd user service) and macOS (a launchd agent), without administrator rights.
+`coop-server install` makes the relay a service of yours that starts again by itself. [Install](#the-relay-once-per-team) has the commands. It works on Linux (a systemd user service) and macOS (a launchd agent), without administrator rights. On a Linux without systemd, or where it does not answer your user (after `su`, for example), it says so and changes nothing: start the relay there with `--host 0.0.0.0 --invited-only` from a service of your own.
 
 - **Who gets in:** only people who were invited. It refuses a team token.
 - **Where it listens:** on every network interface of the machine, unless you say otherwise with `--host`. It takes the relay's other options too.
