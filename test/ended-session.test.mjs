@@ -132,10 +132,12 @@ test('coop stop holds for the sessions that are open, and one that ends starts n
   await bob.hook('UserPromptSubmit', { session: 'bob-1', prompt: 'Go on without it' });
   await bob.hook('PreToolUse', { session: 'bob-1', tool: 'Edit', file: TOOLBAR, toolInput: { old_string: 'a', new_string: 'b' } });
   await bob.hook('SessionStart', { session: 'bob-1', extra: { source: 'compact' } });
-  await bob.hook('SessionEnd', { session: 'bob-1' });
+  await bob.hook('SessionEnd', { session: 'bob-1', extra: { reason: 'clear' } });
+  await bob.hook('SessionStart', { session: 'bob-1b', extra: { source: 'clear' } });
+  await bob.hook('SessionEnd', { session: 'bob-1b' });
   assert.ok(!running(), 'nothing of an open session starts it again');
 
-  await bob.hook('SessionStart', { session: 'bob-2' });
+  await bob.hook('SessionStart', { session: 'bob-2', extra: { source: 'resume' } });
   assert.ok(running(), 'the next session does');
   // Ended without the command, as after half an hour without a call: the next call starts it, the end of the session does not.
   await bob.stop();

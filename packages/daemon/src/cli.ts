@@ -255,8 +255,8 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const config = starting ? await resolveConfig(repo) : null;
     // Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
     const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
-    // `coop stop` holds until a session starts here. One that ends needs no daemon to hear it.
-    const starts = start && input.hook_event_name !== 'SessionEnd' && (starting || !existsSync(stoppedPath(repo)));
+    // `coop stop` holds until a session starts here, which one that is open and cleared does not. One that ends needs no daemon to hear it.
+    const starts = start && input.hook_event_name !== 'SessionEnd' && ((starting && input.source !== 'clear') || !existsSync(stoppedPath(repo)));
     const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
     if (!daemon) return;
     // A prompt its session keeps home is not sent, whatever the daemon was started with: that one only hears that the user spoke, which begins a new turn.

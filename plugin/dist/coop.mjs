@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+f6653e00db" : "dev";
+var BUILD = true ? "2.0.7+bcda005a86" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -10175,7 +10175,7 @@ async function hook(eventFromArgv) {
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
     const config = starting ? await resolveConfig(repo) : null;
     const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
-    const starts = start && input.hook_event_name !== "SessionEnd" && (starting || !existsSync6(stoppedPath(repo)));
+    const starts = start && input.hook_event_name !== "SessionEnd" && (starting && input.source !== "clear" || !existsSync6(stoppedPath(repo)));
     const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
     if (!daemon) return;
     const { prompt } = input;

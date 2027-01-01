@@ -243,7 +243,7 @@ Leave out `--config share_code=true` if you do not share your code. Then run `/p
 
 #### To switch it off for a while, or in one repository
 
-- **For a while, in one checkout:** ask your agent for `coop stop`. From then on the sessions open there hear nothing of co-op, and the checkout shares nothing; what it was changing stays on the board for 12 hours, as of someone offline. The next session started there switches it on again, and so does any other `coop` command. (In Antigravity, a new conversation switches it on again, as a new session does in the other agents; a further prompt in one that was open does not.)
+- **For a while, in one checkout:** ask your agent for `coop stop`. From then on the sessions open there hear nothing of co-op, and the checkout shares nothing; what it was changing stays on the board for 12 hours, as of someone offline. The next session started or resumed there switches it on again, and so does any other `coop` command. A `/clear` in one that is open does not. Each worktree is a checkout of its own. (In Antigravity, a new conversation switches it on again, as a new session does in the other agents; a further prompt in one that was open does not.)
 - **In one repository, in Claude Code:** do the same, then run `claude plugin disable coop@coop --scope local` in that clone and start a new session. To undo it, the same with `enable`.
 - **For longer, with another agent:** remove it as [Removing it, and what it leaves](#removing-it-and-what-it-leaves) and [its section](#which-agent-does-what) say.
 
