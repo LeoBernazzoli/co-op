@@ -1,6 +1,6 @@
 // packages/daemon/src/cli.ts
 import { spawn as spawn2 } from "node:child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync6, statSync as statSync6, writeFileSync as writeFileSync6 } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync7, statSync as statSync6, writeFileSync as writeFileSync6 } from "node:fs";
 import { isAbsolute as isAbsolute2, join as join11, resolve as resolve4 } from "node:path";
 
 // packages/protocol/src/index.ts
@@ -186,7 +186,7 @@ function sanitizeCodeReply(raw) {
 // packages/daemon/src/client.ts
 import { spawn } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync3 } from "node:fs";
+import { closeSync, existsSync as existsSync3, openSync, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync3 } from "node:fs";
 import { connect as connect2 } from "node:net";
 import { homedir as homedir2 } from "node:os";
 
@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+1774bef112" : "dev";
+var BUILD = true ? "2.0.8+50694ebf2a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1660,6 +1660,7 @@ async function ensureDaemon(repo, options) {
   const deadline = Date.now() + options.timeoutMs;
   while (Date.now() < deadline) {
     await sleep(40);
+    if (child && existsSync3(stoppedPath(repo))) return null;
     const failed = Boolean(child?.exitCode);
     let found = await ping(repo, 200);
     if (found && found.state.pid === running2?.state.pid) found = null;
@@ -1722,7 +1723,7 @@ function betweenDeclarations(info, before, after) {
 // packages/daemon/src/daemon.ts
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash6, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync5, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { appendFileSync, existsSync as existsSync6, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename as basename2, dirname as dirname3, extname, join as join10 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -1856,7 +1857,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
 
 // packages/daemon/src/codegraph.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync3, readFileSync as readFileSync6, readdirSync, statSync as statSync4 } from "node:fs";
+import { existsSync as existsSync4, readFileSync as readFileSync6, readdirSync, statSync as statSync4 } from "node:fs";
 import { join as join5, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
@@ -2341,7 +2342,7 @@ function aliasesIn(root, dir, shared2) {
       const nuxtDir = posix2.join(dir, ".nuxt");
       for (const file of says(options) ? [] : options.references ?? []) {
         const refDir = posix2.dirname(file);
-        if (!file.endsWith(".json") || refDir !== dirName && refDir !== nuxtDir || !existsSync3(join5(root, file))) continue;
+        if (!file.endsWith(".json") || refDir !== dirName && refDir !== nuxtDir || !existsSync4(join5(root, file))) continue;
         const beside = readOptions(root, file, shared2);
         if (!says(beside)) continue;
         options = beside;
@@ -2422,7 +2423,7 @@ function goModules(root, files) {
   const nameOf = (dir) => /^\s*module\s+["`]?([^\s"`]+)/m.exec(mods.get(dir) ?? "")?.[1];
   const replaced = (dir, text2) => (
     // With a vendor folder it is the copy in there that is built.
-    existsSync3(join5(root, dir, "vendor/modules.txt")) ? [] : [...text2.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1], posix2.join(dir, match[2])])
+    existsSync4(join5(root, dir, "vendor/modules.txt")) ? [] : [...text2.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1], posix2.join(dir, match[2])])
   );
   return dirs.map((dir) => {
     const name = nameOf(dir);
@@ -2653,7 +2654,7 @@ var LocalGraph = class _LocalGraph {
         many = false;
         continue;
       }
-      if (many || !at.symbol || !existsSync3(join5(this.repo.root, at.path))) return null;
+      if (many || !at.symbol || !existsSync4(join5(this.repo.root, at.path))) return null;
       const info = this.inspect(at.path, readFileSync6(join5(this.repo.root, at.path), "utf8"), "exports");
       const [, name = "", array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? "") ?? [];
       const from = info?.imports.find((item) => item.local === name);
@@ -2878,7 +2879,7 @@ var LocalGraph = class _LocalGraph {
       const found = [];
       const other = theirs.get(file);
       if (typeof other === "string") found.push(this.inspect(file, other, "exports"));
-      if ((other === void 0 || changed.has(file)) && existsSync3(join5(this.repo.root, file))) {
+      if ((other === void 0 || changed.has(file)) && existsSync4(join5(this.repo.root, file))) {
         if (this.graph.has(file)) this.refresh(file);
         const mine = this.graph.file(file);
         found.push(mine ? mine.broken ? null : mine : this.inspect(file, readFileSync6(join5(this.repo.root, file), "utf8"), "exports"));
@@ -2894,7 +2895,7 @@ var LocalGraph = class _LocalGraph {
         if (all.some(({ one }) => one.includes(null))) return [];
         const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each })));
         const before = /* @__PURE__ */ new Set([...this.known, source]);
-        const isHere = (file) => theirs.get(file) != null || (!theirs.has(file) || changed.has(file)) && existsSync3(join5(this.repo.root, file));
+        const isHere = (file) => theirs.get(file) != null || (!theirs.has(file) || changed.has(file)) && existsSync4(join5(this.repo.root, file));
         const now = new Set(before);
         for (const file of [source, ...changed, ...theirs.keys()]) isHere(file) ? now.add(file) : now.delete(file);
         const stands = (at, from, name, depth = 0) => {
@@ -2915,7 +2916,7 @@ var LocalGraph = class _LocalGraph {
       if (types) {
         const again = asks || versionsOf(source).length ? [] : [.../* @__PURE__ */ new Set([...this.known, ...changed, ...theirs.keys()])].filter((file) => rewrites(file, source)).flatMap((file) => {
           const other = theirs.get(file);
-          const here = (other === void 0 || changed.has(file)) && existsSync3(join5(this.repo.root, file)) ? readFileSync6(join5(this.repo.root, file), "utf8") : null;
+          const here = (other === void 0 || changed.has(file)) && existsSync4(join5(this.repo.root, file)) ? readFileSync6(join5(this.repo.root, file), "utf8") : null;
           return [other, here].filter((one) => typeof one === "string").map((one) => spaceIn(file, one));
         });
         return names.filter((name) => {
@@ -2927,7 +2928,7 @@ var LocalGraph = class _LocalGraph {
         });
       }
       const dir = join5(this.repo.root, folder);
-      const there = existsSync3(dir) ? readdirSync(dir).filter((file) => file.endsWith(".go")).map((file) => posix2.join(folder, file)) : [];
+      const there = existsSync4(dir) ? readdirSync(dir).filter((file) => file.endsWith(".go")).map((file) => posix2.join(folder, file)) : [];
       const files = [.../* @__PURE__ */ new Set([...there, ...[...theirs.keys()].filter((file) => file.endsWith(".go") && packageFolder(file) === folder)])].filter((file) => file !== path);
       return names.filter((name) => {
         const items = uses.filter((item) => item.imported === name || item.literals && item.imported === rootSymbol(name));
@@ -5249,7 +5250,7 @@ async function pushedConflicts(root, path, mine, main2, { tip, base }) {
 }
 
 // packages/daemon/src/restack.ts
-import { existsSync as existsSync4 } from "node:fs";
+import { existsSync as existsSync5 } from "node:fs";
 import { join as join9 } from "node:path";
 var MAX_MERGED_READ = 300;
 var NOT_YOURS = "If another session in this folder is doing it, leave it to that one, and run this once it is done";
@@ -5290,7 +5291,7 @@ async function checkMerged({ repo, code: graph2, readOwn, misfit }, tree, head, 
   for (const own of [false, true]) {
     const [users, sources, side] = own ? [mine, brought, head] : [brought, mine, theirs];
     const before = /* @__PURE__ */ new Map();
-    const gone = new Set([...sources].filter((path) => !existsSync4(join9(repo.root, path))));
+    const gone = new Set([...sources].filter((path) => !existsSync5(join9(repo.root, path))));
     for (const path of [...users].slice(0, MAX_MERGED_READ)) {
       const file = readOwn(path);
       if ("error" in file || file.text === null) continue;
@@ -5686,7 +5687,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     const both2 = await mergeBranches(repo.root, { parents: [head], files: files2 }, { parents: [theirs], files: /* @__PURE__ */ new Map() }).catch(() => void 0);
     for (const [path, [to, there]] of both2?.split ?? []) {
       const here = to === kept(path) ? path : to;
-      if (bases.get(path) === null && here && there && [here, there].every((name2) => existsSync4(join9(repo.root, name2)))) misfits2.push({ path: here, own: true, source: there, missing: [path], why: "moved" });
+      if (bases.get(path) === null && here && there && [here, there].every((name2) => existsSync5(join9(repo.root, name2)))) misfits2.push({ path: here, own: true, source: there, missing: [path], why: "moved" });
     }
   }
   return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined: joined2, missing, fork, misfits: misfits2 });
@@ -6220,10 +6221,10 @@ async function runDaemon(repo, origin) {
     const lock = /index.*\.lock$/.test(name) && statSync5(join10(repo.gitDir, name), { throwIfNoEntry: false });
     return lock && lock.size === 0 && Date.now() - lock.mtimeMs < 6e4;
   });
-  const rulesOf = (paths) => gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync5(join10(repo.gitDir, "info", "sparse-checkout")) ? indexStamp() : ""}`;
+  const rulesOf = (paths) => gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync6(join10(repo.gitDir, "info", "sparse-checkout")) ? indexStamp() : ""}`;
   let lookAgain = null;
   const findHidden = async (paths) => {
-    const missing = [...new Set(paths)].filter((path) => !existsSync5(join10(repo.root, path))).sort();
+    const missing = [...new Set(paths)].filter((path) => !existsSync6(join10(repo.root, path))).sort();
     const key3 = [head, missing.length ? indexStamp() : "", ...missing].join("\0");
     if (key3 === hiddenKey) return;
     const away = await hiddenFiles(repo.root, missing);
@@ -6311,8 +6312,8 @@ async function runDaemon(repo, origin) {
   };
   const isOurs = () => readState(repo)?.pid === process.pid;
   const leave = () => {
-    const gone = !existsSync5(repo.root) || (existsSync5(repo.gitDir) ? idFile() !== idAtStart : dirname3(repo.gitDir) !== repo.root && basename2(dirname3(repo.gitDir)) === "worktrees" && existsSync5(dirname3(dirname3(repo.gitDir))));
-    if (existsSync5(dirname3(repo.root)) && gone) {
+    const gone = !existsSync6(repo.root) || (existsSync6(repo.gitDir) ? idFile() !== idAtStart : dirname3(repo.gitDir) !== repo.root && basename2(dirname3(repo.gitDir)) === "worktrees" && existsSync6(dirname3(dirname3(repo.gitDir))));
+    if (existsSync6(dirname3(repo.root)) && gone) {
       own = { ...own, lights: [] };
       ownPlan = null;
       publish();
@@ -6386,7 +6387,7 @@ ${state2}`;
       wasCut = cut;
       const { hunks: read2, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && complete && !cut && latest === state2 && !existsSync5(join10(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, away, hunks: read2 } : null;
+      diffed = tracked && complete && !cut && latest === state2 && !existsSync6(join10(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, away, hunks: read2 } : null;
       const hunks = new Map(read2);
       if (taken2.length > 0) {
         const loose = new Set(untracked);
@@ -6426,7 +6427,7 @@ ${state2}`;
         const loose = new Set(untracked);
         const name = async (path) => {
           if (!loose.has(path) && !hunks.has(path)) return;
-          if (gone.has(path) ? existsSync5(join10(repo.root, path)) : !isInside(path)) return;
+          if (gone.has(path) ? existsSync6(join10(repo.root, path)) : !isInside(path)) return;
           const names2 = await graph2.changedSymbols(path, base, hunks.get(path));
           if (names2) symbols.set(path, names2);
         };
@@ -6471,7 +6472,7 @@ ${state2}`;
       const filtered2 = changing ? null : early && late && [...early, ...late];
       heldBack = new Set(lights.filter((light) => filtered2?.includes(light.path) || heldBack.has(named3(light))).map(named3));
       for (const light of lights) if (heldBack.has(named3(light))) delete light.symbols;
-      const unsettled = fresh.filter(({ path }) => changing || !existsSync5(join10(repo.root, path)) && untracked.includes(path));
+      const unsettled = fresh.filter(({ path }) => changing || !existsSync6(join10(repo.root, path)) && untracked.includes(path));
       for (const light of filtered2 ? unsettled : fresh) delete light.symbols;
       if (unsettled.length) {
         lookAgain ??= setTimeout(() => {
@@ -6911,7 +6912,7 @@ ${state2}`;
       code.refresh(path);
       gone = code.code.file(path) !== null && code.code.symbol(decision.node) === null;
     }
-    return { ...decision, changes, gone, noFile: !existsSync5(join10(repo.root, path)) };
+    return { ...decision, changes, gone, noFile: !existsSync6(join10(repo.root, path)) };
   };
   const decisionHits = async (s, path, targets, withNeighbours, deadline) => {
     if (decisions.size === 0) return [];
@@ -7079,7 +7080,7 @@ ${state2}`;
     const ways = fresh.flatMap((n) => {
       const id = n.id.split("|")[1] ?? "";
       const [path, peer] = [trialKey(n)?.slice(id.length + 1), peers.get(id)];
-      return path && peer && lines.includes(n.text) && n.text.includes("coop adopt") && existsSync5(join10(repo.root, path)) ? [{ path, peer, adoptable: canAdoptFrom(peer, path) }] : [];
+      return path && peer && lines.includes(n.text) && n.text.includes("coop adopt") && existsSync6(join10(repo.root, path)) ? [{ path, peer, adoptable: canAdoptFrom(peer, path) }] : [];
     });
     for (const { path, peer, adoptable } of followable(ways, (way) => way.path, /* @__PURE__ */ new Map())) {
       if (adoptable && ways.some((way) => way.path === path && way.peer !== peer)) lines.push(`coop: ${safeName(path)} can be built on one teammate only: of the \`coop adopt\` commands for it, run at most the one for ${fromName(peer)}.`);
@@ -7271,7 +7272,7 @@ ${state2}`;
     for (const edit of edits) {
       written.add(edit.path);
       if (input.hook_event_name !== "PostToolUse" || hasFailed(input)) continue;
-      if (existsSync5(join10(repo.root, edit.path))) edited.add(edit.path);
+      if (existsSync6(join10(repo.root, edit.path))) edited.add(edit.path);
       else edited.delete(edit.path);
     }
     switch (input.hook_event_name) {
@@ -7472,7 +7473,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const digest = (text2) => createHash6("sha1").update(text2).digest("base64url");
   const planner = (sessionId) => digest(sessionId).slice(0, 12);
   const isInside = (path) => repoRelative(repo, join10(repo.root, path)) === path;
-  const foldsCase = existsSync5(join10(repo.root, ".GIT"));
+  const foldsCase = existsSync6(join10(repo.root, ".GIT"));
   const onlyCase = (one, other) => one !== other && one.toLowerCase() === other.toLowerCase();
   const isRecased = (path) => ownGone.has(path) && nameOnDisk(repo, join10(repo.root, path)) !== path;
   const readOwn = (path) => {
@@ -7994,7 +7995,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const look2 = async () => {
       if (!trial && (lights !== all || own.lights.length >= LIMITS.maxLights)) return void 0;
       const [start, replies] = await Promise.all([trial ? trial().then(({ ours: ours2 }) => ours2) : freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
-      if (!start || replies.some((reply3, i) => !reply3.ok && !NEVER_SENT.test(reply3.error) && !(trial && existsSync5(join10(repo.root, lights[i]?.path ?? ""))))) return void 0;
+      if (!start || replies.some((reply3, i) => !reply3.ok && !NEVER_SENT.test(reply3.error) && !(trial && existsSync6(join10(repo.root, lights[i]?.path ?? ""))))) return void 0;
       const large = (some) => some.reduce((sum, reply3) => sum + (reply3?.text.length ?? 0), 0) > MAX_TOGETHER_BYTES;
       if (large(replies)) return void 0;
       if (lights !== all) await lastJoined.get(peer.clientId);
@@ -8036,7 +8037,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const crossed = async (peer, deadline) => {
     const mine = new Set(own.lights.filter((light) => light.kind === "edit").map((light) => light.path));
     const both2 = peer.lights.filter((light) => light.kind === "edit" && mine.has(light.path));
-    return (await Promise.all(both2.map(async (light) => !existsSync5(join10(repo.root, light.path)) || isRecased(light.path) || (await Promise.race([theirVersion(peer, light), deadline]))?.status === "deleted"))).includes(true);
+    return (await Promise.all(both2.map(async (light) => !existsSync6(join10(repo.root, light.path)) || isRecased(light.path) || (await Promise.race([theirVersion(peer, light), deadline]))?.status === "deleted"))).includes(true);
   };
   const tryMerge = (path, mine, theirs, peer, start = startOf(path), deadline) => tryInTurn((mine?.length ?? 0) + theirs.text.length, () => tryNow(path, mine, theirs, peer, start, deadline));
   const tryInTurn = byTurns();
@@ -8107,7 +8108,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return conflicts.map((conflict) => ({ ...conflict, symbols: info && conflict.lines ? symbolsAt(info, [conflict.lines], 4) : [] }));
   };
   const runTrials = async (path, afterOwnEdit = false, atOnce = afterOwnEdit !== false) => {
-    if (!existsSync5(join10(repo.root, path)) && !ownGone.has(path) && !hidden.has(path)) await rescan();
+    if (!existsSync6(join10(repo.root, path)) && !ownGone.has(path) && !hidden.has(path)) await rescan();
     const on = branchOnDisk(repo.gitDir);
     const mine = readOwn(path);
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
@@ -8314,7 +8315,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     let [asked2, bare] = [0, 0];
     let next;
     const [mergeAfter, mergeNow] = [togetherOnce(deadline, () => next), togetherOnce(deadline)];
-    const mergeFor = (consumer, peer) => (consumer === edit?.path || edit && !existsSync5(join10(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
+    const mergeFor = (consumer, peer) => (consumer === edit?.path || edit && !existsSync6(join10(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
     const comesAfter = (peer) => Promise.race([follows(peer), deadline.then(() => pathTo(peer.clientId, clientId) !== null)]);
     const looked3 = /* @__PURE__ */ new Set();
     const lookFor = async (consumer, peer) => {
@@ -8436,7 +8437,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     const before = /* @__PURE__ */ new Map();
     const checks = [];
-    const deleted = new Set([...mine].filter((path) => !movesFreely(path) && (!existsSync5(join10(repo.root, path)) || isRecased(path))));
+    const deleted = new Set([...mine].filter((path) => !movesFreely(path) && (!existsSync6(join10(repo.root, path)) || isRecased(path))));
     const mergeWith = togetherOnce(deadline);
     const isApart = (peer) => !taken2.some((item) => item.from === peer.clientId);
     const matters = (path) => mine.has(path) || graph2?.code.reaches(path, mine) === true;
@@ -8766,7 +8767,7 @@ ${toLf(theirs.text)}
     if (recased) return recased.path;
     const name = path.slice(path.lastIndexOf("/") + 1);
     if (/^(index\.|__init__\.py$)/.test(name)) return null;
-    const same = peer.lights.filter((light) => light.kind === "edit" && light.path !== path && light.path.slice(light.path.lastIndexOf("/") + 1) === name && (!existsSync5(join10(repo.root, light.path)) || takenAt(light.path).length > 0));
+    const same = peer.lights.filter((light) => light.kind === "edit" && light.path !== path && light.path.slice(light.path.lastIndexOf("/") + 1) === name && (!existsSync6(join10(repo.root, light.path)) || takenAt(light.path).length > 0));
     return same.length === 1 ? same[0].path : null;
   };
   const movedNote = (peer, path) => {
@@ -8780,13 +8781,13 @@ ${toLf(theirs.text)}
     const here = stack.adopted(own.branch).find((item) => item.path === path);
     if (!here) return null;
     if (here.from === peer.clientId) return hasLeft(peer, path, apart) ? `is here from another branch of theirs, whose work in it this would take out: ${again("it", "<file>")}` : null;
-    if (here.hash !== GONE_HASH && !existsSync5(join10(repo.root, path))) return null;
+    if (here.hash !== GONE_HASH && !existsSync6(join10(repo.root, path))) return null;
     if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
     const theirs = buildsOn(peer).find((on) => on.clientId === here.from)?.files.find((file) => file.path === path);
     if (theirs?.hash === here.hash) return null;
     return theirs ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(fromName(peers.get(here.from) ?? here))})` : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
   };
-  const headOf = () => own.branch.startsWith("gitbutler/") ? "GitButler" : isDetached(own.branch) && existsSync5(join10(repo.root, ".jj")) ? "jj" : "";
+  const headOf = () => own.branch.startsWith("gitbutler/") ? "GitButler" : isDetached(own.branch) && existsSync6(join10(repo.root, ".jj")) ? "jj" : "";
   const canAdoptFrom = (peer, path) => config?.adopt === true && !headOf() && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !unsafeToWrite(path) && // `coop adopt` leaves out a file that is another one on this disk.
   !(foldsCase && [...own.lights, ...peer.lights].some((light) => onlyCase(light.path, path)));
   const settleLanded = async (branch, fork) => {
@@ -9059,7 +9060,7 @@ ${toLf(theirs.text)}
       const look2 = async ({ path }, i) => {
         if (!theirs.has(path)) return {};
         const ignored = await isIgnored(repo.root, path);
-        const away = !existsSync5(join10(repo.root, path)) && ((await hiddenFiles(repo.root, [path]))?.length || await outsideSparse(repo.root, path));
+        const away = !existsSync6(join10(repo.root, path)) && ((await hiddenFiles(repo.root, [path]))?.length || await outsideSparse(repo.root, path));
         const unsafe = unsafeToWrite(path);
         const other = unsafe ? void 0 : sameFile(path);
         for (const one of [path, ...manifestsOf(path, [...theirs])]) {
@@ -9396,7 +9397,7 @@ ${toLf(theirs.text)}
         const light = peer.lights.find((one) => one.kind === "edit" && one.path === source);
         if (light && (await theirVersion(peer, light)).status === "deleted") continue;
         if ((await gitResult(repo.root, ["check-ignore", "--no-index", "-q", "--", source])).code === 0) continue;
-        if (["index.ts", "index.tsx", "index.js", "__init__.py"].some((name) => existsSync5(join10(repo.root, source.replace(/\.\w+$/, ""), name)))) continue;
+        if (["index.ts", "index.tsx", "index.js", "__init__.py"].some((name) => existsSync6(join10(repo.root, source.replace(/\.\w+$/, ""), name)))) continue;
         lost.push({ path, source });
       }
     }
@@ -9813,7 +9814,7 @@ ${toLf(theirs.text)}
   const state = { pid: process.pid, port: http.address().port, secret, build: BUILD, root: place, proves: true };
   writeFileSync5(statePath(repo), JSON.stringify(state), { mode: 384 });
   process.off("exit", unlock);
-  if (existsSync5(stoppedPath(repo))) return shutdown();
+  if (existsSync6(stoppedPath(repo))) return shutdown();
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === "start" ? "a session starting" : `a ${origin}`})`);
   void findGit();
   recall();
@@ -10347,7 +10348,7 @@ async function nodeHere(typed2, use = "node") {
   const inside = asGit(repoRelative(repo, path) ?? "");
   if (!inside) return typed2;
   if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
-  const hasFile = (file) => bare ? statSync6(file, { throwIfNoEntry: false })?.isFile() : existsSync6(file);
+  const hasFile = (file) => bare ? statSync6(file, { throwIfNoEntry: false })?.isFile() : existsSync7(file);
   if (hasFile(join11(repo.root, path))) return typed2;
   const { own, peers } = await board();
   const changed = (file) => [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
@@ -10413,7 +10414,7 @@ async function hook(eventFromArgv) {
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
     const config = starting ? await resolveConfig(repo) : null;
     const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
-    const stopped = (!starting || input.source === "clear") && existsSync6(stoppedPath(repo));
+    const stopped = (!starting || input.source === "clear") && existsSync7(stoppedPath(repo));
     const starts = start && input.hook_event_name !== "SessionEnd" && !stopped;
     unanswered = stopped ? "stopped with `coop stop`" : starts ? "the daemon did not start" : "no daemon runs in this checkout";
     const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });

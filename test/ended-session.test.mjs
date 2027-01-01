@@ -184,6 +184,18 @@ test('coop stop holds also for a daemon that is starting or busy', async () => {
   await waitFor(gone, { what: 'the one that was starting to end' });
   assert.ok(!running());
 
+  // The session that started it may still wait for it, and must not start another.
+  writeFileSync(at('hold'), '');
+  rmSync(at('pid'));
+  const patient = developer('bob', bob.clone, relay, TOKEN, { NODE_OPTIONS: `--import=${pathToFileURL(at('slow.mjs'))}` });
+  const starting = patient.hook('SessionStart', { session: 'bob-waits' });
+  await waitFor(() => existsSync(at('pid')), { what: 'its daemon to begin' });
+  await patient.coop('stop');
+  rmSync(at('hold'));
+  await starting;
+  await waitFor(gone, { what: 'that one to end' });
+  assert.ok(!running());
+
   await slow.hook('SessionStart', { session: 'bob-3' });
   await waitFor(running, { what: "the next session's daemon" });
   writeFileSync(at('busy'), '');
