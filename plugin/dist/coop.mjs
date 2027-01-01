@@ -541,7 +541,7 @@ async function remoteKey(root, remote) {
 }
 function boardFor(origin, json) {
   try {
-    const { board: board2, forks } = JSON.parse(json ?? "{}");
+    const { board: board2, forks } = JSON.parse((json ?? "{}").replace(/^\uFEFF/, ""));
     if (typeof board2 !== "string" || !Array.isArray(forks)) return null;
     return forks.some((fork) => typeof fork === "string" && writtenAddress(fork.trim()) === origin) ? writtenAddress(board2.trim()) : null;
   } catch {
@@ -1152,8 +1152,8 @@ var REFUSALS = {
   repository: "your invite does not open this repository",
   version: "it speaks another protocol version (update the plugin, or the relay)",
   room: "it did not accept the room id",
-  // In this order: a daemon started between the two would read the old id (#434).
-  client: "this checkout was first used with another person's invite (to use it with yours: delete .git/coop/client-id, then run coop stop, then start a new session)",
+  // In this order: a daemon started between the two would read the old id (#434). git says where the file is: in a worktree or a submodule .git is not a folder (#734).
+  client: `this checkout was first used with another person's invite (to use it with yours: run rm "$(git rev-parse --git-path coop/client-id)", then run coop stop, then start a new session)`,
   user: "it did not accept the user name",
   message: "something fails on its side, for example a full disk. Whoever runs it finds in its log what it is",
   checkouts: "you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)"
@@ -1328,7 +1328,7 @@ var Relay = class {
         if (!this.connected) {
           refused = true;
           const token = this.hello.t === "hello" ? this.hello.token : "";
-          this.problem = message.code === "auth" && !token ? "no invite or team token is set" : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? "for a reason of its own (in .git/coop/daemon.log)"}`;
+          this.problem = message.code === "auth" && !token ? "no invite or team token is set" : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? "for a reason of its own (in the log: git rev-parse --git-path coop/daemon.log says where it is)"}`;
         }
         this.handlers.log(`relay: refused (${message.code}): ${message.message}`);
       }
@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+54089a59c4" : "dev";
+var BUILD = true ? "2.0.7+f000d94725" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1457,6 +1457,9 @@ function shownAddress(raw) {
   const address = raw.split("#")[0].trim();
   return !raw || /[.:/]/.test(address) && !/[\s\p{C}]/u.test(address) ? address : "(not shown: it does not look like an address)";
 }
+var NOT_IN_OWN_FILE = { server: "server_url", serverUrl: "server_url", teamToken: "team_token", displayName: "display_name", sharePrompt: "share_prompt", sharePlan: "share_plan", shareCode: "share_code" };
+var NOT_IN_REPOSITORY_FILE = { server_url: "server", serverUrl: "server", share_code: "shareCode" };
+var misnamed = (file, names, where) => Object.entries(names).flatMap(([wrong, right]) => file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []);
 function ownFile(server) {
   const file = readJson(join3(homedir(), ".coop", "config.json"));
   const read = (key2) => String(file?.[key2] ?? "").trim() || void 0;
@@ -1470,7 +1473,8 @@ function ownFile(server) {
   return {
     own,
     ignores: (key2) => read(key2) !== void 0 && own(key2) === void 0,
-    problem: !file ? FILE_NOT_VALID : read("team_token") && !named2 ? INVITE_NOT_WHOLE : null
+    problem: !file ? FILE_NOT_VALID : read("team_token") && !named2 ? INVITE_NOT_WHOLE : null,
+    unknown: misnamed(file, NOT_IN_OWN_FILE, "~/.coop/config.json")
   };
 }
 async function resolveConfig(repo) {
@@ -1478,7 +1482,7 @@ async function resolveConfig(repo) {
   const shared2 = file ?? {};
   const named2 = env("COOP_SERVER") ?? option("server_url");
   const given = env("COOP_TOKEN") ?? option("team_token");
-  const { own, ignores, problem } = ownFile(inviteOf(given)?.address ?? named2);
+  const { own, ignores, problem, unknown } = ownFile(inviteOf(given)?.address ?? named2);
   const setting = (key2) => option(key2) ?? own(key2);
   const token = given ?? own("team_token") ?? "";
   const invite = inviteOf(token);
@@ -1494,7 +1498,9 @@ async function resolveConfig(repo) {
     problem === FILE_NOT_VALID && serverProblem !== problem && `${FILE_NOT_VALID}. Until it is fixed, prompts, plans and code are not shared and coop adopt is off, unless the environment or a plugin option says otherwise`,
     !file && serverProblem !== REPOSITORY_FILE_NOT_VALID && REPOSITORY_FILE_NOT_VALID,
     teamAsks && !teamShares && '"shareCode": true in .coop.json counts only once it is on the main branch of the remote, and for who has set the relay in their own settings: your code is not shared',
-    (share === void 0 && ignores("share_code") || !env("COOP_USER") && !option("display_name") && ignores("display_name")) && "share_code and display_name in ~/.coop/config.json count only for the relay which that file names, and this checkout uses another or none"
+    (share === void 0 && ignores("share_code") || !env("COOP_USER") && !option("display_name") && ignores("display_name")) && "share_code and display_name in ~/.coop/config.json count only for the relay which that file names, and this checkout uses another or none",
+    ...unknown,
+    ...misnamed(file, NOT_IN_REPOSITORY_FILE, ".coop.json")
   ].filter(Boolean);
   return {
     server: shownAddress(address) || serverProblem && "your team's relay",
@@ -2252,7 +2258,7 @@ var AMBIENT = /^(document|location|history|(local|session)Storage|(request|cance
 function parseLooseJson(text2) {
   let out = "";
   let inString = false;
-  for (let i = 0; i < text2.length; i++) {
+  for (let i = text2.startsWith("\uFEFF") ? 1 : 0; i < text2.length; i++) {
     const char = text2[i];
     if (inString) {
       out += char;
@@ -2324,12 +2330,12 @@ function aliasesIn(root, dir, shared2) {
   }
   return null;
 }
-function packages(root, files) {
+function packages(root, files, tree) {
   const found = {};
   for (const file of files.filter((file2) => /\/package\.json$/.test(file2)).sort((a, b) => a.split("/").length - b.split("/").length)) {
     let config = null;
     try {
-      config = JSON.parse(readFileSync6(join5(root, file), "utf8"));
+      config = JSON.parse((tree?.get(file) ?? readFileSync6(join5(root, file), "utf8")).replace(/^\uFEFF/, ""));
     } catch {
     }
     const name = config?.name;
@@ -2358,7 +2364,7 @@ function ownImports(root, files) {
   const found = [...dirs].sort((a, b) => b.split("/").length - a.split("/").length || Number(a === ".") - Number(b === ".")).map((dir) => {
     let names;
     try {
-      names = JSON.parse(readFileSync6(join5(root, dir, "package.json"), "utf8"))?.imports;
+      names = JSON.parse(readFileSync6(join5(root, dir, "package.json"), "utf8").replace(/^\uFEFF/, ""))?.imports;
     } catch {
     }
     const targets = (value) => typeof value === "string" ? value.startsWith("./") ? [posix2.join(dir, value)] : [] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
@@ -2848,7 +2854,7 @@ var LocalGraph = class _LocalGraph {
       }
       const dir = join5(this.repo.root, folder);
       const there = existsSync3(dir) ? readdirSync(dir).filter((file) => file.endsWith(".go")).map((file) => posix2.join(folder, file)) : [];
-      const files = [.../* @__PURE__ */ new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
+      const files = [.../* @__PURE__ */ new Set([...there, ...[...theirs.keys()].filter((file) => file.endsWith(".go") && packageFolder(file) === folder)])].filter((file) => file !== path);
       return names.filter((name) => {
         const items = uses.filter((item) => item.imported === name || item.literals && item.imported === rootSymbol(name));
         const own = items.some((item) => !item.local);
@@ -2992,6 +2998,17 @@ var LocalGraph = class _LocalGraph {
     const has = (info, name) => info?.symbols.some((symbol) => symbol.name === name) === true;
     if (mine.package === "main" && has(mine, "main") && has(other, "main")) return [];
     return alone(names.filter((name) => has(other, name) && !has(had, name)));
+  }
+  /** `source` as it is in `tree` for a file that imports its package by name: of a package that moved, package.json and all, the name leads to the new folder. */
+  inMovedPackage(path, source, uses, tree) {
+    const files = [...tree.keys()].filter((file) => tree.get(file) !== null);
+    const aliases = { baseUrl: null, paths: [], packages: packages(this.repo.root, files, tree) };
+    const found = new Set(uses.map(({ from, index }) => {
+      const at2 = from.startsWith(".") ? null : resolveAmong(path, from, new Set(files), aliases);
+      return at2 && posix2.join(at2, posix2.relative(index?.path ?? source, source));
+    }));
+    const [at] = found;
+    return found.size === 1 && at && tree.get(at) || null;
   }
   /**
    * The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93).
@@ -4131,10 +4148,10 @@ var LOCK_FILES = /* @__PURE__ */ new Map([
   ["package-lock.json", "package.json"],
   ["npm-shrinkwrap.json", "package.json"],
   ["yarn.lock", "package.json"],
-  ["pnpm-lock.yaml", "package.json"],
+  ["pnpm-lock.yaml", ["package.json", "pnpm-workspace.yaml"]],
   ["bun.lock", "package.json"],
   ["bun.lockb", "package.json"],
-  ["deno.lock", "deno.json"],
+  ["deno.lock", ["deno.json", "deno.jsonc"]],
   ["poetry.lock", "pyproject.toml"],
   ["uv.lock", "pyproject.toml"],
   ["pdm.lock", "pyproject.toml"],
@@ -4155,7 +4172,9 @@ var isBinary = (why) => /a binary file"?$/.test(why);
 var isLockFile = (path) => LOCK_FILES.has(baseName(path));
 var manifestsOf = (path, theirs) => {
   const folder = path.slice(0, path.lastIndexOf("/") + 1);
-  return theirs.filter((other) => other.startsWith(folder) && baseName(other) === LOCK_FILES.get(baseName(path))).sort();
+  const configured = LOCK_FILES.get(baseName(path));
+  const manifests = Array.isArray(configured) ? configured : [configured];
+  return theirs.filter((other) => other.startsWith(folder) && manifests.includes(baseName(other))).sort();
 };
 function noteLock(path, user, manifests, adopt2) {
   const said = `coop: ${path} would not merge with ${user}'s unmerged version. Do not edit it by hand.`;
@@ -9113,7 +9132,7 @@ ${toLf(theirs.text)}
           const used = sides.get(source);
           if (!used || !used.waits === !file.waits) continue;
           if (gone.has(source) && !movesFreely(source) && uses.get(source)?.every((item) => graph2.code.resolve(path, item.from, there))) continue;
-          const [was, is] = used.waits ? [used.there, used.here] : [used.here, used.there];
+          const [was, is] = used.waits ? [used.there, used.here] : [used.here, used.there ?? (movesFreely(source) ? null : graph2.inMovedPackage(path, source, uses.get(source) ?? [], tree))];
           const { missing, gained } = await misfit(graph2, { path, text: text2 }, source, was ?? "", is ?? "", uses.get(source) ?? [], void 0, void 0, tree);
           if (!lost.has(source) && !missing.length && !gained.size) continue;
           file.waits = used.waits = file.waits ?? used.waits;
