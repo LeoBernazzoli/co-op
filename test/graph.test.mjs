@@ -3217,3 +3217,58 @@ test('Java: Level::new is a use of the class Level (#968)', async (t) => {
   assert.deepEqual(await use('Level::new', ['of(', 'from(']), [], 'only a method was renamed');
   assert.deepEqual(await use('Level::new', ['String sku) { public', 'String sku, int at) { public']), [], 'only the parameters changed');
 });
+
+test('Rust: what `use crate::stock::*` brings is told as if it were brought by its name', async (t) => {
+  const stock = 'use std::collections::HashMap;\npub struct Item;\npub struct Level { pub on_hand: u32 }\nimpl Level { pub fn free(&self) -> u32 { 0 } pub fn new() -> Self { todo!() } }\npub enum Kind { In, Out }\npub const MAX: u32 = 1;\npub type Result<T, E = Level> = std::result::Result<T, E>;\npub fn open(a: u32) -> Level { todo!() }\n';
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod cart;\npub mod other;\npub mod prelude;\npub mod stock;\n',
+    'src/other.rs': 'pub fn open(a: u32) {}\n',
+    'src/prelude.rs': 'pub use crate::stock::Level;\n',
+    'src/stock.rs': stock,
+  };
+  const use = (text, from, to, path = 'src/cart.rs') => told(t, files, { 'src/stock.rs': stock.replaceAll(from, to) }, path, text);
+  const all = 'use crate::stock::*;\n';
+  for (const [code, from, to, name = from] of [
+    ['fn f() { let level = open(1); }', 'open', 'load'],
+    ['fn f() { let level = open(1); }', 'a: u32', 'a: u32, b: u32', 'open without b'],
+    ['fn f() { g(open); }', 'open', 'load'],
+    ['fn f(level: &Level) { }', 'Level', 'Tier'],
+    ['struct Desk { levels: Vec<Level> }', 'Level', 'Tier'],
+    ['fn f() -> u32 { MAX }', 'MAX', 'MOST'],
+    ['fn f() { Level::new(); }', 'new', 'empty', 'Level.new'],
+    ['fn f(kind: Kind) { match kind { Kind::In => {} _ => {} } }', 'In', 'Inside', 'Kind.In'],
+    ['fn f(level: &Level) { level.free(); }', 'free', 'left', 'Level.free'],
+    ['fn f() { let level = open(1); level.on_hand; }', 'on_hand', 'count', 'Level.on_hand'],
+  ]) {
+    for (const head of ['use crate::stock::{open, Kind, Level, MAX};\n', all]) assert.deepEqual(await use(head + code, from, to), [name], head + code);
+  }
+  assert.deepEqual(await use('use super::*;\n#[test]\nfn opens() { let level = open(1); level.free(); }\n', 'open', 'load', 'src/stock/tests.rs'), ['open']);
+  assert.deepEqual(await use('use crate::prelude::*;\nfn f(level: &Level) { level.free(); }\n', 'free', 'left'), ['Level.free']);
+
+  // The name is another one, or may be.
+  for (const [code, from = 'open', to = 'load'] of [
+    [`${all}fn open(a: u32) {}\nfn f() { open(1); }`],
+    [`${all}use crate::other::open;\nfn f() { open(1); }`],
+    [`${all}use crate::other::*;\nfn f() { open(1); }`],
+    [`${all}fn f(open: fn(u32)) { open(1); }`],
+    [`${all}fn f() { let open = 1; g(open); }`],
+    [`${all}fn f() { open!(1); assert!(door.open()); 'open: loop { break 'open; } }`],
+    [`${all}static DOOR: fn(u32) = |open| { g(open); };`],
+    [`${all}fn f<const MAX: usize>(all: [u32; MAX]) {}`, 'MAX', 'MOST'],
+    [`${all}fn f(all: impl Iterator<Item = u32>) {}`, 'Item', 'Thing'],
+    [`${all}use std::collections::*;\nfn f(all: HashMap<u32, u32>) {}`, 'use std::collections::HashMap;\n', ''],
+    [`${all}use crate::stock::Kind::*;\nfn f(kind: Kind) { match kind { In => {} _ => {} } }`, 'In', 'Inside'],
+    [`${all}fn f() -> Result<u32, u32> { Ok(1) }`, 'type Result', 'type Answer'],
+    ['fn open(a: u32) {}\nmod tests { use super::*; fn f() { open(1); } }'],
+    [`${all}fn f() { open(1); }`, 'MAX', 'MOST'],
+    [`${all}fn f() { fn open(a: u32) {} open(1); }`],
+    [`${all}fn f() { struct Level; let level = Level; }`, 'Level', 'Tier'],
+    [`${all}thread_local! { static MAX: u32 = 1; }\nfn f() { g(MAX); }`, 'MAX', 'MOST'],
+    [`${all}fn f(n: u32) { match n { open => g(open) } }`],
+    [`${all}fn f() { assert_eq!(open(1).free(), 1); }`],
+    [`${all}trait Door { fn swing(&self, open: bool); }`],
+    [`${all}struct Door { swing: fn(open: bool) }`],
+    [`${all}enum Part { Level, Other }`, 'Level', 'Tier'],
+  ]) assert.deepEqual(await use(code, from, to), [], code);
+});

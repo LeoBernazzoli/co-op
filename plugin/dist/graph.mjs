@@ -5310,6 +5310,9 @@ var ITEMS = {
   mod_item: "namespace",
   macro_definition: "function"
 };
+var PRELUDE = new Set(
+  "Self Option Some None Result Ok Err Vec String Box ToOwned ToString Copy Send Sized Sync Unpin Drop Fn FnMut FnOnce AsyncFn AsyncFnMut AsyncFnOnce AsMut AsRef From Into TryFrom TryInto Iterator Extend IntoIterator DoubleEndedIterator ExactSizeIterator FromIterator Future IntoFuture Default Clone Eq Ord PartialEq PartialOrd Debug Hash drop size_of size_of_val align_of align_of_val".split(" ")
+);
 var capital = (name2) => new RegExp("^\\p{Lu}", "u").test(name2 ?? "");
 function usePaths(node, before) {
   if (!node) return [];
@@ -5336,6 +5339,7 @@ function extractRust(root, check) {
   const locals = /* @__PURE__ */ new Map();
   const unclear = /* @__PURE__ */ new Set();
   let repoGlob = false;
+  const globs = /* @__PURE__ */ new Map();
   const seen = /* @__PURE__ */ new Set();
   const bring = (path, local) => {
     const type = path.findIndex(capital);
@@ -5369,6 +5373,7 @@ function extractRust(root, check) {
     for (const { path, local } of usePaths(node.childForFieldName("argument"), [])) {
       const whole = bring(fromFile(path, depth), local);
       if (!depth && local === "*" && !/^(std|core|alloc)$/.test(whole[0] ?? "")) repoGlob = true;
+      if (!depth && local === "*") globs.set(path.join(), path.slice(0, -1));
       if (local !== "*" && (whole.length > 1 || whole[0] !== local) && !(depth && check === "imports")) {
         if (locals.has(local) && locals.get(local)?.join() !== whole.join()) unclear.add(local);
         locals.set(local, whole);
@@ -5456,7 +5461,7 @@ function extractRust(root, check) {
   };
   items(root, "", 0, false);
   if (check === "exports") exportsOf(root, info2, locals);
-  if (check === "imports") usesOf(root, info2, locals, unclear, repoGlob);
+  if (check === "imports") usesOf(root, info2, locals, unclear, repoGlob, [...globs.values()]);
   return info2;
 }
 var PLAIN = /^(derive|doc|allow|expect|warn|deny|cfg|repr|non_exhaustive|must_use|serde|error|default|Debug|Clone|Copy|PartialEq|Eq|PartialOrd|Ord|Hash|Default|Serialize|Deserialize|Error|thiserror)$/;
@@ -5521,11 +5526,20 @@ function exportsOf(root, info2, locals) {
     }
   }
 }
-function usesOf(root, info2, locals, unclear, repoGlob) {
+function usesOf(root, info2, locals, unclear, repoGlob, globs) {
   const found = /* @__PURE__ */ new Map();
   const heirs = [];
   const own = /* @__PURE__ */ new Set([...unclear, ...info2.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf(".") + 1))]);
-  for (const node of root.descendantsOfType("type_parameter")) own.add(node?.childForFieldName("name")?.text ?? "");
+  for (const node of root.descendantsOfType(["type_parameter", "const_parameter"])) own.add(node?.childForFieldName("name")?.text ?? "");
+  const glob = globs.length === 1 && !/^(std|core|alloc)$/.test(globs[0][0] ?? "") && !globs[0].some(capital) ? globs[0] : void 0;
+  if (glob) {
+    for (const node of root.descendantsOfType([...Object.keys(ITEMS), "extern_crate_declaration"])) own.add((node?.childForFieldName("alias") ?? node?.childForFieldName("name"))?.text ?? "");
+    for (const node of named(root)) {
+      const macro = node.type === "expression_statement" ? named(node)[0] : node;
+      if (macro?.type === "macro_invocation") for (const id of macro.descendantsOfType("identifier")) own.add(id?.text ?? "");
+    }
+  }
+  const brought = (name2) => own.has(name2) ? void 0 : locals.get(name2) ?? (glob && name2 && !PRELUDE.has(name2) ? [...glob, name2] : void 0);
   const use = (path, member, calls) => {
     const far = path.indexOf(">");
     const steps = far < 0 ? void 0 : [...path.slice(far + 1), member];
@@ -5539,7 +5553,7 @@ function usesOf(root, info2, locals, unclear, repoGlob) {
   };
   const pathOf = (written) => {
     const [first = "", ...rest] = written.replace(/\s+/g, "").split("::").filter(Boolean);
-    const known = own.has(first) ? void 0 : locals.get(first);
+    const known = rest.length && !capital(first) ? own.has(first) ? void 0 : locals.get(first) : brought(first);
     return known ? [...known, ...rest] : rest.length && !capital(first) && !own.has(first) ? [first, ...rest] : null;
   };
   const typePath = (text) => {
@@ -5625,7 +5639,7 @@ function usesOf(root, info2, locals, unclear, repoGlob) {
           const [value, name2] = [called.childForFieldName("value"), `${called.childForFieldName("field")?.text}()`];
           return value?.type === "self" ? given.get(`${self}.${name2}`) ?? null : step(valueOf(value), name2);
         }
-        if (called?.type === "identifier") return names.has(called.text) ? null : own.has(called.text) ? given.get(`${called.text}()`) ?? null : step(locals.get(called.text) ?? null, "()");
+        if (called?.type === "identifier") return names.has(called.text) ? null : own.has(called.text) ? given.get(`${called.text}()`) ?? null : step(brought(called.text) ?? null, "()");
         const path = called?.type === "scoped_identifier" && /^[\w:\s]+$/.test(called.text) ? pathOf(called.text) : null;
         const type = path ? path.findIndex(capital) : -1;
         return !path || type >= 0 && type !== path.length - 2 ? null : type < 0 ? step(path, "()") : step(path.slice(0, -1), `${path.at(-1)}()`);
@@ -5648,6 +5662,7 @@ function usesOf(root, info2, locals, unclear, repoGlob) {
   const visit = (node, parent) => {
     if (node.type === "use_declaration" || node.type === "attribute_item" || node.type === "macro_definition") return;
     if (node.type === "mod_item") return;
+    if (glob && /^(token_tree|label|lifetime)$/.test(node.type)) return;
     const outer = { names, self };
     if (node.type === "impl_item") {
       self = /^\w+/.exec(node.childForFieldName("type")?.text ?? "")?.[0] ?? "";
@@ -5658,7 +5673,7 @@ function usesOf(root, info2, locals, unclear, repoGlob) {
       if (members2) heirs.push({ local: "", imported: name2, from, heir });
       for (const { label } of members2 ?? []) heirs.push({ local: "", imported: `${name2}.${label.replace(/\(.*/s, "")}`, from, heir, ...label.endsWith(")") && { calls: [Number(shapeOf(label).split("/")[1])] } });
     }
-    if (node.type === "function_item" && parent.type !== "block") collect(node, names = /* @__PURE__ */ new Map());
+    if ((node.type === "function_item" || glob && /^(const|static)_item$/.test(node.type)) && parent.type !== "block") collect(node, names = /* @__PURE__ */ new Map());
     const called = parent.type === "generic_function" ? parent.parent : parent;
     const args2 = called?.type === "call_expression" && called.childForFieldName("function")?.startIndex === node.startIndex && called.childForFieldName("function")?.endIndex === (parent.type === "generic_function" ? parent : node).endIndex ? named(called.childForFieldName("arguments")).filter((arg) => arg.type !== "attribute_item").length : void 0;
     if (node.type === "scoped_identifier" || node.type === "scoped_type_identifier") {
@@ -5668,9 +5683,10 @@ function usesOf(root, info2, locals, unclear, repoGlob) {
       else if (path && /^[\w:]+$/.test(path.join("::"))) use(path, void 0, args2);
       return;
     }
-    if (node.type === "identifier" && args2 !== void 0 && !names.has(node.text)) {
-      const path = own.has(node.text) ? void 0 : locals.get(node.text);
-      if (path) use(path, void 0, args2);
+    if (node.type === "identifier" && !names.has(node.text) || node.type === "type_identifier") {
+      const other = (parent.type === "macro_invocation" ? parent.childForFieldName("macro") : parent.type === "parameter" ? parent.childForFieldName("pattern") : /^(type_binding|enum_variant)$/.test(parent.type) ? parent.childForFieldName("name") : null)?.id === node.id;
+      const path = other ? void 0 : brought(node.text);
+      if (path && (args2 !== void 0 || !locals.has(node.text))) use(path, void 0, args2);
     } else if (node.type === "field_expression") {
       const type = valueOf(node.childForFieldName("value"));
       const name2 = node.childForFieldName("field");

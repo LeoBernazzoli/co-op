@@ -998,6 +998,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **Rust**
 
 - What a path names in another file: `use crate::store::open`, `store::open(1)`.
+- What `use crate::store::*` or `use super::*` brings, when the file has one such line and the name in no other way.
 - The functions, variants and fields of its types: `Loan::new`, `Loan { due }`. Also `loan.due`, where a parameter, a variable or a field of `self` is declared `Loan`, `&Loan` or `Box<Loan>`.
 - Members of a name bound directly by `Some(x)` or `Ok(x)` in `if let`, `while let`, `let ... else` or `match`, where the type of the value can be followed and the constructor is not shadowed by another import.
 - A module that is deleted or moved takes its names with it.

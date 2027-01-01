@@ -20,6 +20,11 @@ const ITEMS: Record<string, SymbolKind> = {
   mod_item: 'namespace',
   macro_definition: 'function',
 };
+/** What Rust gives to every file: nearer than nothing, and a module that has one of its own is rare. */
+const PRELUDE = new Set(
+  ('Self Option Some None Result Ok Err Vec String Box ToOwned ToString Copy Send Sized Sync Unpin Drop Fn FnMut FnOnce AsyncFn AsyncFnMut AsyncFnOnce AsMut AsRef From Into TryFrom TryInto ' +
+    'Iterator Extend IntoIterator DoubleEndedIterator ExactSizeIterator FromIterator Future IntoFuture Default Clone Eq Ord PartialEq PartialOrd Debug Hash drop size_of size_of_val align_of align_of_val').split(' '),
+);
 const capital = (name: string | undefined): boolean => /^\p{Lu}/u.test(name ?? '');
 
 /** `store::item::{Item as It, *}` -> its paths, each with the name it has here. */
@@ -51,6 +56,8 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
   /** Two functions have a `use` of their own for it. */
   const unclear = new Set<string>();
   let repoGlob = false;
+  /** The modules of which the file brings everything. */
+  const globs = new Map<string, string[]>();
   const seen = new Set<string>();
   /** What a path names: up to the first type in it, whose variants and functions answer for it. */
   const bring = (path: string[], local: string): string[] => {
@@ -86,6 +93,7 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
     for (const { path, local } of usePaths(node.childForFieldName('argument'), [])) {
       const whole = bring(fromFile(path, depth), local);
       if (!depth && local === '*' && !/^(std|core|alloc)$/.test(whole[0] ?? '')) repoGlob = true;
+      if (!depth && local === '*') globs.set(path.join(), path.slice(0, -1));
       // What a module inside brings is not for the code around it, which alone is followed.
       if (local !== '*' && (whole.length > 1 || whole[0] !== local) && !(depth && check === 'imports')) {
         if (locals.has(local) && locals.get(local)?.join() !== whole.join()) unclear.add(local);
@@ -182,7 +190,7 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
   };
   items(root, '', 0, false);
   if (check === 'exports') exportsOf(root, info, locals);
-  if (check === 'imports') usesOf(root, info, locals, unclear, repoGlob);
+  if (check === 'imports') usesOf(root, info, locals, unclear, repoGlob, [...globs.values()]);
   return info;
 }
 
@@ -262,12 +270,24 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
 }
 
 /** What the paths of a file name in a type (`Loan::new`, `Kind::Open`), the calls of what it imports, and the members of values whose type is written in the same function, or in the struct of `self`. */
-function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, unclear: Set<string>, repoGlob: boolean): void {
+function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, unclear: Set<string>, repoGlob: boolean, globs: string[][]): void {
   const found = new Map<string, ImportInfo>();
   const heirs: ImportInfo[] = [];
   /** Declared here: no import, whatever its name. Nor is one that `unclear` says is two. */
   const own = new Set([...unclear, ...info.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf('.') + 1))]);
-  for (const node of root.descendantsOfType('type_parameter')) own.add(node?.childForFieldName('name')?.text ?? '');
+  for (const node of root.descendantsOfType(['type_parameter', 'const_parameter'])) own.add(node?.childForFieldName('name')?.text ?? '');
+  /** The module that a name without a path can only come from, by the one `use module::*`. With two of them, or the variants of an enum, it may be another's. */
+  const glob = globs.length === 1 && !/^(std|core|alloc)$/.test(globs[0]![0] ?? '') && !globs[0]!.some(capital) ? globs[0] : undefined;
+  if (glob) {
+    // Declared further in, by a macro, or as a crate: it is nearer than what the `*` brings.
+    for (const node of root.descendantsOfType([...Object.keys(ITEMS), 'extern_crate_declaration'])) own.add((node?.childForFieldName('alias') ?? node?.childForFieldName('name'))?.text ?? '');
+    for (const node of named(root)) {
+      const macro = node.type === 'expression_statement' ? named(node)[0] : node;
+      if (macro?.type === 'macro_invocation') for (const id of macro.descendantsOfType('identifier')) own.add(id?.text ?? '');
+    }
+  }
+  /** The whole path of a name that the file brings, by its name or with a `*`. */
+  const brought = (name: string): string[] | undefined => (own.has(name) ? undefined : (locals.get(name) ?? (glob && name && !PRELUDE.has(name) ? [...glob, name] : undefined)));
   const use = (path: string[], member?: string, calls?: number): void => {
     const far = path.indexOf('>');
     const steps = far < 0 ? undefined : [...path.slice(far + 1), member as string];
@@ -282,7 +302,8 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
   /** The whole path of what `written` names, as an import of it. */
   const pathOf = (written: string): string[] | null => {
     const [first = '', ...rest] = written.replace(/\s+/g, '').split('::').filter(Boolean);
-    const known = own.has(first) ? undefined : locals.get(first);
+    // `store::open`: a module, which the path itself leads to.
+    const known = rest.length && !capital(first) ? (own.has(first) ? undefined : locals.get(first)) : brought(first);
     return known ? [...known, ...rest] : rest.length && !capital(first) && !own.has(first) ? [first, ...rest] : null;
   };
   /** The path of a type, through the references and the boxes that lend its members. */
@@ -377,7 +398,7 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
           const [value, name] = [called.childForFieldName('value'), `${called.childForFieldName('field')?.text}()`];
           return value?.type === 'self' ? (given.get(`${self}.${name}`) ?? null) : step(valueOf(value), name);
         }
-        if (called?.type === 'identifier') return names.has(called.text) ? null : own.has(called.text) ? (given.get(`${called.text}()`) ?? null) : step(locals.get(called.text) ?? null, '()');
+        if (called?.type === 'identifier') return names.has(called.text) ? null : own.has(called.text) ? (given.get(`${called.text}()`) ?? null) : step(brought(called.text) ?? null, '()');
         const path = called?.type === 'scoped_identifier' && /^[\w:\s]+$/.test(called.text) ? pathOf(called.text) : null;
         const type = path ? path.findIndex(capital) : -1;
         return !path || (type >= 0 && type !== path.length - 2) ? null : type < 0 ? step(path, '()') : step(path.slice(0, -1), `${path.at(-1)}()`);
@@ -401,6 +422,8 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     if (node.type === 'use_declaration' || node.type === 'attribute_item' || node.type === 'macro_definition') return;
     // `super` in a module written in this file is another module: only what the file itself says is followed.
     if (node.type === 'mod_item') return;
+    // What a macro is given can be anything.
+    if (glob && /^(token_tree|label|lifetime)$/.test(node.type)) return;
     const outer = { names, self };
     if (node.type === 'impl_item') {
       self = /^\w+/.exec(node.childForFieldName('type')?.text ?? '')?.[0] ?? '';
@@ -411,7 +434,7 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
       if (members) heirs.push({ local: '', imported: name, from, heir });
       for (const { label } of members ?? []) heirs.push({ local: '', imported: `${name}.${label.replace(/\(.*/s, '')}`, from, heir, ...(label.endsWith(')') && { calls: [Number(shapeOf(label).split('/')[1])] }) });
     }
-    if (node.type === 'function_item' && parent.type !== 'block') collect(node, (names = new Map()));
+    if ((node.type === 'function_item' || (glob && /^(const|static)_item$/.test(node.type))) && parent.type !== 'block') collect(node, (names = new Map()));
     const called = parent.type === 'generic_function' ? parent.parent : parent;
     const args = called?.type === 'call_expression' && called.childForFieldName('function')?.startIndex === node.startIndex && called.childForFieldName('function')?.endIndex === (parent.type === 'generic_function' ? parent : node).endIndex ? named(called.childForFieldName('arguments')).filter((arg) => arg.type !== 'attribute_item').length : undefined;
     if (node.type === 'scoped_identifier' || node.type === 'scoped_type_identifier') {
@@ -421,9 +444,12 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
       else if (path && /^[\w:]+$/.test(path.join('::'))) use(path, undefined, args);
       return;
     }
-    if (node.type === 'identifier' && args !== undefined && !names.has(node.text)) {
-      const path = own.has(node.text) ? undefined : locals.get(node.text);
-      if (path) use(path, undefined, args);
+    if ((node.type === 'identifier' && !names.has(node.text)) || node.type === 'type_identifier') {
+      // The name in `open!()`, the `Item` in `Iterator<Item = u32>`, a parameter and a variant are none of the file's.
+      const other = (parent.type === 'macro_invocation' ? parent.childForFieldName('macro') : parent.type === 'parameter' ? parent.childForFieldName('pattern') : /^(type_binding|enum_variant)$/.test(parent.type) ? parent.childForFieldName('name') : null)?.id === node.id;
+      const path = other ? undefined : brought(node.text);
+      // One that is brought by its name is told of anyway: here only how it is called.
+      if (path && (args !== undefined || !locals.has(node.text))) use(path, undefined, args);
     } else if (node.type === 'field_expression') {
       const type = valueOf(node.childForFieldName('value'));
       const name = node.childForFieldName('field');
