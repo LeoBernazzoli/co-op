@@ -781,8 +781,8 @@ export interface Unfit {
 /**
  * At the end of a turn of a branch built on a teammate's (#72, #75), or while a teammate seems done (`apart`, #107): their branch merges first and
  * can no longer build on this one, so whatever of their unmerged work does not fit this checkout
- * (`unfit` files, names it removed that their files use, props and parameters it now requires that they do not give) only this agent can still fix: held once per teammate,
- * and once for each file changed here that a teammate deleted while neither branch is built on the other (#224).
+ * (`unfit` files, names it removed that their files use, props and parameters it now requires that they do not give) only this agent can still fix: held once per teammate
+ * (and once more after taking their version again), and once for each file changed here that a teammate deleted while neither branch is built on the other (#224).
  * `over`: who left the branch that this one is built on (#529): the one they are on is as any other teammate's, once `leftBranch` is done.
  */
 export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Unfit[] = [], over: ReadonlySet<Presence> = new Set()): string | undefined {

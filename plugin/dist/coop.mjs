@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+ccec2f90cb" : "dev";
+var BUILD = true ? "2.0.9+cd40519bd2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8498,7 +8498,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const settled = (peer, light) => {
       const items = taken2.filter((item2) => item2.path === light.path);
       const item = items.find(({ from }) => from === peer.clientId);
-      return item ? light.touchedAt + CLOCK_MARGIN_MS < item.at + clockOffset : items.length > 0;
+      return item ? light.touchedAt + CLOCK_MARGIN_MS < item.at + clockOffset : items.length > 0 && (isApart(peer) || takenElsewhere(peer, light.path) !== null);
     };
     const gone = own.lights.filter((light) => light.kind === "edit").flatMap(
       ({ path }) => sharingOn(path).filter(({ peer }) => isApart(peer) && canAdoptFrom(peer, path)).map(async ({ peer, light }) => {
@@ -9363,6 +9363,7 @@ ${toLf(theirs.text)}
         edited.add(path);
         if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
       }
+      if (writes.some(({ text: text2, remove }) => text2 !== null || remove)) for (const s of sessions.values()) for (const one of [s, ...s.subagents?.values() ?? []]) one.seen.delete(`above-stop|${peer.clientId}`);
       lastPublished = "";
       await rescan();
       const taken2 = new Set(stack.adopted(branch).map((item) => item.path));

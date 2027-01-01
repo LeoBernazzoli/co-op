@@ -4067,11 +4067,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const matters = (path: string): boolean => mine.has(path) || graph?.code.reaches(path, mine) === true;
     /** One that may use it: this checkout does not have it. */
     const mayUse = (path: string): boolean => graph?.isSupported(path) === true && !graph.code.file(path);
-    /** Nothing to compare: it is here as they have it, not touched since it was taken, or here from another teammate, and whether the two fit is between those branches. */
+    /**
+     * Nothing to compare: it is here as they have it, not touched since it was taken, or here from another teammate, and whether the two fit is between those branches.
+     * Not where the branch this one is built on made theirs from the very version that is here: what does not fit is what the two changed in it (#639).
+     */
     const settled = (peer: Presence, light: Light): boolean => {
       const items = taken.filter((item) => item.path === light.path);
       const item = items.find(({ from }) => from === peer.clientId);
-      return item ? light.touchedAt + CLOCK_MARGIN_MS < item.at + clockOffset : items.length > 0;
+      return item ? light.touchedAt + CLOCK_MARGIN_MS < item.at + clockOffset : items.length > 0 && (isApart(peer) || takenElsewhere(peer, light.path) !== null);
     };
     // shortcut: of a file that more than MAX_TRIAL_PEERS teammates change, only those whose turn it is; look at all of them if one is missed.
     const gone = own.lights.filter((light) => light.kind === 'edit').flatMap(({ path }) =>
@@ -5148,6 +5151,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         edited.add(path);
         if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
       }
+      // What does not fit the version taken now is not what the end of a turn was held for. With nothing newer in it, it is.
+      if (writes.some(({ text, remove }) => text !== null || remove)) for (const s of sessions.values()) for (const one of [s, ...(s.subagents?.values() ?? [])]) one.seen.delete(`above-stop|${peer.clientId}`);
       lastPublished = '';
       await rescan();
       const taken = new Set(stack.adopted(branch).map((item) => item.path));

@@ -492,7 +492,7 @@ co-op can only speak to an agent at a tool call. An agent that has made its last
 
 Good news does not hold the agent, and waits for the next step. In all, a session is held three times at most for each prompt, and never when the relay is down.
 
-**When a teammate's work does not fit.** When its branch is built on a teammate's, theirs is merged first, so only this agent can still make the two fit. It is kept from finishing, once per teammate, while some of their unmerged work does not fit its own:
+**When a teammate's work does not fit.** When its branch is built on a teammate's, theirs is merged first, so only this agent can still make the two fit. It is kept from finishing, once per teammate and once more each time it has taken their newer version since, while some of their unmerged work does not fit its own:
 
 1. a file it deleted or moved, and they changed;
 2. a file where a change of its own does not merge with their version as it is now;
