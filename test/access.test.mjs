@@ -413,6 +413,56 @@ test('#731: people, allow and remove end with 1 where there is no database, and 
   assert.match(people.stderr, /^nobody has an access in /);
 });
 
+test('#763: bad --port and COOP_PORT name their source and value, and --port wins over COOP_PORT', async (t) => {
+  const { db, running } = folder(t);
+  const k8s = 'tcp://10.96.12.7:7667';
+  const startWith = (args, extraEnv = {}) => {
+    const child = spawn(process.execPath, [SERVER, ...args, '--db', db], {
+      env: { ...process.env, ...env, ...extraEnv },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    const done = new Promise((resolve) => child.once('close', (code) => resolve(code)));
+    const stop = () => (child.exitCode !== null ? done : (child.kill(), done));
+    running.push({ stop });
+    return { output: () => output, done, stop, exited: () => child.exitCode !== null };
+  };
+
+  for (const [args, extraEnv, expected] of [
+    [[], { COOP_PORT: k8s }, `coop-server: bad COOP_PORT: ${k8s}\n`],
+    [[], { COOP_PORT: '   ' }, 'coop-server: bad COOP_PORT:    \n'],
+    [['--port', 'abc'], {}, 'coop-server: bad --port: abc\n'],
+    [['--port', ''], {}, 'coop-server: bad --port: \n'],
+    [['--port', '   '], {}, 'coop-server: bad --port:    \n'],
+    [['--port', '1.5'], {}, 'coop-server: bad --port: 1.5\n'],
+    [['--port=-1'], {}, 'coop-server: bad --port: -1\n'],
+    [['--port', '65536'], {}, 'coop-server: bad --port: 65536\n'],
+    [['--port', '1e3'], {}, 'coop-server: bad --port: 1e3\n'],
+    [['--port', '0x10'], {}, 'coop-server: bad --port: 0x10\n'],
+  ]) {
+    const failed = await run(process.execPath, [SERVER, ...args, '--db', db], { env: { ...env, ...extraEnv } });
+    assert.equal(failed.code, 1, JSON.stringify({ args, extraEnv }));
+    assert.equal(failed.stdout + failed.stderr, expected);
+  }
+  const missing = await run(process.execPath, [SERVER, '--port'], { env });
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /argument missing/);
+
+  for (const extraEnv of [{}, { COOP_PORT: k8s }]) {
+    const started = startWith(['--port', '0'], extraEnv);
+    await waitFor(() => /listening on ws:\/\/127\.0\.0\.1:[1-9]\d*/.test(started.output()) || started.exited(), { what: 'relay to listen on a free port' });
+    assert.match(started.output(), /listening on ws:\/\/127\.0\.0\.1:[1-9]\d*/);
+    await started.stop();
+  }
+
+  const empty = startWith([], { COOP_PORT: '' });
+  await waitFor(() => /listening on ws:\/\/127\.0\.0\.1:7667|port 7667 is in use/.test(empty.output()) || empty.exited(), { what: 'empty COOP_PORT to fall back to 7667' });
+  assert.match(empty.output(), /listening on ws:\/\/127\.0\.0\.1:7667|port 7667 is in use/);
+  await empty.stop();
+});
+
 test('the database of an older relay is upgraded with what it holds', async (t) => {
   const { db, command, invite, relay: start } = folder(t);
   const old = new DatabaseSync(db);

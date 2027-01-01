@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+612ed18bc4" : "dev";
+var BUILD = true ? "2.0.7+31d2691c8c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2167,6 +2167,7 @@ async function gitFolders(root) {
   if (known[1]) foldersOf.set(root, known);
   return known;
 }
+var crashes;
 async function joinBranches(root, ours, theirs) {
   const crlf = [...ours.files, ...theirs.files].filter(([, text2]) => text2?.includes("\r\n")).map(([path]) => `${ours.parents[0]}:${path}`);
   if (crlf.length && !(await filesAt(root, crlf))?.some((text2) => text2?.includes("\r\n"))) {
@@ -2205,7 +2206,8 @@ ${text2}
     const asText = (await drivers).stdout.split("\n").filter(Boolean).map((name) => `--config-env=${name}=COOP_AS_TEXT`);
     const env2 = { GIT_OBJECT_DIRECTORY: join4(dir, "objects") };
     const hash = (name) => readFileSync5(join4(dir, "refs", "heads", name), "utf8").trim();
-    const there = { ...env2, GIT_DIR: gitDir, GIT_ATTR_SOURCE: hash("ours"), COOP_AS_TEXT: "git merge-file --marker-size=%L %A %O %B" };
+    crashes ??= gitVersion(root).then((version2) => version2?.[0] === 2 && (version2[1] === 41 || version2[1] === 42));
+    const there = { ...env2, GIT_DIR: gitDir, ...await crashes ? {} : { GIT_ATTR_SOURCE: hash("ours") }, COOP_AS_TEXT: "git merge-file --marker-size=%L %A %O %B" };
     const merge = async (...names) => (await gitResult(root, ["-C", dir, "-c", "merge.conflictStyle=merge", ...asText, "merge-tree", "--write-tree", "-z", "--name-only", "--messages", ...names.map(hash)], { signal, env: there })).stdout.split("\0");
     const [[tree, ...said] = [], [treeMarked] = []] = await Promise.all([merge("ours", "theirs"), ...marked.length ? [merge("oursMarked", "theirsMarked")] : []]);
     if (!tree) return void 0;

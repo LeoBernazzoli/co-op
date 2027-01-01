@@ -103,14 +103,76 @@ function withoutDefaults(source: string): string {
   });
 }
 
+/** What can hold a bracket that is not one of the type's, and the brackets. A `;` outside of them ends the statement. */
+const TYPE_PARTS = /\/\/.*|\/\*[^]*?\*\/|'[^'\n]*'|"[^"\n]*"|`[^`]*`|=>|[<>()[\]{};]/g;
+
+/** How long type arguments can be, in characters: a hook waits for this, and a `<` that compares may be followed by a whole file. */
+const MAX_TYPE_ARGUMENTS = 2_000;
+
+/** The end of the type arguments that open at `start`; -1 when that `<` opens none. */
+function typeArgumentsEnd(source: string, start: number): number {
+  let depth = 0;
+  TYPE_PARTS.lastIndex = start;
+  for (let part = TYPE_PARTS.exec(source); part && part.index < start + MAX_TYPE_ARGUMENTS; part = TYPE_PARTS.exec(source)) {
+    if (/^[<([{]$/.test(part[0])) depth++;
+    else if (/^[>)\]}]$/.test(part[0]) && --depth === 0) return part[0] === '>' ? part.index + 1 : -1;
+    else if (part[0] === ';' && depth === 1) return -1;
+  }
+  return -1;
+}
+
+/** `<{ of: User[] }>` as `<User         >`: the names it uses, as long and with as many lines. Null when it is no type. */
+function plainTypeArguments(text: string, parser: Parser): string | null {
+  const tree = parser.parse(`type _ = _${text}`, null, { progressCallback: ({ hasError }) => hasError });
+  if (!tree) {
+    parser.reset();
+    return null;
+  }
+  try {
+    const args = tree.rootNode.descendantsOfType('type_arguments')[0];
+    if (tree.rootNode.hasError || !args) return null;
+    const names = new Set<string>();
+    const visit = (node: Node): void => {
+      const whole = node.type === 'call_expression' ? requested(node) !== null : /^(member_expression|nested_type_identifier|nested_identifier)$/.test(node.type) ? /^[\p{L}\p{N}_$.]+$/u.test(node.text) : REFERENCE_TYPES.has(node.type);
+      if (whole) names.add(node.text);
+      else for (const child of named(node)) visit(child);
+    };
+    visit(args);
+    // The grammar takes an `import()` for a type only after another one.
+    const plain = [...names].join('|').replace(/^(?=import\b|$)/, (_, at, all) => (all ? '0|' : '0'));
+    const lines = '\n'.repeat(text.split('\n').length - 1);
+    return `<${plain.padEnd(text.length - 2 - lines.length)}${lines}>`;
+  } finally {
+    tree.delete();
+  }
+}
+
+/** ``styled.div<{ on: boolean }>`...` ``, ``sql<User[]>`...` `` and `original<typeof import('./a')>()`, which the grammars of TypeScript take for comparisons. */
+function withPlainTypeArguments(source: string, parser: Parser): string {
+  let out = '';
+  let done = 0;
+  for (const { index } of source.matchAll(/(?<=[\p{L}\p{N}_$)\]])</gu)) {
+    if (index < done) continue;
+    const end = typeArgumentsEnd(source, index);
+    if (end < 0) continue;
+    const text = source.slice(index, end);
+    if (!/^\s*`/.test(source.slice(end, end + 100)) && !(source[end] === '(' && /^<\s*(typeof\s+)?import\b/.test(text))) continue;
+    const plain = plainTypeArguments(text, parser);
+    if (plain === null) continue;
+    out += source.slice(done, index) + plain;
+    done = end;
+  }
+  return out + source.slice(done);
+}
+
 /** The same code, as long, without what a grammar takes for an error although the language does not. */
-function readable(source: string, grammar: Grammar): string {
+function readable(source: string, grammar: Grammar, parser: Parser): string {
   // `len` takes any value, and is no name of the package either.
   if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
   if (grammar === 'python') return withoutDefaults(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
-  return source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *');
+  return withPlainTypeArguments(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'), parser);
 }
 
 /** How long a text with an error in it may hold the parser, which some of them slow down a hundred times: after that it is one that cannot be read. Of processor time: on a busy machine the same text gives the same answer. */
@@ -152,7 +214,7 @@ export function loadExtractor(): Promise<Extractor> {
       };
       let tree = parse(source);
       if (!tree || tree.rootNode.hasError) {
-        const again = readable(source, grammar);
+        const again = readable(source, grammar, parser);
         if (again !== source) {
           tree?.delete();
           tree = parse(again);
