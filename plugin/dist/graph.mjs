@@ -5044,7 +5044,14 @@ function goPackage(from, specifier, modules = []) {
 function rustModule(from, specifier, candidates, crates = []) {
   const first = (paths) => paths.map((path) => posix.normalize(path)).find((path) => candidates.has(path)) ?? null;
   const rootIn = (dir) => crates.find(([, file]) => posix.dirname(file) === dir && candidates.has(file))?.[1] ?? first([`${dir}/lib.rs`, `${dir}/main.rs`]);
-  const isRoot = (file) => /(^|\/)(lib|main|build)\.rs$|(^|\/)(tests|examples|benches|bin)\/[^/]+\.rs$/.test(file) || crates.some(([, root2]) => root2 === file);
+  const isRoot = (file) => {
+    if (/(^|\/)(lib|main|build)\.rs$/.test(file) || crates.some(([, root2]) => root2 === file)) return true;
+    const dir = posix.dirname(file);
+    if (!/(^|\/)(tests|examples|benches|bin)$/.test(dir)) return false;
+    if (/(^|\/)src\/bin$/.test(dir)) return true;
+    const parentDir = posix.dirname(dir);
+    return !/(^|\/)src(\/|$)/.test(parentDir) || rootIn(posix.join(parentDir, "src")) !== null;
+  };
   const child = (file, name2) => {
     const dir = isRoot(file) || file.endsWith("/mod.rs") ? posix.dirname(file) : file.slice(0, -3);
     return first([`${dir}/${name2}.rs`, `${dir}/${name2}/mod.rs`]);

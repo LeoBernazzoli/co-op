@@ -1413,7 +1413,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.7+512363b2d2" : "dev";
+var BUILD = true ? "2.0.7+f2ac39ac5d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1740,7 +1740,14 @@ function goPackage(from, specifier, modules = []) {
 function rustModule(from, specifier, candidates, crates2 = []) {
   const first = (paths) => paths.map((path) => posix.normalize(path)).find((path) => candidates.has(path)) ?? null;
   const rootIn = (dir) => crates2.find(([, file]) => posix.dirname(file) === dir && candidates.has(file))?.[1] ?? first([`${dir}/lib.rs`, `${dir}/main.rs`]);
-  const isRoot = (file) => /(^|\/)(lib|main|build)\.rs$|(^|\/)(tests|examples|benches|bin)\/[^/]+\.rs$/.test(file) || crates2.some(([, root2]) => root2 === file);
+  const isRoot = (file) => {
+    if (/(^|\/)(lib|main|build)\.rs$/.test(file) || crates2.some(([, root2]) => root2 === file)) return true;
+    const dir = posix.dirname(file);
+    if (!/(^|\/)(tests|examples|benches|bin)$/.test(dir)) return false;
+    if (/(^|\/)src\/bin$/.test(dir)) return true;
+    const parentDir = posix.dirname(dir);
+    return !/(^|\/)src(\/|$)/.test(parentDir) || rootIn(posix.join(parentDir, "src")) !== null;
+  };
   const child = (file, name) => {
     const dir = isRoot(file) || file.endsWith("/mod.rs") ? posix.dirname(file) : file.slice(0, -3);
     return first([`${dir}/${name}.rs`, `${dir}/${name}/mod.rs`]);
@@ -10376,10 +10383,35 @@ function decisionLine(d, now) {
   ].filter(Boolean);
   return `${quoted(d.text)} (${d.author}, ${ago(now - d.at)} ago${flags.length ? `; ${flags.join("; ")}` : ""}) [${d.id.slice(0, 8)}]`;
 }
+var GRAPH_NOT_READY = "the code graph is still reading the repository; try again in a few seconds";
+async function decisionGraphReady(daemon, query) {
+  const deadline = Date.now() + GRAPH_WAIT_MS;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  let rescanned = false;
+  try {
+    for (let attempt = 0; Date.now() < deadline; attempt++) {
+      const graph2 = await request(daemon, "GET", "/graph", void 0, remaining());
+      if (!graph2.loading && !graph2.indexing && (!graph2.available || graph2.total > 0 || rescanned)) return true;
+      if (attempt === 0 && daemon.root && !query.includes("#") && (await knownFiles(daemon.root)).includes(query)) return true;
+      if (graph2.available && graph2.total === 0 && !rescanned) {
+        rescanned = true;
+        await request(daemon, "POST", "/rescan", void 0, remaining());
+        continue;
+      }
+      if (attempt > 0) await new Promise((done) => setTimeout(done, Math.min(150, remaining())));
+    }
+  } catch (error) {
+    if (Date.now() < deadline) throw error;
+  }
+  return false;
+}
 async function decide(args) {
   const [node, ...words] = args;
   if (!node || words.length === 0) throw new Error("usage: coop decide <file | file#Symbol | Symbol> <what was decided, and why>");
-  const result = await request(await daemonHere(), "POST", "/decide", { node: await nodeHere(node), text: words.join(" ") }, 15e3);
+  const daemon = await daemonHere();
+  const query = await nodeHere(node);
+  if (!await decisionGraphReady(daemon, query)) throw new Error(`decision not recorded: ${GRAPH_NOT_READY}`);
+  const result = await request(daemon, "POST", "/decide", { node: query, text: words.join(" ") }, 15e3);
   if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? "unknown error"}`);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
 }
@@ -10396,6 +10428,12 @@ async function listDecisions(args) {
   const daemon = await daemonHere();
   const json = flags.has("--json");
   const query = await nodeHere(rest.join(" "));
+  if (query.trim() && !await decisionGraphReady(daemon, query)) {
+    if (!json) throw new Error(GRAPH_NOT_READY);
+    const { server, connected, key: key2, relayProblem, now } = await request(daemon, "GET", "/board", void 0, 1e3);
+    console.log(JSON.stringify({ server, connected, key: key2, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    return;
+  }
   const r = await request(daemon, "GET", `/decisions?q=${encodeURIComponent(query)}`, void 0, 2e4);
   if (json) {
     console.log(JSON.stringify(r));

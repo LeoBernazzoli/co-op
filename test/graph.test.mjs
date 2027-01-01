@@ -1526,6 +1526,28 @@ test('Rust: declarations by their type, uses by the paths of modules (#140)', (t
   assert.equal(at('src/desk.rs', 'std::fmt'), null);
 });
 
+test('Rust: tests under src are modules, tests beside src are programs (#841)', () => {
+  for (const desk of ['src/desk.rs', 'src/desk/mod.rs']) {
+    for (const dir of ['src/tests', 'src/desk/tests', 'src/desk/examples', 'src/desk/benches', 'src/desk/bin']) {
+      const from = `${dir}/level.rs`;
+      const files = new Set(['src/lib.rs', 'src/store.rs', desk, from, `${dir}/mod.rs`, `${dir}/store.rs`, `${dir}/level/inner.rs`]);
+      const at = (path) => resolveAmong(from, path, files, { paths: [] });
+      assert.equal(at('crate::store'), 'src/store.rs', from);
+      assert.equal(at('self::inner'), `${dir}/level/inner.rs`, from);
+      assert.equal(at('super::store'), `${dir}/store.rs`, from);
+      assert.equal(at('super::super'), dir === 'src/tests' ? 'src/lib.rs' : desk, from);
+    }
+  }
+  for (const prefix of ['', 'crates/shed/']) {
+    for (const dir of ['tests', 'examples', 'benches', 'src/bin']) {
+      const from = `${prefix}${dir}/shop.rs`;
+      const files = new Set([from, `${prefix}src/lib.rs`, `${prefix}src/store.rs`]);
+      assert.equal(resolveAmong(from, 'crate', files, { paths: [] }), from);
+      assert.equal(resolveAmong(from, 'super', files, { paths: [] }), null);
+    }
+  }
+});
+
 test('Rust: what a file uses, and what it gives; silent where the text does not tell (#140)', () => {
   const inside = (code) => extract('src/use.rs', `use crate::store::{self, open, Loan, Kind};\n${code}\n`, 'imports').imports.map((i) => `${i.imported}${i.calls ? `(${i.calls})` : ''}`).filter((name) => !/^(store|open|Loan|Kind)$/.test(name));
   assert.deepEqual(inside('fn f(l: &mut Loan, b: Box<Loan>) { l.sign(1); b.due; open(1, 2); store::close(); Loan::new(1); if let Kind::Out(x) = k {} let Loan { kind, .. } = l; }'), ['Loan.sign(2)', 'Loan.due', 'open(2)', 'close(0)', 'Loan.new(1)', 'Kind.Out', 'Loan.kind']);
