@@ -80,7 +80,6 @@ test('no hold when the change is out of the old file, when git follows the move,
   assert.equal((await adopt(bob, '--all', '--from', 'alice')).code, 0);
   await heard(alice, /bob now builds on/);
   put(alice.clone, 'src/lib/documents.ts', helpers.replace('=> id;', '=> id.trim();'));
-  await alice.hook('PostToolUse', { tool: 'Bash' });
   const said = await heard(alice, /bob deleted src\/lib\/documents/);
   assert.match(said, /Their branch is built on yours, so yours is merged first: keep your change/);
   assert.equal((await alice.hook('Stop', { session: 'later' })).json, null, 'her version is the one that stays');

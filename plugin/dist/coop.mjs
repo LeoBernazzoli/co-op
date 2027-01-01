@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+edb2a734db" : "dev";
+var BUILD = true ? "2.0.8+75af158935" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4342,8 +4342,8 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
     return `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work${main2 ? `. It is ${user}'s to solve, when they merge main. ` : ", and say in your final answer that the two conflict there. "}Both sides of each conflict: coop merge-check ${shellPath(path)}`;
   }
   return `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. ${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. Both sides of each conflict: coop merge-check ${shellPath(path)}` + // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
-  (adopt2 === "first" ? `
-If no placement can merge (they rewrote or re-indented the lines yours goes into), build on their version: undo your change to those lines, run \`${adoptAll(user)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.` : "");
+  (adopt2 === "first" || adopt2 === "theirs" ? `
+If no placement can merge (they rewrote or re-indented the lines yours goes into), ` + (adopt2 === "first" ? "build on their version" : `one of you builds on the other's version. You are both at work now, and that is for ${user} to do: leave your change as it is and go on. Only if it still conflicts when the rest of your task is done, do it yourself`) + `: undo your change to those lines, run \`${adoptAll(user)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.` : "");
 }
 
 // packages/daemon/src/stack.ts
@@ -6080,7 +6080,7 @@ async function runDaemon(repo, origin) {
       if (saved.plan && saved.shared !== 2) saved.plan = { tasks: saved.plan.tasks, at: saved.plan.at, sessionId: saved.plan.sessionId };
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
-        sessions.set(item.id, { ...newSessionState(), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0 });
+        sessions.set(item.id, { ...newSessionState(), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
         if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks));
       }
       for (const [id, tasks] of saved.tasks ?? []) lists.set(id, new Map(tasks));
@@ -6099,7 +6099,7 @@ async function runDaemon(repo, origin) {
   };
   const session = (id) => {
     let s = sessions.get(id);
-    if (!s) sessions.set(id, s = { ...newSessionState(), id, prompt: "", promptAt: 0, lastSeen: 0, holds: 0, began: Date.now() });
+    if (!s) sessions.set(id, s = { ...newSessionState(), id, prompt: "", promptAt: 0, lastSeen: 0, holds: 0, began: Date.now(), calledAt: Date.now() });
     s.lastSeen = Date.now();
     return s;
   };
@@ -7009,9 +7009,20 @@ ${state2}`;
   const unheardBy = (s) => {
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !(n.at < s.began && endedKey(n)));
   };
-  const scanBeforeNews = async (s, always = false) => {
-    if (!always && !unheardBy(s).some((n) => /^(trial|overlap|taken|behind)\|/.test(n.id))) return;
-    const tried = () => new Set(unheardBy(s).flatMap((n) => /^trial\|[^|]*\|(.*)\|/.exec(n.id)?.[1] ?? []));
+  const onDiskSince = (path) => {
+    try {
+      return statSync5(join10(repo.root, path), { throwIfNoEntry: false })?.ctimeMs ?? (path === "." ? 0 : onDiskSince(dirname3(path)));
+    } catch {
+      return 0;
+    }
+  };
+  const changedSince = (at) => [...new Set([...peers.values()].flatMap((peer) => peer.online && peer.code ? peer.lights.flatMap((light) => light.kind === "edit" ? light.path : []) : []))].filter((path) => onDiskSince(path) >= at);
+  const scanBeforeNews = async (s, always = false, wrote = []) => {
+    if (!always && !wrote.length && !unheardBy(s).some((n) => /^(trial|overlap|taken|behind)\|/.test(n.id))) return;
+    const tried = () => {
+      const changed = own.lights.flatMap(({ kind, path }) => kind === "edit" && wrote.includes(path) ? path : []);
+      return /* @__PURE__ */ new Set([...unheardBy(s).flatMap((n) => /^trial\|[^|]*\|(.*)\|/.exec(n.id)?.[1] ?? []), ...changed.length > MAX_STOP_TRIALS ? [] : changed]);
+    };
     await Promise.race([rescan().then(() => Promise.all([...tried()].map((path) => trialsFor(path)))), sleep2(TRIAL_WAIT_MS)]);
   };
   const takeMail = (s, edited2 = [], visiting = false) => {
@@ -7051,7 +7062,9 @@ ${state2}`;
     s.filesTold = [...recent, ...others.map(() => Date.now())];
     const inFull = [...aboutFiles.filter(ownEdit).slice(0, MAX_FILES_TOLD), ...others];
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
-    const lines = [...new Set(fresh.filter((n) => !counted.has(n) && !older.has(n)).map(({ text: text2, again }) => {
+    const lines = [...new Set(fresh.filter((n) => !counted.has(n) && !older.has(n)).map(({ id, text: first, again, goOn }) => {
+      const peer = goOn && peers.get(id.split("|")[1] ?? "");
+      const text2 = peer && isAtWork(peer) ? goOn : first;
       if (!again) return text2;
       if (s.toldLast?.get(again.topic) === again.state) return again.text;
       (s.toldLast ??= /* @__PURE__ */ new Map()).set(again.topic, again.state);
@@ -7394,15 +7407,23 @@ If it changes what you are about to hand over, deal with it now or say so in you
             setPlanTasks(sessionId, [...tasks.values()]);
           }
         }
-        if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
+        let wrote = [];
+        if (!NO_WRITE_TOOLS.has(tool)) {
+          scheduleRescan();
+          const last = s.calledAt;
+          s.calledAt = Date.now();
+          if (relay?.connected) wrote = changedSince(last).filter((path2) => !edits.some((edit) => edit.path === path2));
+        }
         const beside = Promise.race([Promise.all([...new Set(edits.map((edit) => edit.path))].slice(0, MAX_FILES_TOLD).map((path2) => besidePushed(s, path2))), sleep2(TRIAL_WAIT_MS)]).catch((error) => void log(`could not try the pushed branches: ${String(error)}`));
         const unsaid = Promise.all(edits.flatMap(({ path: path2 }) => {
           const targets = s.unheard?.get(path2);
           return targets === void 0 ? [] : [decisionHits(s, path2, targets, true, sleep2(TRIAL_WAIT_MS)).then((decided) => () => (s.unheard?.delete(path2), [noteNear(s, path2, nearHits(path2, targets), serverNow()), noteDecisions(s, decided, serverNow())]))];
         })).catch((error) => void log(`could not check an edit again: ${String(error)}`));
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
-        if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, s))), sleep2(TRIAL_WAIT_MS)]);
-        else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
+        await Promise.all([
+          tried.length && Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, s))), sleep2(TRIAL_WAIT_MS)]),
+          (wrote.length || !tried.length && !NO_WRITE_TOOLS.has(tool)) && scanBeforeNews(s, false, wrote)
+        ]);
         const waiting2 = (await beside ?? []).flat();
         const missed2 = await unsaid ?? [];
         await isThere();
@@ -8147,6 +8168,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const how = { between, main: main2, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit").map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
       const note = count2 === 0 && last && endsUntold(key3) ? void 0 : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
+      const goOn = onTop && !report.whole && clientId > peer.clientId && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: "theirs" }) : void 0;
       if (count2 === 0) toldTrial.delete(key3);
       else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2, places: places2, whole: report.whole, names });
       if (trial.at !== null) {
@@ -8155,7 +8177,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (note) {
         const prefix = `trial|${key3}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
-        addNotice(`${prefix}${++trialSeq}`, note, count2 > 0 && !(after && report.whole !== "deleted-here"), { ...short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: "", text: short } } : {}, tried: { of: `${on}|${key3}`, state: count2 > 0 ? digest(JSON.stringify([names ?? text2, theirs.status, theirs.text, between])) : "" }, main: main2 });
+        addNotice(`${prefix}${++trialSeq}`, note, count2 > 0 && !(after && report.whole !== "deleted-here"), { ...short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: "", text: short } } : {}, ...goOn ? { goOn } : {}, tried: { of: `${on}|${key3}`, state: count2 > 0 ? digest(JSON.stringify([names ?? text2, theirs.status, theirs.text, between])) : "" }, main: main2 });
         if (stopped) markHeard(stopped, notices.slice(-1));
       }
       if (undone) noteTakenBack(peers.get(peer.clientId) ?? peer);

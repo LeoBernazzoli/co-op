@@ -1296,13 +1296,13 @@ export function noteTrial(
   before: number | undefined,
   /**
    * `movedTo`, for a file they deleted: where a file of that name is on their branch.
-   * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said).
+   * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said; `theirs`: they are to build on this one).
    * `after`: their branch is built on this one, so a file deleted on either side is theirs to settle.
    * `manifests`, for a lock file: what they changed of the files it is written from.
    * `once`: what has to be done before git merges it as cleanly.
    * `between`: whose version this file is built on, when the conflict is between that one and theirs; with `main`, main's.
    */
-  { movedTo = null, adopt = 'no', after = false, manifests = [], once, between, main = false }: { once?: string; between?: string; main?: boolean; movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
+  { movedTo = null, adopt = 'no', after = false, manifests = [], once, between, main = false }: { once?: string; between?: string; main?: boolean; movedTo?: string | null; adopt?: 'no' | 'first' | 'again' | 'theirs'; after?: boolean; manifests?: string[] } = {},
 ): string | undefined {
   const count = trialCount(report);
   const { path } = report;
@@ -1351,8 +1351,10 @@ export function noteTrial(
     `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. ` +
     `Both sides of each conflict: coop merge-check ${shellPath(path)}` +
     // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
-    (adopt === 'first'
-      ? `\nIf no placement can merge (they rewrote or re-indented the lines yours goes into), build on their version: undo your change to those lines, run \`${adoptAll(user)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.`
+    (adopt === 'first' || adopt === 'theirs'
+      ? `\nIf no placement can merge (they rewrote or re-indented the lines yours goes into), ` +
+        (adopt === 'first' ? 'build on their version' : `one of you builds on the other's version. You are both at work now, and that is for ${user} to do: leave your change as it is and go on. Only if it still conflicts when the rest of your task is done, do it yourself`) +
+        `: undo your change to those lines, run \`${adoptAll(user)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.`
       : '')
   );
 }
