@@ -137,7 +137,7 @@ test('on SIGHUP the relay reads a renewed certificate; a pair that does not load
 
   copyFileSync(pki.renewed.key, pki.live.key);
   relay.child.kill('SIGHUP');
-  await waitFor(() => /TLS certificate and key read again/.test(relay.output()), { what: 'the renewed pair to be read' });
+  await waitFor(() => /TLS certificate and key read again: TLS certificate valid until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/.test(relay.output()), { what: 'the renewed pair and its expiry to be read' });
   assert.equal(await presented(relay.port), 'renewed');
   // Connections open before the renewal carry on.
   assert.equal(await relayLine(alice), `connected to ${relay.url}`);
@@ -168,6 +168,60 @@ test('a plain relay on a network interface warns that the token and code travel 
     await waitFor(() => /warning: plain WebSocket on a network interface/.test(output), { what: `the warning: ${output}` });
   } finally {
     await new Promise((resolve) => {
+      child.once('exit', resolve);
+      child.kill('SIGTERM');
+    });
+  }
+});
+
+test('#762: a TLS relay logs certificate validity at start and warns when expired', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+  assert.match(relay.output(), /TLS certificate valid until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+
+  const plain = await startRelay(join(world.dir, 'plain-expiry-check'), TOKEN);
+  try {
+    assert.doesNotMatch(plain.output(), /TLS certificate/);
+  } finally {
+    await plain.stop();
+  }
+
+  const child = spawn(
+    process.execPath,
+    [
+      '--import',
+      'data:text/javascript,const now=Date.now;Date.now=()=>now()+3*864e5',
+      SERVER,
+      '--port',
+      '0',
+      '--token',
+      TOKEN,
+      '--db',
+      ':memory:',
+      '--tls-cert',
+      pki.relay.cert,
+      '--tls-key',
+      pki.relay.key,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  child.stderr.on('data', (chunk) => (output += chunk));
+  try {
+    await waitFor(
+      () => /listening on wss:\/\//.test(output) && /warning: TLS certificate expired on/.test(output),
+      { what: `expired certificate warning: ${output}` },
+    );
+    assert.match(output, /nobody can connect until it is renewed/);
+    if (process.platform !== 'win32') {
+      child.kill('SIGHUP');
+      await waitFor(
+        () => /TLS certificate and key read again: warning: TLS certificate expired on/.test(output),
+        { what: `expired SIGHUP warning: ${output}` },
+      );
+    }
+  } finally {
+    await new Promise((resolve) => {
+      if (child.exitCode !== null) return resolve();
       child.once('exit', resolve);
       child.kill('SIGTERM');
     });

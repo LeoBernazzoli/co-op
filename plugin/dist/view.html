@@ -78,8 +78,8 @@
   .person:has(.p0) { --surface: var(--flip); --text: var(--flip-text); --text-2: var(--flip-text-2); --wash: var(--flip-wash); border: 0; background: var(--surface); color: var(--text); }
   .person:has(.p0) + .person { border-top: 0; }
   .person + .muted { margin-top: 12px; }
-  .person-h { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: none; padding: 0; cursor: pointer; text-align: left; }
-  .person-h .name { font-weight: 600; font-size: 15px; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .person-h { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 9px; width: 100%; border: 0; background: none; padding: 0; cursor: pointer; text-align: left; }
+  .person-h .name { font-weight: 600; font-size: 15px; letter-spacing: -0.01em; max-width: calc(100% - 19px); overflow-wrap: anywhere; }
   .person-h .state { margin-left: auto; color: var(--text-2); white-space: nowrap; font-size: 12px; }
   .person .line { margin-top: 5px; overflow-wrap: anywhere; }
   details { margin-top: 6px; }
@@ -112,8 +112,9 @@
 
   /* Who is on it, in the picture and in the list. You are a label of the other ground. */
   .lt, button.item .who { display: flex; align-items: center; gap: 9px; width: fit-content; max-width: calc(100% - 19px); margin: 2px 0 0 19px; padding: 1px 8px; font-size: 12px; }
+  .lt, .who { overflow-wrap: anywhere; }
   .lt:last-child { margin-bottom: 6px; }
-  .when { color: var(--text-2); }
+  .when { color: var(--text-2); white-space: nowrap; }
   .lt:has(.p0), .who:has(.p0) { background: var(--text); color: var(--surface); }
   :has(> .p0) > .when { color: inherit; }
   /* Two people on the same code: its name on orange, and the wire of the site down to who they are. */

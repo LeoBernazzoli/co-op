@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
-import { filesAt, gitResult, runGit } from './git.ts';
+import { filesAt, gitResult, gitVersion, runGit } from './git.ts';
 
 export interface TrialConflict {
   /** The lines of this checkout's file the conflict covers; null when they could not be placed. */
@@ -529,6 +529,9 @@ async function gitFolders(root: string): Promise<string[]> {
   return known;
 }
 
+/** Whether this is a git that `GIT_ATTR_SOURCE` makes crash in `merge-tree`: 2.41 and 2.42 (#772). Asked once. */
+let crashes: Promise<boolean> | undefined;
+
 async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise<Together | undefined> {
   const crlf = [...ours.files, ...theirs.files].filter(([, text]) => text?.includes('\r\n')).map(([path]) => `${ours.parents[0]}:${path}`);
   // On Windows a checkout has CRLF where git stores LF, unless it stores CRLF too.
@@ -563,8 +566,9 @@ async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise
     const asText = (await drivers).stdout.split('\n').filter(Boolean).map((name) => `--config-env=${name}=COOP_AS_TEXT`);
     const env = { GIT_OBJECT_DIRECTORY: join(dir, 'objects') };
     const hash = (name: string): string => readFileSync(join(dir, 'refs', 'heads', name), 'utf8').trim();
-    // In that folder, since a driver's files are written to the current one. git has the attributes from the commit then, from 2.41 on.
-    const there = { ...env, GIT_DIR: gitDir, GIT_ATTR_SOURCE: hash('ours'), COOP_AS_TEXT: 'git merge-file --marker-size=%L %A %O %B' };
+    crashes ??= gitVersion(root).then((version) => version?.[0] === 2 && (version[1] === 41 || version[1] === 42));
+    // In that folder, since a driver's files are written to the current one. git has the attributes from the commit then, from 2.43 on.
+    const there = { ...env, GIT_DIR: gitDir, ...((await crashes) ? {} : { GIT_ATTR_SOURCE: hash('ours') }), COOP_AS_TEXT: 'git merge-file --marker-size=%L %A %O %B' };
     const merge = async (...names: string[]): Promise<string[]> =>
       (await gitResult(root, ['-C', dir, '-c', 'merge.conflictStyle=merge', ...asText, 'merge-tree', '--write-tree', '-z', '--name-only', '--messages', ...names.map(hash)], { signal, env: there })).stdout.split('\0');
     const [[tree, ...said] = [], [treeMarked] = []] = await Promise.all([merge('ours', 'theirs'), ...(marked.length ? [merge('oursMarked', 'theirsMarked')] : [])]);

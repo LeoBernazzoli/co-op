@@ -1,5 +1,6 @@
 import './node.ts';
-import { readFileSync } from 'node:fs';
+import { X509Certificate } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createSecureContext } from 'node:tls';
@@ -70,6 +71,15 @@ function relayAddress(raw: string): string {
 
 const time = (at: number): string => (at ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'never');
 
+/** One-line validity summary for the leaf TLS certificate, using Date.now() so tests can shift the clock. */
+function tlsValidity(cert: string | Buffer): string {
+  const validTo = new X509Certificate(cert).validToDate.getTime();
+  if (validTo <= Date.now()) {
+    return `warning: TLS certificate expired on ${time(validTo)}; nobody can connect until it is renewed`;
+  }
+  return `TLS certificate valid until ${time(validTo)}`;
+}
+
 /** invite, allow, people and remove. What is not the answer itself goes to stderr. */
 function manage(command: string, names: string[], dbPath: string, repos: string[], address: string): void {
   if (!['invite', 'allow', 'people', 'remove'].includes(command)) throw new Error(`unknown command ${command}: see --help`);
@@ -78,6 +88,10 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
   }
   const name = names[0] ?? '';
   if (command === 'invite') relayAddress(address);
+  // Only the relay and an invite make the database: anywhere else a mistyped `--db` would leave an empty one behind and answer from it.
+  if (command !== 'invite' && dbPath !== ':memory:' && !existsSync(dbPath)) {
+    throw new Error(`no database at ${dbPath}: if the relay keeps its database elsewhere, --db names that path`);
+  }
   const db = openDatabase(dbPath);
   try {
     const people = new People(db);
@@ -148,14 +162,22 @@ async function main(): Promise<void> {
   if (command === 'uninstall') return uninstall(dbPath);
   if (command !== undefined && !installing) return manage(command, names, dbPath, values.repo ?? [], address ?? addressOf(kept) ?? '');
 
-  const port = Number(values.port ?? (process.env.COOP_PORT || kept.port || DEFAULT_PORT));
+  const [portFrom, portRaw] =
+    values.port !== undefined
+      ? ['--port', values.port]
+      : process.env.COOP_PORT
+        ? ['COOP_PORT', process.env.COOP_PORT]
+        : ['port', kept.port || String(DEFAULT_PORT)];
+  const port = Number(portRaw);
   const host = values.host ?? (process.env.COOP_HOST || kept.host || (installing ? '0.0.0.0' : '127.0.0.1'));
   const token = values.token ?? process.env.COOP_TOKEN ?? '';
   const ttlHours = Number(values['offline-ttl-hours'] ?? kept['offline-ttl-hours'] ?? 12);
   const certPath = values['tls-cert'] ?? (process.env.COOP_TLS_CERT || kept['tls-cert'] || '');
   const keyPath = values['tls-key'] ?? (process.env.COOP_TLS_KEY || kept['tls-key'] || '');
 
-  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`bad --port: ${values.port}`);
+  if (!/^\d+$/.test(portRaw.trim()) || !Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`bad ${portFrom}: ${portRaw}`);
+  }
   if (!Number.isFinite(ttlHours) || ttlHours <= 0) throw new Error('bad --offline-ttl-hours');
   if (Boolean(certPath) !== Boolean(keyPath)) throw new Error('--tls-cert and --tls-key go together: pass both, or neither');
   const tls = certPath ? readTls(certPath, keyPath) : undefined;
@@ -200,11 +222,13 @@ async function main(): Promise<void> {
         'pass --tls-cert and --tls-key, or keep the relay inside a VPN or behind a TLS proxy.',
     );
   }
+  if (tls) log(tlsValidity(tls.cert));
   if (server.tls) {
     process.on('SIGHUP', () => {
       try {
-        server.reloadTls(readTls(certPath, keyPath));
-        log('TLS certificate and key read again');
+        const reloaded = readTls(certPath, keyPath);
+        server.reloadTls(reloaded);
+        log(`TLS certificate and key read again: ${tlsValidity(reloaded.cert)}`);
       } catch (error) {
         log(`TLS certificate and key not reloaded, the old pair stays: ${error instanceof Error ? error.message : String(error)}`);
       }
