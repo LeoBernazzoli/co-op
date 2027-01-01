@@ -604,6 +604,8 @@ interface LocalSession extends SessionState {
   toldLast?: Map<string, string>;
   /** What it last heard of a trial: `Notice.tried`, the state by what it is of. */
   heard?: Map<string, string>;
+  /** Edits whose check before them nobody has heard yet: the declarations they touch, by path. */
+  unheard?: Map<string, string[] | null>;
   /** Its subagents, by `agent_id`. Each has a context of its own, so what one was told no other knows. */
   subagents?: Map<string, LocalSession>;
   isSubagent?: true;
@@ -977,7 +979,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     let one = s.subagents?.get(id);
     if (!one) {
       const seen = new Set(['team', ...[...s.seen].filter((key) => key.startsWith('notice|'))]);
-      one = { ...s, ...newSessionState(), began: Date.now(), seen, filesTold: undefined, toldLast: undefined, heard: new Map(s.heard), subagents: undefined, isSubagent: true };
+      one = { ...s, ...newSessionState(), began: Date.now(), seen, unheard: undefined, filesTold: undefined, toldLast: undefined, heard: new Map(s.heard), subagents: undefined, isSubagent: true };
       (s.subagents ??= new Map()).set(id, one);
     }
     return one;
@@ -1993,9 +1995,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * Decisions that bear on `path` (on `targets` when they are known), and, when
    * `withNeighbours`, on what those declarations use or are used by. Decisions
-   * this session has seen, and stale ones, are left out.
+   * this session has seen, and stale ones, are left out. One whose age git has not told by the `deadline` is told without it.
    */
-  const decisionHits = async (s: LocalSession, path: string, targets: string[] | null, withNeighbours: boolean): Promise<DecisionHit[]> => {
+  const decisionHits = async (s: LocalSession, path: string, targets: string[] | null, withNeighbours: boolean, deadline: Promise<void>): Promise<DecisionHit[]> => {
     if (decisions.size === 0) return [];
     const relations = withNeighbours ? (code?.relations(path, targets) ?? []) : [];
     const candidates: Omit<DecisionHit, 'changes'>[] = [];
@@ -2014,16 +2016,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     if (candidates.length === 0) return [];
     // A commit made a moment ago must count: do not wait for the next scan to learn where HEAD is.
-    head = await headCommit(repo.root);
+    head = (await Promise.race([headCommit(repo.root), deadline])) ?? head;
     // What is about this very code first, then the newest.
     candidates.sort((a, b) => Number(b.relation === 'same') - Number(a.relation === 'same') || b.decision.at - a.decision.at);
-    const hits: DecisionHit[] = [];
-    for (const candidate of candidates.slice(0, MAX_DECISIONS_CHECKED)) {
-      const { changes, gone } = await listed(candidate.decision);
-      if (gone || (changes ?? 0) >= STALE_AFTER_COMMITS) continue;
-      hits.push({ ...candidate, changes });
-    }
-    return hits;
+    const hits = await Promise.all(candidates.slice(0, MAX_DECISIONS_CHECKED).map(async (candidate) => {
+      const { changes, gone } = (await Promise.race([listed(candidate.decision), deadline])) ?? { changes: null, gone: false };
+      return gone || (changes ?? 0) >= STALE_AFTER_COMMITS ? [] : [{ ...candidate, changes }];
+    }));
+    return hits.flat();
   };
 
   const decisionsReport = async (query: string): Promise<DecisionsReport> => {
@@ -2374,77 +2374,85 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let foundNothing = 0;
   const editKeyOf = (tool: string, call: Record<string, unknown>): string => digest(JSON.stringify([foundNothing, tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
 
-  /** One file about to be edited: why to stop, or what to say about it. */
+  /** One file about to be edited: why to stop, or what to say about it. All that takes time comes first: what it gives back says it, and marks it as told. */
   const checkEdit = async (
     s: LocalSession,
     { tool, call, path }: { tool: string; call: Record<string, unknown>; path: string },
     now: number,
-  ): Promise<{ path: string; deny?: string; notes: (string | undefined)[]; overlapWith: string[] }> => {
+  ): Promise<() => { path: string; deny?: string; notes: (string | undefined)[]; overlapWith: string[] }> => {
     // A commit of theirs that is not here, as far as the last look at HEAD knows, or that may not be any more.
     const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && (!isHere(light) || looked.on !== headStamp()));
     const builtOn = new Set(within(path).map((on) => on.clientId));
     const targets = code?.editTargets(tool, call, path) ?? null;
+    (s.unheard ??= new Map()).set(path, targets);
     // With a teammate who shares their code, the edit is tried against their version before it is made.
     const deadline = sleep(TRIAL_WAIT_MS);
     const known: Parameters<typeof forecastEdit>[3] = new Map();
-    const [, broken, clashes] = await Promise.all([
+    const [, broken, clashes, decided] = await Promise.all([
       Promise.race([forecastEdit(tool, call, path, known), deadline]),
       checkImports(deadline, { path, tool, call }),
       checkPackage(path, deadline, { tool, call }),
+      decisionHits(s, path, targets, true, deadline),
       unknown && Promise.race([freshCommits(), deadline]),
     ]);
     // What git answers after this is in nothing that is said.
     const forecasts = new Map(known);
-    const hits = hitsOf(path, now, s);
     await noteLanded([path], deadline, (id) => builtOn.add(id));
-    const editKey = editKeyOf(tool, call);
-    // In conflict already with main, or not changed here, so that main did that: `coop adopt` leaves such a file out.
-    const unchanged = !own.lights.some((light) => light.kind === 'edit' && light.path === path);
-    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
-    const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
-    if (decision.deny) {
-      const added = [...forecasts].flatMap(([id, { before, after }]) => (after > before ? (peers.get(id) ?? []) : []));
-      const first = await Promise.race([fetchFirst(path, added), deadline.then(() => undefined)]);
-      // What the stop just said is not said again when the edit goes through as it is. 0 for what it called not known yet, also when an earlier stop knew it (#353).
-      for (const [peerClientId, forecast] of forecasts) {
-        const said = !forecast.unsure || decision.deny.includes('This edit conflicts at merge time');
-        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? (forecast.count ?? forecast.after) : 0, at: Date.now(), from: forecast.from, to: forecast.to });
-      }
-      return { path, deny: [first, decision.deny].filter(Boolean).join('\n'), notes: [], overlapWith: [] };
-    }
     const near = nearHits(path, targets);
     const landed = new Set<string>();
     await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
-    return {
-      path,
-      notes: [
-        decision.note,
-        noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
-        noteImports(s, followableImports(broken)),
-        noteNear(s, path, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
-        noteDecisions(s, await decisionHits(s, path, targets, true), now),
-      ],
-      overlapWith: decision.overlapWith,
+    const added = [...forecasts].flatMap(([id, { before, after }]) => (after > before ? (peers.get(id) ?? []) : []));
+    const first = await Promise.race([fetchFirst(path, added), deadline.then(() => undefined)]);
+    return () => {
+      s.unheard?.delete(path);
+      const hits = hitsOf(path, now, s);
+      const editKey = editKeyOf(tool, call);
+      // In conflict already with main, or not changed here, so that main did that: `coop adopt` leaves such a file out.
+      const unchanged = !own.lights.some((light) => light.kind === 'edit' && light.path === path);
+      const adoptable = new Set(hits.filter((hit) => canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
+      const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
+      if (decision.deny) {
+        // What the stop just said is not said again when the edit goes through as it is. 0 for what it called not known yet, also when an earlier stop knew it (#353).
+        for (const [peerClientId, forecast] of forecasts) {
+          const said = !forecast.unsure || decision.deny.includes('This edit conflicts at merge time');
+          if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? (forecast.count ?? forecast.after) : 0, at: Date.now(), from: forecast.from, to: forecast.to });
+        }
+        return { path, deny: [first, decision.deny].filter(Boolean).join('\n'), notes: [], overlapWith: [] };
+      }
+      return {
+        path,
+        notes: [
+          decision.note,
+          noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
+          noteImports(s, followableImports(broken)),
+          noteNear(s, path, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
+          noteDecisions(s, decided, now),
+        ],
+        overlapWith: decision.overlapWith,
+      };
     };
   };
 
   /** The same for a file that this branch moved and git carries theirs over to: tried against what they change under its old name. Only a stop: the rest is told of that name. */
-  const checkMoved = (s: LocalSession, { tool, call, path: at }: { tool: string; call: Record<string, unknown>; path: string }, now: number): Promise<{ path: string; deny?: string; notes: undefined[]; overlapWith: string[] }>[] =>
+  const checkMoved = (s: LocalSession, { tool, call, path: at }: { tool: string; call: Record<string, unknown>; path: string }, now: number): Promise<() => { path: string; deny?: string; notes: undefined[]; overlapWith: string[] }>[] =>
     [...new Set([...moving].flatMap(([key, to]) => (to === at ? key.slice(key.indexOf('|') + 1) : [])))].map(async (path) => {
       const known: Parameters<typeof forecastEdit>[3] = new Map();
       await Promise.race([forecastEdit(tool, call, path, known, at), sleep(TRIAL_WAIT_MS)]);
-      const hits = hitsOf(path, now, s).filter(({ peer, light }) => light.kind === 'edit' && known.has(peer.clientId));
-      const adoptable = new Set(hits.filter(({ peer }) => canAdoptFrom(peers.get(peer.clientId) ?? peer, path)).map(({ peer }) => peer.clientId));
-      const { deny, overlapWith } = gateEdit(s, path, hits, now, code?.editTargets(tool, call, at) ?? null, { forecasts: known, editKey: editKeyOf(tool, call), adoptable, at });
-      return { path, ...(deny ? { deny } : {}), notes: [], overlapWith };
+      return () => {
+        const hits = hitsOf(path, now, s).filter(({ peer, light }) => light.kind === 'edit' && known.has(peer.clientId));
+        const adoptable = new Set(hits.filter(({ peer }) => canAdoptFrom(peers.get(peer.clientId) ?? peer, path)).map(({ peer }) => peer.clientId));
+        const { deny, overlapWith } = gateEdit(s, path, hits, now, code?.editTargets(tool, call, at) ?? null, { forecasts: known, editKey: editKeyOf(tool, call), adoptable, at });
+        return { path, ...(deny ? { deny } : {}), notes: [], overlapWith };
+      };
     });
 
   /**
    * Returns what the hook should print for Claude Code, or null for nothing.
    * Never returns `permissionDecision: "allow"`: coop may stop a tool call, but
-   * it must not approve one on the user's behalf.
+   * it must not approve one on the user's behalf. `isThere` throws once the hook has gone: asked after the last
+   * wait and before anything is marked as told, so that what nobody heard is still to be told, as it is then.
    */
-  const handleHook = async (input: HookInput): Promise<object | null> => {
+  const handleHook = async (input: HookInput, isThere: () => Promise<void>): Promise<object | null> => {
     const sessionId = typeof input.session_id === 'string' ? input.session_id : 'unknown';
     const s = typeof input.agent_id === 'string' ? subagent(session(sessionId), input.agent_id) : session(sessionId);
     const tool = input.tool_name ?? '';
@@ -2478,6 +2486,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         // The person may have switched branches or stashed since the last scan: the edits that follow are judged by the tree as it is now.
         await scanBeforeNews(s, relay?.connected);
+        await isThere();
         return tellPerson(s, context('UserPromptSubmit', [takeTeam(s), ...takeMail(s)]));
       }
       case 'Stop': {
@@ -2491,7 +2500,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const [, imports, above, clashes] = await Promise.all([
           Promise.race([Promise.all(shared.map((light) => trialsFor(light.path, false, true))), deadline]),
-          Promise.race([checkImports(deadline), deadline.then((): BrokenImport[] => [])]),
+          checkImports(deadline),
           checkAbove(deadline).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
             return { hits: [], unfit: [], added: [] };
@@ -2501,6 +2510,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             return [];
           }),
         ]);
+        // Of a teammate who left the branch that this one is built on: what to do about that comes before what does not fit their work of now (#529).
+        const over = new Set([...peers.values()].filter(isOver));
+        const fetchIt = over.size ? await fetchMain(repo.root) : '';
+        await isThere();
         // One not changed here conflicts with main, and so does one with no conflict of this branch's own: theirs to solve, when they merge it.
         const unfit = above.unfit.filter(({ path, count }) => count > 0 && own.lights.some((light) => light.kind === 'edit' && light.path === path));
         // In the order in which they are told below. A deletion made here can be built on all of them, so no version of that file is left out.
@@ -2510,12 +2523,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const held = followable(unfit, ({ path, whole }) => (whole === 'deleted-here' ? '' : path), taken);
         // A file that the one named deleted too is gone on both sides, and merges.
         const open = unfit.filter((item) => !held.includes(item) && !held.some(({ path, whole }) => path === item.path && whole === 'deleted-there' && whole === item.whole));
-        // Of a teammate who left the branch that this one is built on: what to do about that comes before what does not fit their work of now (#529).
-        const over = new Set([...peers.values()].filter(isOver));
         const onTop = [holdAbove(s, hits, held, over), holdLeft(s, above.hits.filter((hit) => !hits.includes(hit)), open)].filter(Boolean).join('\n');
         const isTrialOf = (n: Notice, files: Unfit[]): boolean => files.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`));
         const first = onTop ? [...new Set(notices.flatMap((n) => (isTrialOf(n, unfit) && n.first) || []))] : [];
-        for (const peer of over) if ([...hits, ...held].some((item) => item.peer === peer) && onTop) first.unshift(`coop: ${leftBranch(peer.user, 'your branch', await fetchMain(repo.root))}`);
+        for (const peer of over) if ([...hits, ...held].some((item) => item.peer === peer) && onTop) first.unshift(`coop: ${leftBranch(peer.user, 'your branch', fetchIt)}`);
         // What the hold says in full is not said again as "tell your user".
         if (onTop) notices = notices.filter((n) => !isTrialOf(n, unfit));
         // The way out that it gave is the same for what they delete next: the `again` of runTrials.
@@ -2549,6 +2560,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           // Some versions pass the plan in the call; others only write it to the plan file (captured below).
           if (typeof input.tool_input?.plan === 'string' && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan, input.tool_input.planFilePath);
           if (ownPlan?.sessionId !== sessionId || !relay?.connected) return null;
+          await isThere();
           const now = serverNow();
           const decision = gatePlan(s, planOverlaps(now, s), now);
           return decision.deny ? deny(decision.deny) : null;
@@ -2565,11 +2577,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const builtOn = new Set(within(path).map((on) => on.clientId));
           // An edit follows a read: their version is asked for now, so that the trial at the edit does not wait for the link (#43).
           for (const { peer, light } of sharingOn(path)) prepareTrial(path, peer, light).catch((error) => log(`could not prepare a trial of ${path}: ${String(error)}`));
-          await noteLanded([path], sleep(TRIAL_WAIT_MS), (id) => builtOn.add(id));
-          return context('PreToolUse', [...takeMail(s, [], input.visiting), noteRead(s, path, hitsOf(path, now, s), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
+          const deadline = sleep(TRIAL_WAIT_MS);
+          await noteLanded([path], deadline, (id) => builtOn.add(id));
+          const decided = await decisionHits(s, path, null, false, deadline);
+          await isThere();
+          return context('PreToolUse', [...takeMail(s, [], input.visiting), noteRead(s, path, hitsOf(path, now, s), now, builtOn).note, noteDecisions(s, decided, now)]);
         }
         if (!edits.length) return null;
-        const verdicts = await Promise.all(edits.flatMap((edit) => [checkEdit(s, edit, now), ...checkMoved(s, edit, now)]));
+        const checked = await Promise.all(edits.flatMap((edit) => [checkEdit(s, edit, now), ...checkMoved(s, edit, now)]));
+        await isThere();
+        const verdicts = checked.map((tell) => tell());
         const stops = verdicts.flatMap((verdict) => verdict.deny ?? []);
         const notes = verdicts.flatMap((verdict) => verdict.notes);
         for (const { path: edited, overlapWith } of verdicts) {
@@ -2585,7 +2602,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return more ? { hookSpecificOutput: { ...stop.hookSpecificOutput, additionalContext: more } } : stop;
       }
       case 'PostToolUse': {
-        let planNote: string | undefined;
+        let planNote: (() => string | undefined) | undefined;
         if (EDIT_TOOLS.has(tool) && typeof file === 'string' && isPlanFile(file)) {
           try {
             if (statSync(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync(file, 'utf8'), file);
@@ -2594,8 +2611,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           }
           // Said here, while the plan is still being written, so it is not needed again when the plan is presented.
           if (ownPlan?.sessionId === sessionId && relay?.connected) {
-            const now = serverNow();
-            planNote = notePlan(s, planOverlaps(now, s), now).note;
+            planNote = () => notePlan(s, planOverlaps(serverNow(), s), serverNow()).note;
           }
         } else if (tool === 'TodoWrite') {
           const tasks = tasksFromTodos(input.tool_input?.todos);
@@ -2616,13 +2632,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
         const beside = Promise.race([Promise.all([...new Set(edits.map((edit) => edit.path))].slice(0, MAX_FILES_TOLD).map((path) => besidePushed(s, path))), sleep(TRIAL_WAIT_MS)]).catch((error) => void log(`could not try the pushed branches: ${String(error)}`));
+        // Nobody waited for the check before this edit: what the trials and the end of the turn do not say of it is said now.
+        const unsaid = Promise.all(edits.flatMap(({ path }) => {
+          const targets = s.unheard?.get(path);
+          return targets === undefined ? [] : [decisionHits(s, path, targets, true, sleep(TRIAL_WAIT_MS)).then((decided) => () => (s.unheard?.delete(path), [noteNear(s, path, nearHits(path, targets), serverNow()), noteDecisions(s, decided, serverNow())]))];
+        })).catch((error) => void log(`could not check an edit again: ${String(error)}`));
         // The file just changed here: does it still merge with the teammates' versions of it?
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
         if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, s))), sleep(TRIAL_WAIT_MS)]);
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
         const waiting = ((await beside) ?? []).flat();
+        const missed = (await unsaid) ?? [];
+        await isThere();
         for (const [key] of waiting) s.seen.add(key);
-        const news = context('PostToolUse', [input.visiting ? undefined : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting.map(([, note]) => note), planNote]);
+        const news = context('PostToolUse', [input.visiting ? undefined : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting.map(([, note]) => note), ...missed.flatMap((tell) => tell()), planNote?.()]);
         // A first try over a network that swallows it fails after the prompt, and the turn can be long. A link that was up and went may be back at once.
         return input.visiting || lostLink ? news : tellPerson(session(sessionId), news);
       }
@@ -2637,8 +2660,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * a call it lets through: that waits for the end of the next tool call. Neither Cursor nor Copilot has
    * a line for the person: their agent is asked to pass it on.
    */
-  const answerHook = async (input: HookInput): Promise<object | null> => {
-    if (!input.agent) return handleHook(input);
+  const answerHook = async (input: HookInput, isThere: () => Promise<void>): Promise<object | null> => {
+    if (!input.agent) return handleHook(input, isThere);
     if (input.call_id) {
       if (answered.has(input.call_id)) return null;
       answered.add(input.call_id);
@@ -2651,7 +2674,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const s = event === 'SessionEnd' ? null : session(id);
     // What held the last turn comes back as a prompt: not the user's words.
     if (event === 'UserPromptSubmit' && s?.followup && typeof input.prompt === 'string' && input.prompt.trim() === s.followup.trim()) input = { ...input, prompt: undefined };
-    const output = (await handleHook(input)) as HookOutput | null;
+    const output = (await handleHook(input, isThere)) as HookOutput | null;
     if (!s) return null;
     if (output?.systemMessage) (s.later ??= []).push(`Tell your user: ${output.systemMessage}`);
     if (output?.decision === 'block') s.followup = output.reason;
@@ -3923,7 +3946,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
       }
     }
-    return (await Promise.all(checks)).flat();
+    const found: BrokenImport[][] = [];
+    // What is found later is told at the end of the turn: past the deadline the hook may be gone.
+    await Promise.race([Promise.all(checks.map(async (check, i) => void (found[i] = await check))), deadline]);
+    return found.flat();
   };
 
   /** `LocalGraph.nowhere`, but for the files that either branch is built on: `coop restack` looks for those by their name. `edited`: a file about to change, which can give what is looked for. */
@@ -5529,7 +5555,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           loadGraph();
         }
         if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin, oldGit });
-        else if (route === 'POST /hook') reply(res, { output: await answerHook(JSON.parse(await readBody(req)) as HookInput) });
+        else if (route === 'POST /hook') {
+          const isThere = async () => {
+            // A process that was held hears that the other side has closed only after a whole turn of its loop.
+            for (let i = 0; i < 2; i++) await new Promise((resolve) => setImmediate(resolve));
+            if (req.socket.readableEnded || req.socket.destroyed) throw new Error('the hook did not wait for its answer, and what it was to be told waits for the next one');
+          };
+          reply(res, { output: await answerHook(JSON.parse(await readBody(req)) as HookInput, isThere) });
+        }
         else if (route === 'GET /board') reply(res, board());
         else if (route === 'GET /view/key') reply(res, { key: viewKey });
         else if (route === 'GET /view/state') reply(res, await viewState((url.searchParams.get('focus') ?? '').split(',').filter(Boolean)));
