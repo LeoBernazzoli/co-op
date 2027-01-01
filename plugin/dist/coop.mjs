@@ -1412,7 +1412,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.6+b7c0bd66cc" : "dev";
+var BUILD = true ? "2.0.7+9eec15bdaa" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4107,12 +4107,15 @@ var LOCK_FILES = /* @__PURE__ */ new Map([
   ["uv.lock", "pyproject.toml"],
   ["pdm.lock", "pyproject.toml"],
   ["Pipfile.lock", "Pipfile"],
+  ["pixi.lock", "pixi.toml"],
   ["Cargo.lock", "Cargo.toml"],
   ["go.sum", "go.mod"],
+  ["flake.lock", "flake.nix"],
   ["Gemfile.lock", "Gemfile"],
   ["composer.lock", "composer.json"],
   ["pubspec.lock", "pubspec.yaml"],
   ["Podfile.lock", "Podfile"],
+  ["Package.resolved", "Package.swift"],
   ["mix.lock", "mix.exs"]
 ]);
 var baseName = (path) => path.slice(path.lastIndexOf("/") + 1);

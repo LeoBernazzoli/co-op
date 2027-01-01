@@ -132,14 +132,17 @@ function requiredFields(body: Node | undefined): Set<string> | null {
   return fields;
 }
 
+/** A constant typed as a function component: its props are the first type argument of `FC<Props>` or `FunctionComponent<Props>` (#674). */
+const COMPONENT_TYPE = /^(React\.)?(FC|FunctionComponent)$/;
+
 /**
  * What each top-level function asks of its callers (#85), and each type of its values (#202). `shapes` is `declaredFields(root)`.
- * What a function with overloads, or a constant with a type (`const parse: Parse = ...`), asks is written there and not in its own parameters.
- * shortcut: overloads, `React.FC<Props>`, `memo()` and `forwardRef()` are not read; add them if such a component is missed.
+ * What a function with overloads, or a constant with a type other than a function component (`const parse: Parse = ...`), asks is written there and not in its own parameters.
+ * shortcut: overloads, `memo()` and `forwardRef()` are not read; add them if such a component is missed.
  */
 export function signatures(root: Node, shapes: Map<string, Set<string> | null>): Map<string, Signature> {
   const bodies = new Map<string, Node>();
-  const functions: [string, Node][] = [];
+  const functions: [string, Node, Node?][] = [];
   const overloaded = new Set<string>();
   for (const statement of root.namedChildren) {
     const node = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement;
@@ -156,12 +159,16 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
       for (const declarator of node.namedChildren) {
         const id = declarator?.childForFieldName('name');
         const value = declarator?.childForFieldName('value');
-        if (id?.type === 'identifier' && !declarator?.childForFieldName('type') && (value?.type === 'arrow_function' || value?.type === 'function_expression')) functions.push([id.text, value]);
+        if (id?.type !== 'identifier' || (value?.type !== 'arrow_function' && value?.type !== 'function_expression')) continue;
+        const type = declarator?.childForFieldName('type');
+        // A constant typed as a function component still says what its props are; any other type on a constant says it instead of the parameters (#674).
+        if (type && !COMPONENT_TYPE.test(type.firstNamedChild?.childForFieldName('name')?.text ?? '')) continue;
+        functions.push([id.text, value, type ?? undefined]);
       }
     }
   }
   const found = new Map<string, Signature>();
-  for (const [name, fn] of functions) {
+  for (const [name, fn, declared] of functions) {
     if (overloaded.has(name)) continue;
     const list = fn.childForFieldName('parameters')?.namedChildren.filter((child): child is Node => child !== null && child.type !== 'comment' && child.childForFieldName('pattern')?.type !== 'this');
     if (!list) continue;
@@ -172,7 +179,8 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
       params.push(pattern.type === 'identifier' ? pattern.text : `argument ${params.length + 1}`);
     }
     const type = params.length ? list[0]?.childForFieldName('type')?.firstNamedChild : null;
-    const props = type?.type === 'object_type' ? requiredFields(type) : type?.type === 'type_identifier' ? requiredFields(bodies.get(type.text)) : null;
+    const ofType = (of: Node | null | undefined) => (of?.type === 'object_type' ? requiredFields(of) : of?.type === 'type_identifier' ? requiredFields(bodies.get(of.text)) : null);
+    const props = declared ? ofType(declared.firstNamedChild?.childForFieldName('type_arguments')?.firstNamedChild) : ofType(type);
     found.set(name, { params, props, max: list.some((param) => param.childForFieldName('pattern')?.type === 'rest_pattern') ? Infinity : list.length });
   }
   for (const [name, body] of bodies) {

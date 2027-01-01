@@ -1185,12 +1185,15 @@ const LOCK_FILES = new Map([
   ['uv.lock', 'pyproject.toml'],
   ['pdm.lock', 'pyproject.toml'],
   ['Pipfile.lock', 'Pipfile'],
+  ['pixi.lock', 'pixi.toml'],
   ['Cargo.lock', 'Cargo.toml'],
   ['go.sum', 'go.mod'],
+  ['flake.lock', 'flake.nix'],
   ['Gemfile.lock', 'Gemfile'],
   ['composer.lock', 'composer.json'],
   ['pubspec.lock', 'pubspec.yaml'],
   ['Podfile.lock', 'Podfile'],
+  ['Package.resolved', 'Package.swift'],
   ['mix.lock', 'mix.exs'],
 ]);
 
