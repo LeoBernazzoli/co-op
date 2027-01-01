@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
-import { applyTaskCall, mentionedFiles, withoutSecret } from '../packages/daemon/src/plan.ts';
+import { applyTaskCall, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -572,4 +572,24 @@ test('a path that no quotes make the same word in every shell is not written int
   assert.equal(shellPath('routes/$id.tsx'), "'routes/$id.tsx'");
   assert.equal(shellPath("docs/Don't.md"), `"docs/Don't.md"`);
   assert.match(noteMoved('bob', ['Q&A.md', 'b.ts'].map((path) => ({ path, merges: true }))), /They still merge with yours \(Q&A\.md, b\.ts\)\. .* coop adopt <file> b\.ts --from bob$/);
+});
+
+test('the title of a plan keeps the underscores and asterisks of the names in it', () => {
+  // Marks of Markdown are still removed.
+  for (const line of ['**Cart** totals', '_Cart_ totals', '*Cart* totals', '`Cart` totals', '**Cart totals**', '***Cart*** totals', '**_Cart_** totals']) {
+    assert.equal(planTitle(`# ${line}\n\nText.`), 'Cart totals', line);
+  }
+  for (const [line, title] of [
+    ['Rename user_id to account_id', 'Rename user_id to account_id'],
+    ['Load `__init__.py` once', 'Load __init__.py once'],
+    ['Load __init__.py once', 'Load __init__.py once'],
+    ['Support *.tsx files', 'Support *.tsx files'],
+    ['Support *.tsx and *.jsx files', 'Support *.tsx and *.jsx files'],
+    ['Match src/**/*.ts and dist/**/*.tsx', 'Match src/**/*.ts and dist/**/*.tsx'],
+    ['**Rename** `user_id` in `*_test.go`', 'Rename user_id in *_test.go'],
+    ['Update **`user_id`** and _private_field', 'Update user_id and _private_field'],
+    ['**Cart**: keep 2 * 3 * 4 intact', 'Cart: keep 2 * 3 * 4 intact'],
+  ]) {
+    assert.equal(planTitle(`# ${line}\n\nText.`), title, line);
+  }
 });

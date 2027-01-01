@@ -761,7 +761,25 @@ async function show(args: string[]): Promise<void> {
 async function mergeCheck(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--json'], 1);
   const json = flags.has('--json');
-  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? '', 'file'), from: flags.get('--from') ?? '' }, 90_000);
+  const target = rest[0] ? await nodeHere(rest[0], 'file') : '';
+  if (target) {
+    const repo = findRepo(process.cwd());
+    const file = repo ? statSync(join(repo.root, target), { throwIfNoEntry: false })?.isFile() : false;
+    if (!file) {
+      const { own, peers } = await board();
+      const changed = [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === target);
+      if (!changed) {
+        const message = `${target} is not a file of this checkout or a changed file (merge-check takes a file, not a declaration or folder)`;
+        if (json) {
+          console.log(JSON.stringify({ files: [], error: message }));
+          process.exitCode = 1;
+          return;
+        }
+        throw new Error(message);
+      }
+    }
+  }
+  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: target, from: flags.get('--from') ?? '' }, 90_000);
   if (json) {
     console.log(JSON.stringify(r));
     if (r.error) process.exitCode = 1;

@@ -167,7 +167,18 @@ const modifiersOf = (node: Node): string => node.children.filter((child) => /^(m
 function basesOf(node: Node, java: boolean): string[] {
   const lists = named(node).filter((child) => /^(superclass|super_interfaces|extends_interfaces|base_list)$/.test(child.type));
   const types = lists.flatMap((list) => named(list)).flatMap((item) => (item.type === 'type_list' ? named(item) : [item])).filter((item) => item.type !== 'argument_list');
-  const names = types.map((type) => plain(type.text).replace(/<.*/s, ''));
+  // Scene<Map<K, V>>.Input<T> contributes Scene.Input. Skip only the argument lists.
+  const names = types.map((type) => {
+    const text = type.text;
+    if (!text.includes('<')) return plain(text);
+    let name = '', from = 0;
+    for (const args of type.descendantsOfType(java ? 'type_arguments' : 'type_argument_list')) {
+      if (!args || args.startIndex - type.startIndex < from) continue; // nested in a list already skipped
+      name += text.slice(from, args.startIndex - type.startIndex);
+      from = args.endIndex - type.startIndex;
+    }
+    return plain(name + text.slice(from));
+  });
   const written = modifiersOf(node);
   const made = java ? /@(lombok\.(\w+\.)*)?(Data|Value|Getter|Setter|Builder|SuperBuilder|With|Accessors|Delegate|FieldNameConstants|StandardException|\w*Constructor)\b/.test(node.text) : /\bpartial\b/.test(written);
   return made ? [...names, '?'] : names;
@@ -502,8 +513,8 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       }
     }
     // The class it extends: in C# a name tells it from an interface.
-    const above = node.type !== 'class_declaration' ? undefined : java ? plain(node.childForFieldName('superclass')?.text.replace(/^extends\s/, '') ?? '').replace(/<.*/s, '') : bases[0];
-    if (above && bases.includes(above) && /^(?!I\p{Lu})\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(above)) for (const given of givenAbove(node, java)) use(`${above}.${above.slice(above.lastIndexOf('.') + 1)}`, given);
+    const above = node.type === 'class_declaration' && (!java || node.childForFieldName('superclass')) ? bases[0] : undefined;
+    if (above && /^(?!I\p{Lu})\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(above)) for (const given of givenAbove(node, java)) use(`${above}.${above.slice(above.lastIndexOf('.') + 1)}`, given);
   };
   const declare = (node: Node): void => {
     if (scopes.length > MAX_NESTED) return;
