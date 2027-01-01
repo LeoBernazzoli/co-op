@@ -6124,9 +6124,13 @@ function readableRust(source) {
     return token.startsWith("&") ? " ".repeat(token.length) : token;
   });
 }
+var PYTHON_LAZY_IMPORT = /^([ \t]*)lazy([ \t]+)(import|from)\b/gm;
+function withoutLazy(source) {
+  return source.replace(PYTHON_LAZY_IMPORT, (_, indent, gap, keyword) => indent + keyword + " ".repeat(4 + gap.length));
+}
 function readable(source, grammar, parser) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
-  if (grammar === "python") return withoutDefaults(source);
+  if (grammar === "python") return withoutDefaults(withoutLazy(source));
   if (grammar === "java") return withoutUnsupportedJava(source);
   if (grammar === "rust") return readableRust(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
