@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { text, visible, type Light, type PlanTask } from '@coop/protocol';
-import { ensureDaemon, ORIGINS, ping, request, serves, type Origin } from './client.ts';
+import { ensureDaemon, ORIGINS, request, serves, type Origin, type Running } from './client.ts';
 import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
 import { TOP_LEVEL, splitNodeId } from '@coop/graph/model';
 import {
@@ -314,15 +314,18 @@ async function daemonHere() {
   // Antigravity's keeps the daemon out of reach and `.git` read-only; no variable tells when it is on.
   const antigravity = Boolean(process.env.ANTIGRAVITY_AGENT);
   // Without the plugin options this command could start none that reaches the relay: a session still open on an older version keeps its own.
-  const running = await ping(repo, 300);
-  if (running && running.origin !== 'command' && !serves(running.build) && !(await resolveConfig(repo)).token) {
-    throw new Error(`a session here still runs co-op ${safeName(running.build.split('+')[0] ?? '')}, older than this command (${BUILD.split('+')[0]}). Start that session again, or open any file in a newer one, then run this again`);
-  }
+  let older = '';
+  const spares = async (running: Running): Promise<boolean> => {
+    if (running.origin === 'command' || (await resolveConfig(repo)).token) return false;
+    older = running.build;
+    return true;
+  };
   // Long enough for a slow or busy machine: it waits only until the daemon answers.
-  const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 10_000, origin: 'command' }).catch((error) => {
+  const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 10_000, origin: 'command', spares }).catch((error) => {
     if (!sandboxed && !antigravity) throw error;
     return null;
   });
+  if (older) throw new Error(`a session here still runs co-op ${safeName(older.split('+')[0] ?? '')}, older than this command (${BUILD.split('+')[0]}). Start that session again, or open any file in a newer one, then run this again`);
   if (!daemon && sandboxed) throw new Error(`Codex's sandbox keeps this command from co-op. Tell your user to allow it with prefix_rule(pattern=["coop"], decision="allow") in .codex/rules/coop.rules, then to start a new session`);
   if (!daemon && cursor) throw new Error('Cursor\'s sandbox keeps this command from co-op. Tell your user to add "coop" to terminalAllowlist in .cursor/permissions.json (with cursor-agent, "Shell(coop)" to permissions.allow in .cursor/cli.json)');
   if (!daemon && antigravity) throw new Error('could not reach co-op, which Antigravity\'s terminal sandbox prevents: run this command again outside the sandbox. To be asked no more, your user can allow command(coop) in Antigravity\'s permissions');

@@ -2,9 +2,10 @@
 // that starts with other settings replaces a daemon that has stale ones, and
 // `coop status` says why the relay link is down.
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
 import { WebSocketServer } from 'ws';
 import { resolveConfig, settingsDigest } from '../packages/daemon/src/config.ts';
@@ -143,15 +144,30 @@ test('a command without an invite leaves the daemon of a session on an older ver
   cpSync(new URL('../plugin/dist/', import.meta.url), old, { recursive: true });
   const script = join(old, 'coop.mjs');
   writeFileSync(script, readFileSync(script, 'utf8').replace(/"\d+\.\d+\.\d+\+[0-9a-f]{10}"/, '"1.0.0+old"'));
-  const session = developer('dana', world.clones.dana, relay, TOKEN, {}, script);
+  // While there is a file `silent`, it takes that away and never answers that request, as one that is busy for a moment.
+  const silent = join(old, 'silent');
+  writeFileSync(join(old, 'preload.mjs'), `import { existsSync, rmSync } from 'node:fs';
+    import { Server } from 'node:http';
+    const silent = ${JSON.stringify(silent)};
+    const emit = Server.prototype.emit;
+    Server.prototype.emit = function (event, ...args) {
+      if (event !== 'request' || !existsSync(silent)) return emit.call(this, event, ...args);
+      rmSync(silent);
+      return true;
+    };`);
+  const session = developer('dana', world.clones.dana, relay, TOKEN, { NODE_OPTIONS: `--import=${pathToFileURL(join(old, 'preload.mjs'))}` }, script);
   await session.stop();
   await session.hook('SessionStart');
   // The command asks once who runs here, for 0.3 seconds: on a slow machine a daemon that is still starting does not answer in that time.
   await waitFor(async () => (await relayLine(session)) === `connected to ${relay.url}`, { what: "the session's daemon to be ready" });
   const pid = daemonPid();
-  const refused = await developer('dana', world.clones.dana, relay, '').coop('who');
-  assert.match(refused.stderr, /a session here still runs co-op 1\.0\.0, older than this command \(\d+\.\d+\.\d+\)\. Start that session again, or open any file in a newer one, then run this again/);
-  assert.equal(daemonPid(), pid);
+  for (const busy of [false, true]) {
+    if (busy) writeFileSync(silent, '');
+    const refused = await developer('dana', world.clones.dana, relay, '').coop('who');
+    assert.match(refused.stderr, /a session here still runs co-op 1\.0\.0, older than this command \(\d+\.\d+\.\d+\)\. Start that session again, or open any file in a newer one, then run this again/);
+    assert.equal(daemonPid(), pid);
+    assert.ok(!existsSync(silent));
+  }
   // With one, its own daemon reaches the relay.
   const invited = developer('dana', world.clones.dana, relay, TOKEN);
   await waitFor(async () => (await relayLine(invited)) === `connected to ${relay.url}`, { what: "the command's daemon to connect" });
