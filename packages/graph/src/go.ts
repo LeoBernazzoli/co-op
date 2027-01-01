@@ -18,6 +18,26 @@ const ONE = new RegExp(String.raw`^\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, 's
 const MANY = new RegExp(String.raw`^(?:\[[^\]]*\]|map\[[^[\]]*\])\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, 'su');
 const CHANNEL = new RegExp(String.raw`^(?:<-\s*)?chan(?=\s|\*)\s*\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, 'su');
 
+/** The type text of a package variable's initializer when its syntax gives it (`&T{}`, `T{}`, `new(T)`, `make(chan T)`). */
+function initializerType(value: Node | undefined): string | undefined {
+  if (!value) return undefined;
+  const target = value.type === 'unary_expression' && value.childForFieldName('operator')?.text === '&'
+    ? value.childForFieldName('operand')
+    : value;
+  if (target?.type === 'composite_literal') {
+    const text = target.childForFieldName('type')?.text;
+    return text && goType(text) ? text : undefined;
+  }
+  if (target?.type === 'call_expression') {
+    const fn = target.childForFieldName('function')?.text;
+    const args = named(target.childForFieldName('arguments'));
+    const arg = args[0];
+    if (fn === 'make' && arg?.type === 'channel_type') return arg.text;
+    if (fn === 'new' && args.length === 1 && arg?.text && goType(arg.text) && !PREDECLARED.has(arg.text)) return arg.text;
+  }
+  return undefined;
+}
+
 /** The type named by the text of a type: `T`, `*T`, `pkg.T`, `T[int]`, or of its elements: `[]T`, `map[string]*T`, `<-chan T`. */
 export function goType(text: string): { of: string; name: string; many: boolean; channel?: true } | null {
   const [one, many, channel] = [ONE.exec(text), MANY.exec(text), CHANNEL.exec(text)];
@@ -381,11 +401,8 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
           const names = field(spec, 'name').map((name) => name.text);
           let type = spec.childForFieldName('type')?.text;
           if (!type && names.length === 1 && spec.type === 'var_spec') {
-            const call = named(spec.childForFieldName('value'))[0];
-            if (call?.type === 'call_expression' && call.childForFieldName('function')?.text === 'make') {
-              const arg = named(call.childForFieldName('arguments'))[0];
-              if (arg?.type === 'channel_type') type = arg.text;
-            }
+            const values = named(spec.childForFieldName('value'));
+            if (values.length === 1) type = initializerType(values[0]);
           }
           addAll(names, 'variable', range, () => visit(spec), type);
         }

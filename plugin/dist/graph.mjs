@@ -4771,6 +4771,22 @@ var NAME = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
 var ONE = new RegExp(String.raw`^\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, "su");
 var MANY = new RegExp(String.raw`^(?:\[[^\]]*\]|map\[[^[\]]*\])\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, "su");
 var CHANNEL = new RegExp(String.raw`^(?:<-\s*)?chan(?=\s|\*)\s*\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, "su");
+function initializerType(value) {
+  if (!value) return void 0;
+  const target = value.type === "unary_expression" && value.childForFieldName("operator")?.text === "&" ? value.childForFieldName("operand") : value;
+  if (target?.type === "composite_literal") {
+    const text = target.childForFieldName("type")?.text;
+    return text && goType(text) ? text : void 0;
+  }
+  if (target?.type === "call_expression") {
+    const fn = target.childForFieldName("function")?.text;
+    const args2 = named(target.childForFieldName("arguments"));
+    const arg = args2[0];
+    if (fn === "make" && arg?.type === "channel_type") return arg.text;
+    if (fn === "new" && args2.length === 1 && arg?.text && goType(arg.text) && !PREDECLARED.has(arg.text)) return arg.text;
+  }
+  return void 0;
+}
 function goType(text) {
   const [one, many, channel] = [ONE.exec(text), MANY.exec(text), CHANNEL.exec(text)];
   const found = one ?? many ?? channel;
@@ -5095,11 +5111,8 @@ function extractGo(root, check) {
           const names = field(spec, "name").map((name2) => name2.text);
           let type = spec.childForFieldName("type")?.text;
           if (!type && names.length === 1 && spec.type === "var_spec") {
-            const call = named(spec.childForFieldName("value"))[0];
-            if (call?.type === "call_expression" && call.childForFieldName("function")?.text === "make") {
-              const arg = named(call.childForFieldName("arguments"))[0];
-              if (arg?.type === "channel_type") type = arg.text;
-            }
+            const values = named(spec.childForFieldName("value"));
+            if (values.length === 1) type = initializerType(values[0]);
           }
           addAll(names, "variable", range, () => visit(spec), type);
         }

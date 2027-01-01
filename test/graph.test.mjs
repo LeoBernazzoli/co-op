@@ -3056,6 +3056,35 @@ test('a file eight times as large takes about eight times as long to read, whate
   }
 });
 
+test('Go: a variable of the package has the type of the value it is made with (#953)', async (t) => {
+  const ledger = 'package stock\n\ntype Ledger struct{ Name string }\n\nfunc (l *Ledger) Add(n int) {}\n\ntype Other struct{}\n\nfunc (o *Other) Add(n int) {}\n';
+  const use = (vars, body, [from, to] = ['(l *Ledger) Add', '(l *Ledger) Put'], head = 'package app\n') =>
+    told(t, { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/ledger.go': ledger, 'app/vars.go': `package app\n\nimport "shop/stock"\n\n${vars}\n` }, { 'stock/ledger.go': ledger.replace(from, to) }, head.startsWith('package app') ? 'app/use.go' : 'main.go', `${head}\n${body}\n`);
+  const add = 'func f() { led.Add(1) }';
+  for (const [vars, body] of [
+    // As today.
+    ['var led *stock.Ledger', add],
+
+    ['var led = &stock.Ledger{}', add],
+    ['var led = stock.Ledger{Name: "a"}', add],
+    ['var led = new(stock.Ledger)', add],
+    ['var (\n\tsize = 1\n\tled  = &stock.Ledger{}\n)', add],
+    ['var all = map[string]*stock.Ledger{}', 'func f() { all["a"].Add(1) }'],
+    ['var all = []*stock.Ledger{{Name: "a"}}', 'func f() { for _, led := range all { led.Add(1) } }'],
+  ]) assert.deepEqual(await use(vars, body), ['Ledger.Add'], `${vars}: ${body}`);
+  assert.deepEqual(await use('var led = &stock.Ledger{}', 'func f() { _ = led.Name }', ['Name string', 'Title string']), ['Ledger.Name'], 'a field');
+  assert.deepEqual(await use('var Led = &stock.Ledger{}', 'func main() { app.Led.Add(1) }', undefined, 'package main\n\nimport "shop/app"\n'), ['Ledger.Add'], 'from another package');
+  // Another value, or a type that is not a Ledger.
+  for (const [vars, body] of [
+    ['var led = &stock.Ledger{}', 'func f(led *other) { led.Add(1) }'],
+    ['var led = &stock.Ledger{}', 'func f() { led := open(); led.Add(1) }'],
+    ['var led = &stock.Other{}', add],
+    ['var led = []stock.Ledger{}', add],
+    ['var led = &struct{ stock.Other }{}', add],
+    ['var led = stock.Ledger{}.Name', add],
+  ]) assert.deepEqual(await use(vars, body), [], `${vars}: ${body}`);
+});
+
 test('Rust: what `use crate::stock::*` brings is told as if it were brought by its name', async (t) => {
   const stock = 'use std::collections::HashMap;\npub struct Item;\npub struct Level { pub on_hand: u32 }\nimpl Level { pub fn free(&self) -> u32 { 0 } pub fn new() -> Self { todo!() } }\npub enum Kind { In, Out }\npub const MAX: u32 = 1;\npub type Result<T, E = Level> = std::result::Result<T, E>;\npub fn open(a: u32) -> Level { todo!() }\n';
   const files = {
