@@ -101,20 +101,46 @@ export function mentionedFiles(text: string, files: string[]): string[] {
   }
 
   const found = new Set<string>();
-  // The text and the target of a Markdown link are two tokens.
-  for (const raw of text.replaceAll('](', ' ').match(/[A-Za-z0-9_@.+\-/[\]()]+/g) ?? []) {
-    // Shed what prose and Markdown wrap around a path: `./x.ts`, `(x.ts)`, `x.ts:42`, `x.ts.`
-    const token = raw
-      .replace(/^[([]+/, '')
-      .replace(/^\.\//, '')
-      .replace(/:\d+(?::\d+)?$/, '')
-      .replace(/[.,:;)\]]+$/, '');
-    if (!token.includes('.') && !token.includes('/')) continue;
-    if (exact.has(token)) found.add(token);
-    else {
-      const candidates = bySuffix.get(token);
-      if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
+  const match = (candidate: string): boolean => {
+    if (!candidate.includes('.') && !candidate.includes('/')) return false;
+    if (exact.has(candidate)) {
+      found.add(candidate);
+      return true;
     }
+    const candidates = bySuffix.get(candidate);
+    if (candidates?.length === 1 && candidates[0]) {
+      found.add(candidates[0]);
+      return true;
+    }
+    return false;
+  };
+  const stripLineSuffix = (value: string): string =>
+    value.replace(/^\.\//, '').replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '');
+  const tryToken = (raw: string): void => {
+    if (!raw.includes('.') && !raw.includes('/')) return;
+    const plain = stripLineSuffix(raw);
+    if (match(plain)) return;
+    // Shed outer Markdown emphasis, quotes and sentence punctuation before brackets, so `(shop)/cart.ts` and `[id]/page.tsx` stay intact.
+    const trimmed = stripLineSuffix(raw.replace(/^[*<"']+/, '').replace(/[*>"'.,:;!?]+$/, ''));
+    if (match(trimmed)) return;
+    const unwrapped = stripLineSuffix(
+      trimmed
+        .replace(/^[([]+/, '')
+        .replace(/[.,:;!?)\]]+$/, ''),
+    );
+    match(unwrapped);
+  };
+
+  // Backticked spans can name files with spaces, such as `my app/cart.ts`.
+  for (const span of text.matchAll(/`([^`\n]+)`/g)) {
+    const inner = span[1]?.trim();
+    if (inner) tryToken(inner);
+    if (found.size >= LIMITS.maxPlanNodes) return [...found].sort();
+  }
+
+  // The text and the target of a Markdown link are two tokens.
+  for (const raw of text.replaceAll('](', ' ').match(/[^\s`]+/g) ?? []) {
+    tryToken(raw);
     if (found.size >= LIMITS.maxPlanNodes) break;
   }
   return [...found].sort();

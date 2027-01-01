@@ -390,6 +390,32 @@ test('the files a plan names are found in prose, in code spans and in Markdown l
   assert.deepEqual(mentionedFiles('Change [the page](app/[id].tsx) and app/[id].tsx', files), ['app/[id].tsx']);
 });
 
+test('the files a plan names may contain spaces in code spans, accents, symbols or leading brackets (#880)', () => {
+  const noSpace = [
+    'app/routes/$postId.tsx',
+    'src/città.ts',
+    'src/日本.py',
+    'C#/Price.cs',
+    'app/[id].tsx',
+    '(shop)/cart.ts',
+    '[id]/page.tsx',
+    '~/cart.ts',
+    'src/a&b.ts',
+    "src/it's.ts",
+  ];
+  for (const file of noSpace) {
+    assert.deepEqual(mentionedFiles(`Change \`${file}\` first.`, [file]), [file], `backticks: ${file}`);
+    assert.deepEqual(mentionedFiles(`Change ${file} first.`, [file]), [file], `prose: ${file}`);
+  }
+  assert.deepEqual(mentionedFiles('Change `my app/cart.ts` first.', ['my app/cart.ts']), ['my app/cart.ts']);
+  assert.deepEqual(
+    mentionedFiles('Change `$postId.tsx` first.', ['app/routes/$postId.tsx', 'app/routes/postId.tsx']),
+    ['app/routes/$postId.tsx'],
+  );
+  assert.deepEqual(mentionedFiles('Change src/pay.ts, src/cart.ts.', ['src/pay.ts', 'src/cart.ts']), ['src/cart.ts', 'src/pay.ts']);
+  assert.deepEqual(mentionedFiles('Change `cart.ts` first.', ['a/cart.ts', 'b/cart.ts']), []);
+});
+
 test('a task list is rebuilt from calls that change one task at a time', () => {
   const tasks = new Map();
   assert.equal(applyTaskCall(tasks, 'TaskCreate', { subject: 'One' }, { task: { id: '7', subject: 'One' } }), true);

@@ -1418,7 +1418,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+bc6d71cd5e" : "dev";
+var BUILD = true ? "2.0.8+f3f8df38d7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5143,14 +5143,38 @@ function mentionedFiles(text2, files) {
     }
   }
   const found = /* @__PURE__ */ new Set();
-  for (const raw of text2.replaceAll("](", " ").match(/[A-Za-z0-9_@.+\-/[\]()]+/g) ?? []) {
-    const token = raw.replace(/^[([]+/, "").replace(/^\.\//, "").replace(/:\d+(?::\d+)?$/, "").replace(/[.,:;)\]]+$/, "");
-    if (!token.includes(".") && !token.includes("/")) continue;
-    if (exact.has(token)) found.add(token);
-    else {
-      const candidates = bySuffix.get(token);
-      if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
+  const match = (candidate) => {
+    if (!candidate.includes(".") && !candidate.includes("/")) return false;
+    if (exact.has(candidate)) {
+      found.add(candidate);
+      return true;
     }
+    const candidates = bySuffix.get(candidate);
+    if (candidates?.length === 1 && candidates[0]) {
+      found.add(candidates[0]);
+      return true;
+    }
+    return false;
+  };
+  const stripLineSuffix = (value) => value.replace(/^\.\//, "").replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, "");
+  const tryToken = (raw) => {
+    if (!raw.includes(".") && !raw.includes("/")) return;
+    const plain2 = stripLineSuffix(raw);
+    if (match(plain2)) return;
+    const trimmed = stripLineSuffix(raw.replace(/^[*<"']+/, "").replace(/[*>"'.,:;!?]+$/, ""));
+    if (match(trimmed)) return;
+    const unwrapped = stripLineSuffix(
+      trimmed.replace(/^[([]+/, "").replace(/[.,:;!?)\]]+$/, "")
+    );
+    match(unwrapped);
+  };
+  for (const span of text2.matchAll(/`([^`\n]+)`/g)) {
+    const inner = span[1]?.trim();
+    if (inner) tryToken(inner);
+    if (found.size >= LIMITS.maxPlanNodes) return [...found].sort();
+  }
+  for (const raw of text2.replaceAll("](", " ").match(/[^\s`]+/g) ?? []) {
+    tryToken(raw);
     if (found.size >= LIMITS.maxPlanNodes) break;
   }
   return [...found].sort();
