@@ -82,6 +82,12 @@ test('a scan starts two git processes when nothing changed, four when something 
   await waitFor(async () => (await alice.who()).graph.indexed === 5, { what: 'the new file in the code graph' });
   const lists = readFileSync(trace, 'utf8').slice(before).match(/start git .*ls-files --.*/g).map((line) => line.slice(line.indexOf('ls-files')));
   assert.deepEqual([...new Set(lists)], ['ls-files --cached -z']);
+
+  if (process.platform !== 'darwin') return;
+  // git takes one thread for the look that comes every 20 seconds, and not where somebody waits.
+  const looks = () => readFileSync(trace, 'utf8').match(/ start .* status .*/g).map((line) => line.includes('core.preloadIndex=false'));
+  await waitFor(() => looks().includes(true), { timeoutMs: 30_000, what: 'a look by itself' });
+  assert.ok(looks().filter((calm) => !calm).length > looks().filter(Boolean).length, `${looks()}`);
 });
 
 test('the differences of a branch that is checked out during a scan are not kept for the one that was left', { skip: process.platform === 'win32' && 'its git stands in as a shell script' }, async (t) => {

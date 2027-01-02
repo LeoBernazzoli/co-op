@@ -1180,9 +1180,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * answered by a scan that starts after they asked: what they then read is
    * never older than their question.
    */
-  const rescan = (): Promise<void> => {
+  const rescan = (calm = false): Promise<void> => {
     if (!scan) {
-      scan = scanOnce().finally(() => {
+      scan = scanOnce(calm).finally(() => {
         scan = null;
       });
       return scan;
@@ -1356,7 +1356,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** `again`: how often more when git writes the files meanwhile. */
-  const scanOnce = async (again = 3): Promise<void> => {
+  const scanOnce = async (calm: boolean, again = 3): Promise<void> => {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
@@ -1364,8 +1364,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const look = lookAtHead();
       // A switch of branch writes the files before it moves HEAD. What is read meanwhile is of two branches, and a teammate would hear that a conflict is gone (#477).
       const between = (): boolean => gitWrites() || headStamp() !== look.on;
-      const later = (): Promise<void> | void => (again > 0 ? sleep(100).then(() => scanOnce(again - 1)) : lookSoon());
-      const asked = treeStatus(repo.root);
+      const later = (): Promise<void> | void => (again > 0 ? sleep(100).then(() => scanOnce(calm, again - 1)) : lookSoon());
+      const asked = treeStatus(repo.root, calm);
       const refs = branchRefs(repo.root);
       const [{ branch, rebasing, head: at, untracked: listed, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head), refs)]);
       const fork = trunk?.base ?? null;
@@ -6128,7 +6128,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   void rescan();
   setInterval(() => {
-    void rescan();
+    void rescan(true);
     void joinBoard();
   }, RESCAN_MS);
   setInterval(() => {
