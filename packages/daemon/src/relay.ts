@@ -67,6 +67,8 @@ export const RELAY_NOT_CONFIRMED =
 export const REPOSITORY_FILE_NOT_VALID = "this repository's .coop.json is not valid JSON, or cannot be read: nothing in it counts, and coop adopt is off until it is fixed";
 export const INVITE_NOT_WHOLE = "an invite is set but it is not whole: paste the entire line, ws://...#... (a team token needs the relay's address too)";
 export const FILE_NOT_VALID = '~/.coop/config.json is not valid JSON, or cannot be read: it must look like { "team_token": "ws://...#...", "share_code": true }';
+/** Of a note or a decision, when nothing tells whether the relay has it. Run again it goes out with the same id, which every relay takes once. */
+export const NO_ANSWER = 'the relay did not answer in time, and may have done it all the same: run the same command again in a moment, nothing is done twice';
 export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY, RELAY_NOT_CONFIRMED, REPOSITORY_FILE_NOT_VALID, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
 
 /**

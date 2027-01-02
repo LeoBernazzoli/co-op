@@ -162,7 +162,7 @@ import {
   type TrialReport,
 } from './policy.ts';
 import { pushedBranches, pushedConflicts, type PushedBranch } from './pushed.ts';
-import { Relay } from './relay.ts';
+import { NO_ANSWER, Relay } from './relay.ts';
 import { duringMerge, duringRebase, needsGit, onMain, restack, type Checkout } from './restack.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
 import { clientIdPath, clientPlacePath, findRepo, lockPath, logPath, makeStateDir, nameOnDisk, placeOf, repoRelative, stateDir, statePath, stoppedPath, type Repo } from './repo.ts';
@@ -182,7 +182,8 @@ const INTENT_TTL_MS = 2 * 60 * 60_000;
 const REMEMBER_MS = 24 * 60 * 60_000;
 const MAX_LOG_BYTES = 1024 * 1024;
 const MAX_PLAN_FILE_BYTES = 256 * 1024;
-const SEND_TIMEOUT_MS = 4_000;
+/** Longer than the five seconds the relay waits for its database: what it then does is known here. */
+const SEND_TIMEOUT_MS = 7_000;
 const NOTE_HISTORY = 50;
 /** The most news told one by one at one tool call of plans for files changed here, and of edits that go on there; the rest is counted, the plans by teammate. */
 const MAX_SAME_NEWS = 4;
@@ -1827,7 +1828,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         decisions.delete(String(message.id));
         break;
       case 'decided':
-        awaitingDecided.get(message.id)?.(cleanText(message.error, 300));
+        awaitingDecided.get(message.id)?.(message.error === 'duplicate decision id' ? '' : cleanText(message.error, 300));
         break;
       case 'code-request': {
         const request = sanitizeCodeRequest(message);
@@ -1923,6 +1924,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- decisions ----------------------------------------------------------------------------
 
+  /** The ids of notes and decisions that the relay did not answer about, by what they say: see NO_ANSWER. shortcut: lost with this daemon, keep them in memory.json when that is met. */
+  const unsureIds = new Map<string, string>();
+
   /** Ask the relay for a change to the decisions and wait for its answer. */
   const askRelay = (id: string, message: Parameters<Relay['send']>[0]): Promise<string | undefined> => {
     if (!relay?.connected) return Promise.resolve('not connected to the relay');
@@ -1932,7 +1936,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         awaitingDecided.delete(id);
         resolve(error);
       };
-      const timer = setTimeout(() => done('the relay did not answer'), SEND_TIMEOUT_MS);
+      const timer = setTimeout(() => done(NO_ANSWER), SEND_TIMEOUT_MS);
       awaitingDecided.set(id, done);
       if (!relay?.send(message)) done('not connected to the relay');
     });
@@ -1973,9 +1977,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!body) return { ok: false, error: 'say what was decided' };
     const { node, error } = await resolveNode(query);
     if (!node) return { ok: false, error };
-    const id = randomBytes(9).toString('hex');
+    const said = JSON.stringify([node, body]);
+    const id = unsureIds.get(said) ?? randomBytes(9).toString('hex');
     const failed = await askRelay(id, { t: 'decide', id, node, text: body, commit: (await headCommit(repo.root)) ?? '' });
+    if (failed === NO_ANSWER) unsureIds.set(said, id);
     if (failed) return { ok: false, error: failed };
+    unsureIds.delete(said);
     // Whoever is working here took part in it: it is news only to later sessions and to others.
     for (const s of sessions.values()) for (const one of [s, ...(s.subagents?.values() ?? [])]) one.seen.add(`decision|${id}`);
     return { ok: true, node, id };
@@ -2066,14 +2073,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const long = tooLong(text, LIMITS.maxNoteLength);
     if (long) return Promise.resolve({ ok: false, online: 0, error: long });
     if (!relay?.connected) return Promise.resolve({ ok: false, online: 0, error: 'not connected to the relay' });
-    const id = randomBytes(9).toString('hex');
+    const said = JSON.stringify([to, about, text]);
+    const id = unsureIds.get(said) ?? randomBytes(9).toString('hex');
     return new Promise((resolve) => {
       const done = (result: SendResult) => {
         clearTimeout(timer);
         awaitingSent.delete(id);
+        // The relay has it from before, and does not say again who is there.
+        if (result.error === 'duplicate note id') result = { ok: true, online: (to === '@all' ? [...peers.values()] : called(to)).filter((peer) => peer.online).length };
+        if (result.error === NO_ANSWER) unsureIds.set(said, id);
+        else if (result.ok) unsureIds.delete(said);
         resolve(result);
       };
-      const timer = setTimeout(() => done({ ok: false, online: 0, error: 'the relay did not answer' }), SEND_TIMEOUT_MS);
+      const timer = setTimeout(() => done({ ok: false, online: 0, error: NO_ANSWER }), SEND_TIMEOUT_MS);
       awaitingSent.set(id, done);
       if (!relay?.send({ t: 'note', id, to: asSent(to), about, text })) done({ ok: false, online: 0, error: 'not connected to the relay' });
     });
@@ -5579,8 +5591,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             lostLink = true;
             // What was asked over this link gets no answer any more: nobody waits for one, or takes the teammate for silent.
             for (const { lost } of awaitingCode.values()) lost?.();
-            for (const done of awaitingSent.values()) done({ ok: false, online: 0, error: 'the relay did not answer' });
-            for (const done of awaitingDecided.values()) done('the relay did not answer');
+            for (const done of awaitingSent.values()) done({ ok: false, online: 0, error: NO_ANSWER });
+            for (const done of awaitingDecided.values()) done(NO_ANSWER);
           },
           log,
         },
