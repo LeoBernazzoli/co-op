@@ -628,7 +628,10 @@ interface Notice {
   again?: { topic: string; state: string; text: string };
   /** Of a conflict on lines that both wrote, for the one of the two that goes on: said in place of `text` while that teammate is at work too. */
   goOn?: string;
-  /** Of a trial: the branch here, the teammate and the file, and a digest of what does not merge, '' when that ended. Back on that branch, a session is not told the same again (#343). */
+  /**
+   * Of a trial: the branch here, the teammate and the file, and a digest of what does not merge, '' when that ended. Back on that branch, a session is not told the same again (#343).
+   * Of a file taken from them that moved: the version that was taken, and whether theirs still merges (#1052).
+   */
   tried?: { of: string; state: string };
   /** Of a conflict that is only between main and their version: told, and for as long as it holds, but no turn waits for it (#385). */
   main?: boolean;
@@ -2536,7 +2539,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           s.prompt = withoutSecret(input.prompt).replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           // The limit is there for a turn to end. In some agents a hold comes back as a prompt: that one is still the same turn.
-          if (!input.prompt.trimStart().startsWith('coop:')) s.holds = 0;
+          if (!input.prompt.trimStart().startsWith('coop:')) {
+            s.holds = 0;
+            // No turn ends on a newer version that does not merge without a word of it.
+            for (const [of, state] of s.heard ?? []) if (of.startsWith('taken|') && state.endsWith('|false')) s.heard?.delete(of);
+          }
           remember();
           publish();
         }
@@ -4667,7 +4674,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     );
   };
 
-  /** A file this branch is built on: is their version still the one that was taken? Said once per version of theirs. */
+  /** A file this branch is built on: is their version still the one that was taken? Said once for the version that was taken, and again when theirs merges no longer, or once more. */
   const checkAdopted = async (peerId: string, path: string): Promise<void> => {
     const peer = peers.get(peerId);
     const taken = () => stack.adopted(own.branch).find((entry) => entry.path === path && entry.from === peerId);
@@ -4676,10 +4683,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const user = fromName(peer);
     const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
     const prefix = `taken|${peerId}|${path}|`;
-    const say = (id: string, text: string, moved?: Notice['moved']) => {
+    const say = (id: string, text: string, moved?: Notice['moved'], state?: string) => {
       if (noticeIds.has(prefix + id)) return;
       notices = notices.filter((n) => !n.id.startsWith(prefix));
-      addNotice(prefix + id, text, false, moved && { moved });
+      addNotice(prefix + id, text, false, { ...(moved && { moved }), tried: { of: prefix, state: state ?? id } });
     };
     const theirs = light && (await theirVersion(peer, light));
     const left = theirs?.apart?.includes(item.hash) || hasLanded(peer, item);
@@ -4719,6 +4726,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       hash,
       `coop: ${user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(user)}`,
       trial ? { peerId, path, merges: conflictCount(trial) === 0 } : undefined,
+      `${own.branch}|${item.hash}|${trial && conflictCount(trial) === 0}`,
     );
   };
 

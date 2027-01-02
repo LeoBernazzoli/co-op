@@ -1,5 +1,6 @@
 // What agents are told of work that was taken from a teammate, by who took it and by whose it is (#218).
 import assert from 'node:assert/strict';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { git, run, waitFor } from './helpers.mjs';
@@ -89,6 +90,57 @@ test('a teammate who changes many files that were taken from them is one line, w
   const command = /coop adopt (src\S+(?: src\S+)*) --from bob/.exec(said[0])[1].split(' ');
   assert.deepEqual(command, paths.slice(1));
   assert.match(await alice.adopt(...command, '--from', 'bob'), /unmerged version of 5 files/);
+});
+
+/** alice has built on bob's cart.ts and pay.ts, and changed `b` of the first. `save` is his next version of one, with his own `b` if `clash`, and gives what she is told at her next call. */
+async function builtOnBob(t) {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART, 'src/pay.ts': CART });
+  let version = 0;
+  const save = async (path, clash = false) => {
+    const text = CART.replace('sum = 0', `sum = ${++version}`);
+    await bob.put({ [path]: clash ? text.replace('return 2', 'return 3') : text });
+    await sees(alice, path);
+    return alice.said();
+  };
+  await save('src/cart.ts');
+  await save('src/pay.ts');
+  await alice.adopt('--all', '--from', 'bob');
+  await alice.put({ 'src/cart.ts': readFileSync(join(alice.clone, 'src/cart.ts'), 'utf8').replace('return 2', 'return 22') });
+  return { alice, bob, save };
+}
+
+test('who built on a teammate is told once that their version moved, not at each save, and again when that changes (#1052)', async (t) => {
+  const { alice, save } = await builtOnBob(t);
+  let all = '';
+  const until = async (told, what) => (all += told + (what.test(told) ? '' : await alice.heard(what)));
+  await until(await save('src/cart.ts'), /src\/cart\.ts after you built on it\. It still merges/);
+  for (let i = 0; i < 4; i++) all += await save('src/cart.ts');
+  await until(await save('src/pay.ts'), /src\/pay\.ts after you built on it\. It still merges/);
+  await until(await save('src/cart.ts', true), /src\/cart\.ts after you built on it\. It no longer merges/);
+  for (let i = 0; i < 2; i++) all += await save('src/cart.ts', true);
+  assert.deepEqual(all.match(/\S+ after you built on it\. It \w+ \w+|file you built on moved/g), ['src/cart.ts after you built on it. It still merges', 'src/pay.ts after you built on it. It still merges', 'src/cart.ts after you built on it. It no longer']);
+  // Past the four files that are told of by name in five minutes.
+  await until(await save('src/cart.ts'), /file you built on moved/);
+
+  await alice.adopt('--all', '--from', 'bob');
+  await until(await save('src/cart.ts'), /file you built on moved/);
+  assert.match(await alice.said('PostToolUse', { session: 'later', tool: 'Bash' }), /src\/cart\.ts after you built on it\. It still merges/);
+});
+
+test('no turn ends on a version that does not merge, or on a file that moved away, without a word of it (#1052)', async (t) => {
+  const { alice, bob, save } = await builtOnBob(t);
+  const until = async (told, what) => what.test(told) || alice.heard(what);
+  await until(await save('src/pay.ts'), /src\/pay\.ts after you built on it\. It still merges/);
+  await until(await save('src/cart.ts', true), /src\/cart\.ts after you built on it\. It no longer merges/);
+  await save('src/cart.ts', true);
+  assert.match(await alice.said('Stop', {}), /your src\/cart\.ts does not merge with bob's unmerged version/);
+
+  await alice.hook('UserPromptSubmit', { prompt: 'go on' });
+  await until(await save('src/cart.ts', true), /src\/cart\.ts after you built on it\. It no longer merges|file you built on moved/);
+  rmSync(join(bob.clone, 'src/pay.ts'));
+  await bob.put({ 'src/pays.ts': CART });
+  await alice.heard(/bob deleted src\/pay\.ts|file you built on moved/);
+  assert.match(await alice.said('PostToolUse', { session: 'later', tool: 'Bash' }), /bob deleted src\/pay\.ts, which your branch is built on/);
 });
 
 test('the one whose work is taken file after file is told in full once, and again when the order of the merge changes', async (t) => {
