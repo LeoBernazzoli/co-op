@@ -1627,7 +1627,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+00141da1ac" : "dev";
+var BUILD = true ? "2.0.9+6339a8bb33" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -9838,7 +9838,7 @@ ${toLf(theirs.text)}
           const light = takenAt(one).some(({ from: from2 }) => from2 === peer.clientId) && peer.lights.find((light2) => light2.kind === "edit" && light2.path === one);
           if (light) await theirVersion(peer, light);
         }
-        const problem = unsafe ?? (inner.some((folder) => nameOnDisk(repo, join10(repo.root, path))?.startsWith(folder)) ? "is in another repository or worktree inside this checkout: coop only writes files that are part of the repository" : null) ?? (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? // Git does not say it of a file in a submodule, where neither a diff nor a commit of this repository would show what is written.
+        const problem = unsafe ?? (inner.some((folder) => nameOnDisk(repo, join10(repo.root, path))?.startsWith(folder)) ? "is in another repository or worktree inside this checkout: coop only writes files that are part of the repository" : null) ?? (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with ${mainName}, once their branch is merged` : null) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? // Git does not say it of a file in a submodule, where neither a diff nor a commit of this repository would show what is written.
         (ignored === null ? "is in a submodule, or git cannot say whether it ignores it: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? (!away && unseen.includes(path) ? "is marked in this checkout to be left alone (git update-index): git would show what coop writes there in no diff and no commit" : null) ?? takenElsewhere(peer, path);
         return problem ? { problem } : got.size && i < LIMITS.maxAdopted ? { asked: await ask(path) } : {};
       };
@@ -11871,7 +11871,7 @@ async function adopt(args) {
   }
   if (r.newer.length) {
     lines.push(
-      `${r.user}'s branch starts from a newer main than yours, and what you took does not build here: it goes with changes of that main, such as those in ${nameList(r.newer.map(safeName))}. They come with coop restack, at the latest once ${r.user}'s branch is on ${mainName}. Do not write them yourself or merge ${mainName} to get them, which can put lines in twice without a conflict: finish your task, and say in your final answer that the build here can fail until then.`
+      `${r.user}'s branch starts from a newer ${mainName} than yours, and what you took does not build here: it goes with changes of that ${mainName}, such as those in ${nameList(r.newer.map(safeName))}. They come with coop restack, at the latest once ${r.user}'s branch is on ${mainName}. Do not write them yourself or merge ${mainName} to get them, which can put lines in twice without a conflict: finish your task, and say in your final answer that the build here can fail until then.`
     );
   }
   const orphans = r.files.filter((file) => file.state === "orphan").map((file) => safeName(file.path));
