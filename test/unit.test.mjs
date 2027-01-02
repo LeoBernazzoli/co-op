@@ -428,6 +428,31 @@ test('the files a plan names are found in prose, in code spans and in Markdown l
   assert.deepEqual(mentionedFiles('Change [the page](app/[id].tsx) and app/[id].tsx', files), ['app/[id].tsx']);
 });
 
+test('a plan that names `Dockerfile` or `Makefile` names that file (#1130)', () => {
+  const files = ['Dockerfile', 'Makefile', 'build', 'bin/deploy', 'src/cart.ts'];
+  const found = (text) => mentionedFiles(text, files);
+  assert.deepEqual(found('Change `src/cart.ts` first'), ['src/cart.ts']);
+  assert.deepEqual(found('Run `deploy` at the end'), [], 'a command, not bin/deploy');
+  assert.deepEqual(found('Then build the image'), [], 'a word of a sentence, not the file called build');
+  assert.deepEqual(found('Change Dockerfile and Makefile.'), []);
+  assert.deepEqual(found('Change `Dockerfile` first'), ['Dockerfile']);
+  assert.deepEqual(found('Change `./Dockerfile` first'), ['Dockerfile']);
+  assert.deepEqual(found('Change `.\\Dockerfile` first'), ['Dockerfile']);
+  assert.deepEqual(found('1. **`Makefile`**: a target for the image'), ['Makefile']);
+  assert.deepEqual(found('Change `Dockerfile`, `Makefile` and `src/cart.ts`'), ['Dockerfile', 'Makefile', 'src/cart.ts']);
+});
+
+test('a backticked dotless name must identify an exact top-level file (#1130)', () => {
+  const files = ['Dockerfile', 'web/Dockerfile', 'bin/deploy', 'src/cart.ts'];
+  const found = (text) => mentionedFiles(text, files);
+  assert.deepEqual(found('Change `web/Dockerfile` and bin/deploy.'), ['bin/deploy', 'web/Dockerfile']);
+  assert.deepEqual(found('Run `deploy` and change Dockerfile.'), []);
+  assert.deepEqual(found('Change `dockerfile` and `missing` first.'), []);
+  assert.deepEqual(found('Change `@Dockerfile` first.'), []);
+  assert.deepEqual(found('Change `Dockerfile` first.'), ['Dockerfile']);
+  assert.deepEqual(mentionedFiles('Change `Dockerfile` first.', ['web/Dockerfile']), []);
+});
+
 test('the files a plan names may contain spaces in code spans, accents, symbols or leading brackets (#880)', () => {
   const noSpace = [
     'app/routes/$postId.tsx',
