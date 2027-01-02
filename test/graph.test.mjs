@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { before, test } from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import { trialMerge } from '../packages/daemon/src/merge.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
 import * as graphModule from '../packages/graph/src/index.ts';
 import { CodeGraph, TOP_LEVEL, isSupported, loadExtractor, loadGrammars, outermost, symbolsAt } from '../packages/graph/src/index.ts';
+import { testsAt } from '../packages/graph/src/model.ts';
 import { besideScript, goPackage, resolveAmong } from '../packages/graph/src/resolve.ts';
 import { LIMITS, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -86,6 +87,40 @@ test('declarations are read with their kind, lines and members', () => {
   assert.deepEqual(names('src/store/helpers.ts'), ['variable secret 1-1', 'function helper 2-4 exported'], '`export { helper }` marks the declaration');
   assert.equal(graph.file('src/store/Store.ts').defaultExport, 'Store');
   assert.equal(extract('notes.md', '# hello'), null, 'an unsupported language is not guessed at');
+});
+
+test('a test of TypeScript has a digest of its titles for a name, and is no declaration', () => {
+  const text = [
+    "describe('list', () => {",
+    "  it('sorts', () => {",
+    '    x();',
+    '  });',
+    '  it.skip(`sorts`, async () => {});',
+    "  it.each([1])('has %i', () => {});",
+    '  it(`has ${n}`, () => {});',
+    '});',
+    "describe.only('store', function () {",
+    "  test('sorts', { timeout: 5 }, () => {});",
+    '});',
+    "suite('other', () => {});",
+    'it(title, () => {});',
+    '',
+  ].join('\n');
+  const info = extract('a.test.ts', text);
+  assert.deepEqual(info.symbols, []);
+  assert.deepEqual(info.tests.map(({ title, startLine, endLine }) => [title, startLine, endLine]), [['list', 1, 8], ['sorts', 2, 4], ['sorts', 5, 5], ['store', 9, 11], ['sorts', 10, 10]]);
+  const [list, sorts, quoted, store, other] = info.tests.map(({ name }) => name);
+  assert.match(list, /^test [0-9a-f]{6}$/);
+  assert.match(sorts, new RegExp(`^${list}\\.[0-9a-f]{6}$`));
+  assert.equal(quoted, sorts, 'whatever its quotes');
+  assert.ok(other.startsWith(`${store}.`) && other.split('.')[1] !== sorts.split('.')[1], 'of another describe');
+  assert.deepEqual(extract('a.test.ts', `\n${text}`).tests.map(({ name }) => name), info.tests.map(({ name }) => name), 'wherever it is');
+  assert.equal(extract('a.test.ts', text, 'exports').tests, undefined);
+
+  const at = (...range) => testsAt(info, [range]).map((name) => info.tests.find((one) => one.name === name)?.title ?? name);
+  assert.deepEqual(testsAt(info, [[3, 3]]), [sorts]);
+  assert.deepEqual(at(13, 13), [TOP_LEVEL, 'store'], 'git conflicts where a test is added next to one that changed');
+  assert.deepEqual(at(8, 8), ['list', 'store', 'sorts']);
 });
 
 test('a change is named after the innermost declaration on its lines', () => {
@@ -329,6 +364,17 @@ test('decisions are told once each, a few at a time, with one framing line in th
   assert.equal(second[0], 'coop: decision about `main` in src/c.ts, which uses `run` (by alice, 3 days ago, 1 commit to that file since): "Calls run once."');
   assert.equal(second.length, 1, 'the framing came with the first');
   assert.equal(noteDecisions(s, hits, NOW), undefined);
+
+  // As the daemon asks: without those it was told, the newest first.
+  let left = Array.from({ length: 14 }, (_, i) => ({ ...hits[1], decision: decision(`m${i}`, 'src/m.ts', `Number ${i}.`) }));
+  const read = (more = []) => {
+    left = [...more, ...left].filter((hit) => !s.seen.has(`decision|${hit.decision.id}`));
+    return noteDecisions(s, left, NOW)?.match(/Number \d+|more decisions/g)?.length;
+  };
+  assert.deepEqual([read(), read(), read(), read(), read()], [4, 4, 4, undefined, undefined], 'nine in all, and with the last of them that there are more');
+  const newer = { ...hits[1], decision: decision('m14', 'src/m.ts', 'A newer one.') };
+  const other = { ...hits[1], decision: decision('n1', 'src/n.ts', 'Number 1 of another file.') };
+  assert.equal(read([newer, other]), 2, 'another file has its own, and of a newer one it is said that there is more');
 });
 
 test('the picture holds what is lit or decided, and what is one step away from it', async () => {
@@ -392,6 +438,9 @@ test('a folder with a # in its name changes the paths and nothing else', async (
   const lights = [{ nodeId: 'F#/src/App.tsx', path: 'F#/src/App.tsx', kind: 'edit', areas: [], symbols: ['App'], touchedAt: NOW }];
   const view = buildViewGraph({ now: NOW, people: [{ id: 'me', user: 'me', own: true, online: true, branch: 'b', what: '', updatedAt: NOW, plan: null, lights }], decisions: [], focus: [], graph: moved });
   assert.deepEqual(view.nodes.map((n) => [n.path, n.symbol, n.missing]), [['F#/src/App.tsx', 'App', false], ['F#/src/Toolbar.tsx', 'Toolbar', false]]);
+  lights[0].symbols = ['test "1/2 #3"'];
+  const titled = buildViewGraph({ now: NOW, people: [{ id: 'me', user: 'me', own: true, online: true, branch: 'b', what: '', updatedAt: NOW, plan: null, lights }], decisions: [], focus: [], graph: moved });
+  assert.deepEqual(titled.nodes.map((n) => [n.path, n.symbol, n.missing]), [['F#/src/App.tsx', 'test "1∕2 #3"', false]]);
 });
 
 test('the overlaps of the picture follow the rule of the stop, and are found before the picture is cut', async () => {
@@ -3614,6 +3663,35 @@ test('past the number of files that are read, an import still leads to the file 
   assert.equal(graph.code.symbol('z/price.ts#price'), null);
 });
 
+test('a file that is again as it was before its last change, as after a switch of branch and back, is not parsed again (#1081)', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-again-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const [one, two] = ['export const one = 1;\n', 'export const two = 2;\n'];
+  const parsed = [];
+  let loaded = false;
+  const loadGrammars = async () => {
+    const first = !loaded;
+    loaded = true;
+    return first;
+  };
+  const graph = new LocalGraph({ root }, { ...graphModule, loadGrammars }, (path, text) => (parsed.push(text), loaded ? extract(path, text) : null), () => {});
+  // A time of its own for each, as a switch of branch gives them.
+  const names = (text, at) => {
+    writeFileSync(join(root, 'a.ts'), text);
+    utimesSync(join(root, 'a.ts'), at, at);
+    graph.refresh('a.ts');
+    return graph.code.file('a.ts')?.symbols.map((symbol) => symbol.name);
+  };
+  assert.equal(names(one, 1), undefined, 'its language is not there yet');
+  await graph.sync();
+  assert.deepEqual(names(one, 2), ['one']);
+  assert.deepEqual(names(two, 3), ['two']);
+  assert.deepEqual(names(one, 4), ['one']);
+  assert.deepEqual(names(two, 5), ['two']);
+  assert.deepEqual(parsed, [one, one, two]);
+});
+
 test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
   const given = async (files, name = 'total') => {
     const root = mkdtempSync(join(tmpdir(), 'coop-index-'));
@@ -4616,6 +4694,42 @@ test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an anno
   for (const type of ['Annotated[str, Order]', 'Annotated[dict[str, Order], 1]', 'Annotated[list[Order], 1]', 'tuple[Order, ...]', 'type[Order]', 'Literal["Order"]']) assert.deepEqual(await one(type), [], type);
   for (const type of ['tuple[Order, str]', 'tuple[str, Order]', 'dict[str, Order]', 'Annotated[Order, 1]', 'list[tuple[Order, ...]]']) assert.deepEqual(await many(type), [], `${type}: its elements`);
   assert.deepEqual(await use('def pay(order: Annotated[Order, 1]):\n    return order.note'), [], 'another field');
+});
+
+test('Rust: of two lines with a `*`, the one whose module has the name is told', async (t) => {
+  const stock = 'pub fn open(a: u32) {}\npub struct Level { pub on_hand: u32 }\n';
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod both;\npub mod cart;\npub mod far;\npub mod other;\npub mod stock;\n',
+    'src/both.rs': 'pub fn open(a: u32) {}\n',
+    'src/far.rs': 'pub use serde::*;\n',
+    'src/other.rs': 'pub fn close() {}\npub enum Kind { In, Out }\n',
+    'src/stock.rs': stock,
+  };
+  const use = (text, from = 'open', to = 'load', more = {}, here = {}) => {
+    const all = { ...files, ...here };
+    return told(t, all, { 'src/stock.rs': all['src/stock.rs'].replace(from, to), ...more }, 'src/cart.rs', text);
+  };
+  const open = 'fn f() { open(1); }\n';
+  // As today.
+  assert.deepEqual(await use(`use crate::stock::*;\n${open}`), ['open']);
+  for (const head of ['use crate::stock::*;\nuse crate::other::*;\n', 'use crate::other::*;\nuse crate::stock::*;\n']) {
+    assert.deepEqual(await use(head + open), ['open'], head);
+    assert.deepEqual(await use(`${head}fn f(level: &Level) -> u32 { level.on_hand }\n`, 'on_hand', 'count'), ['Level.on_hand'], head);
+  }
+  // Another one has it too, or may have it.
+  for (const line of ['use crate::both::*;', 'use crate::far::*;', 'use serde::*;', 'use crate::other::Kind::*;']) assert.deepEqual(await use(`use crate::stock::*;\n${line}\n${open}`), [], line);
+  assert.deepEqual(await use(`use crate::stock::*;\nuse crate::other::*;\n${open}`, 'open', 'load', { 'src/other.rs': 'pub fn open(a: u32) {}\n' }), [], 'he moved it there');
+  assert.deepEqual(await use(`use crate::stock::*;\nuse crate::other::*;\nfn open(a: u32) {}\n${open}`), [], 'its own');
+  const two = 'use crate::stock::*;\nuse crate::other::*;\n';
+  assert.deepEqual(await use(`${two}use crate::helpers::*;\n${open}`, 'open', 'load', {}, { 'src/helpers.rs': 'pub fn wait() {}\n' }), ['open'], 'three');
+  assert.deepEqual(await use(two + open, 'a: u32', 'a: u32, b: u32'), ['open without b'], 'asks for more');
+  assert.deepEqual(await use(two + open, 'a: u32', 'a: u32, b: u32', { 'src/other.rs': 'pub fn open(a: u32) {}\n' }), [], 'asks for more, and another one has it');
+  assert.deepEqual(await use(`${two}fn f() { Level::new(1); }\n`, 'new', 'make', {}, { 'src/stock.rs': `${stock}impl Level { pub fn new(a: u32) {} }\n` }), ['Level.new'], 'a function of a type');
+  assert.deepEqual(await use(two + open, 'open', 'load', { 'src/other.rs': 'pub use crate::stock::load as open;\n' }), [], 'he passes it on there');
+  assert.deepEqual(await use(two + open, 'open', 'load', {}, { 'src/other.rs': 'make! { open }\n' }), [], 'a macro may write it');
+  assert.deepEqual(await use(`use crate::stock::*;\nuse crate::gone::*;\n${open}`), [], 'a module that is not there');
+  assert.deepEqual(await use(`${two}fn f() { print!("{}", open); }\n`), [], 'given to a macro');
 });
 
 test('Python: an import in `with suppress(ImportError)` is no break, nor one that a test wants to fail', async (t) => {

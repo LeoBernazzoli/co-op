@@ -148,7 +148,8 @@ test('merged after a branch that was built on it and deleted one of its files: r
     await wrote(bob, { 'src/cli.ts': LINES.replace('n5 = 5', 'n5 = 50'), 'src/a.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
     rmSync(join(ann.clone, 'src/cli.ts'));
     assert.equal((await ann.coop('adopt', '--all', '--from', 'bob')).code, 0);
-    writeFileSync(join(ann.clone, 'src/split.ts'), LINES.replace('n5 = 5', 'n5 = 50'));
+    // A part of it: with all of it there, git takes the file for moved, and so does restack.
+    writeFileSync(join(ann.clone, 'src/split.ts'), 'export const n5 = 50;\n');
     await waitFor(async () => /src\/cli\.ts/.test((await bob.coop('stack')).stdout), { what: 'bob to know that ann built on his work' });
     await git(ann.clone, 'add', '-A');
     for (const dev of [ann, bob]) await git(dev.clone, 'commit', '--quiet', '-am', dev.name);

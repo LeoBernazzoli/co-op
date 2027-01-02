@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
-import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, gateWrote, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, readable, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -189,6 +189,39 @@ test('edit gate: deny once, then pass and report the overlap', () => {
   assert.deepEqual(second.overlapWith, ['client-alice']);
   const third = gateEdit(session, 'a.ts', hits, NOW);
   assert.deepEqual(third, { note: undefined, overlapWith: [] });
+});
+
+test('two edits of different tests pass, and with an older version on either side they meet as before', () => {
+  const [mine, hers] = ['test aaaaaa.111111', 'test aaaaaa.222222'];
+  const stopped = (symbols, tests) => Boolean(gateEdit(newSessionState(), 'a.test.ts', hitsOn('a.test.ts', [peer({}, { path: 'a.test.ts', symbols })], NOW), NOW, ['(top level)'], { forecasts: new Map(), editKey: '', tests: tests && { names: tests, said: [] } }).deny);
+  assert.equal(stopped(['(top level)', hers], [mine]), false);
+  assert.equal(stopped(['(top level)', mine], [mine]), true, 'the same test');
+  assert.equal(stopped(['(top level)', 'test aaaaaa'], [mine]), true, 'the describe around it');
+  assert.equal(stopped([hers, '(top level)'], [mine]), false, 'she changed other top-level code too');
+  assert.equal(stopped([hers, '(top level)'], [mine, '(top level)']), true, 'both did');
+  assert.equal(stopped(['(top level)'], [mine]), true, 'from an older version');
+  assert.equal(stopped(['(top level)', hers]), true, 'as an older version reads it');
+});
+
+test('of a change that a command made, different tests are different parts, and the same code is said only where both sides name it', () => {
+  const [mine, hers] = ['test aaaaaa.111111', 'test aaaaaa.222222'];
+  const note = (theirs, ours) => gateWrote(newSessionState(), 'a.test.ts', hitsOn('a.test.ts', [peer({}, { path: 'a.test.ts', symbols: theirs })], NOW), NOW, ours).note;
+  assert.doesNotMatch(note(['(top level)', hers], ['(top level)', mine]), /is now changed here/);
+  assert.match(note(['(top level)', mine], ['(top level)', mine]), /teammates are changing the same code too/);
+  assert.match(note(undefined, ['f']), /teammates are changing it too/);
+});
+
+test('a test is read by its title, and a note is no longer for it than without tests', () => {
+  const here = [{ name: 'test aaaaaa', title: 'list' }, { name: 'test aaaaaa.111111', title: 'sorts "all" of them by name' }];
+  const read = (names, brief) => readable(names, here, brief);
+  assert.deepEqual(read(['(top level)', 'f', 'test aaaaaa', 'test aaaaaa.111111']), ['f', 'test "sorts \'all\' of them by name"'], 'not the describe around it too');
+  assert.deepEqual(read(['test aaaaaa.222222', 'test bbbbbb', '(top level)']), ['(top level)', 'a test']);
+  assert.deepEqual(read(['f', '(top level)']), ['f', '(top level)']);
+  for (const names of [['(top level)', 'test aaaaaa.111111'], ['(top level)', 'test bbbbbb'], ['(top level)', 'test aaaaaa.111111', 'test bbbbbb'], ['test bbbbbb', '(top level)']]) {
+    const [said, ...more] = read(names, true);
+    assert.deepEqual(more, []);
+    assert.ok(`\`${said}\``.length <= 'imports and top-level code'.length && !/aaaaaa|bbbbbb/.test(said), said);
+  }
 });
 
 test('no message names `coop show` for a file whose name says it holds secrets: it is always refused', () => {

@@ -327,7 +327,7 @@ test("a session of the program grok, which runs Claude Code's plugins without th
 test('a lock left beside an index of co-op by a git that was killed goes when the daemon starts', async (t) => {
   const { dev } = await start(t, ['alice']);
   const alice = dev('alice');
-  const locks = ['base', 'restack'].map((name) => join(alice.clone, '.git/coop', `${name}.index.lock`));
+  const locks = ['base.index', 'restack.index', 'scan.index.new'].map((name) => join(alice.clone, '.git/coop', `${name}.lock`));
   mkdirSync(join(alice.clone, '.git/coop'));
   for (const lock of locks) writeFileSync(lock, '');
   await alice.hook('SessionStart');

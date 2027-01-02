@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
-import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt } from '@coop/graph/model';
+import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, isTestName, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt, testsAt } from '@coop/graph/model';
 import { byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
@@ -481,6 +481,8 @@ export class LocalGraph {
   private stats = new Map<string, string>();
   private queue: string[] = [];
   private pumping = false;
+  /** By path, what was read of its text as it is now and as it was before, by their hashes: after a switch of branch often comes the one back. */
+  private versions = new Map<string, { hash: string; info: FileInfo | null }[]>();
   private total = 0;
   private leftOut = 0;
   private baseVersions = new Map<string, FileInfo | null>();
@@ -650,7 +652,15 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     const before = [...also].filter((file) => file.endsWith('.rs') && !this.graph.has(file));
     const among = before.length ? new Set([...this.known, ...before]) : undefined;
-    for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
+    for (let item of this.inspect(path, text, 'imports')?.imports ?? []) {
+      if (item.globs) {
+        // Of two or more `use module::*`, the one whose module has the name. `settled` asks the others again.
+        const files = item.globs.map((from) => this.graph.resolve(path, from, among));
+        const having = new Set(files.filter((file) => file && this.graph.origin(file, rootSymbol(item.imported)).symbol));
+        if (having.size !== 1) continue;
+        const isIt = (_: string, i: number) => having.has(files[i] as string | null);
+        item = { ...item, from: item.globs.find(isIt) as string, globs: item.globs.filter((from, i) => !isIt(from, i)) };
+      }
       const source = this.graph.resolve(path, item.from, among);
       if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`, among)) continue;
       const root = rootSymbol(item.imported);
@@ -985,6 +995,8 @@ export class LocalGraph {
           const cut = from.lastIndexOf('::');
           return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
         };
+        // Another `use module::*` may bring the name too, now or after the merge.
+        uses = uses.filter((item) => !item.globs?.some((from) => stands(path, from, rootSymbol(item.imported))));
         return names.filter((name) => uses.some((item) => item.imported === name.replace(/\(.*/s, '') && leads(item)) && (asks || name.endsWith(')') || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported), variants)));
       }
       if (types) {
@@ -1409,15 +1421,15 @@ export class LocalGraph {
     return found;
   }
 
-  /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
-  async sync(): Promise<void> {
-    const known = await knownFiles(this.repo.root);
+  /** Look at the whole repository again: new and removed files, and anything changed behind our back. `untracked`: see `knownFiles`. */
+  async sync(untracked?: string[]): Promise<void> {
+    const known = await knownFiles(this.repo.root, untracked);
     this.known = known;
     const sources = known.filter(this.supported);
     const files = sources.slice(0, MAX_FILES);
     try {
       // What was looked at without its grammar, a first file in a new language, is looked at again.
-      if (await this.loadGrammars(sources)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
+      if (await this.loadGrammars(sources)) for (const seen of [this.stats, this.versions, this.baseVersions, this.checked]) seen.clear();
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
@@ -1430,6 +1442,7 @@ export class LocalGraph {
       this.stats.delete(path);
       this.graph.delete(path);
     }
+    for (const path of this.versions.keys()) if (!present.has(path)) this.versions.delete(path);
     this.total = files.length;
     this.leftOut = sources.length - files.length;
     this.queue = files;
@@ -1475,6 +1488,7 @@ export class LocalGraph {
       signature = `${stat.mtimeMs}:${stat.size}`;
     } catch {
       this.stats.delete(path);
+      this.versions.delete(path);
       this.graph.delete(path);
       return;
     }
@@ -1482,12 +1496,17 @@ export class LocalGraph {
     this.stats.set(path, signature);
     let info: FileInfo | null = null;
     try {
-      info = this.extract(path, readFileSync(join(this.repo.root, path), 'utf8'));
+      const text = readFileSync(join(this.repo.root, path), 'utf8');
+      const hash = createHash('sha1').update(text).digest('base64url');
+      const before = this.versions.get(path) ?? [];
+      // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
+      const now = before.find((one) => one.hash === hash) ?? { hash, info: JSON.parse(JSON.stringify(this.extract(path, text))) as FileInfo | null };
+      this.versions.set(path, [now, ...before.filter((one) => one !== now)].slice(0, 2));
+      info = now.info;
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
-    // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
-    if (info) this.graph.set(path, JSON.parse(JSON.stringify(info)) as FileInfo);
+    if (info) this.graph.set(path, info);
     else this.graph.delete(path);
   }
 
@@ -1523,17 +1542,20 @@ export class LocalGraph {
       for (const name of outermost(current)) names.add(name);
       if (names.size === 0) names.add(TOP_LEVEL);
     } else {
-      if (current) for (const name of symbolsAt(current, hunks.newRanges, LIMITS.maxSymbols)) names.add(name);
+      if (current) for (const name of testsAt(current, hunks.newRanges)) names.add(name);
       if (current && hunks.added.some(([first, last]) => betweenDeclarations(current, first - 1, last + 1))) names.add(TOP_LEVEL);
       if (base && hunks.oldRanges.length > 0) {
         const before = await this.baseVersion(base, path);
-        if (before) for (const name of symbolsAt(before, hunks.oldRanges, LIMITS.maxSymbols)) names.add(name);
+        if (before) for (const name of testsAt(before, hunks.oldRanges)) names.add(name);
         else if (!current) return undefined;
       }
     }
     if (names.size === 0) return undefined;
-    const ordered = [...names].filter((name) => name !== TOP_LEVEL);
-    if (names.has(TOP_LEVEL)) ordered.push(TOP_LEVEL);
+    const ordered = [...names].filter((name) => name !== TOP_LEVEL && !isTestName(name));
+    const tests = [...names].filter(isTestName);
+    // Too many to name: as an older version, which has `(top level)` for them all. It is there in any case, for the older ones: see `meant`.
+    if (tests.length && ordered.length + tests.length + 1 < LIMITS.maxSymbols) return names.has(TOP_LEVEL) ? [...ordered, ...tests, TOP_LEVEL] : [TOP_LEVEL, ...ordered, ...tests];
+    if (names.has(TOP_LEVEL) || tests.length) ordered.push(TOP_LEVEL);
     return ordered.slice(0, LIMITS.maxSymbols);
   }
 
@@ -1541,8 +1563,9 @@ export class LocalGraph {
    * Which declarations an edit is about to touch: where the text an Edit replaces is in the
    * file as it is now, or what a Write leaves different in it. Null when that cannot be told
    * (a notebook, a text that is not there or not known): the whole file is then assumed.
+   * `tests`: name these too, to compare with a light that does.
    */
-  editTargets(tool: string, input: Record<string, unknown>, path: string): string[] | null {
+  editTargets(tool: string, input: Record<string, unknown>, path: string, tests = false): string[] | null {
     if (!this.supported(path)) return null;
     const edits: { old: unknown; now: unknown; all: unknown }[] =
       tool === 'Edit'
@@ -1622,7 +1645,8 @@ export class LocalGraph {
     if (ranges.some(([first, last]) => last - first > MAX_LINES_PER_RANGE)) return null;
     // A range that ends before it starts is an insertion. It counts as a change to the lines around it: a decorator belongs to the
     // one below. No declaration is on line 0.
-    const names = symbolsAt(info, ranges.map(([first, last]) => (last < first ? [last, first] : [first, last])), Infinity);
+    const touched = ranges.map(([first, last]): [number, number] => (last < first ? [last, first] : [first, last]));
+    const names = tests ? testsAt(info, touched) : symbolsAt(info, touched, Infinity);
     if (!names.includes(TOP_LEVEL) && (top || ranges.some(([first, last]) => last < first && betweenDeclarations(info, last, first)))) names.push(TOP_LEVEL);
     // All of them: one left out would let through an edit of what a teammate is changing.
     return names;

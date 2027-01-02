@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { CLONE, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+import { ALICE, BOB, FILES, FLOW, NOTE, setup as built } from './three.mjs';
 
 const START = ['one', 'two', 'three', 'four', 'five', 'six'].map((name) => `export function ${name}() {\n  return '${name}'\n}\n`).join('\n');
 const [WAS, NOW] = ['src/a.ts', 'app/a.ts'];
@@ -210,4 +211,106 @@ test('in a partial clone: a file moved as it was is found, and nothing is downlo
   await edit(bob, WAS, 'three', ann);
   await hears(bob, SAID);
   assert.equal(await missing(), 1);
+});
+
+/** Alice builds on bob's file, his branch lands, and main has the file in another folder: moved by somebody, or by him in review. */
+async function movedAfter(t, { inReview = false, bobs = BOB, alices = ALICE, lands = 'bob' } = {}) {
+  const w = await built(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const moved = 'lib/flow.ts';
+  const move = async (dir) => {
+    mkdirSync(join(dir, 'lib'), { recursive: true });
+    await git(dir, 'mv', FLOW, moved);
+  };
+  await w.write(bob, FLOW, bobs);
+  await w.write(bob, NOTE, 'export const note = 2\n');
+  await w.commit(bob);
+  await w.adopt(alice, '--all', '--from', 'bob');
+  if (alices !== bobs) await w.write(alice, FLOW, alices);
+  await w.commit(alice);
+  if (inReview) await move(bob.clone).then(() => w.commit(bob));
+  await w.land(w[lands], []);
+  if (!inReview) {
+    await move(w.seed);
+    await git(w.seed, 'commit', '-qm', 'the lib folder');
+    await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  }
+  await git(alice.clone, 'fetch', '-q');
+  return { ...w, moved, move };
+}
+
+for (const inReview of [false, true]) {
+  test(`coop restack: work that is on main in a file ${inReview ? 'its author moved in review' : 'somebody moved since'} has landed, and merges`, async (t) => {
+    const w = await movedAfter(t, { inReview });
+    const result = await w.restack(w.alice);
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(result.files.map(({ path, landed }) => [path, landed]), [[FLOW, true], [NOTE, true]]);
+    assert.equal(w.read(w.alice, w.moved), ALICE);
+    assert.equal(existsSync(join(w.alice.clone, FLOW)), false);
+    assert.deepEqual(await w.stack(w.alice), {}, 'she waits for nothing');
+  });
+}
+
+test('coop restack: the same when this branch moved the file there too', async (t) => {
+  const w = await movedAfter(t);
+  await w.move(w.alice.clone);
+  await w.commit(w.alice);
+  const result = await w.restack(w.alice);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.deepEqual([w.read(w.alice, w.moved), result.carried], [ALICE, []]);
+});
+
+test('coop restack: lines of a moved file that are not in the merge are told with the name it has now', async (t) => {
+  // One of his lines changed back, the others kept.
+  const w = await movedAfter(t, { alices: BOB.replace('function flow(options)', 'function flow()') });
+  const { stdout } = await w.alice.coop('restack');
+  assert.match(stdout, /git diff origin\/main -- lib\/flow\.ts/);
+});
+
+for (const landed of [false, true]) {
+  test(`coop restack: main moved the file and that came in here before the teammate landed${landed ? ', and then landed in another shape' : ''} (#1073)`, async (t) => {
+    const w = await built(t, ['alice', 'bob']);
+    const { alice, bob } = w;
+    await w.write(bob, FLOW, BOB);
+    await w.commit(bob);
+    await w.adopt(alice, '--all', '--from', 'bob');
+    await w.write(alice, FLOW, ALICE);
+    await w.commit(alice);
+    mkdirSync(join(w.seed, 'lib'));
+    await git(w.seed, 'mv', FLOW, 'lib/flow.ts');
+    await git(w.seed, 'commit', '-qm', 'the lib folder');
+    await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+    await git(alice.clone, 'fetch', '-q');
+    await git(alice.clone, 'merge', '-q', '--no-edit', 'origin/main');
+    assert.equal(w.read(alice, 'lib/flow.ts'), ALICE);
+    assert.deepEqual(await w.stack(alice), { bob: [FLOW] }, 'his work is still to come');
+    await w.land(bob);
+    const result = await w.restack(alice, ...(landed ? ['--landed', 'bob'] : []));
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(result.files.map((file) => [file.path, file.landed, file.share]), [[FLOW, true, 1]]);
+    assert.deepEqual([w.read(alice, 'lib/flow.ts'), existsSync(join(alice.clone, FLOW))], [ALICE, false]);
+    assert.deepEqual(await w.stack(alice), {}, 'she waits for nothing');
+  });
+}
+
+test('coop restack: the branch that was built on, when the other one landed first and main then moved the file, keeps what it changed since (#1073)', async (t) => {
+  const w = await movedAfter(t, { lands: 'alice' });
+  const { bob } = w;
+  const since = (text) => text.replace('  openStore(options)\n', '  openStore(options, readOnly)\n');
+  await w.write(bob, FLOW, since(BOB));
+  await w.commit(bob);
+  await git(bob.clone, 'fetch', '-q');
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.deepEqual(result.files.map((file) => [file.path, file.role, file.landed]), [[FLOW, 'given', true], [NOTE, 'given', true]]);
+  assert.deepEqual([w.read(bob, w.moved), existsSync(join(bob.clone, FLOW)), result.moved, result.undone], [since(ALICE), false, [], []]);
+});
+
+test('a plain merge of a main that moved the file ends what was built on it', async (t) => {
+  // Little of it is his: git pairs the two names in a merge that knows nothing of his version.
+  const bobs = FILES[FLOW].replace('check()', 'checkEverything()');
+  const w = await movedAfter(t, { bobs, alices: bobs });
+  await git(w.alice.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  await w.alice.who();
+  assert.deepEqual(await w.stack(w.alice), {});
 });

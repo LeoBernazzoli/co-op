@@ -333,6 +333,8 @@ test('merge-check gives advice for deleted files, lock files and line conflicts'
     'src/removed-there.ts': 'export const there = 1;\n',
     'package-lock.json': '{ "version": "1.0.0" }\n',
     'nested/pnpm-lock.yaml': 'lockfileVersion: "1"\n',
+    'bun.lockb': '\0 1\n',
+    'logo.png': '\0 1\n',
     'src/same.ts': 'export const same = 1;\n',
   };
   const mixed = await makeWorld(files, ['ann', 'ben']);
@@ -343,7 +345,7 @@ test('merge-check gives advice for deleted files, lock files and line conflicts'
     mixed.cleanup();
   });
 
-  for (const file of ['src/left.ts', 'src/right.ts', 'package-lock.json', 'nested/pnpm-lock.yaml']) {
+  for (const file of ['src/left.ts', 'src/right.ts', 'package-lock.json', 'nested/pnpm-lock.yaml', 'bun.lockb', 'logo.png']) {
     write(ann, file, files[file].replace('1', '2'));
     write(ben, file, files[file].replace('1', '3'));
   }
@@ -382,14 +384,21 @@ test('merge-check gives advice for deleted files, lock files and line conflicts'
   });
 
   await t.test('lock files are regenerated rather than edited by hand', async () => {
-    for (const file of ['package-lock.json', 'nested/pnpm-lock.yaml']) {
+    // A binary one too, of which the agent was told that it will conflict.
+    for (const file of ['package-lock.json', 'nested/pnpm-lock.yaml', 'bun.lockb']) {
       const stdout = await check(file);
-      assert.match(stdout, /conflict/);
+      assert.match(stdout, file === 'bun.lockb' ? /git cannot merge it, so it conflicts unless both versions are the same/ : /unmerged version: 1 conflict/);
       assert.match(stdout, lock);
       assert.match(stdout, /whoever merges second.*package manager.*install again/i);
       assert.doesNotMatch(stdout, lines);
       assert.ok(!stdout.includes(adopt));
     }
+  });
+
+  await t.test('a picture that could not be tried is not taken for a clean merge', async () => {
+    const stdout = await check('logo.png');
+    assert.match(stdout, /not tried \(your logo\.png is a binary file\)\n\ngit may find a conflict at the merge in a file that was not tried: say so/);
+    assert.doesNotMatch(stdout, lock);
   });
 
   await t.test('line conflicts and clean merges keep their advice', async () => {
@@ -437,6 +446,32 @@ test('merge-check refuses a name that is no file (#967)', async () => {
   await waitFor(async () => (await bob.coop('show', 'src/hers.css')).code === 0, { what: 'a file only alice has' });
   for (const name of ['b.ts', 'C#/notes.txt', 'src/hers.css']) assert.equal((await bob.coop('merge-check', name)).code, 0, name);
   assert.equal((await bob.coop('merge-check')).code, 0);
+});
+
+test('a changed file typed in another case is the changed file', async () => {
+  // Said to have no change, a file in another case was taken for one without a conflict.
+  assert.match((await bob.coop('merge-check', 'SRC/A.ts')).stdout, /^src\/a\.ts with alice's unmerged version: 1 conflict/);
+  assert.match((await inSrc('merge-check', './A.ts')).stdout, /^src\/a\.ts with alice's unmerged version: 1 conflict/);
+  assert.match((await bob.coop('show', 'src/Theirs.css')).stdout, /^coop: alice's unmerged version of src\/theirs\.css/);
+});
+
+test('a name with an @ is that person, and a name that is no file is refused with what to type', async () => {
+  assert.equal((await bob.coop('show', 'src/a.css', '--from', '@alice')).code, 0);
+  assert.equal((await bob.coop('msg', 'send', '@alice', 'hello')).code, 0);
+  assert.match((await bob.coop('show', 'src/a.css', '--from', '@zed')).stderr, /nobody called zed is on the board/);
+
+  for (const name of ['src', 'alice', 'src/a.css#a', 'alice:src/a.css']) {
+    const { code, stderr } = await bob.coop('adopt', name, '--from', 'alice');
+    assert.equal(code, 1, name);
+    assert.match(stderr, /[^.]\. Name a file as coop who lists it: coop adopt takes whole files, or with --all --from <user> all/, name);
+  }
+  assert.match((await bob.coop('show', 'alice')).stderr, /no teammate has unmerged changes to alice\. Name a file as coop who lists it, and whose version with --from/);
+  assert.doesNotMatch((await bob.coop('show', 'b.ts')).stderr, /Name a file/);
+
+  write(alice, 'src/n#1.css', 'n {}\n');
+  await alice.who();
+  await waitFor(async () => (await bob.who()).peers.some((peer) => peer.lights.some((light) => light.path === 'src/n#1.css')), { what: 'a file with a # in its name' });
+  assert.match((await bob.coop('show', 'src/n#1.css')).stdout, /^coop: alice's unmerged version of src\/n#1\.css/);
 });
 
 test('with --json, adopt --drop and decisions answer in JSON, also when something is wrong', async () => {
