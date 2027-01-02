@@ -292,3 +292,25 @@ test('merge-check --from answers for that teammate, whatever another one changed
   await waitFor(async () => /carol changed the same files but did not switch on code sharing/.test(await check('carol')), { what: 'carol without code sharing' });
   assert.equal(await check('bob'), nothing);
 });
+
+test('coop plan says whose checkout a plan is from, when one person has two', async (t) => {
+  const { maya1, maya2, cara, bob } = await setup(t, { maya1: 'maya', maya2: 'maya', cara: 'cara', bob: 'bob' });
+  for (const [dev, title] of [[maya1, 'Round the total'], [maya2, 'Move the cart'], [cara, 'Print the cart'], [bob, 'Mine']]) {
+    await dev.hook('SessionStart');
+    await dev.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: `# ${title}\n\nChange \`${CART}\`.\n` } });
+  }
+  await board(bob, 3);
+  await waitFor(async () => (await bob.who()).plans.length === 3, { what: 'three plans' });
+  const plan = async (...args) => (await bob.coop('plan', ...args)).stdout;
+  const list = await plan();
+  assert.match(list, /^cara: "Print the cart"/m);
+  assert.match(list, /^maya\b.*feat\/maya1.*"Round the total"/m);
+  assert.match(list, /^maya\b.*feat\/maya2.*"Move the cart"/m);
+  const both = await plan('maya');
+  assert.match(both, /^maya\b.*feat\/maya1.*"Round the total"/m);
+  assert.match(both, /^maya\b.*feat\/maya2.*"Move the cart"/m);
+  const one = await plan('maya:feat/maya2');
+  assert.match(one, /Move the cart/);
+  assert.doesNotMatch(one, /Round the total/);
+  assert.match(await plan('cara:feat/cara'), /^cara's plan, .*Print the cart/m);
+});
