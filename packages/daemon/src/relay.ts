@@ -23,10 +23,15 @@ export interface Liveness {
  * and one that does not answer is dropped and opened again: noticed within half a minute.
  */
 const LIVENESS: Liveness = { pingAfterMs: 20_000, pongWithinMs: 10_000, openWithinMs: 15_000, welcomeWithinMs: 60_000 };
+/**
+ * The clock went this much further than the time between two looks at the link, or back: this machine slept, or its clock was set.
+ * The link is then opened again at once: it may be dead, what it said is old, and the welcome says how far the two clocks are apart.
+ */
+const SLEPT_MS = 20_000;
 
 export interface RelayHandlers {
   onMessage(message: ServerMessage): void;
-  /** The connection was up and is now lost: whatever we knew about peers is stale. `replaced`: another daemon came with this checkout's id. */
+  /** The connection was up and is now lost: whatever we knew about peers is stale. Without a `problem` it is being opened again already. `replaced`: another daemon came with this checkout's id. */
   onDown(replaced: boolean): void;
   log(line: string): void;
 }
@@ -242,9 +247,12 @@ export class Relay {
         this.problem = null;
         this.attempts = 0;
         this.handlers.log(`relay: connected to ${this.url}`);
+        let looked = Date.now();
         this.watch(socket, () => {
           if (this.socket !== socket || !this.connected) return 'gone';
           const now = Date.now();
+          if (Math.abs(now - looked) >= SLEPT_MS) return 'slept';
+          looked = now;
           if (asked !== null && answers && now - asked >= this.liveness.pongWithinMs) return 'dead';
           if (asked === null && now - heard >= this.liveness.pingAfterMs) {
             asked = now;
@@ -269,7 +277,7 @@ export class Relay {
       this.handlers.onMessage(message);
     });
 
-    const down = (silent = false, replaced = false) => {
+    const down = (silent = false, replaced = false, slept = false) => {
       clearTimeout(opening);
       if (this.socket !== socket) return;
       this.socket = null;
@@ -277,7 +285,7 @@ export class Relay {
       this.watchdog = null;
       const wasConnected = this.connected;
       this.connected = false;
-      if (!refused) {
+      if (!refused && !slept) {
         if (silent) this.problem = 'it stopped answering: the network may have changed, or this machine slept';
         else if (wasConnected) this.problem = 'the connection was lost';
         else if (opened) this.problem = 'it closed the connection before letting this checkout in';
@@ -289,13 +297,14 @@ export class Relay {
         }
       }
       if (wasConnected) {
-        this.handlers.log(silent ? 'relay: no answer to a ping, dropping the link' : 'relay: connection lost');
+        this.handlers.log(slept ? 'relay: this machine slept or its clock was set, opening the link again' : silent ? 'relay: no answer to a ping, dropping the link' : 'relay: connection lost');
         this.handlers.onDown(replaced);
       }
-      this.retryLater(refused);
+      if (slept) this.open();
+      else this.retryLater(refused);
     };
-    this.dropSilent = () => {
-      down(true);
+    this.dropSilent = (slept) => {
+      down(true, false, slept);
       try {
         socket.close();
       } catch {
@@ -319,15 +328,15 @@ export class Relay {
   }
 
   /** Drops the current link as dead; set for each socket by open(). */
-  private dropSilent: () => void = () => {};
+  private dropSilent: (slept?: boolean) => void = () => {};
 
-  /** Checks the link every so often; `check` says whether it is alive, dead, or already gone. */
-  private watch(socket: WebSocket, check: () => 'alive' | 'dead' | 'gone'): void {
+  /** Checks the link every so often; `check` says whether it is alive, dead, to be opened again after a sleep, or already gone. */
+  private watch(socket: WebSocket, check: () => 'alive' | 'dead' | 'slept' | 'gone'): void {
     if (this.watchdog) clearInterval(this.watchdog);
     const every = Math.max(50, Math.min(this.liveness.pingAfterMs, this.liveness.pongWithinMs) / 4);
     this.watchdog = setInterval(() => {
       const state = check();
-      if (state === 'dead' && this.socket === socket) this.dropSilent();
+      if ((state === 'dead' || state === 'slept') && this.socket === socket) this.dropSilent(state === 'slept');
       else if (state === 'gone' && this.watchdog) {
         clearInterval(this.watchdog);
         this.watchdog = null;

@@ -1,7 +1,8 @@
 // The call that starts the daemon comes before the relay's board (#201): an edit or `coop adopt` waits for it, for a moment and only then.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
@@ -68,6 +69,19 @@ test('the first edit after the daemon starts is tried against a board that takes
   }
   const adopted = await alice.coop('adopt', FILE, '--from', 'bob');
   assert.equal(adopted.code, 0, adopted.stderr);
+});
+
+test('the first edit after this machine slept is tried against the board of the link opened again', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-slept-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const slept = join(dir, 'slept');
+  const clock = `import { existsSync } from 'node:fs'; const now = Date.now; Date.now = () => now() + (existsSync(${JSON.stringify(slept)}) ? 8 * 3_600_000 : 0);`;
+  const { alice } = await start(t, undefined, 200, 0, { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(clock)}` });
+  await alice.hook('SessionStart');
+  await waitFor(async () => (await alice.who()).peers?.length === 1, { what: 'bob on the board of alice' });
+  writeFileSync(slept, '');
+  await waitFor(() => /slept or its clock was set/.test(readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8')), { what: 'the sleep to be noticed' });
+  assert.equal((await alice.hook('PreToolUse', EDIT)).json?.hookSpecificOutput?.permissionDecision, 'deny');
 });
 
 /** A file of alice's that uses what bob changes, and an edit of it. */
