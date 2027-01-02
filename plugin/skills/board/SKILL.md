@@ -9,7 +9,7 @@ Other developers work on this repository at the same time, each with their own a
 
 Every coop command is a model turn, so run few:
 
-- No `coop who` at the start: coop names your teammates by itself, at your first prompt or your first tool call, with their branch, their files and their task. If it named nobody by then, nobody is there. Run `coop who`, `coop plan <user>` or `coop decisions` only when you need that answer later.
+- No `coop who` at the start: coop names your teammates by itself, at your first prompt or your first tool call, with their branch, their files and their task. If it named nobody by then, nobody is there, or the relay is not connected (`coop status` says which): go on either way. Run `coop who`, `coop plan <user>` or `coop decisions` only when you need that answer later.
 - Do not check again when nothing was said: coop reports a file that stops merging by itself, so there is no need for `coop who` or `coop merge-check` after edits or at the end.
 - Do not wait or poll for a teammate. Start with the parts of your task that are yours alone.
 - Several coop commands go in one shell call, joined with `;`. No loops, variables or pipes around them: such commands are often refused.
@@ -34,7 +34,7 @@ Also: `coop graph <file|Symbol>`, `coop stack`, `coop adopt --drop <file>`, `coo
 
 ## When an edit is stopped, or a file would not merge
 
-Two changes to a file merge only when they are identical or at least one unchanged line apart. The stop shows their lines.
+Two changes to a file merge only when they are identical or at least one unchanged line apart. The stop shows their lines. Where coop says that a conflict is for the teammate to solve, go on with your task: the same line says what to do if it is still there at the end.
 
 - If your change can live elsewhere, move it off their lines: next to a line neither of you touched. Where you need the very thing they wrote (the same import, prop, helper), copy their lines exactly: identical changes merge.
 - If coop says both of you rewrite the same lines, no placement merges: run `coop adopt --all --from <user>` at that stop, before you write more of the file, then make your edit inside their lines. Do not retry the edit and leave the conflict to whoever merges second, and do not ask the teammate to take your version: the one whose lines are not written yet builds on the other. If yours are written already, undo your change to those lines first: `coop adopt` takes nothing while they conflict (with `--all`, one that waits for a file left out does not stop the others).

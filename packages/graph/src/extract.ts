@@ -7,6 +7,7 @@
  * trade for a relevance filter, where a rare false "these two are related" costs
  * one line of context and a missed one costs a merge conflict.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
@@ -782,6 +783,20 @@ function exportInto(node: Node, info: FileInfo, localExports: LocalExports): voi
   }
 }
 
+/** The test that a statement is, and those in it. `it.each` and a title made at run time name none. */
+function testsInto(statement: Node, info: FileInfo, around = 'test ', titles = ''): void {
+  const call = statement.type === 'expression_statement' ? named(statement)[0] : undefined;
+  const called = call?.childForFieldName('function');
+  if (!called || !/^(identifier|member_expression)$/.test(called.type) || !/^(describe|it|test)(\.\w+)*$/.test(called.text)) return;
+  const [title, ...rest] = named(call!.childForFieldName('arguments')!);
+  if (!title || !/^(string|template_string)$/.test(title.type) || title.text.includes('${')) return;
+  const path = `${titles}\0${title.text.slice(1, -1)}`;
+  const name = around + createHash('sha1').update(path).digest('hex').slice(0, 6);
+  (info.tests ??= []).push({ name, title: title.text.slice(1, -1).replace(/\s+/g, ' '), kind: 'function', startLine: statement.startPosition.row + 1, endLine: statement.endPosition.row + 1, exported: false, refs: [], memberRefs: [] });
+  // A name has a limit: what is deeper is its describe's.
+  if (name.length < 100) for (const part of rest) for (const inner of named(part.childForFieldName('body') ?? part)) testsInto(inner, info, `${name}.`, path);
+}
+
 function extract(root: Node, check?: Check): FileInfo {
   const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === 'exports') info.namedExports = new Map();
@@ -803,7 +818,10 @@ function extract(root: Node, check?: Check): FileInfo {
       const inner = named(statement)[0];
       if (inner && (inner.type === 'internal_module' || inner.type === 'module')) declare(inner, statement, info, false);
       // `require('./setup')`, `import('./a').then(...)` at the top level: used by the file.
-      else references(statement, info);
+      else {
+        references(statement, info);
+        if (!check) testsInto(statement, info);
+      }
     } else declare(statement, statement, info, false);
   }
   for (const [local, exported] of localExports) {
@@ -891,7 +909,21 @@ function pythonTargets(assignment: Node): string[] {
   return names;
 }
 
-/** Whether an import is in a `try` that goes on without it: `except ImportError:`. With `then`, also whether it is what is done instead. `known`: what each clause and `try` said, asked once for all the imports in it. */
+/** The exceptions that catch an import that fails. */
+const IMPORT_FAILS = /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/;
+
+/** Whether a `with` goes on when an import in it fails, or wants it to: `suppress(ImportError)`, `pytest.raises(ImportError)`. */
+function suppressesImport(statement: Node): boolean {
+  return named(statement).filter((part) => part.type === 'with_clause').flatMap(named).some((item) => {
+    const value = item.childForFieldName('value');
+    const call = value?.type === 'as_pattern' ? named(value)[0] : value;
+    if (call?.type !== 'call' || !/^((contextlib\.)?suppress|(pytest\.)?raises|self\.assertRaises)$/.test(call.childForFieldName('function')?.text ?? '')) return false;
+    const given = call.childForFieldName('arguments');
+    return !!given && named(given).some((part) => !['keyword_argument', 'string', 'comment'].includes(part.type) && IMPORT_FAILS.test(part.text));
+  });
+}
+
+/** Whether an import is in a `try` that goes on without it (`except ImportError:`), or in such a `with`. With `then`, also whether it is what is done instead. `known`: what each clause and `try` said, asked once for all the imports in it. */
 function isHandled(node: Node, known: Map<number, boolean>, then = false): boolean {
   const once = (at: Node, ask: () => boolean): boolean => {
     if (!known.has(at.id)) known.set(at.id, ask());
@@ -900,10 +932,11 @@ function isHandled(node: Node, known: Map<number, boolean>, then = false): boole
   let child = node;
   for (let at = node.parent; at && at.type !== 'function_definition'; child = at, at = at.parent) {
     if (then && at.type === 'except_clause' && once(at, () => /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text))) return true;
+    if (at.type === 'with_statement' && once(at, () => suppressesImport(at))) return true;
     if (at.type !== 'try_statement' || at.childForFieldName('body')?.id !== child.id) continue;
     const goesOn = (clause: Node): boolean => {
       const caught = named(clause).filter((part) => part.type !== 'block' && part.type !== 'comment');
-      return !caught.length || caught.some((part) => /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/.test(part.text));
+      return !caught.length || caught.some((part) => IMPORT_FAILS.test(part.text));
     };
     if (once(at, () => named(at).some((clause) => clause.type === 'except_clause' && goesOn(clause)))) return true;
   }

@@ -317,7 +317,7 @@ test('beside an open conflict, a line that both changed alike is stopped while a
   assert.match(await said('all answer'), /additionalContext.*not known yet whether this edit adds a conflict: once it is made, coop merge-check/);
   await teammate('mute', { [FILE]: START.replace('  row40,', '  mute,') }, { answer: null });
   writeFileSync(busy, '');
-  assert.match(await said('git does not answer'), /"deny".*Another developer's agent is changing the same code right now.*bob/);
+  assert.match(await said('git does not answer'), /"deny".*Another developer's agent is changing this file right now.*bob/);
   assert.match(await said('git answers'), /"deny".*bob[^:]*: 1 conflict added\..*both,/);
 });
 

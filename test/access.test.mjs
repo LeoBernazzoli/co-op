@@ -222,6 +222,46 @@ test('#917: a page of GitLab, Bitbucket or Codeberg is refused with the address 
   }
 });
 
+test('a group named scm on a host that is no Bitbucket Server is part of the path, so two repositories keep two boards', async (t) => {
+  const { command, invite, relay: start } = folder(t);
+  const nested = 'gitlab.com/scm/team/repo';
+  const flat = 'gitlab.com/team/repo';
+  // `repo` in the subgroup `team` of the group `scm` is not `repo` in the group `team`.
+  for (const [name, repo, board] of [
+    ['ana', 'https://gitlab.com/scm/team/repo.git', nested],
+    ['ben', 'git@gitlab.com:scm/team/repo.git', nested],
+    ['cy', 'https://gitlab.com/team/repo.git', flat],
+  ]) {
+    const ok = await command('invite', name, '--repo', repo, '--address', ADDRESS);
+    assert.equal(ok.code, 0, `${repo}: ${ok.stderr}`);
+    assert.ok(ok.stderr.includes(`  ${board}\n`), `${repo}: ${ok.stderr}`);
+  }
+  // An invite for one of the two does not open the other.
+  const dee = await invite('dee', 'https://gitlab.com/scm/team/repo.git');
+  const relay = await start();
+  assert.equal((await join1x(t, relay, { token: dee, repo: nested })).first.t, 'welcome');
+  assert.equal((await join1x(t, relay, { token: dee, repo: flat })).first.code, 'repository');
+
+  // On github.com, bitbucket.org and codeberg.org a leading `scm/` is part of the path too: no owner, a name and another.
+  const before = (await command('people')).stdout;
+  for (const host of ['github.com', 'bitbucket.org', 'codeberg.org']) {
+    const repo = `${host}/scm/team/repo`;
+    for (const cmd of [['invite', 'bob', '--repo', repo, '--address', ADDRESS], ['allow', 'ana', '--repo', repo]]) {
+      const refused = await command(...cmd);
+      assert.equal(refused.code, 1, `${cmd[0]}: ${repo}`);
+      assert.match(refused.stderr, /not the address of a repository/, repo);
+    }
+  }
+  assert.equal((await command('people')).stdout, before, 'nobody was added, and nobody has more repositories');
+
+  // A Bitbucket Server writes `scm/project/repo` over https and `project/repo` over ssh: one board for both.
+  const made = await command('invite', 'eve', '--repo', 'https://bitbucket.example.com/scm/shop/cart.git', '--address', ADDRESS);
+  assert.equal(made.code, 0, made.stderr);
+  assert.ok(made.stderr.includes('  bitbucket.example.com/shop/cart\n'), made.stderr);
+  const one = await command('allow', 'eve', '--repo', 'ssh://git@bitbucket.example.com:7999/shop/cart.git');
+  assert.equal(one.stdout, 'eve can now use the relay, with the same secret, on:\n  bitbucket.example.com/shop/cart\n');
+});
+
 test('a port in use, an old Node.js and the warning about SQLite do not get in the way of who sets up a relay', async (t) => {
   const { dir, db, command, relay } = folder(t);
   const running = await relay();

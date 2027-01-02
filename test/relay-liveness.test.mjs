@@ -98,6 +98,26 @@ test('a link that stops answering is dropped and opened again once the network i
   }
 });
 
+test('a clock that jumps, after a sleep or set back, opens the link again at once, with no problem to tell', async (t) => {
+  const real = Date.now;
+  let ahead = 0;
+  t.mock.method(Date, 'now', () => real() + ahead);
+  const downs = [];
+  const welcomes = [];
+  const link = new Relay(relay.url, hello, { onMessage: (m) => m.t === 'welcome' && welcomes.push(m.now), onDown: () => downs.push(link.problem), log() {} }, QUICK);
+  link.start();
+  try {
+    await waitFor(() => link.connected, { what: 'the link to come up' });
+    for (const [i, hours] of [8, -24].entries()) {
+      ahead = hours * 3_600_000;
+      await waitFor(() => welcomes.length === i + 2 && link.connected, { what: `a new welcome, ${hours} hours off`, timeoutMs: 8000 });
+    }
+    assert.deepEqual(downs, [null, null]);
+  } finally {
+    link.stop();
+  }
+});
+
 test('a host name that is not found is said as such', async () => {
   const link = new Relay('ws://no-such-host.invalid:7667', hello, { onMessage() {}, onDown() {}, log() {} }, QUICK);
   link.start();

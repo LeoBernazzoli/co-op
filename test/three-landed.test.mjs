@@ -37,7 +37,8 @@ test('of a file with a git filter that an earlier co-op took, the branch on top 
   await w.write(bob, HELP, 'export const masked = true\n');
   await w.adopt(alice, '--all', '--from', 'bob');
   writeFileSync(join(alice.clone, '.git/info/attributes'), `${HELP} filter=mask\n`);
-  const before = Date.now();
+  // Linux gives a file the time of its last tick, a few milliseconds behind the clock.
+  const before = Date.now() - 100;
   rmSync(join(alice.clone, HELP));
   await w.write(alice, NOTE, 'export const note = 2\n');
   await waitFor(async () => (await carol.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === HELP && l.touchedAt >= before)), { what: "alice's deletion" });
@@ -220,6 +221,42 @@ for (const how of ['--no-ff', '--ff-only']) {
   });
 }
 
+test('an edit of lines that a newer main changed is stopped as that, and not as the unmerged work of the teammate who has that main', async (t) => {
+  const { alice, bob, carol, ...w } = await setup(t);
+  const taxed = FILES[FLOW].replace('load()', 'load(tax)');
+  writeFileSync(join(w.seed, FLOW), taxed);
+  await push(w.seed, ['commit', '-qam', "somebody else's, by now on main"]);
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  await w.write(alice, FLOW, taxed.replace('save()', 'save(1)'));
+  await waitFor(async () => (await bob.who()).peers.some((p) => p.lights.some((l) => l.path === FLOW)), { what: "alice's change" });
+  const edit = async (session, from, to, dev = bob) => (await dev.hook('PreToolUse', { session, tool: 'Edit', file: FLOW, toolInput: { old_string: from, new_string: to } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+
+  assert.match(await edit('one', 'load()', 'load(7)'), /^coop: first run `git fetch`, then `git merge origin\/main`.* may be main's/);
+
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'git fetch' } });
+  const stop = await edit('two', 'load()', 'load(7)');
+  assert.match(stop, /main has changed the same lines.*`git merge origin\/main`/s);
+  assert.doesNotMatch(stop, /coop adopt|alice/);
+  // Her own line is hers, whatever main has elsewhere in the file.
+  const hers = await edit('three', 'save()', 'save(7)');
+  assert.match(hers, /^coop: stop before .*alice.*coop adopt --all --from alice/s);
+
+  await git(bob.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  assert.equal(await edit('four', 'load(tax)', 'load(7)'), '', 'as the stop said: it merges with main and with hers');
+
+  // Once she has rewritten main's line herself it is her work that collides, with main merged or not.
+  // As above.
+  const before = Date.now() - 100;
+  await w.write(alice, FLOW, taxed.replace('load(tax)', 'load(tax, rate)'));
+  await git(carol.clone, 'fetch', '-q', 'origin');
+  for (const [dev, from] of [[bob, 'load(tax)'], [carol, 'load()']]) {
+    await waitFor(async () => (await dev.who()).peers.some((p) => p.lights.some((l) => l.path === FLOW && l.touchedAt >= before)), { what: `${dev.name} to see her new version` });
+    assert.match(await edit('five', from, 'load(8)', dev), /^coop: stop before .*alice.*coop adopt --all --from alice/s, dev.name);
+  }
+});
+
 for (const [how, land] of [
   ['a squash', [['merge', '-q', '--squash', 'origin/feat/bob'], ['commit', '-qm', 'squashed']]],
   ['a rebase', [['cherry-pick', 'origin/main..origin/feat/bob']]],
@@ -363,6 +400,11 @@ test('in a shallow clone, which no fetch brings the start of an older branch, a 
   await git(clone, 'checkout', '-q', '-b', 'feat/bob');
   const bob = (w.devs.bob = developer('bob', clone, w.relay, TOKEN, { COOP_SHARE_CODE: 'true' }));
   await bob.hook('SessionStart');
+  await w.write(alice, LIST, FILES[LIST].replace('third', 'hers'));
+  await waitFor(async () => (await bob.who()).peers.some((p) => p.lights.some((l) => l.path === LIST)), { what: "alice's change" });
+  const stop = (await bob.hook('PreToolUse', { tool: 'Edit', file: LIST, toolInput: { old_string: 'third', new_string: 'his' } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+  assert.match(stop, /^coop: first run `git fetch --unshallow`, then `git merge origin\/main`/);
+  await w.write(alice, LIST, FILES[LIST]);
   await w.write(bob, FLOW, FILES[FLOW].replace('load()', 'load(tax)'));
   await w.commit(bob);
   await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(rate)'));

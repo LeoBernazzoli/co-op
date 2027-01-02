@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { git, removeTree, waitFor } from './helpers.mjs';
-import { FILES, FLOW, LIST, NOTE, said, setup } from './three.mjs';
+import { git, removeTree, run, waitFor } from './helpers.mjs';
+import { FILES, FLOW, HELP, LIST, NOTE, said, setup } from './three.mjs';
 
 const NEW = 'src/new.ts';
 const third = (name) => FILES[LIST].replace('third', `thirdOf${name}`);
@@ -131,4 +131,116 @@ test('nobody is told to leave it to a teammate whose copy of the file is from a 
   const heard = await said(alice);
   assert.match(heard, buildOn(bob));
   assert.doesNotMatch(heard, GO_ON);
+});
+
+const DELETED = /you deleted src\/note\.ts, which bob is changing: that is a conflict at merge time/;
+const THEIRS = /it is for bob to build on your version and move that change to where the code lives now: go on\./;
+const MINE = /To keep both, run `coop adopt --all --from bob` \(the file stays deleted\)/;
+
+test('of a file that one deleted and the other changes, only the other is told to build now, and who deleted it at the end of the turn, if it still conflicts', async (t) => {
+  const { alice, bob, write } = await setup(t, ['alice', 'bob']);
+  await write(bob, NOTE, 'export const note = 2\n');
+  await said(alice);
+  rmSync(join(alice.clone, NOTE));
+  const heard = await said(alice);
+  assert.match(heard, DELETED);
+  assert.match(heard, THEIRS);
+  assert.doesNotMatch(heard, MINE);
+  let his = '';
+  await waitFor(async () => (his += await said(bob)).includes('alice deleted src/note.ts'), { what: 'bob to hear of it' });
+  assert.match(his, /Build on their restructure instead, now, finished or not: coop adopt --all --from alice/);
+
+  const end = (await alice.hook('Stop')).json?.reason ?? '';
+  assert.match(end, MINE);
+  assert.doesNotMatch(end, THEIRS);
+  assert.equal((await alice.hook('Stop')).json, null, 'once');
+});
+
+test('who deleted a file builds on the other when that one is not at work, when another file of the two conflicts, and when several change it', async (t) => {
+  const { alice, bob, carol, write } = await setup(t);
+  await write(bob, NOTE, 'export const note = 2\n');
+  await write(bob, LIST, third(bob.name));
+  await said(alice);
+  writeFileSync(join(alice.clone, LIST), third(alice.name));
+  await said(alice);
+  rmSync(join(alice.clone, NOTE));
+  const conflict = await said(alice);
+  assert.match(conflict, MINE);
+  assert.doesNotMatch(conflict, THEIRS);
+
+  // Without the other conflict it is his, and no more once he is away.
+  writeFileSync(join(alice.clone, LIST), FILES[LIST].replace('first', 'firstOfAlice'));
+  assert.match(await said(alice), /src\/list\.ts now merges cleanly/);
+  const later = async (session) => (await alice.hook('PostToolUse', { tool: 'Bash', session })).stdout;
+  assert.match(await later('second'), THEIRS);
+  for (const file of [NOTE, LIST]) utimesSync(join(bob.clone, file), 1e9, 1e9);
+  await bob.who();
+  await waitFor(async () => (await alice.who()).peers.find(({ user }) => user === 'bob')?.lights.every(({ touchedAt }) => touchedAt < Date.now() - 60_000), { what: 'the older dates' });
+  assert.match(await later('third'), MINE);
+
+  await git(alice.clone, 'checkout', '--', NOTE);
+  await said(alice);
+  await write(bob, NOTE, 'export const note = 3\n');
+  await write(carol, NOTE, 'export const note = 4\n');
+  await said(alice);
+  rmSync(join(alice.clone, NOTE));
+  const both = await said(alice);
+  assert.match(both, /To keep both, run `coop adopt --all --from carol` \(the file stays deleted\)/);
+  assert.doesNotMatch(both, /go on\./);
+});
+
+test('where no merge can be tried, for want of code sharing, both hear of a change that a command made to the same code', async (t) => {
+  const TWO = 'src/two.ts';
+  const two = 'export function one() {\n  return 1\n}\n\nexport function two() {\n  return 2\n}\n';
+  const off = { COOP_SHARE_CODE: 'false' };
+  const { alice, bob, carol, write } = await setup(t, ['alice', 'bob', 'carol'], { ...FILES, [TWO]: two }, { alice: off, bob: off });
+  const held = async (dev) => (await dev.hook('Stop')).json?.reason ?? '';
+  await write(bob, NOTE, 'export const note = 2\n');
+  await write(bob, TWO, two.replace('1', '11'));
+  await write(carol, HELP, 'export const help = 2\n');
+  await said(alice);
+  assert.equal(await held(bob), '');
+
+  rmSync(join(alice.clone, NOTE));
+  const told = await said(alice);
+  assert.match(told, /^coop: src\/note\.ts is now changed here, and teammates are changing the same code too: bob \(branch feat\/bob, edited moments ago\)/);
+  assert.match(told, /likely to conflict at merge time, and they are told/);
+  assert.equal(await said(alice), '', 'once');
+  await waitFor(async () => /alice's agent was told you are changing src\/note\.ts/.test(await held(bob)), { what: 'bob to be held' });
+  assert.equal(await held(bob), '', 'once');
+
+  writeFileSync(join(alice.clone, TWO), two.replace('2\n', '22\n'));
+  const apart = await said(alice);
+  assert.match(apart, /^coop: about src\/two\.ts: bob .* a different part\./);
+  assert.doesNotMatch(apart, /likely to conflict/);
+
+  // Her checkout can try it against carol's, who cannot try hers.
+  writeFileSync(join(alice.clone, HELP), 'export const help = 3\n');
+  assert.match(await said(alice), /^coop: src\/help\.ts as you have it now would not merge with carol's/);
+  await waitFor(async () => /alice's agent was told you are changing src\/help\.ts/.test(await held(carol)), { what: 'carol to be held' });
+  assert.equal(await held(bob), '', 'nothing of the other function');
+
+  // git writes her work of days ago again at a switch of branch or a rebase: that is no change made now. One changed and committed in one command is.
+  await git(alice.clone, 'switch', '-qc', 'work');
+  writeFileSync(join(alice.clone, FLOW), 'export const flow = 2\n');
+  await run('git', ['commit', '-qm', 'work', '--', FLOW], { cwd: alice.clone, env: { GIT_COMMITTER_DATE: `${Math.floor(Date.now() / 1000) - 3 * 86_400} +0000` } });
+  await git(alice.clone, 'switch', '-q', 'feat/alice');
+  await write(bob, FLOW, 'export const flow = 3\n');
+  await write(bob, LIST, third('Bob'));
+  await said(alice);
+  await git(alice.clone, 'switch', '-q', 'work');
+  assert.doesNotMatch(await said(alice), /src\/flow\.ts/, 'a switch');
+  await git(carol.clone, 'commit', '-qam', 'help');
+  await git(carol.clone, 'push', '-q', 'origin', 'HEAD:main');
+  await git(alice.clone, 'stash', '-q');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'rebase', '-q', 'origin/main');
+  assert.doesNotMatch(await said(alice), /src\/flow\.ts/, 'a rebase');
+  writeFileSync(join(alice.clone, LIST), third('Alice'));
+  await git(alice.clone, 'commit', '-qm', 'list', '--', LIST);
+  assert.match(await said(alice), /^coop: src\/list\.ts is now changed here/);
+  let reason = '';
+  await waitFor(async () => (reason = await held(bob)), { what: 'bob to be held' });
+  assert.match(reason, /changing src\/list\.ts/);
+  assert.doesNotMatch(reason, /src\/flow\.ts/);
 });

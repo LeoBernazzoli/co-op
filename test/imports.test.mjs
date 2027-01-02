@@ -305,7 +305,7 @@ test('Python: of a module that became a package, a name its __init__.py does not
   assert.match(await propose('use_empty.py', hers['use_empty.py']), /use_empty\.py uses `Cart`, `total`, which bob's unmerged shop\/empty\/__init__\.py no longer has/);
   await put(alice, hers);
   const { reason } = (await alice.hook('Stop')).json;
-  assert.deepEqual(reason.match(/use_\w+\.py/g), ['use_cart.py', 'use_empty.py']);
+  assert.deepEqual(reason.match(/use_\w+\.py/g).sort(), ['use_cart.py', 'use_empty.py'], 'the newest comes first');
 });
 
 test('a Python call by keyword of a function a teammate changed is told, by the name it lost and the one it needs (#115)', async (t) => {

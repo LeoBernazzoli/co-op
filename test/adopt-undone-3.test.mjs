@@ -337,7 +337,7 @@ test('two who both undid their change and made it again at the same moment are t
   await refused(alice, 'bob', "'s checkout is offline");
   await w.relay.stop();
   await waitFor(async () => !(await alice.who()).connected, { what: 'alice to be offline' });
-  assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).stderr.trim(), `coop: not connected to the relay. ${again}`);
+  assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).stderr.trim(), `coop: not connected to the relay (coop status says why). ${again}`);
 });
 
 test('a conflict that ended while the change was undone here too is told again when both make theirs again, and one that did not end is not', async (t) => {

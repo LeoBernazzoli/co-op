@@ -1,4 +1,5 @@
 // packages/graph/src/extract.ts
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join } from "node:path";
@@ -5482,6 +5483,10 @@ function rustModule(from, specifier, candidates, crates = []) {
 }
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+function builtFrom(path) {
+  const [, dir = "", format = "", source] = /^(|.*?\/)dist\/((?:esm|cjs)\/)?(.+?)(?:(?:\.d)?\.[cm]?[jt]sx?)?$/.exec(path) ?? [];
+  return source ? [`${dir}src/`, dir].flatMap((root) => [.../* @__PURE__ */ new Set([root + format + source, root + source])]) : [];
+}
 var PYTHON_PACKAGES = new Set(
   "asyncio collections concurrent ctypes curses dbm email encodings ensurepip html http importlib json logging multiprocessing os pathlib pydoc_data re sqlite3 string sysconfig tkinter tomllib turtledemo unittest urllib venv wsgiref xml xmlrpc zipfile zoneinfo".split(" ")
 );
@@ -5556,6 +5561,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     const own = specifier.startsWith("#") ? aliases.imports?.find(([dir]) => dir === "." || from.startsWith(`${dir}/`))?.[1].find(fits) : void 0;
     if (own) follow([own]);
   }
+  if (!python && !sure) bases.push(...bases.flatMap(builtFrom));
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
     if (!clean || clean === "." || clean.startsWith("../")) continue;
@@ -5870,7 +5876,7 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
   const starred = globs.some((path) => path.some(capital));
   const own = /* @__PURE__ */ new Set([...unclear, ...info2.symbols.flatMap(({ name: name2 }) => starred || !name2.includes(".") ? [name2.slice(name2.lastIndexOf(".") + 1)] : [])]);
   for (const node of root.descendantsOfType(["type_parameter", "const_parameter"])) own.add(node?.childForFieldName("name")?.text ?? "");
-  const glob = globs.length === 1 && !/^(std|core|alloc)$/.test(globs[0][0] ?? "") && !globs[0].some(capital) ? globs[0] : void 0;
+  const glob = globs.some((path) => /^(std|core|alloc)$/.test(path[0] ?? "") || path.some(capital)) ? void 0 : globs.length > 1 ? ["*"] : globs[0];
   if (glob) {
     for (const node of root.descendantsOfType([...Object.keys(ITEMS), "extern_crate_declaration"])) own.add((node?.childForFieldName("alias") ?? node?.childForFieldName("name"))?.text ?? "");
     for (const node of named(root)) {
@@ -6017,9 +6023,9 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
     const args2 = called?.type === "call_expression" && called.childForFieldName("function")?.startIndex === node.startIndex && called.childForFieldName("function")?.endIndex === (parent.type === "generic_function" ? parent : node).endIndex ? named(called.childForFieldName("arguments")).filter((arg) => arg.type !== "attribute_item").length : void 0;
     if (node.type === "scoped_identifier" || node.type === "scoped_type_identifier") {
       const path = pathOf(node.text);
-      const type = path && /^[\w:]+$/.test(path.join("::")) ? path.findIndex(capital) : -1;
+      const type = path && /^[\w:*]+$/.test(path.join("::")) ? path.findIndex(capital) : -1;
       if (path && type >= 0) use(path.slice(0, type + 1)), path[type + 1] && use(path.slice(0, type + 1), path[type + 1], path.length === type + 2 ? args2 : void 0);
-      else if (path && /^[\w:]+$/.test(path.join("::"))) use(path, void 0, args2);
+      else if (path && /^[\w:*]+$/.test(path.join("::"))) use(path, void 0, args2);
       return;
     }
     if (node.type === "identifier" && !names.has(node.text) || node.type === "type_identifier") {
@@ -6042,7 +6048,7 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
     ({ names, self } = outer);
   };
   for (const child of named(root)) visit(child, root);
-  info2.imports = [...info2.imports.filter((item) => item.local !== "*" && item.imported !== "*" && !item.local.includes("::")), ...found.values(), ...heirs];
+  info2.imports = [...info2.imports.filter((item) => item.local !== "*" && item.imported !== "*" && !item.local.includes("::")), ...[...found.values(), ...heirs].map((item) => item.from === "*" ? { ...item, globs: globs.map((path) => path.join("::")) } : item)];
 }
 
 // packages/graph/src/types.ts
@@ -6071,6 +6077,7 @@ var MEMBERS = {
   enum_member_declaration: "field"
 };
 var AROUND = /* @__PURE__ */ new Set(["enum_body_declarations", "preproc_if", "preproc_elif", "preproc_else", "declaration_list", "ERROR"]);
+var FOR_HEIRS = /^(clone|finalize)$/;
 var plain = (text) => text.replace(/\s+/g, "").replace(/^global::/, "");
 var splitType = (path) => {
   const parts2 = path.split(".");
@@ -6298,12 +6305,13 @@ function usesOf2(root, java, info2) {
   }
   let scopes = [];
   let locals = /* @__PURE__ */ new Map();
-  let anonymous = 0;
-  const use = (path, calls, bare) => {
+  let untold = 0;
+  const starred = java ? named(root).flatMap((child) => child.type === "import_declaration" && /\bstatic\b.*\*/s.test(child.text) ? splitType(plain(named(child)[0]?.text ?? ""))[1] : []) : [];
+  const use = (path, calls, bare, beside = []) => {
     const [name2 = "", ...steps] = path.split(" ");
     if (own.has(name2.split(".", 1)[0])) return;
-    const key = `${path}${bare ?? ""}`;
-    if (!uses.has(key)) uses.set(key, { of: "", name: name2, ...bare && { bare }, ...steps.length && { steps } });
+    const key = `${path}${bare ?? ""}${beside}`;
+    if (!uses.has(key)) uses.set(key, { of: "", name: name2, ...bare && { bare }, ...steps.length && { steps }, ...beside.length && { beside } });
     if (calls !== void 0) (uses.get(key).calls ??= []).push(calls);
   };
   const typeName = (node) => {
@@ -6428,12 +6436,13 @@ function usesOf2(root, java, info2) {
   };
   const isType = (node, parent) => java ? node.type === "type_identifier" || node.type === "scoped_type_identifier" : (node.type === "identifier" || node.type === "qualified_name" || node.type === "generic_name") && (/^(base_list|type_argument_list|nullable_type|array_type|type_parameter_constraint|union_case_list)$/.test(parent.type) || [...field(parent, "type"), ...field(parent, "returns")].some((type) => type.id === node.id));
   const fromAbove = (name2, aside, calls) => {
-    if (anonymous) return;
+    if (untold || FOR_HEIRS.test(name2)) return;
     const open = scopes.filter((scope) => scope.open);
     const above = open.length === 1 ? open[0]?.above : void 0;
     if (!above || aside === "super" && open[0] !== scopes[0] || own.has(rootSymbol(above))) return;
-    if (aside !== "super" && (info2.imports.some((item) => item.local === name2) || info2.symbols.some((symbol) => symbol.name.endsWith(`.${name2}`)))) return;
-    use(`${above}.${name2}`, calls);
+    if (!aside && info2.imports.some((item) => item.local === name2)) return;
+    if (aside !== "super" && scopes.some(({ fields }) => fields.has(`${name2}()`) || fields.has(name2))) return;
+    use(`${above}.${name2}`, calls, void 0, aside ? [] : starred);
   };
   const visit = (node, parent) => {
     if (TYPES[node.type] && node.type !== "delegate_declaration") return declare2(node);
@@ -6442,6 +6451,11 @@ function usesOf2(root, java, info2) {
       const type = typeName(node);
       if (type) use(type);
       if (node.type !== "generic_name") return;
+    }
+    if (!java && node.type === "identifier" && (parent.type === "constant_pattern" || /^(is|as)_expression$/.test(parent.type) && parent.childForFieldName("right")?.id === node.id)) {
+      const type = typeAt(node);
+      if (type) use(type);
+      return;
     }
     if (java && node.type === "switch_label") {
       const expression = parent.parent?.parent;
@@ -6484,9 +6498,9 @@ function usesOf2(root, java, info2) {
     }
     for (const child of named(node)) {
       const body2 = node.type === "object_creation_expression" && child.type === "class_body";
-      if (body2) anonymous++;
+      if (body2) untold++;
       visit(child, node);
-      if (body2) anonymous--;
+      if (body2) untold--;
     }
   };
   const inherit = (node, bases, given) => {
@@ -6498,6 +6512,7 @@ function usesOf2(root, java, info2) {
       const heir = { members: members2.map(({ label }) => shapeOf(label)), bases: [...bases.filter((other) => other !== base), ...given] };
       if (whole) heirs.push({ of: "", name: base, heir });
       for (const { node: member2, label } of members2) {
+        if (java && FOR_HEIRS.test(label.replace(/\(.*/s, ""))) continue;
         const only = named(member2).find((child) => child.type === "explicit_interface_specifier");
         if (only ? plain(only.text).replace(/<.*|\.$/s, "") === base : (java ? /@Override\b/ : /\boverride\b/).test(modifiersOf(member2))) heirs.push({ of: "", name: `${base}.${label.replace(/\(.*/s, "")}`, heir, ...label.endsWith(")") && { calls: [Number(shapeOf(label).split("/")[1])] } });
       }
@@ -6507,7 +6522,8 @@ function usesOf2(root, java, info2) {
   };
   const declare2 = (node) => {
     if (scopes.length > MAX_NESTED) return;
-    const before = { scopes, locals };
+    const before = { scopes, locals, untold };
+    if (node.type === "enum_declaration") untold++;
     inherit(node, basesOf(node, java), givenBy(node, java));
     const fields = /* @__PURE__ */ new Map();
     const body2 = node.childForFieldName("body");
@@ -6528,7 +6544,7 @@ function usesOf2(root, java, info2) {
       else if (!TYPES[item.type]) for (const child of named(item)) for (const inner of named(child)) collect(inner, locals);
       visit(item, body2);
     }
-    ({ scopes, locals } = before);
+    ({ scopes, locals, untold } = before);
   };
   const collectOwn = (node, names) => {
     const type = node.childForFieldName("type");
@@ -7152,6 +7168,17 @@ function exportInto(node, info2, localExports) {
     info2.reexports.push({ exported: name2 ?? "*", imported: "*", from });
   }
 }
+function testsInto(statement, info2, around = "test ", titles = "") {
+  const call = statement.type === "expression_statement" ? named2(statement)[0] : void 0;
+  const called = call?.childForFieldName("function");
+  if (!called || !/^(identifier|member_expression)$/.test(called.type) || !/^(describe|it|test)(\.\w+)*$/.test(called.text)) return;
+  const [title, ...rest] = named2(call.childForFieldName("arguments"));
+  if (!title || !/^(string|template_string)$/.test(title.type) || title.text.includes("${")) return;
+  const path = `${titles}\0${title.text.slice(1, -1)}`;
+  const name2 = around + createHash("sha1").update(path).digest("hex").slice(0, 6);
+  (info2.tests ??= []).push({ name: name2, title: title.text.slice(1, -1).replace(/\s+/g, " "), kind: "function", startLine: statement.startPosition.row + 1, endLine: statement.endPosition.row + 1, exported: false, refs: [], memberRefs: [] });
+  if (name2.length < 100) for (const part of rest) for (const inner of named2(part.childForFieldName("body") ?? part)) testsInto(inner, info2, `${name2}.`, path);
+}
 function extract(root, check) {
   const info2 = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === "exports") info2.namedExports = /* @__PURE__ */ new Map();
@@ -7171,7 +7198,10 @@ function extract(root, check) {
     else if (statement.type === "expression_statement") {
       const inner = named2(statement)[0];
       if (inner && (inner.type === "internal_module" || inner.type === "module")) declare(inner, statement, info2, false);
-      else references(statement, info2);
+      else {
+        references(statement, info2);
+        if (!check) testsInto(statement, info2);
+      }
     } else declare(statement, statement, info2, false);
   }
   for (const [local, exported] of localExports) {
@@ -7247,6 +7277,16 @@ function pythonTargets(assignment) {
   for (let node = assignment; node?.type === "assignment"; node = node.childForFieldName("right")) names.push(...targetNames(node.childForFieldName("left")));
   return names;
 }
+var IMPORT_FAILS = /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/;
+function suppressesImport(statement) {
+  return named2(statement).filter((part) => part.type === "with_clause").flatMap(named2).some((item) => {
+    const value = item.childForFieldName("value");
+    const call = value?.type === "as_pattern" ? named2(value)[0] : value;
+    if (call?.type !== "call" || !/^((contextlib\.)?suppress|(pytest\.)?raises|self\.assertRaises)$/.test(call.childForFieldName("function")?.text ?? "")) return false;
+    const given = call.childForFieldName("arguments");
+    return !!given && named2(given).some((part) => !["keyword_argument", "string", "comment"].includes(part.type) && IMPORT_FAILS.test(part.text));
+  });
+}
 function isHandled(node, known, then = false) {
   const once = (at, ask) => {
     if (!known.has(at.id)) known.set(at.id, ask());
@@ -7255,10 +7295,11 @@ function isHandled(node, known, then = false) {
   let child = node;
   for (let at = node.parent; at && at.type !== "function_definition"; child = at, at = at.parent) {
     if (then && at.type === "except_clause" && once(at, () => /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text))) return true;
+    if (at.type === "with_statement" && once(at, () => suppressesImport(at))) return true;
     if (at.type !== "try_statement" || at.childForFieldName("body")?.id !== child.id) continue;
     const goesOn = (clause) => {
       const caught = named2(clause).filter((part) => part.type !== "block" && part.type !== "comment");
-      return !caught.length || caught.some((part) => /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/.test(part.text));
+      return !caught.length || caught.some((part) => IMPORT_FAILS.test(part.text));
     };
     if (once(at, () => named2(at).some((clause) => clause.type === "except_clause" && goesOn(clause)))) return true;
   }

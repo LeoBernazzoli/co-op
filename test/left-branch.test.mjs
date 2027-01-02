@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { git, run } from './helpers.mjs';
 import { team } from './messages.mjs';
+import { HELP, setup } from './three.mjs';
 
 const [FORMAT, MOVED, COMMANDS] = ['src/format.ts', 'src/ui/format.ts', 'src/commands.ts'];
 const lines = (name, changed = {}) => Array.from({ length: 12 }, (_, i) => `export const ${name}${i + 1} = ${changed[i + 1] ?? i + 1}\n`).join('');
@@ -47,6 +48,13 @@ async function story(t, next) {
 const FIRST = /built on (yours|alice's), so (yours|theirs) is merged first|(Their|Your) branch is merged first/;
 const RESTACK = /alice is on another branch now than the one your branch is built on\. If that branch was merged: commit your work, git fetch, then coop restack\./;
 
+const reworked = async ({ alice, g, land }) => {
+  await alice.put({ [FORMAT]: lines('f', { 3: 33, 8: 80 }) });
+  await g('commit', '-qam', 'rework');
+  await land('--squash');
+  await g('checkout', '-q', '-b', 'feat/next', 'origin/main');
+};
+
 for (const [how, next] of Object.entries({
   squashed: async ({ g, land }) => (await land('--squash'), g('checkout', '-q', '-b', 'feat/next', 'origin/main')),
   'merged, with the next branch started before that': async ({ alice, g, land }) => {
@@ -57,14 +65,12 @@ for (const [how, next] of Object.entries({
     await g('checkout', '-q', 'feat/next');
     await g('rebase', '-q', 'origin/main');
   },
-  'reworked and squashed': async ({ alice, g, land }) => {
-    await alice.put({ [FORMAT]: lines('f', { 3: 33, 8: 80 }) });
-    await g('commit', '-qam', 'rework');
-    await land('--squash');
-    await g('checkout', '-q', '-b', 'feat/next', 'origin/main');
-  },
+  'reworked and squashed': reworked,
+  'reworked and squashed, in the reftable format': reworked,
 })) {
   test(`a branch that was built on is on main, ${how}: the next one of its owner does not come first`, async (t) => {
+    if (how.includes('reftable')) process.env.GIT_DEFAULT_REF_FORMAT = 'reftable';
+    t.after(() => delete process.env.GIT_DEFAULT_REF_FORMAT);
     const { alice, bob, byAlice, byBob, stack, hers, held } = await story(t, next);
     for (const told of [byAlice, byBob, stack, hers, held]) assert.doesNotMatch(told, FIRST);
     assert.match(byAlice, /you deleted src\/format\.ts, which bob is changing: that is a conflict at merge time/);
@@ -106,3 +112,13 @@ for (const [how, next] of Object.entries({
     for (const told of [byBob, stack, held]) assert.doesNotMatch(told, /another branch now/);
   });
 }
+
+test('whose branch this one is built on is said by its name also when they have left the board', async (t) => {
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob']);
+  await w.write(bob, HELP, 'export const help = 2\n');
+  await w.adopt(alice, '--all', '--from', 'bob');
+  // As after twelve hours away: the board of a daemon that starts without the relay is empty.
+  await w.relay.stop();
+  await alice.stop();
+  assert.match((await alice.coop('stack')).stdout, /is built on bob's unmerged work \(their branch feat\/bob, offline\)/);
+});
