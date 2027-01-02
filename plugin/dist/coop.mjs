@@ -1202,8 +1202,8 @@ function tlsProblem(url, timeoutMs = 5e3) {
   } catch {
     return Promise.resolve(null);
   }
-  const secure = target.protocol === "wss:";
-  if (!secure && target.protocol !== "ws:") return Promise.resolve(null);
+  const secure = /^(wss|https):$/.test(target.protocol);
+  if (!secure && !/^(ws|http):$/.test(target.protocol)) return Promise.resolve(null);
   const host = target.hostname.replace(/^\[|\]$/g, "");
   const port = Number(target.port || (secure ? 443 : 80));
   return new Promise((resolve5) => {
@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+4871f4c971" : "dev";
+var BUILD = true ? "2.0.9+83ae5ed45b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
