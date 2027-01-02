@@ -6427,6 +6427,11 @@ function usesOf2(root, java, info2) {
       if (type) use(type);
       if (node.type !== "generic_name") return;
     }
+    if (!java && node.type === "identifier" && (parent.type === "constant_pattern" || /^(is|as)_expression$/.test(parent.type) && parent.childForFieldName("right")?.id === node.id)) {
+      const type = typeAt(node);
+      if (type) use(type);
+      return;
+    }
     if (java && node.type === "switch_label") {
       const expression = parent.parent?.parent;
       const selector = expression?.type === "switch_expression" ? expression.childForFieldName("condition") : null;
@@ -7231,6 +7236,16 @@ function pythonTargets(assignment) {
   for (let node = assignment; node?.type === "assignment"; node = node.childForFieldName("right")) names.push(...targetNames(node.childForFieldName("left")));
   return names;
 }
+var IMPORT_FAILS = /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/;
+function suppressesImport(statement) {
+  return named2(statement).filter((part) => part.type === "with_clause").flatMap(named2).some((item) => {
+    const value = item.childForFieldName("value");
+    const call = value?.type === "as_pattern" ? named2(value)[0] : value;
+    if (call?.type !== "call" || !/^((contextlib\.)?suppress|(pytest\.)?raises|self\.assertRaises)$/.test(call.childForFieldName("function")?.text ?? "")) return false;
+    const given = call.childForFieldName("arguments");
+    return !!given && named2(given).some((part) => !["keyword_argument", "string", "comment"].includes(part.type) && IMPORT_FAILS.test(part.text));
+  });
+}
 function isHandled(node, known, then = false) {
   const once = (at, ask) => {
     if (!known.has(at.id)) known.set(at.id, ask());
@@ -7239,10 +7254,11 @@ function isHandled(node, known, then = false) {
   let child = node;
   for (let at = node.parent; at && at.type !== "function_definition"; child = at, at = at.parent) {
     if (then && at.type === "except_clause" && once(at, () => /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text))) return true;
+    if (at.type === "with_statement" && once(at, () => suppressesImport(at))) return true;
     if (at.type !== "try_statement" || at.childForFieldName("body")?.id !== child.id) continue;
     const goesOn = (clause) => {
       const caught = named2(clause).filter((part) => part.type !== "block" && part.type !== "comment");
-      return !caught.length || caught.some((part) => /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/.test(part.text));
+      return !caught.length || caught.some((part) => IMPORT_FAILS.test(part.text));
     };
     if (once(at, () => named2(at).some((clause) => clause.type === "except_clause" && goesOn(clause)))) return true;
   }
