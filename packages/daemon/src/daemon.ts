@@ -25,6 +25,7 @@ import {
   sanitizeUser,
   type CodeReply,
   type CodeRequest,
+  changedAt as lastChange,
   text as cleanText,
   type Decision,
   type Light,
@@ -1436,8 +1437,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const names = named.length && (named.length === all.length || all.length < LIMITS.maxSymbols) ? named : undefined;
         const areas: string[] = [];
         // git status lists the file when it differs from HEAD.
-        const commit = state.includes(` ${path}\0`) ? undefined : ownCommits.last.get(path)?.commit;
-        return { nodeId: path, path, kind: 'edit', areas, ...(names ? { symbols: names } : {}), touchedAt: Math.round(modified + clockOffset), ...(commit ? { commit } : {}) };
+        const last = state.includes(` ${path}\0`) ? undefined : ownCommits.last.get(path);
+        return { nodeId: path, path, kind: 'edit', areas, ...(names ? { symbols: names } : {}), touchedAt: Math.round(modified + clockOffset), ...(last ? { commit: last.commit, ...(last.at < modified ? { madeAt: Math.round(last.at + clockOffset) } : {}) } : {}) };
       });
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
       // A file changed here by any means (a shell command, the developer's editor) is tried against teammates' versions.
@@ -5428,7 +5429,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const add = (light: Light, who: { user: string; branch: string; online: boolean; own: boolean }) => {
       if (light.path !== path) return;
       if (symbol && light.symbols?.length && !light.symbols.some((name) => symbolsOverlap(name, symbol))) return;
-      found.push({ ...who, kind: light.kind, touchedAt: light.touchedAt, symbols: light.symbols ?? [] });
+      found.push({ ...who, kind: light.kind, touchedAt: lastChange(light), symbols: light.symbols ?? [] });
     };
     for (const light of own.lights) add(light, { user: ownName() ?? 'you', branch: own.branch, online: true, own: true });
     for (const peer of unmerged()) for (const light of peer.lights) add(light, { user: peer.user, branch: peer.branch, online: peer.online, own: false });
