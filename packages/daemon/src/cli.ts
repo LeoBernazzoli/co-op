@@ -1283,6 +1283,7 @@ async function main(): Promise<void> {
       return stop(args);
     case 'version':
     case '--version':
+      parseArgs(args, [], [], 0);
       console.log(BUILD);
       return;
     case undefined:
