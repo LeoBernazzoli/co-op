@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+1f16663ade" : "dev";
+var BUILD = true ? "2.0.9+bf772de3ca" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6269,7 +6269,8 @@ async function runDaemon(repo, origin) {
         shared: 2,
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
-        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
+        // Of one that was killed, no end is ever heard.
+        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt && Date.now() - s.lastSeen < REMEMBER_MS).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
         conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200)
       };
       writeFileSync5(memoryPath, JSON.stringify(saved), { mode: 384 });
@@ -6283,7 +6284,7 @@ async function runDaemon(repo, origin) {
       const saved = JSON.parse(readFileSync8(memoryPath, "utf8"));
       if (saved.root !== place || !saved.shared) return;
       if (saved.plan && saved.shared !== 2) saved.plan = { tasks: saved.plan.tasks, at: saved.plan.at, sessionId: saved.plan.sessionId };
-      for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
+      for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(-50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
         sessions.set(item.id, { ...newSessionState(), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
         if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks));

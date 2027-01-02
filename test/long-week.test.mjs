@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { Stack, snapshotHash } from '../packages/daemon/src/stack.ts';
-import { git, makeWorld, removeTree, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, removeTree, startRelay, waitFor } from './helpers.mjs';
 import { FILE, setup, START, told } from './many-people.mjs';
 
 test('a conflict with a checkout that is not on the board any more costs a hook no look at the file', async (t) => {
@@ -53,4 +53,27 @@ test('a branch that is gone keeps no ref, and what it had taken goes after 60 da
   assert.equal((await git(root, 'for-each-ref', '--format=%(refname)', 'refs/coop')).trim(), 'refs/coop/base/feat/here');
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(state, 'stack.json'), 'utf8')).branches), ['feat/lately', 'feat/here']);
   assert.deepEqual(['gone\n', 'lately\n', 'here\n'].map((text) => existsSync(join(state, 'snapshots', snapshotHash(text)))), [false, true, true]);
+});
+
+test('sessions that were killed do not push the one at work out of what a restart brings back', async (t) => {
+  const world = await makeWorld({ [FILE]: START }, ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'week-token');
+  const [alice, bob] = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'week-token'));
+  t.after(async () => {
+    for (const one of [alice, bob]) await one.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  await Promise.all([alice, bob].map((one) => one.hook('SessionStart')));
+  await alice.hook('UserPromptSubmit', { prompt: 'Sort the list' });
+  await alice.stop();
+  const memory = join(alice.clone, '.git', 'coop', 'memory.json');
+  const saved = JSON.parse(readFileSync(memory, 'utf8'));
+  const old = Date.now() - 48 * 3_600_000;
+  const killed = Array.from({ length: 50 }, (_, i) => ({ id: `killed-${i}`, prompt: `Old work ${i}`, promptAt: old, lastSeen: old }));
+  writeFileSync(memory, JSON.stringify({ ...saved, sessions: [...killed, ...saved.sessions] }));
+
+  await alice.hook('PostToolUse', { tool: 'Read', file: FILE });
+  await waitFor(async () => (await bob.who()).peers.some((peer) => peer.user === 'alice' && peer.online && peer.what === 'Sort the list'), { what: 'what alice works on' });
+  assert.deepEqual(JSON.parse(readFileSync(memory, 'utf8')).sessions.map((one) => one.prompt), ['Sort the list']);
 });
