@@ -1021,6 +1021,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - Types of this repository, and the fields, methods and types inside them. co-op follows them on the type itself (`Ledger.MAX`). It also follows them on a field, a parameter or a variable that is declared with the type (`Ledger ledger`). The same goes for one made by it (`var ledger = new Ledger()`) or cast to it.
 - A member used on the element of a list or array in `for (var line : order.lines())` or `foreach (var line in order.Lines)`, when the declaration gives its element type.
 - In C#, also what an initializer sets: `new Ledger { Name = "a" }`.
+- In C#, a constant or nested type named directly after `is` (`order.Status is Status.Done`, `item is Order.Line`), when nothing here shadows the type name.
 - An `@Override` or `override` of a method that is gone.
 - In Java, a method that a class here has from the class it is made on, when it is called as `check(order)`, `this.check(order)` or `super.check(order)`, in the class that is made on it or in one made on that. co-op says nothing when an interface that the class writes beside that one has a method of that name, or may because it is not in the repository, when a class around the place has a method of that name, when a static import brings one, or may because the class of its `*` is not in the repository, when two of the classes around the place have a base, or in `new Other() { ... }` and in an enum.
 
@@ -1535,6 +1536,8 @@ It never writes:
 #### Text from teammates in your agent's context
 
 Text from teammates always says whose it is, and is framed as information. The agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another. It does not remove it.
+
+A warning about a renamed or removed name is made from the local code graph, including a C# use directly after `is`. It has the same code sharing and access limits as any other name warning.
 
 - **All text** is cut at a maximum length. Control characters are taken out, and so are characters that do not show, including those that turn the direction of the text.
 - **Their words** are in quotes, where a `"` of theirs becomes `'`. A path with a space in it is in quotes too, in most messages.
