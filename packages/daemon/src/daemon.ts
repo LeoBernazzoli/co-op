@@ -2409,12 +2409,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * Who else is here, once per session: at a prompt when someone is known then, else at the
    * first tool call (`last`), where a session that started with its daemon has the board.
+   * At a later prompt, only who was given another task since: it may be the one of this prompt.
    */
   const takeTeam = (s: LocalSession, last = false): string | undefined => {
+    const again = s.seen.has('team');
     // Before the first scan, what this branch changed is not known yet.
-    if (s.seen.has('team') || (!last && !own.branch)) return undefined;
+    if ((again && last) || (!last && !own.branch)) return undefined;
+    const known = (peer: Presence) => `known|${peer.clientId}|${peer.what}`;
+    const there = unmerged().filter((peer) => !again || (peer.what && !s.seen.has(known(peer)) && !s.seen.has(`task|${peer.clientId}|${peer.what}`)));
+    for (const peer of there) s.seen.add(known(peer));
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
-    const note = noteTeam(s, unmerged(), (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
+    const note = noteTeam(s, there, (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
     if (note || last) s.seen.add('team');
     return note;
   };

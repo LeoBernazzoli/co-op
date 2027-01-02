@@ -1473,7 +1473,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+2882b3fc0c" : "dev";
+var BUILD = true ? "2.0.9+930f38f78d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7662,9 +7662,13 @@ ${state2}`;
     return lines;
   };
   const takeTeam = (s, last = false) => {
-    if (s.seen.has("team") || !last && !own.branch) return void 0;
+    const again = s.seen.has("team");
+    if (again && last || !last && !own.branch) return void 0;
+    const known = (peer) => `known|${peer.clientId}|${peer.what}`;
+    const there = unmerged().filter((peer) => !again || peer.what && !s.seen.has(known(peer)) && !s.seen.has(`task|${peer.clientId}|${peer.what}`));
+    for (const peer of there) s.seen.add(known(peer));
     const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
-    const note = noteTeam(s, unmerged(), (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
+    const note = noteTeam(s, there, (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
     if (note || last) s.seen.add("team");
     return note;
   };

@@ -672,3 +672,17 @@ test('a short prompt does not take the place of the task it goes on with', async
   await gives(alice, next);
   await hasTask(bob, 'alice', next);
 });
+
+test('at a later prompt a session is told who was given another task since, once', async (t) => {
+  const { alice, bob } = await team(t, { 'src/cart.ts': CART });
+  await gives(alice, 'Translate the footer');
+  await hasTask(bob, 'alice', 'Translate the footer');
+  assert.match(await gives(bob, 'Fix a typo in the README'), /alice .*"Translate the footer"/);
+  assert.equal(await gives(bob, 'yes'), '', 'she still does that');
+  await gives(alice, DARK);
+  await hasTask(bob, 'alice', DARK);
+  assert.equal(await bob.said(), '', 'no tool call brings it');
+  // Before he has written anything, and before she has.
+  assert.ok((await gives(bob, 'Please add a night theme')).includes(`- alice (branch feat/alice): no unmerged changes on this branch; their task, in their words: "${DARK}"`));
+  assert.equal(await gives(bob, 'yes, go on'), '');
+});
