@@ -1648,7 +1648,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+671d9a420b" : "dev";
+var BUILD = true ? "2.0.9+482a702333" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4279,7 +4279,11 @@ var nameMain = (ref) => {
   mainName = branchName(ref?.replace(/^refs\/(?:remotes\/[^/]+|heads)\//, "") || "main");
 };
 var ACTIVE_WINDOW_MS = 15 * 6e4;
-var SAVED = /^((again|decision|gate|import|import-how|more|near|note|notice\|(behind|builder|intent|taken|untried)|ontop|plan|pushed|read|twice|above-stop|added-stop|gone-stop|import-stop|left-stop)\||(team|trial-rule|decision-rule)$)/;
+var THEN = "; then: ";
+var BESIDE = "; in another session: ";
+var MAX_BESIDE = 50;
+var tasksOf = ({ what }) => what ? what.split(BESIDE).map((of) => of.split(THEN)[0].slice(0, MAX_BESIDE - THEN.length)) : [];
+var SAVED = /^((again|decision|gate|import|import-how|known|more|near|note|notice\|(behind|builder|intent|taken|untried)|ontop|plan|pushed|read|twice|above-stop|added-stop|gone-stop|import-stop|left-stop)\||(team|trial-rule|decision-rule)$)/;
 var newSessionState = () => ({ seen: /* @__PURE__ */ new Set(), pendingAck: /* @__PURE__ */ new Set(), stops: /* @__PURE__ */ new Map(), decisions: /* @__PURE__ */ new Map() });
 var MAX_MEASURED_STOPS = 3;
 function hitsOn(path, peers, now) {
@@ -4376,7 +4380,7 @@ function mergeOrder(checkouts) {
 function describe(hit, now, session, stop2 = false) {
   const { peer, light } = hit;
   const names = hit.said ?? light.symbols;
-  const told = `task|${peer.clientId}|${peer.what}`;
+  const told = `task|${peer.clientId}|${tasksOf(peer)}`;
   const task = peer.what && !session?.seen.has(stop2 ? `stop-${told}` : told) ? `; their task, in their words: ${quoted(peer.what)}` : "";
   if (task) session?.seen.add(told);
   if (task && stop2) session?.seen.add(`stop-${told}`);
@@ -4897,7 +4901,7 @@ function noteTeam(session, peers, isBoth = () => false, clashes = /* @__PURE__ *
     const shown = files.slice(0, MAX_TEAM_FILES).map(safeName).join(", ") + (files.length > MAX_TEAM_FILES ? ` and ${files.length - MAX_TEAM_FILES} more` : "");
     const both2 = isTried(peer) ? [] : pathsOf(peer.lights.filter((light) => isBoth(light) && !clashes.has(`${peer.clientId}|${light.path}`)));
     const untried = both2.length ? `; your branch changes ${both2.slice(0, MAX_TEAM_FILES).join(", ")}${both2.length > MAX_TEAM_FILES ? ` and ${both2.length - MAX_TEAM_FILES} more` : ""} too, and coop cannot try now whether the two merge: say so in your final answer` : "";
-    const told = `task|${peer.clientId}|${peer.what}`;
+    const told = `task|${peer.clientId}|${tasksOf(peer)}`;
     const task = peer.what && !session.seen.has(told) ? `; their task, in their words: ${quoted(peer.what)}` : "";
     if (task) session.seen.add(told);
     return `- ${peer.user}${peer.branch ? ` (branch ${peer.branch})` : ""}: ${files.length ? `unmerged changes in ${shown}${peer.online ? "" : " when they went offline"}` : "no unmerged changes on this branch"}${untried}${task}`;
@@ -6795,7 +6799,8 @@ async function runDaemon(repo, origin) {
         // Of one that was killed, no end is ever heard.
         sessions: [...sessions].filter(([, s]) => Date.now() - s.lastSeen < REMEMBER_MS).map(([id, s]) => {
           const last = (of = []) => s.later?.length ? [] : [...of].slice(-200);
-          const told = last([...s.seen].filter((key3) => SAVED.test(key3)));
+          const isTask = (key3) => Number(key3.startsWith("known|"));
+          const told = last([...s.seen].filter((key3) => SAVED.test(key3)).sort((a, b) => isTask(b) - isTask(a)));
           return { id, prompt: sharePrompt ? s.prompt : "", promptAt: s.promptAt, lastSeen: s.lastSeen, told, heard: last(s.heard), left: last(s.left), pendingAck: last(s.pendingAck) };
         }).filter((s) => s.prompt || s.told.length || s.heard.length).slice(-50),
         conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200),
@@ -6850,12 +6855,14 @@ async function runDaemon(repo, origin) {
     }
     return one;
   };
+  let lastTask = { branch: "", what: "" };
   const currentWhat = () => {
     if (!config?.sharePrompt) return "";
     const inUse = [...sessions.values()].filter((s) => s.prompt && Date.now() - s.lastSeen <= IDLE_EXIT_MS);
     const [first, ...others] = inUse.sort((a, b) => Number(!!b.edited) - Number(!!a.edited) || b.promptAt - a.promptAt);
-    const rest = others.slice(0, 2).map((s) => `; in another session: ${s.prompt.slice(0, 50)}`).join("");
-    return first ? first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest : "";
+    const rest = others.slice(0, 2).map((s) => BESIDE + s.prompt.slice(0, MAX_BESIDE)).join("");
+    if (!first) return lastTask.branch === own2.branch && own2.lights.some((light) => light.kind === "edit") ? lastTask.what : "";
+    return first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest;
   };
   const ownBuiltOn = () => {
     const taken2 = stack.told(own2.branch);
@@ -7930,9 +7937,13 @@ ${state2}`;
     return lines;
   };
   const takeTeam = (s, last = false) => {
-    if (s.seen.has("team") || !last && !own2.branch) return void 0;
+    const again = s.seen.has("team");
+    if (again && last || !last && !own2.branch) return void 0;
+    const known = (peer) => tasksOf(peer).map((task) => `known|${peer.clientId}|${digest(task).slice(0, 12)}`);
+    const there = unmerged().filter((peer) => !again || known(peer).some((key3) => !s.seen.has(key3)) && !s.seen.has(`task|${peer.clientId}|${tasksOf(peer)}`));
+    for (const key3 of there.flatMap(known)) s.seen.add(key3);
     const mine = new Set(own2.lights.filter((l) => l.kind === "edit").map((l) => l.path));
-    const note = noteTeam(s, unmerged(), (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
+    const note = noteTeam(s, there, (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
     if (note || last) s.seen.add("team");
     return note;
   };
@@ -8118,6 +8129,7 @@ ${state2}`;
       written.add(edit.path);
       if (input.hook_event_name !== "PostToolUse" || hasFailed(input)) continue;
       session(sessionId).edited = true;
+      lastTask = { branch: own2.branch, what: session(sessionId).prompt };
       if (existsSync6(join10(repo.root, edit.path))) edited.add(edit.path);
       else edited.delete(edit.path);
     }
@@ -8131,11 +8143,14 @@ ${state2}`;
         await isThere();
         return context("SessionStart", [stillStands(s)]);
       case "UserPromptSubmit": {
+        let words = "";
         if (typeof input.prompt === "string" && !isSystemPrompt(input.prompt)) {
           goOnWithPlan(sessionId, input.prompt, []);
-          s.prompt = withoutSecret(input.prompt).replace(/\s+/g, " ").trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           if (!input.prompt.trimStart().startsWith("coop:")) {
+            words = withoutSecret(input.prompt).replace(/\s+/g, " ").trim();
+            const [task] = s.prompt.split(THEN);
+            s.prompt = task && task !== words && words.length < LIMITS.maxWhatLength / 2 ? task.slice(0, LIMITS.maxWhatLength - THEN.length - words.length) + THEN + words : words.slice(0, LIMITS.maxWhatLength);
             s.holds = 0;
             for (const [of, state2] of s.heard ?? []) if (of.startsWith("taken|") && state2.endsWith("|false")) s.heard?.delete(of);
           }
@@ -8143,6 +8158,11 @@ ${state2}`;
           publish();
         }
         await scanBeforeNews(s, relay?.connected);
+        if (words && s.edited && !own2.lights.some((light) => light.kind === "edit")) {
+          delete s.edited;
+          s.prompt = words.slice(0, LIMITS.maxWhatLength);
+          publish();
+        }
         await isThere();
         const fork = relay?.connected && !peers.size && !s.seen.has("own-board") && !await projectOf(repo.root) ? await forkNote(repo.root, key2) : null;
         return tellPerson(s, context("UserPromptSubmit", [takeTeam(s), ...takeMail(s)]), fork);
