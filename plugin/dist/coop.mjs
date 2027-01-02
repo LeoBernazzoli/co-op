@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+e960af4c6f" : "dev";
+var BUILD = true ? "2.0.9+ebd14eff5f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3912,14 +3912,17 @@ function gateEdit(session, path, hits, now, targets = null, {
     if (measured2?.rewrite === "mine") return !importsOnly;
     return measured2?.rewrite === "theirs" && session.seen.has(tight(hit));
   };
-  const fresh = hits.filter(
+  const stopping = hits.filter(
     (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS)
   );
+  const again = `again|${path}|${editKey}`;
+  const fresh = editKey && session.seen.has(again) ? [] : stopping;
+  if (fresh.length) session.seen.add(again);
   const tested = fresh.filter((hit) => forecast(hit));
   const measured = tested.filter((hit) => !forecast(hit)?.unsure);
-  const { shown, more: more2 } = closest(fresh, forecasts);
+  const { shown, more: more2 } = closest(stopping, forecasts);
   for (const hit of shown) session.pendingAck.add(pair(hit));
-  for (const hit of fresh) session.seen.add(retryKey(hit));
+  for (const hit of stopping) session.seen.add(retryKey(hit));
   if (tested.length > 0) {
     for (const hit of fresh) {
       session.seen.add(gateKey(hit));
@@ -3988,10 +3991,10 @@ ${who3}
     }
     if (onTop && sameLines(onTop)) {
       const told2 = `ontop|${onTop.peer.clientId}`;
-      const again = session.seen.has(told2);
+      const again2 = session.seen.has(told2);
       session.seen.add(told2);
       return {
-        deny: head + (again ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) + undoFirst(onTop) + ONLY_IF_NOT + also(measured),
+        deny: head + (again2 ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) + undoFirst(onTop) + ONLY_IF_NOT + also(measured),
         overlapWith: []
       };
     }
@@ -4032,11 +4035,11 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   for (const hit of unseen) session.seen.add(key("note", path, hit));
   const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId) || (forecast(hit)?.after ?? 0) > 0);
   const tried = quiet.map(forecast).filter((f) => f !== void 0);
-  const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : "";
+  const elsewhere = !tried.length && quiet.some((hit) => hit.active) && !quiet.some(stops) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : "";
   const once2 = [...new Set(tried.flatMap((f) => f.once ?? []))].join(" and ");
   const merges = tried.length && quiet.every((hit) => hit.light.kind === "intent" || forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length) ? ` A trial merge says this edit, as written, merges with their version${once2 && ` once ${once2}`}.` : "";
   const still = tried.filter((f) => f.after > 0 && !f.unsure);
-  const left = tried.some((f) => f.unsure && !f.gone) ? ` The file does not merge with their version already, and it is not known yet whether this edit adds a conflict: once it is made, coop merge-check ${shellPath(path)} tells.` : still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? ". That is between main and them, and theirs to solve when they merge main: leave those lines as main has them." : ""}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : "";
+  const left = tried.some((f) => f.unsure && !f.gone) ? ` The file does not merge with their version already, and it is not known yet whether this edit adds a conflict: once it is made, coop merge-check ${shellPath(path)} tells.` : still.length ? ` A trial merge says ${still.some((f) => f.after > f.before) ? "this edit, as written, does not merge" : "this edit adds no conflict, but the file still does not merge"} with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? ". That is between main and them, and theirs to solve when they merge main: leave those lines as main has them." : ""}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : "";
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? " Your copy may not include their work; keep this edit narrow to ease the merge." : "";
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
@@ -7546,8 +7549,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (ownPlan?.sessionId !== sessionId || !relay?.connected) return null;
           await isThere();
           const now2 = serverNow();
+          const again = `again|plan|${digest(ownPlan.text)}`;
+          if (s.seen.has(again)) return context("PreToolUse", [notePlan(s, planOverlaps(now2, s), now2).note]);
           const decision = gatePlan(s, planOverlaps(now2, s), now2);
-          return decision.deny ? deny(decision.deny) : null;
+          if (!decision.deny) return null;
+          s.seen.add(again);
+          return deny(decision.deny);
         }
         if (edits.length) {
           const until = Date.now() + TRIAL_WAIT_MS;
