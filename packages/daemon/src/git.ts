@@ -1158,9 +1158,10 @@ export async function fileHunks(root: string, base: string, files: string[]): Pr
   return { hunks, complete };
 }
 
-/** How many commits on this branch touched `path` after `commit`; null when that commit is not known here. */
-export async function commitsSince(root: string, commit: string, path: string): Promise<number | null> {
-  const count = (await tryGit(root, ['rev-list', '--count', `${commit}..HEAD`, '--', path]))?.trim();
+/** How many commits on this branch touched `path` after `commit`, or since `at` when that commit is not known here, as after a squash; null when git cannot tell. */
+export async function commitsSince(root: string, commit: string, at: number, path: string): Promise<number | null> {
+  const since = (range: string[]) => tryGit(root, ['rev-list', '--count', ...range, '--', path]);
+  const count = ((commit && (await since([`${commit}..HEAD`]))) || (await since([`--max-age=${Math.floor(at / 1000)}`, 'HEAD'])))?.trim();
   return count && /^\d+$/.test(count) ? Number(count) : null;
 }
 

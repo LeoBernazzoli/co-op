@@ -1053,8 +1053,9 @@ async function fileHunks(root, base, files) {
   }
   return { hunks, complete };
 }
-async function commitsSince(root, commit, path) {
-  const count2 = (await tryGit(root, ["rev-list", "--count", `${commit}..HEAD`, "--", path]))?.trim();
+async function commitsSince(root, commit, at, path) {
+  const since = (range) => tryGit(root, ["rev-list", "--count", ...range, "--", path]);
+  const count2 = (commit && await since([`${commit}..HEAD`]) || await since([`--max-age=${Math.floor(at / 1e3)}`, "HEAD"]))?.trim();
   return count2 && /^\d+$/.test(count2) ? Number(count2) : null;
 }
 var fileDiff = (root, commit, path) => tryGit(root, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", commit, "--", path]);
@@ -1422,7 +1423,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+e334217012" : "dev";
+var BUILD = true ? "2.0.9+c129080c72" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7165,7 +7166,7 @@ ${state2}`;
     const key3 = `${decision.id}|${head ?? ""}`;
     let changes = changesSince.get(key3);
     if (changes === void 0) {
-      changes = decision.commit ? await commitsSince(repo.root, decision.commit, path) : null;
+      changes = await commitsSince(repo.root, decision.commit, decision.at, path);
       if (changesSince.size > 2e3) changesSince.clear();
       changesSince.set(key3, changes);
     }
@@ -7196,11 +7197,17 @@ ${state2}`;
     if (candidates.length === 0) return [];
     head = await Promise.race([headCommit(repo.root), deadline]) ?? head;
     candidates.sort((a, b) => Number(b.relation === "same") - Number(a.relation === "same") || b.decision.at - a.decision.at);
-    const hits = await Promise.all(candidates.slice(0, MAX_DECISIONS_CHECKED).map(async (candidate) => {
-      const { changes, gone } = await Promise.race([listed(candidate.decision), deadline]) ?? { changes: null, gone: false };
-      return gone || (changes ?? 0) >= STALE_AFTER_COMMITS ? [] : [{ ...candidate, changes }];
-    }));
-    return hits.flat();
+    const hits = [];
+    let late = false;
+    void deadline.then(() => late = true);
+    for (let i = 0; i < candidates.length && hits.length < MAX_DECISIONS_CHECKED && !late; i += MAX_DECISIONS_CHECKED) {
+      const some = await Promise.all(candidates.slice(i, i + MAX_DECISIONS_CHECKED).map(async (candidate) => {
+        const { changes, gone } = await Promise.race([listed(candidate.decision), deadline]) ?? { changes: null, gone: false };
+        return gone || (changes ?? 0) >= STALE_AFTER_COMMITS ? [] : [{ ...candidate, changes }];
+      }));
+      hits.push(...some.flat());
+    }
+    return hits;
   };
   const decisionsReport = async (query) => {
     const report = { ...link(), now: serverNow(), node: null, decisions: [] };

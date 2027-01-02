@@ -172,6 +172,36 @@ test('a decision whose declaration is gone is listed as such and no longer pushe
   assert.doesNotMatch(told, /spreadsheets/);
 });
 
+test('decisions that no longer count hide none of the others, also when the commit they were recorded on never came here', async () => {
+  const LIMITS = 'src/limits.ts';
+  const text = (names) => names.map((name) => `export function ${name}(): number {\n  return 1;\n}\n`).join('\n');
+  const old = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
+  for (const dev of [alice, bob]) {
+    writeFileSync(join(dev.clone, LIMITS), text(['holds', ...(dev === alice ? old : [])]));
+    await git(dev.clone, 'add', LIMITS);
+    await git(dev.clone, 'commit', '--quiet', '-m', `limits of ${dev.name}`);
+    await dev.hook('PostToolUse', { tool: 'Write', file: LIMITS });
+  }
+  await waitFor(async () => (await alice.coop('decisions', `${LIMITS}#a6`)).code === 0, { what: 'her file to be read' });
+  for (const name of ['holds', ...old]) {
+    const recorded = await alice.coop('decide', `${LIMITS}#${name}`, `About ${name}.`);
+    assert.equal(recorded.code, 0, recorded.stderr);
+  }
+  await listed(bob, '', /About a6/);
+  const told = context(await read(bob, 'bob-old', LIMITS));
+  assert.match(told, /About holds/);
+  assert.doesNotMatch(told, /About a\d/, 'not declared here');
+
+  // As after a squash: her commit is on no branch here, and the file goes on changing.
+  for (let i = 0; i < 30; i++) {
+    writeFileSync(join(bob.clone, LIMITS), `${text(['holds'])}// ${i}\n`);
+    await git(bob.clone, 'commit', '--quiet', '-am', `limits ${i}`);
+  }
+  // 31 when his first one was made in the second of her decision.
+  await listed(bob, LIMITS, /About holds\." \(alice, [^)]*; 3[01] commits to the file since\)/);
+  assert.doesNotMatch(context(await read(bob, 'bob-older', LIMITS)), /About holds/);
+});
+
 test('a decision whose file is gone is listed as such, and one about the whole file is still told to who makes it again (#874)', async () => {
   for (const file of [BUTTON, README]) {
     rmSync(join(bob.clone, file));
