@@ -1110,6 +1110,21 @@ test('#962: a page of Azure DevOps or of a Bitbucket Server is refused with the 
   }
 });
 
+test('a page of a repository on a host of one own is refused with the address to write', async (t) => {
+  const { command } = folder(t);
+  for (const page of ['pull/3', 'pulls/3/files', 'issues/12', 'tree/main/src', 'blob/main/README.md']) {
+    const refused = await command('invite', 'bob', '--repo', `https://git.acme.com/acme/shop/${page}`, '--address', ADDRESS);
+    assert.equal(refused.code, 1, page);
+    assert.ok(refused.stderr.includes('write git.acme.com/acme/shop\n'), `${page}: ${refused.stderr}`);
+  }
+  // A GitLab of one's own has groups in groups.
+  for (const [name, repo] of [['ana', 'git.acme.com/acme/web/apps/shop'], ['ben', 'git.acme.com/acme/web/issues']]) {
+    const ok = await command('invite', name, '--repo', `https://${repo}`, '--address', ADDRESS);
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.ok(ok.stderr.includes(`  ${repo}\n`), ok.stderr);
+  }
+});
+
 test('a relay started by hand says what to do when --host is no address of this machine, or the port is not for this user', async (t) => {
   const { dir } = folder(t);
   const start = (...args) => run(process.execPath, [...args, '--invited-only', '--db', ':memory:'], { env });
