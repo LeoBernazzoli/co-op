@@ -74,6 +74,7 @@ import {
   hiddenFiles,
   outsideSparse,
   hunksBetween,
+  indexStamp,
   inTurn,
   isDetached,
   isIgnored,
@@ -741,8 +742,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   }
   // Several may have found the same old lock at once: the last that wrote has it.
   if (!acquireLock(repo)) return;
-  // Left by a git that was killed: only this daemon writes these two, and with a lock beside them never again.
-  for (const name of ['base.index', 'restack.index']) rmSync(join(stateDir(repo), `${name}.lock`), { force: true });
+  // Left by a git that was killed: only this daemon writes these, and with a lock beside them never again.
+  for (const name of ['base.index', 'restack.index', 'scan.index.new']) rmSync(join(stateDir(repo), `${name}.lock`), { force: true });
 
   const log = (line: string) => {
     try {
@@ -1127,11 +1128,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Changed and adopted files that a sparse checkout keeps off the disk, as HEAD has them. */
   let hidden = new Map<string, string | null>();
   let hiddenKey = '';
-  /** Another one each time git writes the index, as a commit, a reset or a switch of branch does: after the files, and until then there is a lock. */
-  const indexStamp = (): string => {
-    const index = statSync(join(repo.gitDir, 'index'), { throwIfNoEntry: false });
-    return [index?.ino, index?.mtimeMs, index?.size].join();
-  };
   /**
    * Whether git may be writing the files: those on disk can be of two branches then. Its lock is empty until they are written:
    * one with the index in it is of a commit that waits for its message or its hooks. A git that a hook runs has a lock of its own, `index.lock.lock`.
@@ -1144,12 +1140,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     });
   /** While this stays, so does what git says of a filter on these files; null while git may be writing them. A sparse checkout can have the rules in the index alone. */
   const rulesOf = (paths: string[]): string | null =>
-    gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync(join(repo.gitDir, 'info', 'sparse-checkout')) ? indexStamp() : ''}`;
+    gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync(join(repo.gitDir, 'info', 'sparse-checkout')) ? indexStamp(repo.gitDir) : ''}`;
   let lookAgain: NodeJS.Timeout | null = null;
   /** Asked at every scan: git's other signs that nothing changed are the same after `git sparse-checkout set`, which writes the index. */
   const findHidden = async (paths: string[]): Promise<void> => {
     const missing = [...new Set(paths)].filter((path) => !existsSync(join(repo.root, path))).sort();
-    const key = [head, missing.length ? indexStamp() : '', ...missing].join('\0');
+    const key = [head, missing.length ? indexStamp(repo.gitDir) : '', ...missing].join('\0');
     if (key === hiddenKey) return;
     const away = await hiddenFiles(repo.root, missing);
     // Not answered: as it was, and asked again at the next scan.
@@ -1284,7 +1280,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
-      const index = indexStamp();
+      const index = indexStamp(repo.gitDir);
       const look = lookAtHead();
       const asked = treeStatus(repo.root);
       const refs = branchRefs(repo.root);
@@ -1359,7 +1355,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: new Map<string, FileHunks>(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
       // Not when git wrote the files meanwhile, or still does: the status is of one branch then, and the differences may be of another (#338). Nor when they are of two moments.
-      diffed = tracked && complete && !cut && latest === state && !existsSync(join(repo.gitDir, 'index.lock')) && indexStamp() === index ? { key, files, gone, away, hunks: read } : null;
+      diffed = tracked && complete && !cut && latest === state && !existsSync(join(repo.gitDir, 'index.lock')) && indexStamp(repo.gitDir) === index ? { key, files, gone, away, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
         // A file of theirs that git does not track here yet: git would call it deleted, so it is compared by hand.
