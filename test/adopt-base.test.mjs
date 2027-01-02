@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
-import { FLOW, NEW, NOTE, setup as three } from './three.mjs';
+import { FLOW, NEW, NOTE, said, setup as three } from './three.mjs';
 
 const FILE = 'flow.ts';
 const ORIGINAL = 'prepare()\nvalidate()\nload()\nsort()\nprocessData()\nfinish()\n';
@@ -519,6 +519,62 @@ test('what was taken out again of a commit that both branches have is a change m
   writeFileSync(join(alice.clone, FILE), UPDATED.replace('sort()', 'sortFast()'));
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /your flow\.ts does not merge with bob's unmerged version \(1 conflict\)/);
 });
+
+/** Bob's branch starts from alice's. She goes on, is squashed, and he merges that main; `then` is what she writes after it. */
+async function landedBelow(t, first, second, then = {}) {
+  const w = await three(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const writes = async (files) => {
+    for (const [path, text] of Object.entries(files)) await w.write(alice, path, text);
+    await w.commit(alice);
+  };
+  await writes(first);
+  await git(bob.clone, 'fetch', '-q', alice.clone, 'feat/alice');
+  await git(bob.clone, 'reset', '-q', '--keep', 'FETCH_HEAD');
+  await writes(second);
+  // She has not fetched: her board still shows all of it as unmerged.
+  await w.land(alice, [bob]);
+  await git(bob.clone, 'merge', '-q', '--no-edit', '-X', 'theirs', 'origin/main');
+  if (Object.keys(then).length) await writes(then);
+  const head = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  await said(alice);
+  await waitFor(async () => head.startsWith((await bob.who()).peers[0]?.commits?.[0] ?? '-'), { what: "alice's last commit on bob's board" });
+  return w;
+}
+const LINES = (sort) => `export function flow() {\n  load()\n  ${sort}\n  save()\n}\n`;
+
+test("adopt takes nothing of what a branch that started from a teammate's has from main already, and waits for none of it (#1073)", async (t) => {
+  const w = await landedBelow(t, { [FLOW]: LINES('sort()') }, { [NOTE]: 'export const note = 2\n' });
+  const { code, stderr } = await w.bob.coop('adopt', '--all', '--from', 'alice');
+  assert.equal(code, 1);
+  assert.match(stderr, /^coop: alice has no unmerged change that can be taken: your branch has that work from main already\. [^\n]*\n$/);
+  assert.deepEqual(await w.stack(w.bob), {});
+});
+
+test('adopt takes what she wrote since, names what landed, and restack waits for the new file alone (#1073)', async (t) => {
+  const w = await landedBelow(t, { [FLOW]: LINES('sort()') }, { [NOTE]: 'export const note = 2\n' }, { [NEW]: 'export const fresh = 1\n' });
+  const answer = await w.adopt(w.bob, '--all', '--from', 'alice');
+  assert.match(answer, /unmerged version of 1 file .*\n  src\/new\.ts .*\n  not taken: (src\/flow\.ts, src\/note\.ts|src\/note\.ts, src\/flow\.ts) \(your branch has it from main already\)\n/);
+  assert.deepEqual(await w.stack(w.bob), { alice: [NEW] });
+  await w.commit(w.bob);
+  await w.land(w.alice);
+  const { status, files } = await w.restack(w.bob);
+  assert.deepEqual([status, files.map(({ path, landed }) => [path, landed])], ['done', [[NEW, true]]]);
+});
+
+for (const [what, then, stack] of [
+  ['with nothing to take', {}, {}],
+  ['and her next change beside it is taken', { [FLOW]: `// Flow\n${LINES('sort(byDate)')}` }, { alice: [FLOW] }],
+]) {
+  test(`what he made on main of a line that she wrote twice before it landed is no conflict with hers, ${what} (#1073)`, async (t) => {
+    const w = await landedBelow(t, { [FLOW]: LINES('sort()') }, { [FLOW]: LINES('sort(byDate)') }, then);
+    await w.write(w.bob, FLOW, LINES('sort(byName)'));
+    const { stderr } = await w.bob.coop('adopt', '--all', '--from', 'alice');
+    assert.doesNotMatch(stderr, /conflict/);
+    assert.deepEqual(await w.stack(w.bob), stack);
+    assert.equal(w.read(w.bob), `${then[FLOW] ? '// Flow\n' : ''}${LINES('sort(byName)')}`);
+  });
+}
 
 test('adopt refuses an unknown peer base before writing and succeeds after fetch', async (t) => {
   const { alice, bob, publish } = await setup(t, 'bob');

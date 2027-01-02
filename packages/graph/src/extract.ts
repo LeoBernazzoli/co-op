@@ -7,6 +7,7 @@
  * trade for a relevance filter, where a rare false "these two are related" costs
  * one line of context and a missed one costs a merge conflict.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
@@ -782,6 +783,20 @@ function exportInto(node: Node, info: FileInfo, localExports: LocalExports): voi
   }
 }
 
+/** The test that a statement is, and those in it. `it.each` and a title made at run time name none. */
+function testsInto(statement: Node, info: FileInfo, around = 'test ', titles = ''): void {
+  const call = statement.type === 'expression_statement' ? named(statement)[0] : undefined;
+  const called = call?.childForFieldName('function');
+  if (!called || !/^(identifier|member_expression)$/.test(called.type) || !/^(describe|it|test)(\.\w+)*$/.test(called.text)) return;
+  const [title, ...rest] = named(call!.childForFieldName('arguments')!);
+  if (!title || !/^(string|template_string)$/.test(title.type) || title.text.includes('${')) return;
+  const path = `${titles}\0${title.text.slice(1, -1)}`;
+  const name = around + createHash('sha1').update(path).digest('hex').slice(0, 6);
+  (info.tests ??= []).push({ name, title: title.text.slice(1, -1).replace(/\s+/g, ' '), kind: 'function', startLine: statement.startPosition.row + 1, endLine: statement.endPosition.row + 1, exported: false, refs: [], memberRefs: [] });
+  // A name has a limit: what is deeper is its describe's.
+  if (name.length < 100) for (const part of rest) for (const inner of named(part.childForFieldName('body') ?? part)) testsInto(inner, info, `${name}.`, path);
+}
+
 function extract(root: Node, check?: Check): FileInfo {
   const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === 'exports') info.namedExports = new Map();
@@ -803,7 +818,10 @@ function extract(root: Node, check?: Check): FileInfo {
       const inner = named(statement)[0];
       if (inner && (inner.type === 'internal_module' || inner.type === 'module')) declare(inner, statement, info, false);
       // `require('./setup')`, `import('./a').then(...)` at the top level: used by the file.
-      else references(statement, info);
+      else {
+        references(statement, info);
+        if (!check) testsInto(statement, info);
+      }
     } else declare(statement, statement, info, false);
   }
   for (const [local, exported] of localExports) {

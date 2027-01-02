@@ -250,6 +250,7 @@ let state = null;
 let shape = '';
 let selected = null;        // node id
 let detail = null;          // the daemon's fuller report on the selected node
+let detailRequest = null;   // the request for this selection, if any
 const GRAPH_LIST_LIMIT = 40;
 const NO_ANSWER = 'co-op did not answer: see the top of the page.';
 let hovered = null;         // node index
@@ -694,7 +695,7 @@ function renderSide() {
         box.append(h('div', { class: 'sub' }, `Declares${capped}`), h('ul', { class: 'list' }, full.declares.map((d) => h('li', {}, nodeLink(`${full.path}#${d.name}`)))));
       }
       if (full.plans.length) box.append(h('div', { class: 'sub' }, 'Named in the plan of'), h('div', {}, full.plans.join(', ')));
-    } else if (state.graph.available) box.append(h('div', { class: 'meta' }, 'Reading what it uses…'));
+    } else if (state.graph.available || state.graph.loading) box.append(h('div', { class: 'meta' }, 'Reading what it uses…'));
     sections.push(box);
   }
 
@@ -735,6 +736,7 @@ function decisionItem(d, plain) {
 async function select(id) {
   selected = id;
   detail = null;
+  detailRequest = null;
   pendingSelect = null;
   const at = state.nodes.findIndex((n) => n.id === id);
   if (id !== null && at < 0) {
@@ -749,13 +751,26 @@ async function select(id) {
   // A click in the list or low in the picture: both places show what it chose.
   $('side').scrollTop = 0;
   rowEls[at]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  if (!state.graph.available) return;
+  await readDetail(id);
+}
+
+async function readDetail(id) {
+  if (id === null || selected !== id || !state.graph.available) return;
+  // A slow answer must not start a request for each intervening change to the board.
+  if (detailRequest) { detailRequest.again = true; return; }
+  const request = detailRequest = { again: false };
   try {
     const report = await api(`/graph?q=${encodeURIComponent(id)}`);
+    if (detailRequest !== request) return;
     // A path the graph does not know can find another file that ends the same way.
-    if (selected === id) detail = report.node?.id === id ? report.node : { id, message: 'The code graph has nothing on this.' };
-  } catch { if (selected === id) detail = { id, message: NO_ANSWER }; }
-  if (selected === id) renderSide();
+    if (report.node?.id === id) detail = report.node;
+    else if (report.indexing || report.loading) { if (detail?.message) detail = null; }
+    else detail = { id, message: 'The code graph has nothing on this.' };
+  } catch { if (detailRequest === request && !detail) detail = { id, message: NO_ANSWER }; }
+  if (detailRequest !== request) return;
+  detailRequest = null;
+  renderSide();
+  if (request.again) readDetail(id);
 }
 
 let searchTimer = 0;
@@ -850,6 +865,7 @@ async function poll() {
     shape = nextShape;
     // Times are shown as "N min ago": redraw now and then even when nothing changed.
     if (changed || Date.now() - lastRender > 30000) { lastRender = Date.now(); render(); }
+    if (changed) readDetail(selected);
     if (pendingSelect && state.nodes.some((n) => n.id === pendingSelect)) {
       const row = rowEls[state.nodes.findIndex((n) => n.id === pendingSelect)];
       pendingSelect = null;

@@ -20,7 +20,7 @@ import { goPackage, packageFolder, pythonModule, resolveAmong, type Aliases } fr
 import { LIMITS, isSnapshotHash, type Light } from '@coop/protocol';
 import { diffTexts } from './delta.ts';
 import { writeBatch, type FileWrite } from './file-batch.ts';
-import { cameFrom, commitWithFiles, fileAt, fileSteps, headMoves, resolveCommit, setRef } from './git.ts';
+import { cameFrom, commitWithFiles, fileAt, fileSteps, gitResult, headMoves, resolveCommit, setRef } from './git.ts';
 import { mergeFile } from './merge.ts';
 import { branchName, personName } from './policy.ts';
 import { stateDir, type Repo } from './repo.ts';
@@ -145,6 +145,7 @@ export class Stack {
   /** The base commit last written for each branch, and what it was made of. */
   private bases = new Map<string, { key: string; commit: string }>();
   private readonly cleared = new Set<string>();
+  private cleaned = false;
   private readonly repo: Repo;
   private readonly log: (line: string) => void;
   private readonly file: string;
@@ -258,10 +259,29 @@ export class Stack {
   }
 
   /**
+   * What branches that are gone from this repository leave: the ref, also of a worktree that was removed, and what was taken
+   * there, once it is as old as a version given may be. Once per run of the daemon.
+   */
+  private async clean(): Promise<void> {
+    if (this.cleaned) return;
+    this.cleaned = true;
+    const { code, stdout } = await gitResult(this.repo.root, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/coop/base']);
+    if (code !== 0) return;
+    const refs = stdout.split(/\r?\n/);
+    const here = new Set(refs.flatMap((ref) => (ref.startsWith('refs/heads/') ? [ref.slice('refs/heads/'.length)] : [])));
+    const kept = new Set([...here].map((branch) => `refs/coop/base/${refPart(branch)}`));
+    for (const ref of refs) if (ref.startsWith('refs/coop/') && !kept.has(ref)) await setRef(this.repo.root, ref, null);
+    const old = [...this.branches].filter(([branch, { adopted }]) => !here.has(branch) && adopted.length && adopted.every((item) => item.at < Date.now() - SERVED_TTL_MS));
+    for (const [, entry] of old) entry.adopted = [];
+    if (old.length) this.save();
+  }
+
+  /**
    * The checkout is on `branch` now. One made from the branch it was on, or that one under a new name, holds the
    * same work: what was taken and given goes with it. Asked once per change of branch, so a file dropped stays dropped.
    */
   async arrive(branch: string): Promise<void> {
+    await this.clean();
     if (branch === this.on) return;
     const before = this.on;
     this.on = branch;

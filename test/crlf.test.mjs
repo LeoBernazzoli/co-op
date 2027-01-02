@@ -133,7 +133,7 @@ test('where git has CRLF, a file written with LF conflicts as it does for git, a
   const was = text('\r\n', 0, 'row 0');
   // Of each file: what she has, what he writes, whether git merges that, and whose line ends are all that is in the way.
   const cases = {
-    'his.csv': [text('\r\n', 2, 'hers'), text('\n', 9, 'his'), false, 'yours'],
+    'his own.csv': [text('\r\n', 2, 'hers'), text('\n', 9, 'his'), false, 'yours'],
     'hers.csv': [text('\n', 2, 'hers'), text('\r\n', 9, 'his'), false, 'theirs'],
     'both.csv': [text('\n', 2, 'hers'), text('\n', 9, 'his'), false],
     'lines.csv': [text('\r\n', 2, 'hers'), text('\n', 2, 'his'), false],
@@ -152,19 +152,20 @@ test('where git has CRLF, a file written with LF conflicts as it does for git, a
   for (const path of paths) writeFileSync(join(carol.clone, path), cases[path][0]);
   for (const dev of [carol, dave]) await dev.hook('SessionStart');
   await waitFor(async () => (await dave.who()).peers[0]?.lights.length === paths.length - 1, { what: "carol's changes" });
-  const why = (path, name, whose) => `${path} does not merge with ${name}'s unmerged version, and only its line ends are why: git has CRLF there, and ${whose} has LF`;
+  const shown = (path) => (path.includes(' ') ? `"${path}"` : path);
+  const why = (path, name, whose) => `${shown(path)} does not merge with ${name}'s unmerged version, and only its line ends are why: git has CRLF there, and ${whose} has LF`;
   for (const [path, [, content, merges, whose]] of Object.entries(cases)) {
     const call = { session: path, tool: 'Write', file: path, toolInput: { content } };
     const stop = denied(await dave.hook('PreToolUse', call));
     assert.equal(stop === '', merges, `${path}: ${stop}`);
     assert.equal(stop.includes('line ends'), whose !== undefined, `${path}: ${stop}`);
-    if (whose) assert.ok(stop.startsWith(`coop: stop before editing ${path}. With this edit ${why(path, 'carol', whose)}`), stop);
+    if (whose) assert.ok(stop.startsWith(`coop: stop before editing ${shown(path)}. With this edit ${why(path, 'carol', whose)}`), stop);
     writeFileSync(join(dave.clone, path), content);
     await dave.hook('PostToolUse', call);
   }
   const check = (await dave.coop('merge-check')).stdout;
   for (const [path, [, , merges, whose]] of Object.entries(cases)) {
-    if (path !== 'only.csv') assert.match(check, new RegExp(`^${path} with carol's unmerged version: ${merges ? 'merges cleanly' : '\\d conflict'}`, 'm'));
+    if (path !== 'only.csv') assert.match(check, new RegExp(`^${shown(path)} with carol's unmerged version: ${merges ? 'merges cleanly' : '\\d conflict'}`, 'm'));
     if (whose) assert.ok(check.includes(`coop: ${why(path, 'carol', whose)}`), check);
   }
   // Her agent hears of the file that she turned, too.
@@ -175,4 +176,24 @@ test('where git has CRLF, a file written with LF conflicts as it does for git, a
   await git(dave.clone, 'fetch', '-q', carol.clone, 'HEAD:refs/heads/hers');
   const merged = (await run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'hers', 'HEAD'], { cwd: dave.clone })).stdout.trim().split('\n').slice(1);
   assert.deepEqual(merged, paths.filter((path) => !cases[path][2]).sort(), 'git says the same');
+});
+
+test('a file whose line ends a command turned is told once to both, and not again at the end of the turn', async (t) => {
+  const rows = (end, at, row) => Array.from({ length: 12 }, (_, i) => `${i === at ? row : `row ${i}`}${end}`).join('');
+  const w = await makeWorld({ 'a.csv': rows('\r\n') }, ['carol', 'dave']);
+  const other = await startRelay(w.dir, TOKEN);
+  const [carol, dave] = ['carol', 'dave'].map((name) => developer(name, w.clones[name], other, TOKEN, { COOP_SHARE_CODE: 'true' }));
+  t.after(async () => {
+    for (const dev of [carol, dave]) await dev.stop();
+    await other.stop();
+    w.cleanup();
+  });
+  writeFileSync(join(carol.clone, 'a.csv'), rows('\r\n', 2, 'hers'));
+  writeFileSync(join(dave.clone, 'a.csv'), rows('\n', 9, 'his'));
+  for (const dev of [carol, dave]) await dev.hook('SessionStart');
+  // One of the two client ids is the higher: that one would be told to leave it for now, and again at the end.
+  for (const dev of [carol, dave]) {
+    await waitFor(async () => context(await dev.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'ls' } })).includes('only its line ends are why'), { what: `${dev.name} to hear of it` });
+  }
+  for (const dev of [carol, dave]) assert.equal((await dev.hook('Stop')).stdout, '', dev.name);
 });

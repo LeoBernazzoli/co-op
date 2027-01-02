@@ -298,3 +298,153 @@ test('the author of a decision stands by itself, in whatever direction the name 
   await page.select('cart.ts#total');
   assert.equal(alone(), 2, 'under Selected too');
 });
+
+test('what the page says of the selected file follows the code graph', async () => {
+  const { $, page, poll, graph } = open();
+  $('scroll').clientWidth = 1000;
+  const node = { id: 'src/cart.ts', path: 'src/cart.ts', symbol: '', kind: 'file', lines: null, missing: false, decisions: 0, context: false, lights: [] };
+  const report = (...usedBy) => ({ indexing: false, node: { id: node.id, path: node.path, symbol: '', kind: 'file', lines: null, declares: [], uses: [], usedBy, plans: [] } });
+  let asked = 0;
+  const { fetch } = page;
+  page.fetch = (url, ...rest) => { if (String(url).startsWith('/graph')) asked++; return fetch(url, ...rest); };
+  // Each look finds the board changed, as it is while co-op reads the code.
+  let indexed = 0;
+  const look = async (state) => {
+    await poll(board({ nodes: [node], graph: { available: true, loading: false, indexing: false, indexed: ++indexed, total: 7, ...state } }));
+    await new Promise(setImmediate);
+  };
+  const says = (what) => assert.match($('side').textContent, what);
+
+  // Chosen before co-op has its code graph, then while it reads the files, then when it has read them.
+  await look({ available: false, loading: true });
+  await page.select(node.id);
+  await graph({ indexing: true, node: null });
+  await look({ indexing: true });
+  says(/Reading what it uses/);
+  await graph(report('src/pay.ts'));
+  await look();
+  says(/Used by \(1\)src\/pay\.ts/);
+
+  // A teammate's change: the list follows, and is there while the answer is on its way.
+  await graph(report('src/pay.ts', 'src/print.ts'));
+  const before = $('side').textContent;
+  const seen = [];
+  const { renderSide } = page;
+  page.renderSide = () => { renderSide(); seen.push($('side').textContent); };
+  await look();
+  says(/Used by \(2\)src\/pay\.tssrc\/print\.ts/);
+  assert.ok(seen.every((text) => text === before || /Used by \(2\)/.test(text)), 'no "Reading…" in between');
+
+  // Nothing new on the board: nothing is asked.
+  const until = asked;
+  const same = board({ nodes: [node] });
+  await poll(same);
+  await new Promise(setImmediate);
+  const once = asked;
+  assert.ok(once <= until + 1);
+  for (let i = 0; i < 3; i++) await poll({ ...same, now: same.now + i });
+  assert.equal(asked, once);
+
+  // An answer that comes late is not put under another name.
+  let late;
+  page.fetch = (url, ...rest) => (String(url).includes('print.ts') ? new Promise((resolve) => (late = () => resolve({ ok: true, json: async () => ({ node: { ...report().node, id: 'src/print.ts', usedBy: ['src/late.ts'] } }) }))) : fetch(url, ...rest));
+  const slow = page.select('src/print.ts');
+  await page.select(node.id);
+  late();
+  await slow;
+  assert.doesNotMatch($('side').textContent, /late\.ts/);
+});
+
+test('a slow or unanswered detail refresh keeps the last report and focus; changed boards coalesce', async () => {
+  const { $, page, poll, graph } = open();
+  $('scroll').clientWidth = 1000;
+  const node = { id: 'src/cart.ts', path: 'src/cart.ts', symbol: '', kind: 'file', lines: null, missing: false, decisions: 0, context: false, lights: [] };
+  const report = (...usedBy) => ({ indexing: false, node: { ...node, declares: [], uses: [], usedBy, plans: [] } });
+  const look = (indexed) => poll(board({ nodes: [node], graph: { available: true, loading: false, indexing: false, indexed, total: 7 } }));
+  await look(4);
+  await graph(report('src/pay.ts'));
+  await page.select(node.id);
+  const link = () => all($('side')).find((el) => el.dataset.key === 'link|src/pay.ts');
+  link().focus();
+  const before = $('side').textContent;
+  const seen = [];
+  const { renderSide, fetch } = page;
+  page.renderSide = () => { renderSide(); seen.push($('side').textContent); };
+  let asked = 0;
+  let fail;
+  page.fetch = (url, ...rest) => {
+    if (!String(url).startsWith('/graph')) return fetch(url, ...rest);
+    if (++asked === 1) return new Promise((resolve, reject) => { fail = () => reject(new Error('not answering')); });
+    return fetch(url, ...rest);
+  };
+
+  await look(5);
+  assert.equal($('banner').textContent, '', 'the changed board rendered successfully');
+  assert.equal(asked, 1);
+  assert.equal($('side').textContent, before);
+  assert.equal(page.document.activeElement, link());
+  await look(6);
+  assert.equal(asked, 1, 'a changed board during the request waits for it');
+  await graph(report('src/pay.ts', 'src/print.ts'));
+  fail();
+  await new Promise(setImmediate);
+  assert.equal(asked, 2, 'the latest change is read once when the request finishes');
+  assert.match($('side').textContent, /Used by \(2\)src\/pay\.tssrc\/print\.ts/);
+  assert.ok(seen.every((text) => text === before || /Used by \(2\)/.test(text)), 'no loading or failure message replaced the earlier report');
+  assert.equal(page.document.activeElement, link());
+  await poll(null);
+  assert.equal(asked, 2);
+  assert.match($('side').textContent, /Used by \(2\)/);
+  await look(6);
+  assert.equal(asked, 2, 'a board with the same content is not asked again');
+  page.Date = class extends Date { static now() { return Date.now() + 31000; } };
+  await look(6);
+  assert.equal(asked, 2, 'a time-only redraw does not read the detail');
+  assert.equal(page.document.activeElement, link());
+});
+
+test('a response for an earlier selection of the same file cannot replace its newer report', async () => {
+  const { $, page, poll } = open();
+  $('scroll').clientWidth = 1000;
+  const node = (id) => ({ id, path: id, symbol: '', kind: 'file', lines: null, missing: false, decisions: 0, context: false, lights: [] });
+  const report = (id, ...usedBy) => ({ indexing: false, node: { ...node(id), declares: [], uses: [], usedBy, plans: [] } });
+  await poll(board({ nodes: [node('src/cart.ts'), node('src/pay.ts')] }));
+  const { fetch } = page;
+  let asked = 0;
+  let late;
+  const answer = (id, usedBy) => ({ ok: true, json: async () => report(id, usedBy) });
+  page.fetch = (url, ...rest) => {
+    if (!String(url).startsWith('/graph')) return fetch(url, ...rest);
+    const id = decodeURIComponent(String(url).split('?q=')[1]);
+    if (++asked === 1) return new Promise((resolve) => { late = () => resolve(answer(id, 'src/old.ts')); });
+    return Promise.resolve(answer(id, 'src/new.ts'));
+  };
+  const slow = page.select('src/cart.ts');
+  await page.select('src/pay.ts');
+  await page.select('src/cart.ts');
+  assert.match($('side').textContent, /Used by \(1\)src\/new\.ts/);
+  late();
+  await slow;
+  assert.match($('side').textContent, /Used by \(1\)src\/new\.ts/);
+  assert.doesNotMatch($('side').textContent, /src\/old\.ts/);
+});
+
+test('a selection waits for the code graph before reporting that it has no exact node', async () => {
+  const { $, page, poll, graph } = open();
+  $('scroll').clientWidth = 1000;
+  const node = { id: 'src/cart.ts', path: 'src/cart.ts', symbol: '', kind: 'file', lines: null, missing: false, decisions: 0, context: false, lights: [] };
+  const look = async (graphState) => {
+    await poll(board({ nodes: [node], graph: { available: true, loading: false, indexing: false, indexed: 1, total: 2, ...graphState } }));
+    await new Promise(setImmediate);
+  };
+  await look({ available: false, loading: true });
+  await page.select(node.id);
+  assert.match($('side').textContent, /Reading what it uses/);
+  await graph({ indexing: true, node: { ...node, id: 'other/cart.ts', uses: ['wrong.ts'], usedBy: [], declares: [], plans: [] } });
+  await look({ indexing: true });
+  assert.match($('side').textContent, /Reading what it uses/);
+  assert.doesNotMatch($('side').textContent, /nothing on this|wrong\.ts/);
+  await graph({ indexing: false, node: null });
+  await look({ indexed: 2 });
+  assert.match($('side').textContent, /The code graph has nothing on this\./);
+});

@@ -6,8 +6,15 @@ const status = (value: unknown): PlanTask['status'] => (value === 'completed' ||
 
 /** What an invite's secret follows: the # of its line, also as an address encodes it, or the name of its setting. With a few breaks in it, which the settings leave out too (#688), only after the line's: after a space # is a heading. Also with `_` or `-` right after it, as in Markdown's `_italics_`. */
 const INVITE = /(#|%23|(?:COOP_TOKEN|team_token)["'`]?[\s:=]+["'`]?)(?:[\w-]{43}|(?<=[^\s#]#|%23)(?:\s*[\w-]){43})(?=[_-]*(?![\w-]))/g;
-/** What an agent or its user writes, with an invite in it without its secret: for the team, and for the files co-op keeps. In more than a few words it is other text. */
-export const withoutSecret = (text: string): string => text.replace(INVITE, (found, sign: string) => (found.slice(sign.length).split(/\s+/).length > 4 ? found : `${sign}…`));
+/** The secrets of this checkout's own settings, wherever they stand, and with any breaks in them. */
+let own: RegExp[] = [];
+/** A team token is what a team made up: a shorter one can be an ordinary word. */
+export const keepOut = (secrets: string[]): void => {
+  own = secrets.map((secret) => [...secret.replace(/\s/g, '')]).filter((signs) => signs.length >= 16).map((signs) => new RegExp(signs.map((sign) => sign.replace(/\W/, '\\$&')).join('\\s*'), 'g'));
+};
+/** What an agent or its user writes, without the secret of an invite in it or of the own settings: for the team, and for the files co-op keeps. What follows a # in more than a few words is other text. */
+export const withoutSecret = (text: string): string =>
+  own.reduce((rest, secret) => rest.replace(secret, '…'), text.replace(INVITE, (found, sign: string) => (found.slice(sign.length).split(/\s+/).length > 4 ? found : `${sign}…`)));
 
 /** A whole task list in one call, as the TodoWrite tool sends it. */
 export function tasksFromTodos(todos: unknown): PlanTask[] | null {

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { before, test } from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import { trialMerge } from '../packages/daemon/src/merge.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
 import * as graphModule from '../packages/graph/src/index.ts';
 import { CodeGraph, TOP_LEVEL, isSupported, loadExtractor, loadGrammars, outermost, symbolsAt } from '../packages/graph/src/index.ts';
+import { testsAt } from '../packages/graph/src/model.ts';
 import { besideScript, goPackage, resolveAmong } from '../packages/graph/src/resolve.ts';
 import { LIMITS, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -86,6 +87,40 @@ test('declarations are read with their kind, lines and members', () => {
   assert.deepEqual(names('src/store/helpers.ts'), ['variable secret 1-1', 'function helper 2-4 exported'], '`export { helper }` marks the declaration');
   assert.equal(graph.file('src/store/Store.ts').defaultExport, 'Store');
   assert.equal(extract('notes.md', '# hello'), null, 'an unsupported language is not guessed at');
+});
+
+test('a test of TypeScript has a digest of its titles for a name, and is no declaration', () => {
+  const text = [
+    "describe('list', () => {",
+    "  it('sorts', () => {",
+    '    x();',
+    '  });',
+    '  it.skip(`sorts`, async () => {});',
+    "  it.each([1])('has %i', () => {});",
+    '  it(`has ${n}`, () => {});',
+    '});',
+    "describe.only('store', function () {",
+    "  test('sorts', { timeout: 5 }, () => {});",
+    '});',
+    "suite('other', () => {});",
+    'it(title, () => {});',
+    '',
+  ].join('\n');
+  const info = extract('a.test.ts', text);
+  assert.deepEqual(info.symbols, []);
+  assert.deepEqual(info.tests.map(({ title, startLine, endLine }) => [title, startLine, endLine]), [['list', 1, 8], ['sorts', 2, 4], ['sorts', 5, 5], ['store', 9, 11], ['sorts', 10, 10]]);
+  const [list, sorts, quoted, store, other] = info.tests.map(({ name }) => name);
+  assert.match(list, /^test [0-9a-f]{6}$/);
+  assert.match(sorts, new RegExp(`^${list}\\.[0-9a-f]{6}$`));
+  assert.equal(quoted, sorts, 'whatever its quotes');
+  assert.ok(other.startsWith(`${store}.`) && other.split('.')[1] !== sorts.split('.')[1], 'of another describe');
+  assert.deepEqual(extract('a.test.ts', `\n${text}`).tests.map(({ name }) => name), info.tests.map(({ name }) => name), 'wherever it is');
+  assert.equal(extract('a.test.ts', text, 'exports').tests, undefined);
+
+  const at = (...range) => testsAt(info, [range]).map((name) => info.tests.find((one) => one.name === name)?.title ?? name);
+  assert.deepEqual(testsAt(info, [[3, 3]]), [sorts]);
+  assert.deepEqual(at(13, 13), [TOP_LEVEL, 'store'], 'git conflicts where a test is added next to one that changed');
+  assert.deepEqual(at(8, 8), ['list', 'store', 'sorts']);
 });
 
 test('a change is named after the innermost declaration on its lines', () => {
@@ -329,6 +364,17 @@ test('decisions are told once each, a few at a time, with one framing line in th
   assert.equal(second[0], 'coop: decision about `main` in src/c.ts, which uses `run` (by alice, 3 days ago, 1 commit to that file since): "Calls run once."');
   assert.equal(second.length, 1, 'the framing came with the first');
   assert.equal(noteDecisions(s, hits, NOW), undefined);
+
+  // As the daemon asks: without those it was told, the newest first.
+  let left = Array.from({ length: 14 }, (_, i) => ({ ...hits[1], decision: decision(`m${i}`, 'src/m.ts', `Number ${i}.`) }));
+  const read = (more = []) => {
+    left = [...more, ...left].filter((hit) => !s.seen.has(`decision|${hit.decision.id}`));
+    return noteDecisions(s, left, NOW)?.match(/Number \d+|more decisions/g)?.length;
+  };
+  assert.deepEqual([read(), read(), read(), read(), read()], [4, 4, 4, undefined, undefined], 'nine in all, and with the last of them that there are more');
+  const newer = { ...hits[1], decision: decision('m14', 'src/m.ts', 'A newer one.') };
+  const other = { ...hits[1], decision: decision('n1', 'src/n.ts', 'Number 1 of another file.') };
+  assert.equal(read([newer, other]), 2, 'another file has its own, and of a newer one it is said that there is more');
 });
 
 test('the picture holds what is lit or decided, and what is one step away from it', async () => {
@@ -392,6 +438,9 @@ test('a folder with a # in its name changes the paths and nothing else', async (
   const lights = [{ nodeId: 'F#/src/App.tsx', path: 'F#/src/App.tsx', kind: 'edit', areas: [], symbols: ['App'], touchedAt: NOW }];
   const view = buildViewGraph({ now: NOW, people: [{ id: 'me', user: 'me', own: true, online: true, branch: 'b', what: '', updatedAt: NOW, plan: null, lights }], decisions: [], focus: [], graph: moved });
   assert.deepEqual(view.nodes.map((n) => [n.path, n.symbol, n.missing]), [['F#/src/App.tsx', 'App', false], ['F#/src/Toolbar.tsx', 'Toolbar', false]]);
+  lights[0].symbols = ['test "1/2 #3"'];
+  const titled = buildViewGraph({ now: NOW, people: [{ id: 'me', user: 'me', own: true, online: true, branch: 'b', what: '', updatedAt: NOW, plan: null, lights }], decisions: [], focus: [], graph: moved });
+  assert.deepEqual(titled.nodes.map((n) => [n.path, n.symbol, n.missing]), [['F#/src/App.tsx', 'test "1∕2 #3"', false]]);
 });
 
 test('the overlaps of the picture follow the rule of the stop, and are found before the picture is cut', async () => {
@@ -1830,6 +1879,38 @@ test('Java and C#: a type that a class has from its base is nearer than one of t
   assert.deepEqual(await cs('class Report : Base { Line line = new Line { Count = 1 }; }'), [], 'C#');
   assert.deepEqual(await cs('partial class Part { Line line; }'), [], 'C#, the other part has the base');
   assert.deepEqual(await cs('class Report { Line line; }'), ['Line'], 'C#, no base');
+});
+
+test('Java: a method is not one of the base class when the place, the language or a static import gives it', async (t) => {
+  const files = {
+    'shop/Base.java': 'package shop;\npublic class Base { void check(int a) { } int size() { return 1; } String name() { return ""; } protected Object clone() { return null; } }\n',
+    'shop/Tools.java': 'package shop;\npublic class Tools { public static void check(int a) { } }\n',
+  };
+  const use = (body, name = 'check', imports = '', head = 'class Report extends Base') => told(t, files, { 'shop/Base.java': files['shop/Base.java'].replace(name, 'gone') }, 'shop/Report.java', `package shop;\n${imports}${head} { ${body} }\n`);
+  const own = '{ void check(int a) { } void g() { check(1); } }';
+  for (const [body, ...more] of [
+    [`void f() { class In ${own} }`],
+    [`void f() { class In extends Base ${own} }`, 'check', '', 'class Report'],
+    ['void f() { record In(int size) { int g() { return size(); } } }', 'size'],
+    [`enum In { A ${own}; }`],
+    ['enum In { A; String g() { return name(); } }', 'name'],
+    ['Object f() { return super.clone(); }', 'clone'],
+    ['@Override protected Object clone() { return null; }', 'clone'],
+    ['void f() { check(1); }', 'check', 'import static shop.Tools.*;\n'],
+    ['int f() { return size(); }', 'size', 'import static org.junit.Assert.*;\n'],
+  ]) assert.deepEqual(await use(body, ...more), [], body);
+
+  assert.deepEqual(await use('void f() { check(1); } class In { void check(int a) { } }'), ['Base.check'], 'a class beside the place has one');
+  assert.deepEqual(await use('void f() { this.check(1); }', 'check', 'import static shop.Tools.*;\n'), ['Base.check'], 'a static import is not of this');
+  assert.deepEqual(await use('int f() { return size(); }', 'size', 'import static shop.Tools.*;\n'), ['Base.size'], 'the class of the static import has none');
+  assert.deepEqual(await use('Object f(Base base) { return base.clone(); }', 'clone'), ['Base.clone'], 'what Object has is not for a value');
+
+  // The base of the base has it: also where the class writes over it, and when that one is the file itself and another has its name.
+  const heirs = { 'shop/Base.java': 'package shop;\npublic class Base extends Root { void check(int a) { } }\n', 'other/Root.java': 'package other;\npublic class Root { }\n' };
+  const root = 'package shop;\npublic class Root { void check(int a) { } void f(Base base) { base.check(1); } }\n';
+  const change = (to) => ({ 'shop/Base.java': heirs['shop/Base.java'].replace('check(int a)', to) });
+  assert.deepEqual(await told(t, { ...heirs, 'shop/Root.java': root }, change('check(int a, int b)'), 'shop/Report.java', 'package shop;\nclass Report extends Base { @Override void check(int a) { super.check(a); } }\n'), []);
+  assert.deepEqual(await told(t, heirs, change('gone(int a)'), 'shop/Root.java', root), []);
 });
 
 test('C#: the statements of a file without a class are read as a method, apart from the types below them (#897)', async (t) => {
@@ -3614,6 +3695,124 @@ test('past the number of files that are read, an import still leads to the file 
   assert.equal(graph.code.symbol('z/price.ts#price'), null);
 });
 
+test('a file that is again as it was before its last change, as after a switch of branch and back, is not parsed again (#1081)', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-again-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const [one, two] = ['export const one = 1;\n', 'export const two = 2;\n'];
+  const parsed = [];
+  let loaded = false;
+  const loadGrammars = async () => {
+    const first = !loaded;
+    loaded = true;
+    return first;
+  };
+  const graph = new LocalGraph({ root }, { ...graphModule, loadGrammars }, (path, text) => (parsed.push(text), loaded ? extract(path, text) : null), () => {});
+  // A time of its own for each, as a switch of branch gives them.
+  const names = (text, at) => {
+    writeFileSync(join(root, 'a.ts'), text);
+    utimesSync(join(root, 'a.ts'), at, at);
+    graph.refresh('a.ts');
+    return graph.code.file('a.ts')?.symbols.map((symbol) => symbol.name);
+  };
+  assert.equal(names(one, 1), undefined, 'its language is not there yet');
+  await graph.sync();
+  assert.deepEqual(names(one, 2), ['one']);
+  assert.deepEqual(names(two, 3), ['two']);
+  assert.deepEqual(names(one, 4), ['one']);
+  assert.deepEqual(names(two, 5), ['two']);
+  assert.deepEqual(parsed, [one, one, two]);
+});
+
+test('the files that say how imports resolve are read again only when one of them is another, comes or goes', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (file, text) => (mkdirSync(dirname(join(root, file)), { recursive: true }), writeFileSync(join(root, file), typeof text === 'string' ? text : JSON.stringify(text)));
+  const paths = (to) => ({ compilerOptions: { paths: { '@/*': [`${to}/*`] } } });
+  write('.gitignore', '.nuxt\n');
+  write('.nuxt/tsconfig.json', paths('./a'));
+  write('tsconfig.json', { extends: './.nuxt/tsconfig.json' });
+  write('package.json', { imports: { '#lib/*': './a/*' } });
+  write('go/go.mod', 'module shop\n');
+  write('py/pyproject.toml', '');
+  write('a/money.ts', 'export const cents = 1;\n');
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const graph = new LocalGraph({ root }, graphModule, extract, assert.fail);
+  await graph.sync();
+  const set = t.mock.method(graph.code, 'setAliases');
+  /** How often they were read for a change. */
+  const readFor = async (change) => {
+    const before = set.mock.callCount();
+    change();
+    await graph.sync();
+    if (set.mock.callCount() > before) assert.deepEqual(set.mock.calls.at(-1).arguments[0], loadAliases(root, execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: root, encoding: 'utf8' }).split('\n').filter((file) => existsSync(join(root, file)))));
+    return set.mock.callCount() - before;
+  };
+  assert.equal(await readFor(() => {}), 0);
+  assert.equal(await readFor(() => write('a/money.ts', 'export const euros = 100;\n')), 0);
+  for (const [what, change] of Object.entries({
+    'one that is read for a moved package first': () => (write('package.json', { imports: { '#lib/*': './other/*' } }), graph.inMovedPackage('a.ts', 'b.ts', [], new Map())),
+    'one that git does not list': () => write('.nuxt/tsconfig.json', paths('./other')),
+    'one that was not there': () => write('go/go.work', 'use .\n'),
+    'a package': () => write('packages/ui/package.json', { name: '@shop/ui' }),
+    'a Python module': () => write('py/src/shop.py', ''),
+    'one that goes': () => rmSync(join(root, 'tsconfig.json')),
+  })) assert.equal(await readFor(change), 1, what);
+});
+
+test('what one daemon read of the code is not parsed again by the next, in another worktree either, unless the text, the build or the file it is kept in is another', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-shared-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [main, tree] = [join(dir, 'main'), join(dir, 'tree')];
+  const git = (...args) => execFileSync('git', ['-C', main, '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', ...args]);
+  mkdirSync(main);
+  git('init', '-q');
+  const names = Array.from({ length: 120 }, (_, i) => `f${i}.ts`);
+  for (const [i, name] of names.entries()) writeFileSync(join(main, name), `import { v${i + 1} } from './f${i + 1}';\nexport const v${i} = () => v${i + 1};\n`);
+  // The same text says another thing in another language.
+  for (const name of ['same.ts', 'same.py']) names.push(name), writeFileSync(join(main, name), 'x = 1\n');
+  git('add', '.');
+  git('commit', '-qm', 'all');
+  git('worktree', 'add', '-q', tree);
+  const kept = join(main, '.git/coop/graph.jsonl');
+  /** What the graph of a daemon that starts there has of each file, and which it parsed. */
+  const start = async (root, gitDir, unread) => {
+    const parsed = [];
+    const graph = new LocalGraph({ root, gitDir }, graphModule, (path, text) => (parsed.push(path), path === unread ? null : extract(path, text)), assert.fail);
+    await graph.sync();
+    while (!graph.complete) await new Promise((done) => setTimeout(done, 5));
+    return { parsed, read: names.map((name) => graph.code.file(name)) };
+  };
+  // First in a worktree, in whose clone co-op never ran.
+  const own = join(main, '.git/worktrees/tree/coop');
+  mkdirSync(own);
+  // In a clone of another user it leaves nothing: the next one parses all.
+  const user = process.getuid && t.mock.method(process, 'getuid', () => -1);
+  await start(tree, dirname(own));
+  user?.mock.restore();
+  const first = await start(tree, dirname(own));
+  assert.equal(first.parsed.length, 122);
+  assert.notDeepEqual(first.read[120].symbols, first.read[121].symbols);
+  while (!existsSync(kept)) await new Promise((done) => setTimeout(done, 5));
+  const second = await start(main, join(main, '.git'));
+  assert.deepEqual(second, { parsed: [], read: first.read });
+
+  writeFileSync(join(tree, 'f7.ts'), 'export const other = 1;\n');
+  const third = await start(tree, dirname(own));
+  assert.deepEqual([third.parsed, third.read[7].symbols.map(({ name }) => name), third.read[8]], [['f7.ts'], ['other'], first.read[8]]);
+
+  const whole = readFileSync(kept, 'utf8');
+  for (const broken of [whole.slice(0, whole.length / 2), whole.replace(/^.*/, 'another build')]) {
+    writeFileSync(kept, broken);
+    // One that could not be read is not taken for read by the next.
+    const again = await start(main, join(main, '.git'), 'f5.ts');
+    assert.deepEqual([again.parsed.length, again.read[5], again.read[6]], [122, null, first.read[6]]);
+    while (readFileSync(kept, 'utf8') === broken) await new Promise((done) => setTimeout(done, 5));
+    assert.deepEqual(await start(main, join(main, '.git')), { parsed: ['f5.ts'], read: first.read });
+  }
+  assert.deepEqual([own, dirname(kept)].map((folder) => readdirSync(folder)), [[], ['graph.jsonl']]);
+});
+
 test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
   const given = async (files, name = 'total') => {
     const root = mkdtempSync(join(tmpdir(), 'coop-index-'));
@@ -4600,6 +4799,42 @@ test("TypeScript, JavaScript: a name used in import('./map').then(...) is told w
   ]) assert.deepEqual(await use(code), [], code);
 });
 
+test('Python: a field read on self.order is told, where the class body gives order its type', async (t) => {
+  const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
+  const files = { 'shop/__init__.py': '', 'shop/order.py': order, 'shop/other.py': 'class Other:\n    total: int\n' };
+  const use = (text) => told(t, files, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/mail.py', `from .order import Order\nfrom .other import Other\n\n\n${text}\n`);
+  const mail = (body, line, decorator = '') => `class Mail:\n    ${body}\n\n    ${decorator ? decorator + '\n    ' : ''}def text(self):\n        ${line}`;
+  // As today.
+  assert.deepEqual(await use('def text(order: Order):\n    return order.total'), ['Order.total']);
+  for (const text of [
+    mail('order: Order', 'return self.order.total'),
+    mail('order: Order', 'return self.order.total', '@property'),
+    mail('order: Order | None = None', 'return self.order.total'),
+    mail('order: Order', 'return [self.order.total + n for n in range(3)]'),
+    mail('orders: list[Order]', 'return sum(one.total for one in self.orders)'),
+    mail('orders: list[Order]', 'for one in self.orders:\n            print(one.total)'),
+    `@dataclass\n${mail('order: Order', 'return self.order.total')}`,
+  ]) assert.deepEqual(await use(text), ['Order.total'], text);
+  // Another type, or one that the text does not tell.
+  for (const text of [
+    mail('order: Other', 'return self.order.total'),
+    mail('order = None', 'return self.order.total'),
+    mail('order = Order()', 'return self.order.total'),
+    mail('order: Order', 'return [self.order.total for self in others]'),
+    mail('order: Order', 'self = other\n        return self.order.total'),
+    mail('order: Order', 'return self.order.total', '@staticmethod'),
+    mail('order: Order', 'return self.order.total', '@classmethod'),
+    mail('order: Order', 'return self.order.total', '@outer\n    @staticmethod'),
+    mail('order: Order', 'return self.order.note'),
+    mail('order: Order', 'return self.order.parent.total'),
+    mail('orders: list[Order]', 'return self.orders.total'),
+    mail('order: Order', 'return self.order.total if hasattr(self.order, "total") else 0'),
+    mail('order: Order\n\n    @property\n    def order(self): ...', 'return self.order.total'),
+    mail('order: Order', 'class Line:\n            def text(self):\n                return self.order.total'),
+    `order: Order = load()\n\n\n${mail('size: int', 'return self.order.total')}`,
+  ]) assert.deepEqual(await use(text), [], text);
+});
+
 test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an annotation say the type of a value', async (t) => {
   const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
   const use = (body) => told(t, { 'shop/__init__.py': '', 'shop/order.py': order }, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/routes.py', `import typing\nfrom typing import Annotated, Literal, Optional, Tuple\n\nfrom .order import Order\n\n\n${body}\n`);
@@ -4684,4 +4919,45 @@ test('Python: an import in `with suppress(ImportError)` is no break, nor one tha
     'with suppress(ImportError):\n    import fastjson\nfrom .fast import total',
     'with suppress(ImportError):\n    import fastjson\n\ndef f():\n    from .fast import total',
   ]) assert.deepEqual(await use(code), ['total'], code);
+});
+
+test('an import of a built file by its path leads to what it is built from (#1038)', async (t) => {
+  const set = 'export function run() {}\n';
+  const files = {
+    'packages/nodes/package.json': '{ "name": "@shop/nodes", "main": "dist/index.js" }',
+    'packages/nodes/src/index.ts': '',
+    'packages/nodes/src/items/set.ts': set,
+    'packages/plain/package.json': '{ "name": "plain" }',
+    'packages/plain/items/set.ts': set,
+    // Here `dist` is in git.
+    'packages/kept/package.json': '{ "name": "kept" }',
+    'packages/kept/dist/set.js': set,
+    'packages/kept/src/set.ts': set,
+  };
+  const use = (path, from, source) => told(t, files, { [source]: 'export function start() {}\n' }, path, `import { run } from '${from}';\nrun();\n`);
+  const [nodes, plain] = ['packages/nodes/src/items/set.ts', 'packages/plain/items/set.ts'];
+  for (const [path, from, source] of [
+    ['packages/nodes/test/set.test.ts', '../dist/items/set.js', nodes],
+    ['packages/nodes/test/set.test.ts', '../dist/items/set', nodes],
+    ['packages/nodes/test/deep/set.test.ts', '../../dist/esm/items/set.js', nodes],
+    ['packages/nodes/test/set.test.ts', '../dist/cjs/items/set.js', nodes],
+    ['apps/web/page.ts', '@shop/nodes/dist/items/set', nodes],
+    ['apps/web/page.ts', '@shop/nodes/dist/items/set.js', nodes],
+    ['packages/plain/test/set.test.ts', '../dist/items/set.js', plain],
+    ['apps/web/page.ts', 'plain/dist/items/set', plain],
+    ['apps/web/page.ts', 'kept/dist/set.js', 'packages/kept/dist/set.js'],
+  ]) assert.deepEqual(await use(path, from, source), ['run'], `${from} in ${path}`);
+  assert.deepEqual(await use('apps/web/page.ts', 'kept/dist/set.js', 'packages/kept/src/set.ts'), [], 'the file that is there comes first');
+  assert.deepEqual(await use('packages/nodes/test/set.test.ts', '../mydist/items/set.js', nodes), []);
+
+  // A guess is never a reason to say that an import is broken: the build may take a file that moved from its new place.
+  const resolve = (from, specifier, among = Object.keys(files), sure = false) => resolveAmong(from, specifier, new Set(among), { baseUrl: null, paths: [] }, undefined, sure);
+  const sure = (specifier) => resolve('packages/nodes/test/set.test.ts', specifier, undefined, true);
+  assert.equal(sure('../dist/items/set.js'), null);
+  assert.equal(sure('../src/items/set.js'), nodes);
+
+  for (const built of ['set.mjs', 'set.cjs', 'set.d.ts']) assert.equal(resolve('packages/nodes/test/set.test.ts', `../dist/items/${built}`), nodes, built);
+  assert.equal(resolve('test/a.test.ts', '../dist/a.js', ['a.ts', 'src/a.ts']), 'src/a.ts', 'in the root, and `src/` first');
+  assert.equal(resolve('test/a.test.ts', '../dist/esm/a.js', ['src/a.ts', 'src/esm/a.ts']), 'src/esm/a.ts', 'a folder of the sources with that name');
+  assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
 });
