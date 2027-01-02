@@ -5246,6 +5246,34 @@ test('an import of a built file by its path leads to what it is built from (#103
   assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
 });
 
+test('Rust: a loop over a list that is declared in the function gives its elements', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\nversion = "0.1.0"\nedition = "2024"\n',
+    'src/lib.rs': 'pub mod report;\npub mod stock;\n',
+    'src/stock.rs': 'pub struct Level { pub on_hand: u32 }\nimpl Level { pub fn free(&self) -> u32 { 1 } }\n',
+  };
+  const renamed = { 'src/stock.rs': files['src/stock.rs'].replace('on_hand', 'count').replace('free', 'available') };
+  const rust = (parameters, body, before = '') => told(t, files, renamed, 'src/report.rs', `use crate::stock::Level;\n${before}\nfn report(${parameters}) { ${body} }\n`);
+  // As today.
+  assert.deepEqual(await rust('level: &Level', 'level.on_hand;'), ['Level.on_hand']);
+
+  for (const type of ['&[Level]', 'Vec<Level>', '&Vec<Level>', '&mut [Level]', '[Level; 3]', '&[&Level]']) assert.deepEqual(await rust(`levels: ${type}`, 'for level in levels { level.on_hand; }'), ['Level.on_hand'], type);
+  for (const list of ['&levels', '&mut levels', 'levels.iter()', 'levels.iter_mut()', 'levels.into_iter()']) assert.deepEqual(await rust('mut levels: Vec<Level>', `for level in ${list} { level.free(); }`), ['Level.free'], list);
+  assert.deepEqual(await rust('', 'let levels: Vec<Level> = Vec::new(); for level in &levels { level.free(); }'), ['Level.free']);
+
+  for (const [parameters, body] of [
+    ['levels: Vec<Other>', 'for level in levels { level.free(); }'],
+    ['levels: Vec<Option<Level>>', 'for level in levels { level.free(); }'],
+    ['levels: HashMap<String, Level>', 'for level in levels { level.free(); }'],
+    ['levels: Vec<Level>', 'for (i, level) in levels.iter().enumerate() { level.free(); }'],
+    ['levels: Vec<Level>', 'for level in levels.iter().map(other) { level.free(); }'],
+    ['levels: Vec<Level>', 'levels.free();'],
+    ['levels: Vec<Level>', 'let levels = other(levels); for level in levels { level.free(); }'],
+    ['levels: Vec<Level>, level: Other', 'for level in levels { } level.free();'],
+  ]) assert.deepEqual(await rust(parameters, body), [], `${parameters}: ${body}`);
+  assert.deepEqual(await rust('levels: Vec<Level>', 'for level in levels { level.free(); }', 'struct Vec<T>(T);'), [], 'a Vec of its own');
+});
+
 test('a declaration is found with the end of its path, when one file only has it (#1210)', () => {
   const files = {
     'src/cart.ts': 'export function total() {}\n',

@@ -1029,6 +1029,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - What a path names in another file: `use crate::store::open`, `store::open(1)`.
 - What `use crate::store::*` or `use super::*` brings, when the file has the name in no other way. With two or more such lines, exactly one of the modules has to have the name. co-op says nothing when one of them cannot be read to the end: another crate, the standard library, the variants of an enum, a module with a macro or with `pub use serde::*`.
 - The functions, variants and fields of its types: `Loan::new`, `Loan { due }`. Also `loan.due`, where a parameter, a variable or a field of `self` is declared `Loan`, `&Loan` or `Box<Loan>`.
+- The same on the elements of a list in a loop, when a parameter or a `let` is declared `Vec<Loan>`, `[Loan]` or `[Loan; 3]` (with any `&` or `&mut`): `for loan in loans`, `&loans`, `&mut loans`, `loans.iter()`, `loans.iter_mut()` or `loans.into_iter()`. It says nothing for `loans.iter().enumerate()`, a `HashMap`, a list of `Option<Loan>`, a `Vec` the file declares itself, or where one function uses a name for two types.
 - Members of a name bound directly by `Some(x)` or `Ok(x)` in `if let`, `while let`, `let ... else` or `match`, where the type of the value can be followed and the constructor is not shadowed by another import.
 - A module that is deleted or moved takes its names with it.
 
