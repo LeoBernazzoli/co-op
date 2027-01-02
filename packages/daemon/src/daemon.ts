@@ -3857,8 +3857,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       // The way out of a deletion is to build on their restructure: said in full once per teammate to each session.
       const restructure = report.whole === 'deleted-there' && canAdoptFrom(peer, path);
-      // So is the way out of two rewrites of the same lines, for the side whose lines are already written. Not of a version that conflicts with main: that is refused.
-      const onTop = report.whole !== 'deleted-there' && count > 0 && !mains && canAdoptFrom(peer, path);
+      // So is the way out of two rewrites of the same lines, for the side whose lines are already written. Not of a version that conflicts with main: that is refused. Nor where only line ends differ: neither builds on the other for that.
+      const onTop = report.whole !== 'deleted-there' && count > 0 && !mains && !trial.ends && canAdoptFrom(peer, path);
       const after = report.whole !== undefined && (await follows(peer));
       // Taken back while this was tried: `noteTakenBack` has ended what was told by then, and what only a stop said is ended below.
       const undone = !peers.get(peer.clientId)?.lights.some((l) => l.kind === 'edit' && l.path === path);

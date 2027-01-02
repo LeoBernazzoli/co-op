@@ -177,3 +177,23 @@ test('where git has CRLF, a file written with LF conflicts as it does for git, a
   const merged = (await run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'hers', 'HEAD'], { cwd: dave.clone })).stdout.trim().split('\n').slice(1);
   assert.deepEqual(merged, paths.filter((path) => !cases[path][2]).sort(), 'git says the same');
 });
+
+test('a file whose line ends a command turned is told once to both, and not again at the end of the turn', async (t) => {
+  const rows = (end, at, row) => Array.from({ length: 12 }, (_, i) => `${i === at ? row : `row ${i}`}${end}`).join('');
+  const w = await makeWorld({ 'a.csv': rows('\r\n') }, ['carol', 'dave']);
+  const other = await startRelay(w.dir, TOKEN);
+  const [carol, dave] = ['carol', 'dave'].map((name) => developer(name, w.clones[name], other, TOKEN, { COOP_SHARE_CODE: 'true' }));
+  t.after(async () => {
+    for (const dev of [carol, dave]) await dev.stop();
+    await other.stop();
+    w.cleanup();
+  });
+  writeFileSync(join(carol.clone, 'a.csv'), rows('\r\n', 2, 'hers'));
+  writeFileSync(join(dave.clone, 'a.csv'), rows('\n', 9, 'his'));
+  for (const dev of [carol, dave]) await dev.hook('SessionStart');
+  // One of the two client ids is the higher: that one would be told to leave it for now, and again at the end.
+  for (const dev of [carol, dave]) {
+    await waitFor(async () => context(await dev.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'ls' } })).includes('only its line ends are why'), { what: `${dev.name} to hear of it` });
+  }
+  for (const dev of [carol, dave]) assert.equal((await dev.hook('Stop')).stdout, '', dev.name);
+});
