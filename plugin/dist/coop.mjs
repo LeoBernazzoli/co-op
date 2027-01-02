@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+94e215a551" : "dev";
+var BUILD = true ? "2.0.9+4cd9ec3809" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5586,7 +5586,9 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
   const undone = [];
   const missing = [];
   const movedTo = /* @__PURE__ */ new Map();
-  let names;
+  const movedBefore = /* @__PURE__ */ new Set();
+  const nameHere = (path) => movedBefore.has(path) ? movedTo.get(path) : path;
+  const names = /* @__PURE__ */ new Map();
   const noteUndone = (path, user, kept, yours = false) => {
     if (!undone.some((file) => file.path === path && file.kept === kept && Boolean(file.yours) === yours)) undone.push({ path, user, kept, ...yours ? { yours } : {} });
   };
@@ -5618,15 +5620,24 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
   for await (const item of readTogether(repo.root, [fork, theirs, head], known)) {
     const said = force && (!whose || item.user.toLowerCase() === whose.toLowerCase());
     let [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head, item.path)];
-    if (item.role === "taken" && item.hash !== GONE_HASH && atFork !== null && atTarget === null) {
-      const newName = (await (names ??= movedBetween(repo.root, checkout.ownBase ?? fork, theirs))).get(item.path);
-      if (newName) {
+    const kept = stack.versions(item.under, item.baseHash);
+    let movedHere = kept && item.role === "given" && item.fork && item.fork !== fork ? await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork) : null;
+    const before = atFork === null && atTarget === null && atHead === null && item.fork && item.fork !== fork ? await fileAt(repo.root, item.fork, item.path) : null;
+    if (item.role === "taken" && item.hash !== GONE_HASH && atTarget === null && (atFork ?? before) !== null) {
+      const pair = before !== null ? [item.fork, fork] : [checkout.ownBase ?? fork, theirs];
+      if (!names.has(pair.join())) names.set(pair.join(), movedBetween(repo.root, ...pair));
+      const newName = (await names.get(pair.join()))?.get(item.path);
+      const now = newName && before !== null ? await fileAt(repo.root, fork, newName) : null;
+      if (now !== null) movedHere = kept && await onMain(kept, before, now);
+      if (newName && (before === null || movedHere)) {
         movedTo.set(item.path, newName);
         atTarget = await fileAt(repo.root, theirs, newName);
+        if (now !== null) {
+          movedBefore.add(item.path);
+          [atFork, atHead] = [now, await fileAt(repo.root, head, newName)];
+        }
       }
     }
-    const kept = stack.versions(item.under, item.baseHash);
-    const movedHere = kept && item.role === "given" && item.fork && item.fork !== fork ? await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork) : null;
     const onHere = movedHere ?? kept;
     const versions = onHere && item.role === "given" ? await wentBackIn(item.path, onHere) : onHere;
     let text2 = versions?.at(-1);
@@ -5678,8 +5689,8 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
     if (item.role === "taken") {
       const chain = stack.recorded(branch).find((entry) => entry.path === item.path && entry.from === item.from);
       const at = chain?.before.findIndex((old) => old.baseHash === item.baseHash) ?? -1;
-      const before = at < 0 ? chain?.before.at(-1) : chain?.before[at - 1];
-      previous = before && stack.snapshot(before.baseHash);
+      const before2 = at < 0 ? chain?.before.at(-1) : chain?.before[at - 1];
+      previous = before2 && stack.snapshot(before2.baseHash);
     } else if (atTarget !== null && text2 !== GONE) {
       const onFork = async (version3, main2) => version3 === null || !main2 || main2 === fork ? version3 : (await onMain([version3], await fileAt(repo.root, main2, item.path), atFork))?.[0] ?? null;
       const older = await Promise.all(stack.served(branch).filter((one) => one.to === item.from && one.path === item.path && one.at < item.at).sort((a, b) => b.at - a.at).map((one) => onFork(stack.snapshot(one.hash), one.fork)));
@@ -5763,9 +5774,9 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
     const twice = [];
     const silent = [...among].flatMap(([path, { user }]) => conflicts.some((conflict) => conflict.path === path) ? [] : [{ path, user }]);
     for await (const file of readTogether(repo.root, [ours2, theirs, tree2, fork], silent)) {
-      const [mine, main2, now, atFork] = await Promise.all([ours2, theirs, tree2, fork].map((commit2) => fileAt(repo.root, commit2, file.path)));
+      const [mine, main2, now, atFork] = await Promise.all([ours2, theirs, tree2, fork].map((commit2) => fileAt(repo.root, commit2, nameHere(file.path))));
       if (mine == null || main2 == null || now == null) continue;
-      if (putTwice(atFork ?? null, main2, now, (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "--histogram", "-U0", ours2, tree2, "--", file.path])).stdout)) twice.push(file);
+      if (putTwice(atFork ?? null, main2, now, (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "--histogram", "-U0", ours2, tree2, "--", nameHere(file.path)])).stdout)) twice.push(file);
     }
     return twice;
   };
@@ -5783,8 +5794,9 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
     const twice = tree2 ? await twiceIn(head, tree2, new Map(given.map((item) => [item.path, item])), conflicts) : [];
     return result({ status: "waiting", files, conflicts: [...conflicts, ...twice.map(({ path }) => ({ path, count: 0 }))], error: `this branch waits for nobody: ${others2} built on it, and none of that is on ${name} yet` });
   }
-  const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join9(stateDir(repo), "restack.index"));
-  const ours = mended.size ? await commitWithFiles(repo.root, head, mended, `coop: ${branch}, with what it had undone`, join9(stateDir(repo), "restack.index")) : head;
+  const named2 = (texts) => new Map([...texts].map(([path, text2]) => [nameHere(path), text2]));
+  const base = await commitWithFiles(repo.root, fork, named2(bases), `coop: merge base of ${branch} and ${name}`, join9(stateDir(repo), "restack.index"));
+  const ours = mended.size ? await commitWithFiles(repo.root, head, named2(mended), `coop: ${branch}, with what it had undone`, join9(stateDir(repo), "restack.index")) : head;
   if (!base || !ours) return refuse("could not write the merge base (see the daemon log)", { onto: name, files });
   const merged = await gitResult(repo.root, ["merge-tree", "--write-tree", `--merge-base=${base}`, ours, theirs], { timeoutMs: 6e4 });
   let tree = merged.stdout.split("\n")[0]?.trim() ?? "";
@@ -5804,7 +5816,7 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
   const merges = /* @__PURE__ */ new Set([...bases.keys(), ...others.keys(), ...waits.keys(), ...joined2.map((file) => file.path)]);
   for await (const { path } of readTogether(repo.root, [ours, theirs, tree, fork], [...merges].map((path2) => ({ path: path2 })))) {
     const at = movedTo.get(path) ?? path;
-    const [mine, main2, now, atFork] = [await fileAt(repo.root, ours, path) ?? await fileAt(repo.root, ours, at), await fileAt(repo.root, theirs, at), await fileAt(repo.root, tree, at), await fileAt(repo.root, fork, path)];
+    const [mine, main2, now, atFork] = [await fileAt(repo.root, ours, path) ?? await fileAt(repo.root, ours, at), await fileAt(repo.root, theirs, at), await fileAt(repo.root, tree, at), await fileAt(repo.root, fork, nameHere(path))];
     const from = mergedFrom.get(path);
     if (from && now === null && mine === null && main2 !== null && !carried.has(path) && files.some((file) => file.landed && file.user === from.user)) noteUndone(path, from.user, false);
     if (now === null || mine === null || main2 === null) continue;
@@ -5815,12 +5827,12 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
     if (back2) noteUndone(path, his.user, true);
     if (from?.given && await lost(mine, main2, async () => (await fileSteps(repo.root, fork, theirs, path)).map((step) => step.after))) noteUndone(path, from.user, false, true);
     else if (from?.given && from.previous !== null && cameBack(used, from.previous, mine, main2, now)) noteUndone(path, from.user, true);
-    const dropped = !from?.given && await lost(main2, mine) || await droppedByBase(atFork, mine, main2, now, async () => (await fileSteps(repo.root, fork, head, path)).map((step) => step.after));
+    const dropped = !from?.given && await lost(main2, mine) || await droppedByBase(atFork, mine, main2, now, async () => (await fileSteps(repo.root, fork, head, nameHere(path))).map((step) => step.after));
     if (dropped && last.has(path)) return refuse(`${path} does not merge`);
     if (dropped || last.has(path) && lacks2(atFork, main2, now)) noteUndone(path, from && !from.given ? from.user : "", false);
     const other = others.get(path);
     if (!other || other.text === used || undone.some((file) => file.path === path)) continue;
-    const [asIs, asRecorded] = [await mergeFile(mine, used ?? "", main2), await mergeFile(await fileAt(repo.root, head, path) ?? "", other.text, main2)];
+    const [asIs, asRecorded] = [await mergeFile(mine, used ?? "", main2), await mergeFile(await fileAt(repo.root, head, nameHere(path)) ?? "", other.text, main2)];
     if (asIs.merged !== asRecorded.merged) noteUndone(path, other.user, true, other.given);
   }
   const theirNames = [...new Set(files.filter((file) => file.landed || file.back || bases.has(file.path)).map((file) => file.user))].join(", ");
@@ -5845,7 +5857,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   for (const item of taken2) {
     const versions = stack.versions(item.under, item.baseHash);
     const count2 = lower.get(`${item.path}|${item.from}`);
-    if (!versions || count2 === void 0) continue;
+    if (!versions || count2 === void 0 || movedBefore.has(item.path)) continue;
     const before = count2 > 0 ? asFile(versions[count2 - 1]) : await fileAt(repo.root, fork, item.path);
     const now = await fileAt(repo.root, theirs, item.path);
     const moved2 = await onMain(versions.slice(count2), before, now);
