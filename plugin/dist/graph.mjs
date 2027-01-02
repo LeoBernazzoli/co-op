@@ -5172,7 +5172,7 @@ function extractGo(root, check) {
     use({ of, name: name2 }, calls);
   };
   const fieldOf = (value, name2, calls) => {
-    if (!value || value.many) return;
+    if (!value || value.many || value.fields) return;
     const { of, held, steps, builtinAppend } = value;
     const builtin = builtinAppend ? { builtinAppend } : {};
     if (held || steps.length) use({ of, name: value.name, steps: [...steps, name2], ...held ? { held } : {}, ...builtin }, calls);
@@ -5182,7 +5182,28 @@ function extractGo(root, check) {
     const type = text && info2.uses ? goType(text) : null;
     return type && free(type.of || type.name) ? { ...type, steps: [] } : null;
   };
-  const step = (value, to) => value && !value.many && value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
+  const anonymous = (type) => {
+    if (!type || !info2.uses) return null;
+    const many = /^(slice_type|array_type|implicit_length_array_type|map_type)$/.test(type.type);
+    const bare = (child) => child?.type === "pointer_type" ? named(child)[0] : child;
+    const struct = type.type === "struct_type" ? type : many ? bare(named(type).find((child) => ["struct_type", "pointer_type"].includes(child.type))) : void 0;
+    if (struct?.type !== "struct_type") return null;
+    if (!struct) return null;
+    const fields = /* @__PURE__ */ new Map();
+    for (const member of named(named(struct)[0])) {
+      if (member.type !== "field_declaration") continue;
+      const text = member.childForFieldName("type")?.text;
+      const value = text ? typed(text) : null;
+      for (const id of field(member, "name")) fields.set(id.text, value);
+    }
+    const sequence = type.type === "slice_type" ? "slice" : many && type.type !== "map_type" ? "array" : void 0;
+    return { of: "", name: "", many, ...sequence && { sequence }, fields, steps: [] };
+  };
+  const step = (value, to) => {
+    if (!value) return null;
+    if (value.fields) return value.many ? null : value.fields.get(to) ?? null;
+    return value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
+  };
   const elementOf = (value) => value?.channel ? null : value?.many ? { ...value, many: false } : step(value, "[]");
   const received = (value) => value?.channel ? { ...value, many: false, channel: void 0 } : value?.held || value?.steps.length ? step(value, "<-") : null;
   const sliceOf = (value, appending = false) => {
@@ -5202,6 +5223,7 @@ function extractGo(root, check) {
       case "unary_expression":
         return node.childForFieldName("operator")?.text === "<-" ? received(valueOf(node.childForFieldName("operand"))) : /^[&*]/.test(node.text) ? valueOf(node.childForFieldName("operand")) : null;
       case "composite_literal":
+        return typed(node.childForFieldName("type")?.text) ?? anonymous(node.childForFieldName("type"));
       case "type_assertion_expression":
         return typed(node.childForFieldName("type")?.text);
       case "index_expression":
@@ -5252,7 +5274,7 @@ function extractGo(root, check) {
   };
   const literal = (body2, value, indexed) => {
     const items = named(body2);
-    if (value && !value.many && !value.held && !value.steps.length && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
+    if (value && !value.many && !value.held && !value.steps.length && !value.fields && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
     for (const item of items) {
       const key = item.type === "keyed_element" ? named(item.childForFieldName("key"))[0] : null;
       const element = named(item.type === "keyed_element" ? item.childForFieldName("value") : item)[0];
@@ -5306,7 +5328,7 @@ function extractGo(root, check) {
       case "composite_literal": {
         const type = node.childForFieldName("type");
         if (type) visit(type);
-        return literal(node.childForFieldName("body"), typed(type?.text), /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(type?.type ?? ""));
+        return literal(node.childForFieldName("body"), typed(type?.text) ?? anonymous(type), /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(type?.type ?? ""));
       }
       case "short_var_declaration":
       case "receive_statement":
