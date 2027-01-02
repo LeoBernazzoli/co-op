@@ -5450,7 +5450,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return {
         clientId: from,
         user: files[0]?.user ?? '',
-        branch: left ? ([...files].sort((a, b) => b.at - a.at)[0]?.branch ?? '') : (peer?.branch ?? ''),
+        // Who has left the board, as after twelve hours offline, is known by what was taken.
+        branch: left || !peer ? ([...files].sort((a, b) => b.at - a.at)[0]?.branch ?? '') : peer.branch,
         ...(left ? { left: peer?.branch } : {}),
         online: peer?.online ?? false,
         files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, branch: item.branch, added: item.added, changed: changed.has(item.path) })),
