@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { git, run } from './helpers.mjs';
 import { team } from './messages.mjs';
+import { HELP, setup } from './three.mjs';
 
 const [FORMAT, MOVED, COMMANDS] = ['src/format.ts', 'src/ui/format.ts', 'src/commands.ts'];
 const lines = (name, changed = {}) => Array.from({ length: 12 }, (_, i) => `export const ${name}${i + 1} = ${changed[i + 1] ?? i + 1}\n`).join('');
@@ -106,3 +107,13 @@ for (const [how, next] of Object.entries({
     for (const told of [byBob, stack, held]) assert.doesNotMatch(told, /another branch now/);
   });
 }
+
+test('whose branch this one is built on is said by its name also when they have left the board', async (t) => {
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob']);
+  await w.write(bob, HELP, 'export const help = 2\n');
+  await w.adopt(alice, '--all', '--from', 'bob');
+  // As after twelve hours away: the board of a daemon that starts without the relay is empty.
+  await w.relay.stop();
+  await alice.stop();
+  assert.match((await alice.coop('stack')).stdout, /is built on bob's unmerged work \(their branch feat\/bob, offline\)/);
+});

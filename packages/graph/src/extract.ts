@@ -13,7 +13,7 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
 import { Language, Parser, type Node, type Tree } from 'web-tree-sitter';
-import { classMembers, commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, objectKeys, pythonEnum, pythonFields, pythonMembers, pythonSignature, repeated, signatures } from './fields.ts';
+import { classMembers, commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, objectKeys, pythonConstructor, pythonEnum, pythonFields, pythonMembers, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
@@ -1021,7 +1021,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
         if (owner) continue;
         const decorators = named(statement).filter((child) => child.type === 'decorator');
         if (!top || !check) bind(name);
-        else if (kind === 'class') bind(name, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null, info.classes && !decorators.length ? pythonMembers(node) : null);
+        else if (kind === 'class') bind(name, pythonFields(node, decorators, false, !decorators.length && isModel(node)), decorators.length ? null : pythonConstructor(node), !decorators.length && isEnum(node) ? pythonEnum(node) : null, info.classes && !decorators.length ? pythonMembers(node) : null);
         else bind(name, null, decorators.length ? null : pythonSignature(node));
         const body = node.childForFieldName('body');
         if (top && kind === 'class' && body) visit(body, name, true);
@@ -1054,6 +1054,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
   // Each class among them may be one that it brings.
   for (const name of [...(info.namedExports?.keys() ?? [])].slice(0, above)) {
     info.namedExports?.set(name, null);
+    info.signatures?.delete(name);
     info.enums?.delete(name);
     info.classes?.delete(name);
   }

@@ -96,6 +96,9 @@ function boardOf(repo: string): string {
   if (!local && (noAddress || !((bareAddress(url) || url.includes(':')) && /^[^/]+\/./.test(board)))) {
     throw new Error('--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop');
   }
+  if (!local && board.includes('*')) {
+    throw new Error('--repo takes one repository: write --repo again for each of them');
+  }
   const [host = '', ...path] = board.split('/');
   if (!local) {
     // On GitLab, on a server of one's own too, all that comes after /-/ is a page.

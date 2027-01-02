@@ -301,6 +301,8 @@ test('a session that uses the daemon it finds switches off what the settings fil
   await cursor('sessionStart', 'cursor-4');
   await cursor('beforeSubmitPrompt', 'cursor-4', { prompt: 'a shared prompt' });
   await becomes({ ...nothing, what: 'a shared prompt' }, 'only the plan and the code to be off');
+  // Still open, its prompt would be shown beside the next one's.
+  await cursor('sessionEnd', 'cursor-4');
 
   // A session that keeps its prompts home, beside a daemon that shares them.
   await open('open-4');

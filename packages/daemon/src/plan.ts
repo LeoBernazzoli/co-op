@@ -4,9 +4,10 @@ import { LIMITS, type PlanTask } from '@coop/protocol';
 
 const status = (value: unknown): PlanTask['status'] => (value === 'completed' || value === 'in_progress' ? value : 'pending');
 
-/** An invite in what an agent or its user writes goes on without its secret: to the team, and into the files co-op keeps. Also with `_` or `-` right after it, as in Markdown's `_italics_`, and with a few breaks in it, which the settings leave out too (#688): after a space (a heading), or in more words, it is other text. */
-export const withoutSecret = (text: string): string =>
-  text.replace(/#(?:[\w-]{43}|(?<=\S#)(?:\s*[\w-]){43})(?=[_-]*(?![\w-]))/g, (found) => (found.split(/\s+/).length > 4 ? found : '#…'));
+/** What an invite's secret follows: the # of its line, also as an address encodes it, or the name of its setting. With a few breaks in it, which the settings leave out too (#688), only after the line's: after a space # is a heading. Also with `_` or `-` right after it, as in Markdown's `_italics_`. */
+const INVITE = /(#|%23|(?:COOP_TOKEN|team_token)["'`]?[\s:=]+["'`]?)(?:[\w-]{43}|(?<=[^\s#]#|%23)(?:\s*[\w-]){43})(?=[_-]*(?![\w-]))/g;
+/** What an agent or its user writes, with an invite in it without its secret: for the team, and for the files co-op keeps. In more than a few words it is other text. */
+export const withoutSecret = (text: string): string => text.replace(INVITE, (found, sign: string) => (found.slice(sign.length).split(/\s+/).length > 4 ? found : `${sign}…`));
 
 /** A whole task list in one call, as the TodoWrite tool sends it. */
 export function tasksFromTodos(todos: unknown): PlanTask[] | null {

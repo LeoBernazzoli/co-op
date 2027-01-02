@@ -4760,7 +4760,7 @@ function pythonMembers(definition) {
   const names = pythonFields(definition, [], false, false, true);
   return names && /* @__PURE__ */ new Set([...[...names].map((name2) => name2.replace("()", "")), ...[...definition.text.matchAll(/\bself\.([\p{L}\p{N}_]+)/gu)].map(([, name2]) => `${name2}?`)]);
 }
-function pythonSignature(definition) {
+function pythonSignature(definition, isMethod = false) {
   const args2 = [];
   let by;
   for (const param of children(definition.childForFieldName("parameters"))) {
@@ -4770,7 +4770,20 @@ function pythonSignature(definition) {
     else if (name2?.type !== "identifier") return null;
     else args2.push({ name: name2.text, needed: !param.childForFieldName("value"), ...by && { by } });
   }
+  if (isMethod) args2.shift();
   return { params: args2.filter((arg) => arg.needed && arg.by !== "name").map((arg) => arg.name), props: null, args: args2 };
+}
+function pythonConstructor(definition) {
+  const bases = children(definition.childForFieldName("superclasses"));
+  if (bases.some((base) => /(Enum|Flag)$/.test(base.text) || base.type === "keyword_argument" && !/=\s*(abc\.)?ABCMeta$/.test(base.text))) return null;
+  const made = [];
+  for (const statement of children(definition.childForFieldName("body"))) {
+    const method = statement.type === "function_definition" ? statement.childForFieldName("name")?.text : void 0;
+    if (method === "__init__") made.push(statement);
+    else if (method ? method === "__new__" : statement.type !== "class_definition" && statement.firstNamedChild?.type !== "string" && /\bdef\s+__(init|new)__|\b__(init|new)__\s*=/.test(statement.text)) return null;
+  }
+  if (made.length === 1) return pythonSignature(made[0], true);
+  return made.length || bases.length ? null : { params: [], props: null, args: [] };
 }
 var PYTHON_SCOPES = /* @__PURE__ */ new Set(["function_definition", "class_definition", "lambda", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"]);
 var PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|Sequence|Iterable|Iterator|Collection)$/;
@@ -5046,6 +5059,18 @@ function goType(text) {
   const found = one ?? many ?? channel;
   return found && { of: found[1] ?? "", name: found[2], many: !one, ...channel && { channel: true } };
 }
+function parametersOf(list) {
+  const all = named(list).map((parameter) => ({ parameter, names: field(parameter, "name").map((name2) => name2.text) }));
+  if (!all.some(({ names }) => names.length)) return all;
+  let first = [];
+  return all.flatMap(({ parameter, names }) => {
+    const type = names.length ? null : parameter.childForFieldName("type");
+    if (type?.type === "type_identifier") return first.push(type.text), [];
+    names.unshift(...first);
+    first = [];
+    return [{ parameter, names }];
+  });
+}
 var MAX_STEPS = 6;
 function extractGo(root, check) {
   const info2 = { ...emptyInfo(), open: [] };
@@ -5144,10 +5169,10 @@ function extractGo(root, check) {
   };
   const bindParameters = (list) => {
     if (list?.type !== "parameter_list") return;
-    for (const parameter of named(list)) {
+    for (const { parameter, names } of parametersOf(list)) {
       const type = parameter.childForFieldName("type")?.text;
       const value = typed(parameter.type === "variadic_parameter_declaration" ? `[]${type}` : type);
-      for (const name2 of field(parameter, "name")) bind(name2.text, value);
+      for (const name2 of names) bind(name2, value);
     }
   };
   const bindTypeParameters = (node) => {
@@ -5240,6 +5265,9 @@ function extractGo(root, check) {
           bindTypeParameters(node);
           for (const part of [node.childForFieldName("type_parameters"), node.childForFieldName("type")]) if (part) visit(part);
         });
+      case "parameter_list":
+        for (const { parameter } of parametersOf(node)) visit(parameter);
+        return;
       case "parameter_declaration":
       case "variadic_parameter_declaration":
       case "type_parameter_declaration": {
@@ -5330,13 +5358,12 @@ function extractGo(root, check) {
   };
   const result = (node) => {
     const given = node.childForFieldName("result");
-    return own(node, given?.type === "parameter_list" ? named(given)[0]?.childForFieldName("type")?.text : given?.text);
+    return own(node, given?.type === "parameter_list" ? parametersOf(given)[0]?.parameter.childForFieldName("type")?.text : given?.text);
   };
   const asks = (node) => {
     const params = [];
-    for (const parameter of named(node.childForFieldName("parameters"))) {
+    for (const { parameter, names } of parametersOf(node.childForFieldName("parameters"))) {
       if (parameter.type !== "parameter_declaration") return { params, props: null, max: Infinity };
-      const names = field(parameter, "name").map((name2) => name2.text);
       for (const name2 of names.length ? names : ["_"]) params.push(name2 === "_" ? `argument ${params.length + 1}` : name2);
     }
     return { params, props: null, max: params.length };
@@ -7308,7 +7335,7 @@ function extractPython(root, check) {
         if (owner) continue;
         const decorators = named2(statement).filter((child) => child.type === "decorator");
         if (!top || !check) bind(name2);
-        else if (kind === "class") bind(name2, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null, info2.classes && !decorators.length ? pythonMembers(node) : null);
+        else if (kind === "class") bind(name2, pythonFields(node, decorators, false, !decorators.length && isModel(node)), decorators.length ? null : pythonConstructor(node), !decorators.length && isEnum(node) ? pythonEnum(node) : null, info2.classes && !decorators.length ? pythonMembers(node) : null);
         else bind(name2, null, decorators.length ? null : pythonSignature(node));
         const body2 = node.childForFieldName("body");
         if (top && kind === "class" && body2) visit(body2, name2, true);
@@ -7339,6 +7366,7 @@ function extractPython(root, check) {
   visit(root, null, true);
   for (const name2 of [...info2.namedExports?.keys() ?? []].slice(0, above)) {
     info2.namedExports?.set(name2, null);
+    info2.signatures?.delete(name2);
     info2.enums?.delete(name2);
     info2.classes?.delete(name2);
   }

@@ -596,7 +596,8 @@ def again(a, b): pass
   assert.deepEqual(shape('Plain'), ['x']);
   for (const name of ['Early', 'Child', 'Decorated', 'Dynamic', 'Made', 'Compat', 'Bare', 'Branch', 'Either', 'Twice']) assert.equal(shape(name), null, name);
   const args = [{ name: 'loan', needed: true, by: 'place' }, { name: 'item', needed: true, by: 'place' }, { name: 'today', needed: false }, { name: 'note', needed: true, by: 'name' }];
-  assert.deepEqual([...api.signatures], [['fee', { params: ['loan', 'item'], props: null, args }], ['load', { params: ['path'], props: null, args: [{ name: 'path', needed: true }] }]]);
+  assert.deepEqual([...api.signatures].filter(([name]) => /^[A-Z]/.test(name)).map(([name, { params }]) => [name, ...params]), [['Plain'], ['Dynamic'], ['Made', 'x'], ['Bare'], ['Branch']]);
+  assert.deepEqual([...api.signatures].filter(([name]) => !/^[A-Z]/.test(name)), [['fee', { params: ['loan', 'item'], props: null, args }], ['load', { params: ['path'], props: null, args: [{ name: 'path', needed: true }] }]]);
 });
 
 test('Python: fields are tied to values of an imported class, calls to an imported function (#107)', () => {
@@ -677,8 +678,29 @@ test('Python: a call is held against the changed parameters by position and by n
     ['order, urgent=False', '@click.command()\ndef place(order): pass\n', 'place(1, urgent=True)'],
     ['order, urgent=False', '@overload\ndef place(order: int): ...\n@overload\ndef place(order: str): ...\ndef place(order, rush=False): pass\n', 'place(1, urgent=True)'],
     ['order, urgent=False', 'def place(order): pass\nplace = wrap(place)\n', 'place(1, urgent=True)'],
-    // A class is called through what its bases, metaclass and decorators make of it.
-    ['class place:\n    def __init__(self, order, urgent): pass\n', 'class place:\n    def __init__(self, order, rush): pass\n', 'place(1, urgent=True)'],
+    // A class, by the `__init__` of its own; one without it and without a base takes nothing.
+    ['class place:\n    def __init__(self, order, urgent): pass\n', 'class place:\n    def __init__(self, order, rush): pass\n', 'place(1, urgent=True)', 'place(urgent=)', 'place without rush'],
+    ['class place(Base):\n    def __init__(self, order): pass\n', 'class place(Base):\n    """As:\n    def __init__(self, order)"""\n    def __init__(self, order, *, rush): pass\n', 'place(1)', 'place without rush'],
+    ['class place(metaclass=ABCMeta):\n    def __init__(self, order, urgent=False): pass\n', 'class place(metaclass=ABCMeta):\n    def __init__(self, order): pass\n', 'place(1, True)', 'place(order, urgent)'],
+    ['class place:\n    rate = 1\n', 'class place:\n    def __init__(self, order): pass\n', 'place()', 'place without order'],
+    ['class place:\n    def __init__(self, order): pass\n', 'class place:\n    rate = 1\n', 'place(1)', 'place(order)'],
+    ['order', 'class place:\n    def __init__(self, order, rush): pass\n', 'place(1)', 'place without rush'],
+    ['class place:\n    def __init__(self, order): pass\n', 'class place:\n    def __init__(self, /, order, rush=False): pass\n', 'place(order=1)'],
+    // What a base, a metaclass, a decorator or other code makes of the call is not known.
+    ...[
+      'class place(Base):\n    rate = 1\n',
+      'class place(metaclass=Once):\n    def __init__(self, order, rush): pass\n',
+      'class place(str, enum.Enum):\n    def __init__(self, order, rush): pass\n',
+      '@dataclass\nclass place:\n    order: int\n    rush: bool\n',
+      'class place:\n    def __new__(cls, *given): pass\n    def __init__(self, order, rush): pass\n',
+      'class place:\n    @inject\n    def __init__(self, order, rush): pass\n',
+      'class place:\n    if FAST:\n        def __init__(self, order): pass\n    else:\n        def __init__(self, order, rush): pass\n',
+      'class place:\n    __init__ = made\n',
+      'class place:\n    def __init__(self, order, rush): pass\nplace.__init__ = made\n',
+      'class place:\n    def __init__(self, *given): pass\n',
+      'class place:\n    def __init__(*given): pass\n',
+      'class place:\n    def __init__(self, order, rush): pass\nfrom .more import *\n',
+    ].map((now) => ['class place:\n    def __init__(self, order): pass\n', now, 'place(1)']),
     // Wrong before the change too.
     ['order', 'order, rush', 'place(1, urgent=True)'],
     ['order, urgent', 'order, urgent, rush', 'place(urgent=True)'],
@@ -1357,6 +1379,34 @@ test('Go: what a file uses, by scope and by type; silent where the syntax does n
   assert.deepEqual([...api.signatures].map(([name, { params, shape }]) => [name, shape ? [...shape.required] : params]), [['T', ['A', 'B']], ['F', ['a', 'b', 'argument 3']], ['T.M', ['x']], ['G', ['argument 1', 'argument 2']]]);
   assert.deepEqual([...api.signatures.values()].map(({ max }) => max), [undefined, Infinity, 1, 2]);
   assert.deepEqual(extract('a.go', 'package a\ntype A struct { io.Reader }\ntype B = C\ntype D C\ntype E interface { F; G() }\ntype H int\ntype I []C\n').open, ['A', 'B', 'D', 'E']);
+});
+
+test('Go: with ten names or more of one type, the first are names as well (#1069)', async (t) => {
+  const used = (code) => extract('use.go', `package shop\n\n${code}\n`, 'imports').uses.map((u) => [u.name, ...(u.steps ?? [])].join(' '));
+  for (const count of [9, 10, 40]) {
+    const all = Array.from({ length: count }, (_, i) => `a${i}`);
+    const list = all.join(', ');
+    for (const code of [
+      `func f(${list} Box) { _ = a0 }`,
+      `func f(x string, ${list} Box, more ...int) { _ = a0 }`,
+      `func f() (${list} Box) { a0 = 1; return }`,
+      `type F func(${list} Box)`,
+      `type I interface { F(${list} Box) }`,
+      `var f = func(/* of one size */ ${list} Box) { _ = a0 }`,
+      `type S struct { ${list} Box }`,
+      `var ${list} Box`,
+      `func f[${list} Box]() { var _ a0 }`,
+    ]) assert.deepEqual(used(code), ['Box'], `${count}: ${code}`);
+    assert.deepEqual(used(`func f(${list} *Box) { a0.Open() }`), ['Box', 'Box.Open'], 'the first has the type too');
+    assert.deepEqual(used(`func f(${list}) {}`), all, 'types alone are types');
+    const api = extract('a.go', `package shop\nfunc F(${list.replace('a1,', '_,')} int) (${list} *Box) { return }\n`, 'exports');
+    assert.deepEqual(api.signatures.get('F'), { params: all.with(1, 'argument 2'), props: null, max: count });
+    assert.equal(api.symbols[0].result, '*Box');
+  }
+  const files = { 'go.mod': 'module shop\n', 'stock.go': 'package shop\n\nfunc low() int { return 1 }\n' };
+  const run = (body) => told(t, files, { 'stock.go': files['stock.go'].replace('low', 'least') }, 'sum.go', `package shop\n\nfunc sum(low, b, c, d, e, f, g, h, i, j int) int { return ${body} }\n\nfunc half() int { return 2 }\n`);
+  assert.deepEqual(await run('low + j'), []);
+  assert.deepEqual(await run('low + j }\n\nfunc twice() int { return low()'), ['low']);
 });
 
 test('Go: members of values received from channels (#898)', async (t) => {

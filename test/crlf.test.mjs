@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'crlf-token';
 const TOOLBAR = 'src/Toolbar.tsx';
@@ -125,4 +125,54 @@ test('a file that a teammate deleted goes from a CRLF checkout too, where nobody
   assert.equal(adopted.code, 0, adopted.stderr);
   assert.doesNotMatch(adopted.stdout, /yours has changes/);
   assert.equal(existsSync(join(carol.clone, 'src/old.ts')), false);
+});
+
+test('where git has CRLF, a file written with LF conflicts as it does for git, and both hear why (#1056)', async (t) => {
+  const rows = Array.from({ length: 12 }, (_, i) => `row ${i}`);
+  const text = (end, at, row) => rows.with(at, row).map((line) => line + end).join('');
+  const was = text('\r\n', 0, 'row 0');
+  // Of each file: what she has, what he writes, whether git merges that, and whose line ends are all that is in the way.
+  const cases = {
+    'his.csv': [text('\r\n', 2, 'hers'), text('\n', 9, 'his'), false, 'yours'],
+    'hers.csv': [text('\n', 2, 'hers'), text('\r\n', 9, 'his'), false, 'theirs'],
+    'both.csv': [text('\n', 2, 'hers'), text('\n', 9, 'his'), false],
+    'lines.csv': [text('\r\n', 2, 'hers'), text('\n', 2, 'his'), false],
+    'kept.csv': [text('\r\n', 2, 'hers'), text('\r\n', 9, 'his'), true],
+    'only.csv': [was, text('\n', 9, 'his'), true],
+  };
+  const paths = Object.keys(cases);
+  const w = await makeWorld(Object.fromEntries(paths.map((path) => [path, was])), ['carol', 'dave']);
+  const other = await startRelay(w.dir, TOKEN);
+  const [carol, dave] = ['carol', 'dave'].map((name) => developer(name, w.clones[name], other, TOKEN, { COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '20000', COOP_CODE_TIMEOUT_MS: '20000' }));
+  t.after(async () => {
+    for (const dev of [carol, dave]) await dev.stop();
+    await other.stop();
+    w.cleanup();
+  });
+  for (const path of paths) writeFileSync(join(carol.clone, path), cases[path][0]);
+  for (const dev of [carol, dave]) await dev.hook('SessionStart');
+  await waitFor(async () => (await dave.who()).peers[0]?.lights.length === paths.length - 1, { what: "carol's changes" });
+  const why = (path, name, whose) => `${path} does not merge with ${name}'s unmerged version, and only its line ends are why: git has CRLF there, and ${whose} has LF`;
+  for (const [path, [, content, merges, whose]] of Object.entries(cases)) {
+    const call = { session: path, tool: 'Write', file: path, toolInput: { content } };
+    const stop = denied(await dave.hook('PreToolUse', call));
+    assert.equal(stop === '', merges, `${path}: ${stop}`);
+    assert.equal(stop.includes('line ends'), whose !== undefined, `${path}: ${stop}`);
+    if (whose) assert.ok(stop.startsWith(`coop: stop before editing ${path}. With this edit ${why(path, 'carol', whose)}`), stop);
+    writeFileSync(join(dave.clone, path), content);
+    await dave.hook('PostToolUse', call);
+  }
+  const check = (await dave.coop('merge-check')).stdout;
+  for (const [path, [, , merges, whose]] of Object.entries(cases)) {
+    if (path !== 'only.csv') assert.match(check, new RegExp(`^${path} with carol's unmerged version: ${merges ? 'merges cleanly' : '\\d conflict'}`, 'm'));
+    if (whose) assert.ok(check.includes(`coop: ${why(path, 'carol', whose)}`), check);
+  }
+  // Her agent hears of the file that she turned, too.
+  let heard = '';
+  await waitFor(async () => (heard += context(await carol.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'ls' } }))).includes(`coop: ${why('hers.csv', 'dave', 'yours')}`), { what: 'carol to hear why' });
+
+  for (const dev of [carol, dave]) await git(dev.clone, 'commit', '-qam', 'work');
+  await git(dave.clone, 'fetch', '-q', carol.clone, 'HEAD:refs/heads/hers');
+  const merged = (await run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'hers', 'HEAD'], { cwd: dave.clone })).stdout.trim().split('\n').slice(1);
+  assert.deepEqual(merged, paths.filter((path) => !cases[path][2]).sort(), 'git says the same');
 });

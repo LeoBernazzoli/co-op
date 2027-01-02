@@ -34,7 +34,7 @@ Also: `coop graph <file|Symbol>`, `coop stack`, `coop adopt --drop <file>`, `coo
 
 ## When an edit is stopped, or a file would not merge
 
-Two changes to a file merge only when they are identical or at least one unchanged line apart. The stop shows their lines.
+Two changes to a file merge only when they are identical or at least one unchanged line apart. The stop shows their lines. Where coop says that a conflict is for the teammate to solve, go on with your task: the same line says what to do if it is still there at the end.
 
 - If your change can live elsewhere, move it off their lines: next to a line neither of you touched. Where you need the very thing they wrote (the same import, prop, helper), copy their lines exactly: identical changes merge.
 - If coop says both of you rewrite the same lines, no placement merges: run `coop adopt --all --from <user>` at that stop, before you write more of the file, then make your edit inside their lines. Do not retry the edit and leave the conflict to whoever merges second, and do not ask the teammate to take your version: the one whose lines are not written yet builds on the other. If yours are written already, undo your change to those lines first: `coop adopt` takes nothing while they conflict (with `--all`, one that waits for a file left out does not stop the others).

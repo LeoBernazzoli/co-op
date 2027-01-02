@@ -893,8 +893,8 @@ export function pythonMembers(definition: Node): Set<string> | null {
   return names && new Set([...[...names].map((name) => name.replace('()', '')), ...[...definition.text.matchAll(/\bself\.([\p{L}\p{N}_]+)/gu)].map(([, name]) => `${name}?`)]);
 }
 
-/** The parameters of a function; null when `*args` or `**kwargs` take what is given, or part of them cannot be read. */
-export function pythonSignature(definition: Node): Signature | null {
+/** The parameters of a function, of a method without `self`; null when `*args` or `**kwargs` take what is given, or part of them cannot be read. */
+export function pythonSignature(definition: Node, isMethod = false): Signature | null {
   const args: NonNullable<Signature['args']> = [];
   let by: 'name' | undefined;
   for (const param of children(definition.childForFieldName('parameters'))) {
@@ -904,7 +904,24 @@ export function pythonSignature(definition: Node): Signature | null {
     else if (name?.type !== 'identifier') return null;
     else args.push({ name: name.text, needed: !param.childForFieldName('value'), ...(by && { by }) });
   }
+  if (isMethod) args.shift();
   return { params: args.filter((arg) => arg.needed && arg.by !== 'name').map((arg) => arg.name), props: null, args };
+}
+
+/** What a call of a class asks for: what its own `__init__` takes. Null when a base gives it that, or something else may take the call. */
+export function pythonConstructor(definition: Node): Signature | null {
+  const bases = children(definition.childForFieldName('superclasses'));
+  // `Status(1)` looks a member up, and a metaclass may answer the call itself.
+  if (bases.some((base) => /(Enum|Flag)$/.test(base.text) || (base.type === 'keyword_argument' && !/=\s*(abc\.)?ABCMeta$/.test(base.text)))) return null;
+  const made: Node[] = [];
+  for (const statement of children(definition.childForFieldName('body'))) {
+    const method = statement.type === 'function_definition' ? statement.childForFieldName('name')?.text : undefined;
+    if (method === '__init__') made.push(statement);
+    // Not the one that a docstring shows.
+    else if (method ? method === '__new__' : statement.type !== 'class_definition' && statement.firstNamedChild?.type !== 'string' && /\bdef\s+__(init|new)__|\b__(init|new)__\s*=/.test(statement.text)) return null;
+  }
+  if (made.length === 1) return pythonSignature(made[0]!, true);
+  return made.length || bases.length ? null : { params: [], props: null, args: [] };
 }
 
 /** An import itself (`name`), a value of an imported class (`one`), or a collection of such values (`many`). */
