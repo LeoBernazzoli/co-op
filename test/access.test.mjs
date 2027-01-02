@@ -1220,6 +1220,140 @@ test('#1057: a star in --repo is not taken for all the repositories of an owner'
   assert.equal(local.code, 0, local.stderr);
 });
 
+const STORE = 'github.com/acme/store';
+
+test('move-repo: a renamed repository takes its board along while the relay runs', async (t) => {
+  const { command, invite, relay, db } = folder(t);
+  const ada = await invite('Ada', SHOP, DOCS, STORE);
+  const ben = await invite('Ben', SHOP);
+  const cal = await invite('Cal', STORE);
+  const server = await relay();
+  const source = await join1x(t, server, { token: ada });
+  source.send(presence({ what: 'old cart' }));
+  source.send({ t: 'plan', title: 'old plan', text: 'in progress', tasks: [], nodes: [], version: 1 });
+  source.send({ t: 'decide', id: 'decision-1', node: 'src/cart.ts#total', text: 'Use cents.', commit: '' });
+  assert.equal((await source.next('decided')).error, undefined);
+  source.send({ t: 'note', id: 'note-0001', to: 'Ben', about: '', text: 'Check rounding.' });
+  assert.equal((await source.next('sent')).error, undefined);
+
+  const other = await join1x(t, server, { token: ada });
+  other.send(presence({ what: 'another checkout' }));
+  other.send({ t: 'plan', title: 'second plan', text: 'from shop', tasks: [], nodes: [], version: 1 });
+  await other.settled();
+  const existing = await join1x(t, server, { token: ada, repo: STORE, clientId: source.clientId });
+  existing.send(presence({ what: 'new cart' }));
+  existing.send({ t: 'plan', title: 'new plan', text: 'from store', tasks: [], nodes: [], version: 1 });
+  existing.send({ t: 'decide', id: 'decision-2', node: 'src/cart.ts#tax', text: 'Include tax.', commit: '' });
+  assert.equal((await existing.next('decided')).error, undefined);
+
+  const moved = await command('move-repo', 'https://github.com/Acme/Shop.git', 'git@github.com:Acme/Store.git');
+  assert.equal(moved.code, 0, moved.stderr);
+  assert.match(moved.stdout, /git remote set-url/);
+  assert.match(moved.stdout, /coop stop/);
+  const after = await join1x(t, server, { token: ben, repo: STORE });
+  assert.equal(after.first.t, 'welcome');
+  assert.deepEqual(after.first.decisions.map((d) => d.text).sort(), ['Include tax.', 'Use cents.']);
+  assert.deepEqual(after.first.notes.map((n) => n.text), ['Check rounding.']);
+  assert.deepEqual(after.first.plans.map((p) => p.title).sort(), ['new plan', 'second plan']);
+  const peers = new Map(after.first.peers.map((p) => [p.clientId, p]));
+  assert.equal(peers.get(source.clientId).what, 'new cart');
+  assert.equal(peers.get(source.clientId).online, true);
+  assert.equal(peers.get(other.clientId).what, 'another checkout');
+  assert.equal(peers.get(other.clientId).online, false);
+  assert.equal((await join1x(t, server, { token: ada, repo: DOCS })).first.t, 'welcome');
+  assert.equal((await join1x(t, server, { token: cal, repo: STORE })).first.t, 'welcome');
+  assert.equal((await join1x(t, server, { token: ben })).first.code, 'repository');
+  await waitFor(() => source.closed && other.closed, { what: 'old room to close' });
+  await existing.settled();
+  const database = new DatabaseSync(db, { readOnly: true });
+  try {
+    assert.deepEqual(JSON.parse(database.prepare("SELECT repos FROM access WHERE name = 'Ada'").get().repos), [STORE, DOCS]);
+    for (const table of ['presence', 'plan', 'note', 'decision', 'left_board']) {
+      assert.equal(database.prepare(`SELECT count(*) AS n FROM ${table} WHERE room = ?`).get(roomFor(SHOP)).n, 0);
+    }
+  } finally {
+    database.close();
+  }
+});
+
+test('move-repo: a team token moves the board without reopening the old room', async (t) => {
+  const { command, relay } = folder(t);
+  const token = 'team-test';
+  const server = await relay(token);
+  const a = await join1x(t, server, { token, user: 'Ada' });
+  a.send({ t: 'decide', id: 'decision-1', node: 'a.js#f', text: 'Kept.', commit: '' });
+  await a.next('decided');
+  const result = await command('move-repo', SHOP, STORE);
+  assert.equal(result.code, 0, result.stderr);
+  await waitFor(() => a.closed, { what: 'disconnect from a moved team board' });
+  assert.equal((await join1x(t, server, { token })).first.code, 'repository');
+  const dest = await join1x(t, server, { token, repo: STORE });
+  assert.deepEqual(dest.first.decisions.map((d) => d.text), ['Kept.']);
+  assert.equal((await command('move-repo', STORE, SHOP)).code, 0);
+  assert.equal((await join1x(t, server, { token })).first.t, 'welcome');
+});
+
+test('move-repo: invalid moves do not create a database or change invitations', async (t) => {
+  const { command, dir, invite } = folder(t);
+  assert.match((await command('--help')).stdout, /move-repo/);
+  assert.equal((await command('move-repo', SHOP, STORE)).code, 1);
+  assert.deepEqual(readdirSync(dir), []);
+  await invite('Ada', SHOP);
+  const before = (await command('people')).stdout;
+  for (const args of [[], [SHOP], [SHOP, STORE, DOCS], [SHOP, 'bad'], [SHOP, 'https://github.com/acme/shop.git'], [DOCS, STORE]]) {
+    assert.equal((await command('move-repo', ...args)).code, 1);
+    assert.equal((await command('people')).stdout, before);
+  }
+  assert.equal((await command('move-repo', SHOP, STORE)).code, 0, 'an invitation alone is enough before the relay starts');
+  assert.match((await command('people')).stdout, /acme\/store/);
+  assert.equal((await command('allow', 'Ada', '--repo', SHOP)).code, 1, 'a stale address cannot be added back');
+  assert.equal((await command('invite', 'Ben', '--repo', SHOP, '--address', ADDRESS)).code, 1);
+});
+
+
+test('move-repo: an error after the checkouts and notes rolls back the entire move', async (t) => {
+  const { db, invite, command, relay } = folder(t);
+  const ada = await invite('Ada', SHOP);
+  const ben = await invite('Ben', SHOP);
+  const server = await relay();
+  const writer = await join1x(t, server, { token: ada });
+  writer.send({ t: 'note', id: 'note-0002', to: 'Ben', about: '', text: 'Read once.' });
+  assert.equal((await writer.next('sent')).error, undefined);
+  writer.send({ t: 'decide', id: 'decision-3', node: 'a.js#f', text: 'Keep this.', commit: '' });
+  assert.equal((await writer.next('decided')).error, undefined);
+  const reader = await join1x(t, server, { token: ben });
+  assert.equal(reader.first.notes.length, 1);
+  reader.send({ t: 'ack', ids: ['note-0002'] });
+  await reader.settled();
+  await server.stop();
+
+  const database = new DatabaseSync(db);
+  try {
+    database.prepare('INSERT INTO left_board VALUES (?, ?, ?)').run(roomFor(SHOP), 'gone-client', Date.now());
+    database.exec("CREATE TRIGGER stop_move BEFORE UPDATE OF room ON decision BEGIN SELECT RAISE(ABORT, 'stop the move'); END");
+    const snapshot = () => ['access', 'presence', 'decision', 'note', 'delivery', 'checkout', 'left_board'].map((table) => database.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+    const before = snapshot();
+    const failed = await command('move-repo', SHOP, STORE);
+    assert.equal(failed.code, 1);
+    assert.match(failed.stderr, /stop the move/);
+    assert.deepEqual(snapshot(), before);
+    database.exec('DROP TRIGGER stop_move');
+    const moved = await command('move-repo', SHOP, STORE);
+    assert.equal(moved.code, 0, moved.stderr);
+    assert.equal(database.prepare('SELECT room FROM left_board WHERE client_id = ?').get('gone-client').room, roomFor(STORE));
+    assert.throws(() => database.prepare('INSERT INTO left_board VALUES (?, ?, ?)').run(roomFor(SHOP), 'stale-client', Date.now()), /moved/);
+  } finally {
+    database.close();
+  }
+
+  const reopened = await relay();
+  const back = await join1x(t, reopened, { token: ben, repo: STORE, clientId: reader.clientId });
+  assert.equal(back.first.t, 'welcome');
+  assert.deepEqual(back.first.notes, [], 'an acknowledged note stays acknowledged after the move');
+  assert.equal(back.first.decisions[0].text, 'Keep this.');
+  assert.equal((await join1x(t, reopened, { token: ada, repo: STORE, clientId: reader.clientId })).first.code, 'client');
+});
+
 test('#1131: the relay names an IPv6 address in its log as one can write it in an invite', async (t) => {
   const { networkInterfaces } = await import('node:os');
   if (!Object.values(networkInterfaces()).flat().some((one) => one.address === '::1')) return t.skip('this machine has no IPv6');

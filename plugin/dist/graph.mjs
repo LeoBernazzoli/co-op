@@ -6346,7 +6346,7 @@ function usesOf2(root, java, info2) {
   let scopes = [];
   let locals = /* @__PURE__ */ new Map();
   let untold = 0;
-  const starred = java ? named(root).flatMap((child) => child.type === "import_declaration" && /\bstatic\b.*\*/s.test(child.text) ? splitType(plain(named(child)[0]?.text ?? ""))[1] : []) : [];
+  const starred = java ? named(root).flatMap((child) => child.type === "import_declaration" && /\bstatic\b.*\*/s.test(child.text) ? plain(named(child)[0]?.text ?? "") : []) : [];
   const use = (path, calls, bare, beside = []) => {
     const [name2 = "", ...steps] = path.split(" ");
     if (own.has(name2.split(".", 1)[0])) return;
@@ -6482,7 +6482,7 @@ function usesOf2(root, java, info2) {
     if (!above || aside === "super" && open[0] !== scopes[0] || own.has(rootSymbol(above))) return;
     if (!aside && info2.imports.some((item) => item.local === name2)) return;
     if (aside !== "super" && scopes.some(({ fields }) => fields.has(`${name2}()`) || fields.has(name2))) return;
-    use(`${above}.${name2}`, calls, void 0, aside ? [] : starred);
+    use(`${above}.${name2}`, calls, void 0, aside === "super" ? [] : [...open[0]?.beside ?? [], ...aside ? [] : starred]);
   };
   const visit = (node, parent) => {
     if (TYPES[node.type] && node.type !== "delegate_declaration") return declare2(node);
@@ -6575,8 +6575,8 @@ function usesOf2(root, java, info2) {
       else if (item.type === "method_declaration") bind(fields, `${item.childForFieldName("name")?.text}()`, typeName(item.childForFieldName(java ? "type" : "returns")));
     }
     const bases = basesOf(node, java).filter((name2) => java || node.type === "interface_declaration" || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(name2));
-    const above = java && node.type === "class_declaration" && node.childForFieldName("superclass") && bases.length === 1 && new RegExp("^\\p{Lu}[\\w$]*(\\.\\p{Lu}[\\w$]*)*$", "u").test(bases[0]) ? bases[0] : void 0;
-    scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)), ...above && { above } }, ...scopes];
+    const above = java && node.type === "class_declaration" && node.childForFieldName("superclass") && new RegExp("^\\p{Lu}[\\w$]*(\\.\\p{Lu}[\\w$]*)*$", "u").test(bases[0]) ? bases[0] : void 0;
+    scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)), ...above && { above, beside: bases.slice(1) } }, ...scopes];
     for (const child of named(node)) if (child.id !== body2?.id) visit(child, node);
     for (const item of parts2(body2)) {
       locals = /* @__PURE__ */ new Map();

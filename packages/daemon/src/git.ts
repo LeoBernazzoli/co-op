@@ -232,6 +232,18 @@ export function rebasedBranch(gitDir: string): string | null {
   return null;
 }
 
+/** The files changed by the commits that a rebase under way has still to make: until then what is on disk is not what the branch has of them. shortcut: not known of `git rebase --apply`. */
+export async function stillToCome(root: string, gitDir: string): Promise<string[]> {
+  let todo: string;
+  try {
+    todo = readFileSync(join(gitDir, 'rebase-merge', 'git-rebase-todo'), 'utf8');
+  } catch {
+    return [];
+  }
+  const commits = [...todo.matchAll(/^(?:p|pick|r|reword|e|edit|s|squash|f|fixup)(?: -[cC])? ([0-9a-f]+)/gm)].map(([, commit]) => commit as string);
+  return commits.length ? splitNul(await tryGit(root, ['show', '--format=', '--name-only', '--no-renames', '-z', ...commits])) : [];
+}
+
 /** What git said of HEAD in a repository in the reftable format, and the state of its references then. */
 let headAsked = { at: '', name: '' };
 
@@ -332,8 +344,9 @@ export function statOf(path: string) {
 /** Not a link to a folder, such as `node_modules` in a worktree, nor another checkout inside this one: git lists each as one new name. */
 const isFile = (root: string) => (path: string): boolean => !statOf(join(root, path))?.isDirectory();
 
-export async function treeStatus(root: string): Promise<TreeStatus> {
-  const out = await lookAt(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
+/** `calm`: nobody waits for it. On macOS git's threads wait for each other at the disk: done sooner, at almost three times the processor time. */
+export async function treeStatus(root: string, calm = false): Promise<TreeStatus> {
+  const out = await lookAt(root, [...(calm && process.platform === 'darwin' ? ['-c', 'core.preloadIndex=false'] : []), '-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
   const untracked: string[] = [];
   const tracked: string[] = [];
   let head: string | null = null;

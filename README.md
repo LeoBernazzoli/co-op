@@ -194,7 +194,7 @@ co-op sends this to your team's relay. There is no co-op cloud.
 ![Your machine, your team's relay and a teammate. Always, and your plan, tasks and prompt unless you switch it off: lines run from your machine through the relay to the teammate. When a teammate's agent asks: the files you have changed go the same way, and the relay stores none. Never: files you have not changed, or named like secrets, such as .env. Those lines end inside your machine.](docs/images/privacy.svg)
 
 - **Always:** your name, branch names, commit ids, whose work you build on, the names of the files and functions you changed, and your agent's notes and [decisions](docs/guide.md#decisions) for the team.
-- **Unless you [switch it off](docs/guide.md#settings):** your plan, tasks and up to 200 characters of your current prompt.
+- **Unless you [switch it off](docs/guide.md#settings):** your plan, tasks and up to 200 characters of your current prompt (after a short one like "go on", also of the one it goes on with).
 - **When a teammate's agent asks:** the files you have changed. The relay stores none. The prompts above turn this on (`share_code`): without it, no edit is tried against your files.
 - **Never:** files you have not changed, and those [whose names say they hold secrets](docs/guide.md#files-whose-name-says-they-hold-secrets), such as `.env`. A password inside another changed file does go along.
 

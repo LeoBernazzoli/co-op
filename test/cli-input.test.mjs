@@ -565,3 +565,23 @@ test('merge-check --exit-code: 0 when all merges, 1 when a change of yours confl
   assert.equal((await away.coop('merge-check', '--exit-code')).code, 2, 'without the relay nobody knows');
   assert.equal((await away.coop('merge-check', '--exit-code', '--json')).code, 2, 'without the relay with --json');
 });
+
+test('coop plan @alice is the plan of alice', async () => {
+  await alice.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: '# Move the cart to cents\n\nNo file yet.\n' } });
+  await waitFor(async () => /Move the cart to cents/.test((await bob.coop('plan', 'alice')).stdout), { what: "alice's plan to reach bob" });
+  const plain = await bob.coop('plan', 'alice');
+  const at = await bob.coop('plan', '@alice');
+  assert.equal(at.stderr, '');
+  assert.match(at.stdout, /^alice's plan, [^\n]*"Move the cart to cents"/);
+  assert.equal(at.stdout, plain.stdout, 'the same as without the @');
+  assert.equal((await bob.coop('plan', '@alice', '--full')).stdout, (await bob.coop('plan', 'alice', '--full')).stdout, 'with --full too');
+  // Your own name with an @ is your plan.
+  const own = await alice.coop('plan', '@alice');
+  assert.equal(own.stderr, '');
+  assert.equal(own.stdout, (await alice.coop('plan', 'alice')).stdout);
+  assert.match(own.stdout, /^your plan/);
+  // As today: a name that nobody has is refused.
+  const nobody = await bob.coop('plan', '@nobody');
+  assert.equal(nobody.code, 1);
+  assert.match(nobody.stderr, /no shared plan from "@?nobody" \(plans from: [^)]*alice/);
+});

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, test } from 'node:test';
-import { developer, giveId, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, giveId, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'test-token';
 const TOOLBAR = 'src/Toolbar.tsx';
@@ -115,11 +115,33 @@ test('two sessions in one checkout: bob reads the task of the one that made the 
   await waitFor(async () => (await peer(bob, 'alice')).what === second.slice(0, 200), { what: 'the task that is left' });
 });
 
+test('bob reads what her change was for as long as her branch has it: session closed, left idle, or offline', async () => {
+  const atPrompt = async (session) => context(await bob.hook('UserPromptSubmit', { session, prompt: 'Let the save button say that it saves all' }));
+  await waitFor(async () => (await peer(bob, 'alice')).what === 'Rename the save button', { what: 'the task of the session that is closed' });
+  assert.match(await atPrompt('bob-2'), /unmerged changes in src\/Toolbar\.tsx; their task, in their words: "Rename the save button"/);
+
+  await alice.hook('UserPromptSubmit', { session: 'alice-2', prompt: 'Save every note' });
+  await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Edit', file: TOOLBAR });
+  // Her terminal stays open, and a minute before the daemon ends no session is in use any more.
+  alice.later(31 * 60_000);
+  await alice.who();
+  await aliceDaemonStops();
+  assert.match(await atPrompt('bob-3'), /src\/Toolbar\.tsx when they went offline; their task, in their words: "Save every note"/);
+});
+
+test('on a branch without that change, its task is not told', async () => {
+  await waitFor(async () => (await peer(bob, 'alice')).what === 'Rename the save button', { what: 'her task' });
+  await git(alice.clone, 'commit', '--quiet', '-am', 'rename');
+  await git(alice.clone, 'switch', '--quiet', 'main');
+  await alice.who();
+  await waitFor(async () => (await peer(bob, 'alice')).what === '', { what: 'no task on main' });
+});
+
 test('the daemon has stopped too: bob is told she is offline, and the next session is held at the end of its turn', async () => {
   await aliceDaemonStops();
   const first = await bobEdits();
   assert.equal(denied(first), '', 'nothing to try the edit against');
-  assert.match(context(first), /alice \(branch feat\/alice, .*offline now\); changing: `Toolbar`\. Your copy may not include their work; keep this edit narrow/);
+  assert.match(context(first), /alice \(branch feat\/alice, .*offline now\); changing: `Toolbar`; their task, in their words: "Rename the save button"\. Your copy may not include their work; keep this edit narrow/);
 
   const atPrompt = await aliceReturns('alice-2');
   assert.doesNotMatch(atPrompt, /your branch changes/, 'bob is there: the trial merge will tell');
@@ -150,6 +172,37 @@ test('a session goes on with the next daemon: the edit it was stopped for goes t
   assert.doesNotMatch(await hears(), /would not merge|other developers' agents/);
   // Damaged, it is no more than not there.
   await bobsNextDaemon(() => writeFileSync(join(bob.clone, '.git', 'coop', 'memory.json'), JSON.stringify({ ...JSON.parse(memory()), sessions: [{ id: 'bob-1', prompt: '', told: 7, heard: [3], left: 'x', pendingAck: {} }] })));
+});
+
+test('after a compaction an agent is told once more, in one short text, what still stands, and is not stopped again', async () => {
+  const compacted = async () => context(await bob.hook('SessionStart', { session: 'bob-1', extra: { source: 'compact' } }));
+  await bob.hook('UserPromptSubmit', { session: 'bob-1', prompt: 'Label the save button' });
+  assert.equal(await compacted(), '', 'who is there was only news');
+  await bobEdits();
+  const said = await compacted();
+  assert.equal(said, `coop: from before the compaction, this still stands:\n- not merging with alice's unmerged version: ${TOOLBAR} (coop merge-check --from alice)\nWhat is still so when you finish goes in your final answer.`);
+  assert.equal((await bob.hook('PreToolUse', { session: 'bob-1', tool: 'Edit', file: TOOLBAR, toolInput: { old_string: line('Save'), new_string: BOBS } })).stdout, '');
+  assert.equal((await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' })).stdout, '');
+
+  writeFileSync(join(alice.clone, TOOLBAR), FILES[TOOLBAR]);
+  await waitFor(async () => (await alice.who()) && !(await lit(bob, 'alice')), { what: 'alice to take it back' });
+  assert.equal(await compacted(), '', 'it ended');
+  assert.match(context(await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' })), /That conflict is gone/);
+});
+
+test('a copy of a session, which has its conversation, hears that a conflict ended', async () => {
+  await bobEdits();
+  await bob.hook('SessionEnd', { session: 'bob-1' });
+  await bob.hook('SessionStart', { session: 'bob-2' });
+  await waitFor(async () => /would not merge with alice's/.test((await stop(bob, 'bob-2')).json?.reason), { what: 'bob to be told' });
+  writeFileSync(join(alice.clone, TOOLBAR), FILES[TOOLBAR]);
+  await waitFor(async () => (await alice.who()) && !(await lit(bob, 'alice')), { what: 'alice to take it back' });
+  const hears = async (source) => {
+    await bob.hook('SessionStart', { session: source, extra: { source } });
+    return context(await bob.hook('UserPromptSubmit', { session: source, prompt: 'Go on' }));
+  };
+  assert.match(await hears('fork'), /That conflict is gone/);
+  assert.doesNotMatch(await hears('clear'), /That conflict is gone/);
 });
 
 test('what Cursor has not passed on to its agent yet is told by the next daemon', async () => {
