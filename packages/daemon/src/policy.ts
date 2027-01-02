@@ -53,12 +53,20 @@ export interface SessionState {
   decisions: Map<string, number>;
 }
 
+/** Between the task of a session and a short prompt that came after it, as teammates read them. */
+export const THEN = '; then: ';
+/** Before the task of another session of theirs, and how much of that one they read. */
+export const BESIDE = '; in another session: ';
+export const MAX_BESIDE = 50;
+/** The task of each of a teammate's sessions, to know it again: only as much as no short prompt and no other session after it cuts off or changes. */
+export const tasksOf = ({ what }: Presence): string[] => (what ? what.split(BESIDE).map((of) => (of.split(THEN)[0] as string).slice(0, MAX_BESIDE - THEN.length)) : []);
+
 /**
  * The kinds of `seen` that are saved for the next daemon: made of ids, paths, names and hashes. Not a teammate's prompt (`task`, `stop-task`), lines of code
  * (`tight`) or the title of a test (`named`), nor a new kind before somebody has looked at what is in it. Nor a notice with a number, which the next daemon gives to another.
  */
 export const SAVED =
-  /^((again|decision|gate|import|import-how|more|near|note|notice\|(behind|builder|intent|taken|untried)|ontop|plan|pushed|read|twice|above-stop|added-stop|gone-stop|import-stop|left-stop)\||(team|trial-rule|decision-rule)$)/;
+  /^((again|decision|gate|import|import-how|known|more|near|note|notice\|(behind|builder|intent|taken|untried)|ontop|plan|pushed|read|twice|above-stop|added-stop|gone-stop|import-stop|left-stop)\||(team|trial-rule|decision-rule)$)/;
 
 export const newSessionState = (): SessionState => ({ seen: new Set(), pendingAck: new Set(), stops: new Map(), decisions: new Map() });
 
@@ -240,7 +248,7 @@ function describe(hit: Hit, now: number, session?: SessionState, stop = false): 
   const names = hit.said ?? light.symbols;
   // What they were asked to do is the longest part, and the same for every file of theirs:
   // said once per session in a note, and once more in the first stop, where it weighs most.
-  const told = `task|${peer.clientId}|${peer.what}`;
+  const told = `task|${peer.clientId}|${tasksOf(peer)}`;
   const task = peer.what && !session?.seen.has(stop ? `stop-${told}` : told) ? `; their task, in their words: ${quoted(peer.what)}` : '';
   if (task) session?.seen.add(told);
   if (task && stop) session?.seen.add(`stop-${told}`);
@@ -1163,7 +1171,7 @@ export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBot
     const untried = both.length
       ? `; your branch changes ${both.slice(0, MAX_TEAM_FILES).join(', ')}${both.length > MAX_TEAM_FILES ? ` and ${both.length - MAX_TEAM_FILES} more` : ''} too, and coop cannot try now whether the two merge: say so in your final answer`
       : '';
-    const told = `task|${peer.clientId}|${peer.what}`;
+    const told = `task|${peer.clientId}|${tasksOf(peer)}`;
     const task = peer.what && !session.seen.has(told) ? `; their task, in their words: ${quoted(peer.what)}` : '';
     if (task) session.seen.add(told);
     return `- ${peer.user}${peer.branch ? ` (branch ${peer.branch})` : ''}: ${files.length ? `unmerged changes in ${shown}${peer.online ? '' : ' when they went offline'}` : 'no unmerged changes on this branch'}${untried}${task}`;

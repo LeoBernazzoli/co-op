@@ -226,7 +226,7 @@ What is the same for all of them but Claude Code:
 - **A message for you alone**, such as that co-op is not connected, goes through the agent, which is asked to tell you. Only Codex has a line for you, as Claude Code does.
 - **The hooks need `node`** on the `PATH` the agent starts with. Without it, in OpenCode, Antigravity, Amp and Cline, co-op says nothing and every call goes through. For the others see the last row of [When it does not connect](#when-it-does-not-connect).
 - **The rule that lets it run `coop` without asking** counts for `coop adopt` and `coop restack` too. Each section says how to approve those two yourself, where the agent has a way.
-- **OpenCode, Antigravity, Amp and Junie do not say when a session is over.** Your task stays on the board until the [daemon](#how-it-works) stops, 30 minutes after the last call.
+- **OpenCode, Antigravity, Amp and Junie do not say when a session is over.** Your task stays on the board until the [daemon](#how-it-works) stops, 30 minutes after the last call, and with unmerged changes as long as those.
 - **On Windows** the `coop` script of a setup prompt needs Git Bash, or a `coop.cmd`: see [On Windows](#on-windows).
 - **"Not yet" in the last column** means that nobody has tried it in a live session. The test suite replays calls in the shape the agent sends them. The last line of each section says where that shape comes from.
 
@@ -455,7 +455,7 @@ The block names up to three teammates, each with the branch, up to four changed 
 
 First come those who changed a file that this branch changed too and with whom no [trial merge](#when-an-edit-is-stopped) can be made. Then come the others who share a file with it, then who is online.
 
-- **When it comes:** at the first prompt. If the session started that very moment and the board had not arrived, at the first tool call.
+- **When it comes:** at the first prompt. If the session started that very moment and the board had not arrived, at the first tool call. At a later prompt it names only who was given another task since: it may be the one you are giving.
 - **Its own branch changes one of those files too**, and the teammate is offline or does not share code. No [trial merge](#when-an-edit-is-stopped) can be made then. The block says so, for the agent to repeat in its final answer.
 - **Work that is on `main` and in this branch by now** is not named, also while its author has not fetched yet. co-op knows it by its commits, in the last 500 of `main`. After a squash only its author's checkout can tell, so of someone offline the block says what was unmerged "when they went offline".
 
@@ -1487,7 +1487,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 - Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files, and in the `<script>` parts of `.vue` and `.svelte` files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. A test that is a call, such as `it('adds two', ...)`, goes by a short hash of its title and of those around it, never by the title. For any other file, for a file whose name says it holds secrets, and for one [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form), only its path.
 - The ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file, and when; with a request for a teammate's version, to try the merge or to take it, also that of the commit of `main` the branch starts from, and with the answer that of the newest of your commits that this `main` has.
 - Whose work a branch is built on, or is taking at that moment, with the name of the branch it was taken from.
-- Plans, task lists and the current prompt, unless switched off. With a plan that names files, unless a subagent wrote it, goes a short hash of its session's id, by which co-op knows a session's own plan in another worktree. co-op never sends the id itself.
+- Plans, task lists and the current prompt, after a short one also the task it goes on with, unless switched off. With a plan that names files, unless a subagent wrote it, goes a short hash of its session's id, by which co-op knows a session's own plan in another worktree. co-op never sends the id itself.
 - Decisions and notes.
 - File contents and diffs, only from checkouts that switched code sharing on, and then only in passing: in memory, never written to its database.
 
@@ -1571,7 +1571,7 @@ co-op has no server of its own. The relay is a program on a machine of yours, an
 | --- | --- | --- | --- |
 | **Who may use the relay** ([how](#inviting-and-removing-people)): name, repositories, a hash of the secret, when the access was made and last used | the relay's database | as long as the database | `coop-server remove` ends an access; its row stays |
 | **What a checkout is changing** ([in full](#what-the-relay-sees)): the person's name, the branch, file paths, names of declarations, ids of commits | the relay's database, and the memory of co-op's background process at each teammate on that repository's board | while the checkout is connected, and 12 hours after (`--offline-ttl-hours`) | no switch: it is what the board is for |
-| **The current prompt**, at most 200 characters of it; with more sessions open in the checkout, of up to three of them together | the same | until the next one, or as above | `"share_prompt": false` in `~/.coop/config.json` ([Settings](#settings)) |
+| **The current prompt**, after one under 100 characters also the task it goes on with; 200 characters in all, with more sessions open in the checkout of up to three of them together | the same | until the next one, or as above. The task of a closed session stays while its branch has unmerged changes | `"share_prompt": false` in `~/.coop/config.json` ([Settings](#settings)) |
 | **Plans and task lists**, and a short hash of the id of the session that made the plan | the same | until the next one, or as above | `"share_plan": false` in the same file |
 | **Notes** between checkouts | the same | 7 days | no switch: they exist only when an agent or a person runs `coop msg send` |
 | **[Decisions](#decisions)** | the same | 180 days, and at most 2,000 for a repository | `coop decisions forget <id>` |

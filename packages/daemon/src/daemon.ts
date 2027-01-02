@@ -163,6 +163,10 @@ import {
   readable,
   safeName,
   SAVED,
+  THEN,
+  BESIDE,
+  MAX_BESIDE,
+  tasksOf,
   saysGenerated,
   amongCompared,
   generateAgain,
@@ -994,7 +998,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         sessions: [...sessions].filter(([, s]) => Date.now() - s.lastSeen < REMEMBER_MS).map(([id, s]) => {
           // What it was told and stopped for once is not said again. While some of it still waits for the agent (`later`), all of it is: twice is better than never.
           const last = <T>(of: Iterable<T> = []): T[] => (s.later?.length ? [] : [...of].slice(-200));
-          const told = last([...s.seen].filter((key) => SAVED.test(key)));
+          // In a large team there are many tasks, and they leave first.
+          const isTask = (key: string) => Number(key.startsWith('known|'));
+          const told = last([...s.seen].filter((key) => SAVED.test(key)).sort((a, b) => isTask(b) - isTask(a)));
           return { id, prompt: sharePrompt ? s.prompt : '', promptAt: s.promptAt, lastSeen: s.lastSeen, told, heard: last(s.heard), left: last(s.left), pendingAck: last(s.pendingAck) };
         }).filter((s) => s.prompt || s.told.length || s.heard.length).slice(-50),
         conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200),
@@ -1061,14 +1067,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return one;
   };
 
-  /** "What this checkout is working on": the prompts of the sessions still in use, those that changed files first, then the most recent. */
+  /** The prompt of the session that last changed a file, and the branch it did that on. */
+  let lastTask = { branch: '', what: '' };
+  /** "What this checkout is working on": the prompts of the sessions still in use, those that changed files first, then the most recent. With none in use, what its unmerged changes were for. */
   const currentWhat = (): string => {
     if (!config?.sharePrompt) return '';
     const inUse = [...sessions.values()].filter((s) => s.prompt && Date.now() - s.lastSeen <= IDLE_EXIT_MS);
     const [first, ...others] = inUse.sort((a, b) => Number(!!b.edited) - Number(!!a.edited) || b.promptAt - a.promptAt);
     // shortcut: a teammate is not told which session changed what, and of a fourth one nothing; a prompt with each light if that is ever needed.
-    const rest = others.slice(0, 2).map((s) => `; in another session: ${s.prompt.slice(0, 50)}`).join('');
-    return first ? first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest : '';
+    const rest = others.slice(0, 2).map((s) => BESIDE + s.prompt.slice(0, MAX_BESIDE)).join('');
+    if (!first) return lastTask.branch === own.branch && own.lights.some((light) => light.kind === 'edit') ? lastTask.what : '';
+    return first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest;
   };
 
   /** What the others are told of whose unmerged work this branch is built on. */
@@ -2462,12 +2471,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * Who else is here, once per session: at a prompt when someone is known then, else at the
    * first tool call (`last`), where a session that started with its daemon has the board.
+   * At a later prompt, only who was given another task since: it may be the one of this prompt.
    */
   const takeTeam = (s: LocalSession, last = false): string | undefined => {
+    const again = s.seen.has('team');
     // Before the first scan, what this branch changed is not known yet.
-    if (s.seen.has('team') || (!last && !own.branch)) return undefined;
+    if ((again && last) || (!last && !own.branch)) return undefined;
+    // Hashed, for it is saved.
+    const known = (peer: Presence) => tasksOf(peer).map((task) => `known|${peer.clientId}|${digest(task).slice(0, 12)}`);
+    const there = unmerged().filter((peer) => !again || (known(peer).some((key) => !s.seen.has(key)) && !s.seen.has(`task|${peer.clientId}|${tasksOf(peer)}`)));
+    for (const key of there.flatMap(known)) s.seen.add(key);
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
-    const note = noteTeam(s, unmerged(), (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
+    const note = noteTeam(s, there, (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
     if (note || last) s.seen.add('team');
     return note;
   };
@@ -2729,6 +2744,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       written.add(edit.path);
       if (input.hook_event_name !== 'PostToolUse' || hasFailed(input)) continue;
       session(sessionId).edited = true;
+      lastTask = { branch: own.branch, what: session(sessionId).prompt };
       // Of a file that the call deleted, what comes there next is not the agent's.
       if (existsSync(join(repo.root, edit.path))) edited.add(edit.path);
       else edited.delete(edit.path);
@@ -2745,12 +2761,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         await isThere();
         return context('SessionStart', [stillStands(s)]);
       case 'UserPromptSubmit': {
+        let words = '';
         if (typeof input.prompt === 'string' && !isSystemPrompt(input.prompt)) {
           goOnWithPlan(sessionId, input.prompt, []);
-          s.prompt = withoutSecret(input.prompt).replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           // The limit is there for a turn to end. In some agents a hold comes back as a prompt: that one is still the same turn.
           if (!input.prompt.trimStart().startsWith('coop:')) {
+            words = withoutSecret(input.prompt).replace(/\s+/g, ' ').trim();
+            // "ok, commit it" says nothing of the task it is about: a short prompt goes behind that one, and a long one takes its place.
+            const [task] = s.prompt.split(THEN);
+            s.prompt = task && task !== words && words.length < LIMITS.maxWhatLength / 2 ? task.slice(0, LIMITS.maxWhatLength - THEN.length - words.length) + THEN + words : words.slice(0, LIMITS.maxWhatLength);
             s.holds = 0;
             // No turn ends on a newer version that does not merge without a word of it.
             for (const [of, state] of s.heard ?? []) if (of.startsWith('taken|') && state.endsWith('|false')) s.heard?.delete(of);
@@ -2760,6 +2780,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         // The person may have switched branches or stashed since the last scan: the edits that follow are judged by the tree as it is now.
         await scanBeforeNews(s, relay?.connected);
+        // What it changed is merged, or on another branch: the task before is over. Without a change yet it is not: a "yes" is then about that one.
+        if (words && s.edited && !own.lights.some((light) => light.kind === 'edit')) {
+          delete s.edited;
+          s.prompt = words.slice(0, LIMITS.maxWhatLength);
+          publish();
+        }
         await isThere();
         // Connected and alone: a fork whose board is not the project's looks like co-op with nothing to say.
         const fork = relay?.connected && !peers.size && !s.seen.has('own-board') && !(await projectOf(repo.root)) ? await forkNote(repo.root, key) : null;
