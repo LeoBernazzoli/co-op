@@ -651,3 +651,24 @@ test('a new link to the relay does not move the time of a file nobody touched', 
   assert.equal(await again(300), first);
   assert.ok(Math.abs((await again(60_000)) - first - 60_000) < 1000, 'a clock that is off is still set by the relay');
 });
+
+const DARK = 'Add dark mode: a switch in the header that turns the colours dark and remembers the choice. Until somebody touches it, it follows the system.';
+const taskOf = async (dev, name) => (await dev.who()).peers.find((peer) => peer.user === name).what;
+const gives = (dev, text, more = {}) => dev.said('UserPromptSubmit', { prompt: text, ...more });
+/** Waits until `dev` has `what` as the task of `name`. */
+const hasTask = (dev, name, what) => waitFor(async () => (await taskOf(dev, name)) === what, { timeoutMs: 20_000, what: `${dev.name} to have "${what}"` });
+
+test('a short prompt does not take the place of the task it goes on with', async (t) => {
+  const { alice, bob } = await team(t, { 'src/cart.ts': CART });
+  await gives(alice, DARK);
+  await gives(alice, 'yes, go on');
+  await gives(alice, 'ok, commit it');
+  await hasTask(bob, 'alice', `${DARK}; then: ok, commit it`);
+  // What held a turn and comes back as a prompt is not hers.
+  await gives(alice, 'coop: before you finish, this arrived since your last step:');
+  await gives(alice, `and ${'x'.repeat(90)}`);
+  await hasTask(bob, 'alice', `${DARK.slice(0, 98)}; then: and ${'x'.repeat(90)}`);
+  const next = 'Translate the whole footer into Italian and German, with the dates as they are written in each of the two countries.';
+  await gives(alice, next);
+  await hasTask(bob, 'alice', next);
+});

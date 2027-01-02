@@ -212,6 +212,8 @@ const MAX_NOTES_TOLD = 10;
 /** How often the whole repository is looked at again for the code graph, besides when HEAD moves. */
 const GRAPH_SYNC_MS = 5 * 60_000;
 const MAX_GRAPH_LIST = 40;
+/** Between the task of a session and a short prompt that came after it, as teammates read them. */
+const THEN = '; then: ';
 /** A decision is no longer pushed to agents once its file has had this many commits: it is listed, flagged, instead. */
 const STALE_AFTER_COMMITS = 30;
 /** How many candidate decisions are checked against git at one tool call. */
@@ -2673,10 +2675,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'UserPromptSubmit': {
         if (typeof input.prompt === 'string' && !isSystemPrompt(input.prompt)) {
           goOnWithPlan(sessionId, input.prompt, []);
-          s.prompt = withoutSecret(input.prompt).replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           // The limit is there for a turn to end. In some agents a hold comes back as a prompt: that one is still the same turn.
           if (!input.prompt.trimStart().startsWith('coop:')) {
+            const words = withoutSecret(input.prompt).replace(/\s+/g, ' ').trim();
+            // "ok, commit it" says nothing of the task it is about: a short prompt goes behind that one, and a long one takes its place.
+            const [task] = s.prompt.split(THEN);
+            s.prompt = task && task !== words && words.length < LIMITS.maxWhatLength / 2 ? task.slice(0, LIMITS.maxWhatLength - THEN.length - words.length) + THEN + words : words.slice(0, LIMITS.maxWhatLength);
             s.holds = 0;
             // No turn ends on a newer version that does not merge without a word of it.
             for (const [of, state] of s.heard ?? []) if (of.startsWith('taken|') && state.endsWith('|false')) s.heard?.delete(of);

@@ -1473,7 +1473,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+40cfbae856" : "dev";
+var BUILD = true ? "2.0.9+dceaeab423" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6306,6 +6306,7 @@ var FILES_TOLD_MS = 5 * 6e4;
 var MAX_NOTES_TOLD = 10;
 var GRAPH_SYNC_MS = 5 * 6e4;
 var MAX_GRAPH_LIST = 40;
+var THEN = "; then: ";
 var STALE_AFTER_COMMITS = 30;
 var MAX_DECISIONS_CHECKED = 6;
 var CODE_TIMEOUT_MS = Number(process.env.COOP_CODE_TIMEOUT_MS) || 5e3;
@@ -7848,9 +7849,11 @@ ${state2}`;
       case "UserPromptSubmit": {
         if (typeof input.prompt === "string" && !isSystemPrompt(input.prompt)) {
           goOnWithPlan(sessionId, input.prompt, []);
-          s.prompt = withoutSecret(input.prompt).replace(/\s+/g, " ").trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           if (!input.prompt.trimStart().startsWith("coop:")) {
+            const words = withoutSecret(input.prompt).replace(/\s+/g, " ").trim();
+            const [task] = s.prompt.split(THEN);
+            s.prompt = task && task !== words && words.length < LIMITS.maxWhatLength / 2 ? task.slice(0, LIMITS.maxWhatLength - THEN.length - words.length) + THEN + words : words.slice(0, LIMITS.maxWhatLength);
             s.holds = 0;
             for (const [of, state2] of s.heard ?? []) if (of.startsWith("taken|") && state2.endsWith("|false")) s.heard?.delete(of);
           }
