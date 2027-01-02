@@ -545,7 +545,7 @@ test('Python: whoever finishes last is held while a renamed field or a new param
 
 test('TypeScript: a field that a type now requires, or no longer has, is told of a value written by hand (#202)', async (t) => {
   const files = {
-    'src/pricing/line.ts': 'export interface Line {\n  sku: string;\n  total: number;\n  note?: string;\n}\n\nexport interface Open extends Line {\n  open: boolean;\n}\n',
+    'src/pricing/line.ts': 'import type { Base } from "base";\n\nexport interface Line {\n  sku: string;\n  total: number;\n  note?: string;\n}\n\nexport interface Open extends Base {\n  open: boolean;\n}\n',
     'src/pricing/index.ts': "export * from './line';\n",
     'src/quote.ts': "import type { Line, Open } from './pricing/index';\n\nexport interface Quote {\n  first: Line;\n  lines: readonly Line[];\n  open: Open;\n}\n",
   };
@@ -571,7 +571,7 @@ test('TypeScript: a field that a type now requires, or no longer has, is told of
   }
   const silent = {
     'a spread or a computed key': `${line}export const a: Line = { ...b, sku: 'a' };\nexport const c: Line = { sku: 'a', [k]: 1 };\n`,
-    'a type that extends another': `${line}export const a: Open = { sku: 'a', open: true };\n`,
+    'a type that extends one of a package': `${line}export const a: Open = { sku: 'a', open: true };\n`,
     'no type of theirs': `${line}type Mine = Partial<Line>;\nexport const a: Mine = { sku: 'a' };\nexport const b: Partial<Line> = { sku: 'a' };\nexport const c = { sku: 'a' };\nexport const d = { sku: 'a' } as Line;\n`,
     'a function inside one that returns it': `${line}export function a(): Line {\n  [1].map(() => ({ sku: 'a' }));\n  return b;\n}\n`,
     'what they ask for': `${line}export const a: Line = { sku: 'a', origin: 'CN', sum: 1 };\n`,
@@ -604,6 +604,27 @@ test('TypeScript: what goes to and comes from an imported function is told, unle
   await put(bob, more);
   await sees(alice, more);
   assert.doesNotMatch(await told('another type'), /will not build/);
+});
+
+test('TypeScript: a field that a type had from one it extends is told, unless the teammate moved it to that type', async (t) => {
+  const files = {
+    'src/row.ts': 'export interface Row {\n  id: string;\n  due: string;\n}\n',
+    'src/loan.ts': "import type { Row } from './row';\n\nexport interface Loan extends Row {\n  total: number;\n}\n",
+  };
+  const { bob, alice, put, sees } = await goSetup(t, {}, files);
+  const told = async (session) => {
+    await alice.hook('SessionStart', { session });
+    const { json } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/a.ts', session, toolInput: { content: "import type { Loan } from './loan';\n\nexport const due = (loan: Loan) => loan.due;\n" } });
+    return json?.hookSpecificOutput?.additionalContext ?? '';
+  };
+  const his = { 'src/row.ts': files['src/row.ts'].replace('due', 'until') };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.match(await told('renamed'), /uses `Row\.due`, which bob's unmerged src\/row\.ts no longer has/);
+  const moved = { ...his, 'src/loan.ts': files['src/loan.ts'].replace('total', 'due: string;\n  total') };
+  await put(bob, moved);
+  await sees(alice, moved);
+  assert.doesNotMatch(await told('moved down'), /will not build/);
 });
 
 test('Go: a struct whose fields are given without their names has to get them all (#202)', async (t) => {

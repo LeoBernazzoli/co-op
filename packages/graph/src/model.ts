@@ -87,6 +87,14 @@ export interface ImportInfo {
   through?: string;
   /** `imported` is a member of a type that these declarations lead to, as long as each holds or returns that `result`. */
   via?: { path: string; name: string; result: string }[];
+  /** TypeScript: the type it was used on and those that one is made on, each with its own `of` here: any of them may have a field. */
+  kin?: { path: string; symbol: string; of: string }[];
+}
+
+/** TypeScript: what a type has, and those of other files that it is made on, `extends Row` or `Row & { ... }`, as `Row ./row`. */
+export interface Kin {
+  fields: Set<string>;
+  of: string[];
 }
 
 /** Only for an import check: a value of an imported type written out whole, with no spread. */
@@ -167,6 +175,8 @@ export interface FileInfo {
   modules?: { from: string; names: string[] }[];
   /** Only for an export check. `?`: there may be others that are not here. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field, or one of a TypeScript class that only the class can use. */
   namedExports?: Map<string, Set<string> | null>;
+  /** TypeScript, only for an export check: the exported types that are made on those of other files. In `namedExports` their fields are unknown. */
+  kin?: Map<string, Kin>;
   /** TypeScript, Python, only for an export check: the exported enums of which every member is known. In TypeScript also the classes, with their static members, and the constants that are an object, with its keys. */
   enums?: Map<string, Set<string>>;
   /** Python, only for an export check: the classes of which every method and attribute is known. `name?`: a method of it uses `self.name`, so it may have it. */

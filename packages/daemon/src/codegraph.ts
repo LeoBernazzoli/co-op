@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
+import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Kin, Signature, SymbolInfo } from '@coop/graph';
 import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt } from '@coop/graph/model';
 import { byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
@@ -473,6 +473,23 @@ const OUTSIDE_GO = /(^|\/)(testdata\/|[._])/;
 const goPlatform = (path: string): string =>
   /((_(aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|plan9|solaris|wasip1|windows))?(_(386|amd64|arm|arm64|loong64|mips|mipsle|mips64|mips64le|ppc64|ppc64le|riscv64|s390x|wasm))?)(_test)?\.go$/.exec(path)?.[1] ?? '';
 
+/** TypeScript: the one type that a field, an argument or a result of `symbol` is declared with, and where it is from. */
+const typeOf = (info: FileInfo | null, symbol: string, step: string): { name: string; array?: string; from?: ImportInfo; result: string } => {
+  const text = info?.signatures?.get(symbol)?.shape?.types?.get(step) ?? '';
+  const [, name = '', array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(text.replace(/^Promise<(.*)>$/s, '$1').replace(/\s*\|\s*(null|undefined)\b/g, '')) ?? [];
+  const from = info?.imports.find((item) => item.local === name);
+  return { name, array, from, result: `${text} ${from?.imported} ${from?.from}` };
+};
+
+/** What the file itself says of a type of it. */
+const kinOf = (info: FileInfo | null, name: string): Kin | undefined => {
+  const fields = info?.namedExports?.get(name);
+  return fields ? { fields, of: [] } : info?.kin?.get(name);
+};
+
+/** The fields read on values of an import, or given by those written out. */
+const fieldsOf = ({ fields = [], literals = [] }: ImportInfo): string[] => [...fields, ...literals.flatMap(({ at, gives }) => (at.length || typeof gives === 'number' ? [] : gives))];
+
 export class LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   private known: string[] = [];
@@ -615,7 +632,50 @@ export class LocalGraph {
         add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, via: type.via, ...(part ? { fields: gives as string[] } : { literals: [{ at: [], gives }] }) });
       }
     }
+    for (const [source, uses] of /\.[cm]?tsx?$/.test(path) ? [...result] : []) {
+      for (const [i, item] of [...uses].entries()) {
+        const fields = item.kin ? [] : fieldsOf(item);
+        const kin = fields.length ? this.family({ path: source, symbol: item.imported }) : [];
+        if (kin.length < 2) continue;
+        uses[i] = { ...item, kin };
+        for (const at of kin.slice(1)) if (at.path !== path) add(at.path, { local: item.local, imported: at.symbol, from: item.from, indirect: true, via: item.via, fields, kin });
+      }
+    }
     return result;
+  }
+
+  /** TypeScript: a type and those of other files that it is made on, as they are here. Empty when one of them is not known. */
+  private family(at: { path: string; symbol: string }, depth = 0): NonNullable<ImportInfo['kin']> {
+    const file = join(this.repo.root, at.path);
+    if (depth > 9 || !at.symbol || !/\.[cm]?tsx?$/.test(file) || !existsSync(file)) return [];
+    const text = readFileSync(file, 'utf8');
+    // Reading a large file takes a while: only one whose text may make the type on another.
+    if (!depth && !new RegExp(`\\b(?:interface|class)\\s+${at.symbol}\\b[^{]*\\bextends\\b|\\btype\\s+${at.symbol}\\b[^=]*=(?!\\s*\\{)|\\}\\s*&`).test(text)) return [];
+    const info = this.inspect(at.path, text, 'exports');
+    const own = kinOf(info, at.symbol);
+    const parents = (own?.of ?? []).map((parent) => {
+      const [name = '', from = ''] = parent.split(/ (.*)/s);
+      const source = this.graph.resolve(at.path, from);
+      return source ? this.family(this.graph.origin(source, name), depth + 1) : [];
+    });
+    return own && parents.every((list) => list.length) ? [{ ...at, of: own.of.join() }, ...parents.flat()] : [];
+  }
+
+  /** TypeScript: whether what was read on a type may still be in one that it is made on, in any of `versions`; also when one is made on others now. */
+  async inherits(source: string, name: string, uses: ImportInfo[], versions: (path: string) => Promise<string[] | null>): Promise<boolean> {
+    const [symbol = '', field = ''] = name.split('.');
+    const items = /\.[cm]?tsx?$/.test(source) ? uses.filter((item) => item.imported === symbol && fieldsOf(item).includes(field)) : [];
+    for (const { kin = [{ path: source, symbol, of: '' }] } of items) {
+      const gone = await Promise.all(kin.map(async (at) => {
+        const texts = await versions(at.path);
+        return !!texts?.length && texts.every((text) => {
+          const own = kinOf(this.inspect(at.path, text, 'exports'), at.symbol);
+          return own?.of.join() === at.of && !own.fields.has(field) && !own.fields.has(`${field}()`);
+        });
+      }));
+      if (!gone.includes(false)) return false;
+    }
+    return items.length > 0;
   }
 
   /** The names a file that is not in this checkout uses of the files here, by the file that declares them: as `imports`, with what a default import stands for. */
@@ -641,10 +701,8 @@ export class LocalGraph {
       }
       if (many || !at.symbol || !existsSync(join(this.repo.root, at.path))) return null;
       const info = this.inspect(at.path, readFileSync(join(this.repo.root, at.path), 'utf8'), 'exports');
-      const text = info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? '';
-      via.push({ path: at.path, name: `${at.symbol} ${step}`, result: text });
-      const [, name = '', array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(text.replace(/^Promise<(.*)>$/s, '$1').replace(/\s*\|\s*(null|undefined)\b/g, '')) ?? [];
-      const from = info?.imports.find((item) => item.local === name);
+      const { name, array, from, result } = typeOf(info, at.symbol, step);
+      via.push({ path: at.path, name: `${at.symbol} ${step}`, result });
       const file = from ? this.graph.resolve(at.path, from.from) : at.path;
       if (!name || !file || (!from && !info?.symbols.some((symbol) => symbol.name === name))) return null;
       at = from ? this.graph.origin(file, from.imported) : { path: file, symbol: name };
@@ -658,7 +716,7 @@ export class LocalGraph {
     for (const { path, name, result } of via) {
       const [symbol = '', step = ''] = name.split(' ');
       const texts = await versions(path);
-      if (!texts?.length || texts.some((text) => this.inspect(path, text, 'exports')?.signatures?.get(symbol)?.shape?.types?.get(step) !== result)) return false;
+      if (!texts?.length || texts.some((text) => typeOf(this.inspect(path, text, 'exports'), symbol, step).result !== result)) return false;
     }
     return true;
   }
@@ -1363,10 +1421,10 @@ export class LocalGraph {
           const quotes = (text: string): number => text.split(new RegExp(`(?:'${name}'|"${name}")`)).length;
           if (!beside.test(there) && quotes(there) <= quotes(here)) missing.add(`${imported}.${name}`);
         }
-        const oldFields = before.get(imported);
-        const newFields = after.get(imported);
+        const oldFields = kinOf(was, imported)?.fields;
+        const newFields = kinOf(now, imported)?.fields;
         if (!oldFields || !newFields) continue;
-        for (const key of [...fields, ...literals.flatMap(({ at, gives }) => (at.length || typeof gives === 'number' ? [] : gives))]) if (oldFields.has(key) && !newFields.has(key) && !newFields.has(`${key}()`)) missing.add(`${imported}.${key}`);
+        for (const key of fieldsOf({ fields, literals } as ImportInfo)) if (oldFields.has(key) && !newFields.has(key) && !newFields.has(`${key}()`)) missing.add(`${imported}.${key}`);
       }
     }
     return [...missing];

@@ -1,6 +1,6 @@
 /** Extra syntax read only for a comparison with a sharing teammate. */
 import type { Node } from 'web-tree-sitter';
-import type { ImportInfo, Signature } from './model.ts';
+import type { ImportInfo, Kin, Signature } from './model.ts';
 
 /** `isOrder(): this is Order`: after a call of it the value has more than its type says. */
 const SAYS_MORE = /^:\s*(asserts\s+)?this\s+is\b/;
@@ -11,23 +11,50 @@ function plainKey(member: Node): string | null {
   return /^(property|method)_signature$/.test(member.type) && key?.type === 'property_identifier' && !SAYS_MORE.test(member.childForFieldName('return_type')?.text ?? '') ? memberName(key) : null;
 }
 
-/** Only closed, explicit object shapes. Inherited or computed fields may still exist. One that every object has is there as `name()`: nobody is told that it is gone. */
-export function declaredFields(root: Node): Map<string, Set<string> | null> {
-  const shapes = new Map<string, Set<string> | null>();
+/** The type that another is made on, by name, null for what has none. `Omit<Cart, 'total'>` has no others than `Cart`; `Pick` has what it lists, also when `Cart` lost it. */
+function parentName(type: Node | null): string | null {
+  const name = type?.type === 'generic_type' ? type.childForFieldName('name') : type;
+  if (/^(Omit|Partial|Required|Readonly)$/.test(name?.text ?? '')) return parentName(type?.childForFieldName('type_arguments')?.firstNamedChild ?? null);
+  return /^(type_)?identifier$/.test(name?.type ?? '') ? name!.text : null;
+}
+
+/** With what each has from the types of its own file: `of` is left with those of others. */
+export function withParents(own: Map<string, Kin | null>): Map<string, Kin | null> {
+  const found = new Map<string, Kin | null>();
+  const close = (name: string): Kin | null => {
+    if (found.has(name)) return found.get(name)!;
+    // For one that is made on itself.
+    found.set(name, null);
+    const kin = own.get(name);
+    const parents = kin?.of.map((parent) => (own.has(parent) ? close(parent) : { fields: new Set<string>(), of: [parent] }));
+    if (kin && parents!.every((parent) => parent !== null)) found.set(name, { fields: new Set([kin, ...parents!].flatMap((one) => [...one!.fields])), of: parents!.flatMap((parent) => parent!.of) });
+    return found.get(name)!;
+  };
+  for (const name of own.keys()) close(name);
+  return found;
+}
+
+/** Only explicit object shapes, and what they are made on. Computed fields may still exist. One that every object has is there as `name()`: nobody is told that it is gone. */
+export function declaredFields(root: Node): Map<string, Kin | null> {
+  const shapes = new Map<string, Kin | null>();
   for (const statement of root.namedChildren) {
     const node = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement;
     if (node?.type !== 'interface_declaration' && node?.type !== 'type_alias_declaration') continue;
     const name = node.childForFieldName('name')?.text;
     if (!name) continue;
     const body = node.childForFieldName('body') ?? node.childForFieldName('value');
-    if (!body || !['interface_body', 'object_type'].includes(body.type)) continue;
-    if (shapes.has(name) || node.namedChildren.some((c) => c?.type === 'extends_type_clause')) {
+    if (!body) continue;
+    const flat = (part: Node | null): (Node | null)[] => (part?.type === 'intersection_type' ? part.namedChildren.flatMap(flat) : [part]);
+    const parts = [...flat(body), ...(node.namedChildren.find((child) => child?.type === 'extends_type_clause')?.namedChildren ?? [])];
+    const bodies = parts.filter((part) => /^(interface_body|object_type)$/.test(part?.type ?? ''));
+    const of = parts.filter((part) => !bodies.includes(part)).map(parentName);
+    if (shapes.has(name) || of.includes(null)) {
       shapes.set(name, null);
       continue;
     }
     const fields = new Set<string>();
-    shapes.set(name, fields);
-    for (const member of body.namedChildren) {
+    shapes.set(name, { fields, of: of as string[] });
+    for (const member of bodies.flatMap((part) => part!.namedChildren)) {
       if (!member || member.type === 'comment') continue;
       const key = plainKey(member);
       if (key === null) {
@@ -99,17 +126,19 @@ export function objectKeys(root: Node): Map<string, Set<string>> {
 }
 
 /** What a class has: on its values, and on itself. One that only the class can use, or that every object has, is there as `name()`: nobody is told of it, nor that it is gone. */
-type Members = { fields: Set<string>; statics: Set<string> };
+type Members = Kin & { statics: Set<string> };
 
 /** What makes a parameter of a constructor a field too: `private`, `readonly`. */
 const fieldModifier = (param: Node | null): Node | null => param?.children.find((child) => /^(accessibility_modifier|override_modifier|readonly)$/.test(child?.type ?? '')) ?? null;
 
 const isStaticMember = (member: Node): boolean => member.children.some((child) => child?.type === 'static');
 
-/** Null where the text does not tell all of them: with a base class, an index signature, a computed name, or a method that says what else `this` is. */
+/** Null where the text does not tell all of them: with a base class that has no name, an index signature, a computed name, or a method that says what else `this` is. */
 function membersOf(node: Node): Members | null {
-  if (node.namedChildren.some((part) => part?.type === 'class_heritage' && part.firstNamedChild?.type !== 'implements_clause')) return null;
-  const members: Members = { fields: new Set(), statics: new Set() };
+  const base = node.namedChildren.find((part) => part?.type === 'class_heritage')?.namedChildren.find((part) => part?.type !== 'implements_clause');
+  const of = base ? parentName(base.childForFieldName('value')) : undefined;
+  if (of === null) return null;
+  const members: Members = { fields: new Set(), statics: new Set(), of: of ? [of] : [] };
   const isHidden = (modifier: Node | null) => modifier?.type === 'accessibility_modifier' && modifier.text !== 'public';
   for (const member of node.childForFieldName('body')?.namedChildren ?? []) {
     if (!member || /^(comment|decorator|class_static_block)$/.test(member.type)) continue;
@@ -252,11 +281,11 @@ function requiredFields(body: Node | undefined): Set<string> | null {
 const COMPONENT_TYPE = /^(React\.)?(FC|FunctionComponent)$/;
 
 /**
- * What each top-level function asks of its callers (#85), and each type of its values (#202). `shapes` is `declaredFields(root)`.
+ * What each top-level function asks of its callers (#85), and each type of its values (#202). `shapes` is `declaredFields(root)`, with parents.
  * What a function with overloads, or a constant with a type other than a function component (`const parse: Parse = ...`), asks is written there and not in its own parameters.
  * shortcut: overloads, `memo()` and `forwardRef()` are not read; add them if such a component is missed.
  */
-export function signatures(root: Node, shapes: Map<string, Set<string> | null>): Map<string, Signature> {
+export function signatures(root: Node, shapes: Map<string, Kin | null>): Map<string, Signature> {
   const bodies = new Map<string, Node>();
   const functions: [string, Node, Node?][] = [];
   const overloaded = new Set<string>();
@@ -273,7 +302,7 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
     const name = node.childForFieldName('name')?.text;
     if (node.type === 'interface_declaration' || node.type === 'type_alias_declaration') {
       const body = node.childForFieldName('body') ?? node.childForFieldName('value');
-      if (name && body && shapes.get(name)) bodies.set(name, body);
+      if (name && body && shapes.get(name)?.of.length === 0) bodies.set(name, body);
     } else if (node.type === 'function_signature') {
       if (name) overloaded.add(name);
     } else if (node.type === 'function_declaration') {

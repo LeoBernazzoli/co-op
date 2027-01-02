@@ -1428,7 +1428,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+66d3d57655" : "dev";
+var BUILD = true ? "2.0.9+96814538cc" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2655,6 +2655,17 @@ var lacks = (heir, label) => !heir.members.includes(shapeOf(label));
 var alone = (names) => names.filter((name) => name === rootSymbol(name) || !names.includes(rootSymbol(name)));
 var OUTSIDE_GO = /(^|\/)(testdata\/|[._])/;
 var goPlatform = (path) => /((_(aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|plan9|solaris|wasip1|windows))?(_(386|amd64|arm|arm64|loong64|mips|mipsle|mips64|mips64le|ppc64|ppc64le|riscv64|s390x|wasm))?)(_test)?\.go$/.exec(path)?.[1] ?? "";
+var typeOf = (info, symbol, step) => {
+  const text2 = info?.signatures?.get(symbol)?.shape?.types?.get(step) ?? "";
+  const [, name = "", array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(text2.replace(/^Promise<(.*)>$/s, "$1").replace(/\s*\|\s*(null|undefined)\b/g, "")) ?? [];
+  const from = info?.imports.find((item) => item.local === name);
+  return { name, array, from, result: `${text2} ${from?.imported} ${from?.from}` };
+};
+var kinOf = (info, name) => {
+  const fields = info?.namedExports?.get(name);
+  return fields ? { fields, of: [] } : info?.kin?.get(name);
+};
+var fieldsOf = ({ fields = [], literals = [] }) => [...fields, ...literals.flatMap(({ at, gives }) => at.length || typeof gives === "number" ? [] : gives)];
 var LocalGraph = class _LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   known = [];
@@ -2777,7 +2788,47 @@ var LocalGraph = class _LocalGraph {
         add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, via: type.via, ...part ? { fields: gives } : { literals: [{ at: [], gives }] } });
       }
     }
+    for (const [source, uses] of /\.[cm]?tsx?$/.test(path) ? [...result] : []) {
+      for (const [i, item] of [...uses].entries()) {
+        const fields = item.kin ? [] : fieldsOf(item);
+        const kin = fields.length ? this.family({ path: source, symbol: item.imported }) : [];
+        if (kin.length < 2) continue;
+        uses[i] = { ...item, kin };
+        for (const at of kin.slice(1)) if (at.path !== path) add(at.path, { local: item.local, imported: at.symbol, from: item.from, indirect: true, via: item.via, fields, kin });
+      }
+    }
     return result;
+  }
+  /** TypeScript: a type and those of other files that it is made on, as they are here. Empty when one of them is not known. */
+  family(at, depth = 0) {
+    const file = join5(this.repo.root, at.path);
+    if (depth > 9 || !at.symbol || !/\.[cm]?tsx?$/.test(file) || !existsSync4(file)) return [];
+    const text2 = readFileSync6(file, "utf8");
+    if (!depth && !new RegExp(`\\b(?:interface|class)\\s+${at.symbol}\\b[^{]*\\bextends\\b|\\btype\\s+${at.symbol}\\b[^=]*=(?!\\s*\\{)|\\}\\s*&`).test(text2)) return [];
+    const info = this.inspect(at.path, text2, "exports");
+    const own = kinOf(info, at.symbol);
+    const parents = (own?.of ?? []).map((parent) => {
+      const [name = "", from = ""] = parent.split(/ (.*)/s);
+      const source = this.graph.resolve(at.path, from);
+      return source ? this.family(this.graph.origin(source, name), depth + 1) : [];
+    });
+    return own && parents.every((list) => list.length) ? [{ ...at, of: own.of.join() }, ...parents.flat()] : [];
+  }
+  /** TypeScript: whether what was read on a type may still be in one that it is made on, in any of `versions`; also when one is made on others now. */
+  async inherits(source, name, uses, versions) {
+    const [symbol = "", field = ""] = name.split(".");
+    const items = /\.[cm]?tsx?$/.test(source) ? uses.filter((item) => item.imported === symbol && fieldsOf(item).includes(field)) : [];
+    for (const { kin = [{ path: source, symbol, of: "" }] } of items) {
+      const gone = await Promise.all(kin.map(async (at) => {
+        const texts = await versions(at.path);
+        return !!texts?.length && texts.every((text2) => {
+          const own = kinOf(this.inspect(at.path, text2, "exports"), at.symbol);
+          return own?.of.join() === at.of && !own.fields.has(field) && !own.fields.has(`${field}()`);
+        });
+      }));
+      if (!gone.includes(false)) return false;
+    }
+    return items.length > 0;
   }
   /** The names a file that is not in this checkout uses of the files here, by the file that declares them: as `imports`, with what a default import stands for. */
   uses(path, text2, also = []) {
@@ -2801,10 +2852,8 @@ var LocalGraph = class _LocalGraph {
       }
       if (many || !at.symbol || !existsSync4(join5(this.repo.root, at.path))) return null;
       const info = this.inspect(at.path, readFileSync6(join5(this.repo.root, at.path), "utf8"), "exports");
-      const text2 = info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? "";
-      via.push({ path: at.path, name: `${at.symbol} ${step}`, result: text2 });
-      const [, name = "", array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(text2.replace(/^Promise<(.*)>$/s, "$1").replace(/\s*\|\s*(null|undefined)\b/g, "")) ?? [];
-      const from = info?.imports.find((item) => item.local === name);
+      const { name, array, from, result } = typeOf(info, at.symbol, step);
+      via.push({ path: at.path, name: `${at.symbol} ${step}`, result });
       const file = from ? this.graph.resolve(at.path, from.from) : at.path;
       if (!name || !file || !from && !info?.symbols.some((symbol) => symbol.name === name)) return null;
       at = from ? this.graph.origin(file, from.imported) : { path: file, symbol: name };
@@ -2817,7 +2866,7 @@ var LocalGraph = class _LocalGraph {
     for (const { path, name, result } of via) {
       const [symbol = "", step = ""] = name.split(" ");
       const texts = await versions(path);
-      if (!texts?.length || texts.some((text2) => this.inspect(path, text2, "exports")?.signatures?.get(symbol)?.shape?.types?.get(step) !== result)) return false;
+      if (!texts?.length || texts.some((text2) => typeOf(this.inspect(path, text2, "exports"), symbol, step).result !== result)) return false;
     }
     return true;
   }
@@ -3437,10 +3486,10 @@ var LocalGraph = class _LocalGraph {
           const quotes = (text2) => text2.split(new RegExp(`(?:'${name}'|"${name}")`)).length;
           if (!beside.test(there) && quotes(there) <= quotes(here)) missing.add(`${imported}.${name}`);
         }
-        const oldFields = before.get(imported);
-        const newFields = after.get(imported);
+        const oldFields = kinOf(was, imported)?.fields;
+        const newFields = kinOf(now, imported)?.fields;
         if (!oldFields || !newFields) continue;
-        for (const key2 of [...fields, ...literals.flatMap(({ at, gives }) => at.length || typeof gives === "number" ? [] : gives)]) if (oldFields.has(key2) && !newFields.has(key2) && !newFields.has(`${key2}()`)) missing.add(`${imported}.${key2}`);
+        for (const key2 of fieldsOf({ fields, literals })) if (oldFields.has(key2) && !newFields.has(key2) && !newFields.has(`${key2}()`)) missing.add(`${imported}.${key2}`);
       }
     }
     return [...missing];
@@ -8648,6 +8697,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     const missing = [];
     for (const name of graph2.removed(source, was, now, uses)) {
+      if (await graph2.inherits(source, name, uses, versions)) continue;
       const found = uses.filter((item) => item.imported === name);
       const behind = found.every((item) => item.indirect) ? found.flatMap((item) => item.index ?? []) : graph2.isOpen(source, now) ? [{ path: source, name }] : [];
       if (behind.length && peer && await crossed(peer, deadline)) continue;

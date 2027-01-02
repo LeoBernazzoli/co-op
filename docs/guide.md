@@ -1074,10 +1074,10 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 - A function whose parameters are given by the type of its constant or by overloads.
 - A call that gives more arguments than a function takes in the other version. Only `coop adopt` looks for it, when it leaves a file out or what it takes needs a newer `main`.
-- An object with a spread or a computed key, or one that is only passed to a function or cast with `as`.
-- A type that extends another, or is not a plain list of fields and methods. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type.
+- An object with a spread or a computed key, or one that is only passed to a method or cast with `as`.
+- A type that is not a plain list of fields and methods. It may be made on others of this repository that are, by their names: `extends Row`, `Row & { ... }`, `Omit<Row, 'id'>`, not `Pick`. Of one made on a type of a package, or on anything else, co-op cannot tell what it still has. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type. Of a type made on one of another file co-op tells what is gone, not what has become required.
 - A member of a class whose text does not tell everything it has:
-  - It has a base class, an index signature, a computed name (`[key]() {}`, except one of `Symbol`), or a method that returns `this is ...`.
+  - It has a base class that is not in this repository or not named (`extends mixin(Base)`), an index signature, a computed name (`[key]() {}`, except one of `Symbol`), or a method that returns `this is ...`.
   - It is only declared (`declare class`), shares its name with an interface or a namespace, or its file gives it more from outside (`Object.assign(Cart.prototype, more)`).
 - A member of a class that became `private` or `protected`, and a parameter that a method now requires.
 - A member read on a field that the class has from its base class (`this.cart.total()`), on a value typed with type arguments (`box: Box<Item>`), or after a check that may say more of the value than its type (`cart instanceof Order`, `isOrder(cart)`).

@@ -14,6 +14,7 @@ export {
   type Form,
   type Heir,
   type ImportInfo,
+  type Kin,
   type ReExportInfo,
   type Signature,
   type SymbolInfo,
