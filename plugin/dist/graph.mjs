@@ -5172,7 +5172,7 @@ function extractGo(root, check) {
     use({ of, name: name2 }, calls);
   };
   const fieldOf = (value, name2, calls) => {
-    if (!value || value.many) return;
+    if (!value || value.many || value.fields) return;
     const { of, held, steps, builtinAppend } = value;
     const builtin = builtinAppend ? { builtinAppend } : {};
     if (held || steps.length) use({ of, name: value.name, steps: [...steps, name2], ...held ? { held } : {}, ...builtin }, calls);
@@ -5182,7 +5182,34 @@ function extractGo(root, check) {
     const type = text && info2.uses ? goType(text) : null;
     return type && free(type.of || type.name) ? { ...type, steps: [] } : null;
   };
-  const step = (value, to) => value && !value.many && value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
+  const typeOf = (node) => {
+    if (!node || !info2.uses) return null;
+    if (node.type === "pointer_type" && named(node)[0]?.type === "struct_type") return typeOf(named(node)[0]);
+    if (node.type === "struct_type") {
+      const fields = /* @__PURE__ */ new Map();
+      for (const member of named(named(node)[0])) {
+        const memberType = member.childForFieldName("type");
+        if (!memberType) continue;
+        const value = typed(memberType.text);
+        for (const id of field(member, "name")) fields.set(id.text, value);
+      }
+      return { of: "", name: "", many: false, fields, steps: [] };
+    }
+    if (node.type === "slice_type" || node.type === "array_type" || node.type === "implicit_length_array_type") {
+      const element = typeOf(node.childForFieldName("element"));
+      if (element?.fields) return { ...element, many: true, sequence: node.type === "slice_type" ? "slice" : "array" };
+    }
+    if (node.type === "map_type") {
+      const element = typeOf(node.childForFieldName("value"));
+      if (element?.fields) return { ...element, many: true };
+    }
+    return typed(node.text);
+  };
+  const step = (value, to) => {
+    if (!value || value.many) return null;
+    if (value.fields) return value.fields.get(to) ?? null;
+    return value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
+  };
   const elementOf = (value) => value?.channel ? null : value?.many ? { ...value, many: false } : step(value, "[]");
   const received = (value) => value?.channel ? { ...value, many: false, channel: void 0 } : value?.held || value?.steps.length ? step(value, "<-") : null;
   const sliceOf = (value, appending = false) => {
@@ -5203,7 +5230,7 @@ function extractGo(root, check) {
         return node.childForFieldName("operator")?.text === "<-" ? received(valueOf(node.childForFieldName("operand"))) : /^[&*]/.test(node.text) ? valueOf(node.childForFieldName("operand")) : null;
       case "composite_literal":
       case "type_assertion_expression":
-        return typed(node.childForFieldName("type")?.text);
+        return typeOf(node.childForFieldName("type"));
       case "index_expression":
         return elementOf(valueOf(node.childForFieldName("operand")));
       case "slice_expression":
@@ -5217,7 +5244,7 @@ function extractGo(root, check) {
       case "call_expression": {
         const callee = node.childForFieldName("function");
         if (callee?.type === "identifier" && callee.text === "append" && lookup(callee.text) === void 0) return sliceOf(valueOf(named(node.childForFieldName("arguments"))[0]), true);
-        if (callee?.type === "identifier" && (callee.text === "new" || callee.text === "make") && lookup(callee.text) === void 0) return typed(named(node.childForFieldName("arguments"))[0]?.text);
+        if (callee?.type === "identifier" && (callee.text === "new" || callee.text === "make") && lookup(callee.text) === void 0) return typeOf(named(node.childForFieldName("arguments"))[0]);
         if (callee?.type !== "identifier" && callee?.type !== "selector_expression") return null;
         return callee.type === "identifier" && lookup(callee.text) !== void 0 ? null : step(valueOf(callee), "()");
       }
@@ -5234,14 +5261,15 @@ function extractGo(root, check) {
     for (const child of named(node)) visit(child);
   };
   const bindAll = (names, values, type) => {
-    const known = names.map((_, i2) => type ? typed(type) : values.length === names.length || i2 === 0 ? valueOf(values[i2]) : null);
+    const known = names.map((_, i2) => type ? typeOf(type) : values.length === names.length || i2 === 0 ? valueOf(values[i2]) : null);
     names.forEach((name2, i2) => bind(name2.type === "identifier" ? name2.text : void 0, known[i2]));
   };
   const bindParameters = (list) => {
     if (list?.type !== "parameter_list") return;
     for (const { parameter, names } of parametersOf(list)) {
-      const type = parameter.childForFieldName("type")?.text;
-      const value = typed(parameter.type === "variadic_parameter_declaration" ? `[]${type}` : type);
+      const type = parameter.childForFieldName("type");
+      const base = typeOf(type);
+      const value = parameter.type === "variadic_parameter_declaration" ? base?.fields ? { ...base, many: true, sequence: "slice" } : typed(`[]${type?.text}`) : base;
       for (const name2 of names) bind(name2, value);
     }
   };
@@ -5252,7 +5280,7 @@ function extractGo(root, check) {
   };
   const literal = (body2, value, indexed) => {
     const items = named(body2);
-    if (value && !value.many && !value.held && !value.steps.length && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
+    if (value && !value.many && !value.held && !value.fields && !value.steps.length && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
     for (const item of items) {
       const key = item.type === "keyed_element" ? named(item.childForFieldName("key"))[0] : null;
       const element = named(item.type === "keyed_element" ? item.childForFieldName("value") : item)[0];
@@ -5306,7 +5334,7 @@ function extractGo(root, check) {
       case "composite_literal": {
         const type = node.childForFieldName("type");
         if (type) visit(type);
-        return literal(node.childForFieldName("body"), typed(type?.text), /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(type?.type ?? ""));
+        return literal(node.childForFieldName("body"), typeOf(type), /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(type?.type ?? ""));
       }
       case "short_var_declaration":
       case "receive_statement":
@@ -5326,7 +5354,7 @@ function extractGo(root, check) {
         const [type, value] = [node.childForFieldName("type"), node.childForFieldName("value")];
         if (type) visit(type);
         if (value) visit(value);
-        return bindAll(field(node, "name"), node.type === "var_spec" ? named(value) : [], type?.text);
+        return bindAll(field(node, "name"), node.type === "var_spec" ? named(value) : [], type);
       }
       case "type_spec":
       case "type_alias":
