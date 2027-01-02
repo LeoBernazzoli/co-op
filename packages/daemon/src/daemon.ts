@@ -60,6 +60,7 @@ import {
   commonBase,
   diffBetween,
   fetchMain,
+  fetchStart,
   fileAt,
   fileDiff,
   fileSteps,
@@ -2982,7 +2983,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return { ...answer, text, ...(versions.length ? { under: versions } : {}) };
     } catch (error) {
       log(`could not rebuild ${peer.user}'s ${path}: ${String(error)}`);
-      return { ...answer, ok: false, text: '', error: `${peer.user}'s ${path} is too large to be sent whole, and what changed in it does not apply to main as this checkout knows it: ${await fetchMain(repo.root)}` };
+      return { ...answer, ok: false, text: '', error: `${peer.user}'s ${path} is too large to be sent whole, and what changed in it does not apply to main as this checkout knows it: ${await fetchStart(repo.root)}` };
     }
   };
 
@@ -3344,7 +3345,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const peer of those) {
       const base = theirVersions.get(`${peer.clientId}|${path}`)?.reply.base;
       // One that is here was found by the trial, and kept.
-      if (base && sharedSnapshot(path, peer) === undefined && !(await commonBase(repo.root, ownFork, base))) return `coop: first run \`${await fetchMain(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
+      if (base && sharedSnapshot(path, peer) === undefined && !(await commonBase(repo.root, ownFork, base))) return `coop: first run \`${await fetchStart(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
     }
   };
 
@@ -4861,7 +4862,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         return undefined;
       };
-      const noCommonBase = async (): Promise<AdoptResult> => fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who);
+      const noCommonBase = async (): Promise<AdoptResult> => fail(`cannot find a common base with ${peer.user}: ${await fetchStart(repo.root)} and try again`, who);
       const got = new Map<string, { reply: CodeReply; because: string }>();
       let bytes = 0;
       const skipped: AdoptResult['skipped'] = [];

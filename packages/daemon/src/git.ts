@@ -463,6 +463,12 @@ export async function fetchMain(root: string): Promise<string> {
   return remote === 'origin' ? 'git fetch' : `git fetch ${remote}`;
 }
 
+/** The command that brings the commit of main a teammate's branch starts from: in a shallow clone a plain fetch brings only what came after the clone. */
+export async function fetchStart(root: string): Promise<string> {
+  const fetch = await fetchMain(root);
+  return (await tryGit(root, ['rev-parse', '--is-shallow-repository']))?.trim() === 'true' ? fetch.replace('fetch', 'fetch --unshallow') : fetch;
+}
+
 /** What `coop status` says of a checkout of a fork, whose daemon is on the board `key`; null when there is nothing to say. */
 export async function forkNote(root: string, key: string | null): Promise<string | null> {
   const [origin, upstream, project] = await Promise.all([remoteKey(root, 'origin'), remoteKey(root, 'upstream'), projectOf(root)]);
