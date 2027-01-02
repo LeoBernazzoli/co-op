@@ -1,6 +1,6 @@
 import { execFile, type ExecFileException, type ExecFileOptions, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, statfsSync, utimesSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
@@ -155,34 +155,55 @@ export function indexStamp(gitDir: string): string {
 
 let copied = '';
 let copying = false;
-/**
- * For a look at the working tree: git's index as it is now, in a copy of co-op's own that has the times of the files. In git's own many are missing or
- * old, as of nearly all files of a new worktree, and git reads each of those at every look until it writes that index, which co-op never makes it do.
- * Nobody waits for the copy: until it is there a look uses git's own.
- */
+/** Whether the time of a folder says that a file is new in it. Asked once: a process works on one checkout. */
+let folders: Promise<boolean> | null = null;
+// On Windows, also seen from WSL (9p), that time may come later than the file: git's own `scalar` does not rely on it there either.
+const timedFolders = async (root: string): Promise<boolean> =>
+  process.platform !== 'win32' && statfsSync(root).type !== 0x01021997 && (await gitResult(root, ['config', '--type=bool', '--get', 'core.untrackedCache'])).stdout.trim() !== 'false';
+
+/** The copy of git's index that `lookAt` makes, while git's own is the one it was made of. */
 function ownIndex(root: string): Record<string, string> {
   const gitDir = findRepo(root)?.gitDir ?? root;
-  const [index, own, of] = [join(gitDir, 'index'), join(gitDir, 'coop', 'scan.index'), gitDir + indexStamp(gitDir)];
+  const own = join(gitDir, 'coop', 'scan.index');
   // Without the file git would take every file for deleted.
-  if (of === copied && existsSync(own)) return { GIT_INDEX_FILE: own };
-  const copy = async (): Promise<void> => {
-    // A file as old as the index, to the second, may have changed after it: git looks at its text, and has to do so in the copy too.
-    const at = Math.floor(statSync(index).mtimeMs / 1000);
-    // In the second in which git wrote the files, the copy would be as old as they are: a later look makes it.
-    if (Date.now() / 1000 < at + 1) return;
-    copyFileSync(index, `${own}.new`);
-    utimesSync(`${own}.new`, at, at);
-    // Without the developer's hook for a written index. It fails where files have changed, and writes the others all the same.
-    await gitResult(root, ['-c', 'core.splitIndex=false', '-c', `core.hooksPath=${join(gitDir, 'coop')}`, 'update-index', '-q', '--refresh'], { env: { GIT_INDEX_FILE: `${own}.new` } });
-    // Another git may be reading the last one.
-    renameSync(`${own}.new`, own);
-    copied = of;
-  };
-  if (!copying) {
+  return gitDir + indexStamp(gitDir) === copied && existsSync(own) ? { GIT_INDEX_FILE: own } : {};
+}
+
+/**
+ * `git status` with git's index as it is now, in a copy of co-op's own where git writes what it found: the times of the files, which in git's own are missing
+ * or old for nearly all files of a new worktree, and the new files of each folder. Without them git reads each of those files and opens every folder at every look,
+ * until it writes its own index, which co-op never makes it do.
+ */
+async function lookAt(root: string, args: string[]): Promise<string> {
+  const gitDir = findRepo(root)?.gitDir ?? root;
+  const [index, own, of] = [join(gitDir, 'index'), join(gitDir, 'coop', 'scan.index'), gitDir + indexStamp(gitDir)];
+  // A file as old as the index, to the second, may have changed after it: git looks at its text, and has to do so in the copy too.
+  const at = Math.floor((statOf(index)?.mtimeMs ?? Infinity) / 1000);
+  // In the second in which git wrote the files, the copy would be as old as they are: a later look makes it.
+  if (!copying && Date.now() / 1000 >= at + 1 && !ownIndex(root).GIT_INDEX_FILE) {
     copying = true;
-    void copy().catch(() => {}).finally(() => (copying = false));
+    try {
+      copyFileSync(index, `${own}.new`);
+      utimesSync(`${own}.new`, at, at);
+      const cache = (await (folders ??= timedFolders(root))) ? ['-c', 'core.untrackedCache=true', '-c', 'status.showUntrackedFiles=all'] : [];
+      // git would write the index of a submodule as well, which is the developer's.
+      const modules = existsSync(join(root, '.gitmodules'));
+      const start = Math.floor(Date.now() / 1000);
+      // Without the developer's hook for a written index.
+      const out = await git(root, [...cache, '-c', 'core.splitIndex=false', '-c', `core.hooksPath=${join(gitDir, 'coop')}`, ...args, ...(modules ? ['--ignore-submodules=all'] : [])], { GIT_INDEX_FILE: `${own}.new`, GIT_OPTIONAL_LOCKS: '1' });
+      // git compares whole seconds: what changed after git had looked at it, in the same one, has to count as changed.
+      utimesSync(`${own}.new`, start, start);
+      // Another git may be reading the last one.
+      renameSync(`${own}.new`, own);
+      copied = of;
+      if (!modules) return out;
+    } catch {
+      // No room on the disk, or Windows does not replace a file that another git reads: git's own index does.
+    } finally {
+      copying = false;
+    }
   }
-  return {};
+  return git(root, args, ownIndex(root));
 }
 
 /** The working tree as one `git status` sees it. */
@@ -316,7 +337,7 @@ function statOf(path: string) {
 const isFile = (root: string) => (path: string): boolean => !statOf(join(root, path))?.isDirectory();
 
 export async function treeStatus(root: string): Promise<TreeStatus> {
-  const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z'], ownIndex(root));
+  const out = await lookAt(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
   const untracked: string[] = [];
   const tracked: string[] = [];
   let head: string | null = null;
@@ -772,9 +793,10 @@ export async function untrackedFiles(root: string): Promise<string[]> {
   return splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z'])).filter(isFile(root));
 }
 
-/** Every file git knows in the working tree, tracked or new (ignored files excluded). */
-export async function knownFiles(root: string): Promise<string[]> {
-  return splitNul(await tryGit(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']));
+/** Every file git knows in the working tree, tracked or new (ignored files excluded). `untracked`: the new ones, where they are known: looking for them takes nearly all of the time. */
+export async function knownFiles(root: string, untracked?: string[]): Promise<string[]> {
+  // One that was added to git since is in both.
+  return [...new Set([...(untracked ?? []), ...splitNul(await tryGit(root, ['ls-files', '--cached', ...(untracked ? [] : ['--others', '--exclude-standard']), '-z']))])];
 }
 
 /**

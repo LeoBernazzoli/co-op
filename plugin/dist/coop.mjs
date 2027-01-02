@@ -201,7 +201,7 @@ import { join as join3 } from "node:path";
 // packages/daemon/src/git.ts
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync as existsSync2, lstatSync, readFileSync as readFileSync2, renameSync, rmSync, statSync as statSync2, utimesSync } from "node:fs";
+import { copyFileSync, existsSync as existsSync2, lstatSync, readFileSync as readFileSync2, renameSync, rmSync, statSync as statSync2, statfsSync, utimesSync } from "node:fs";
 import { isIP } from "node:net";
 import { delimiter, join as join2 } from "node:path";
 
@@ -385,25 +385,36 @@ function indexStamp(gitDir) {
 }
 var copied = "";
 var copying = false;
+var folders = null;
+var timedFolders = async (root) => process.platform !== "win32" && statfsSync(root).type !== 16914839 && (await gitResult(root, ["config", "--type=bool", "--get", "core.untrackedCache"])).stdout.trim() !== "false";
 function ownIndex(root) {
   const gitDir = findRepo(root)?.gitDir ?? root;
+  const own = join2(gitDir, "coop", "scan.index");
+  return gitDir + indexStamp(gitDir) === copied && existsSync2(own) ? { GIT_INDEX_FILE: own } : {};
+}
+async function lookAt(root, args) {
+  const gitDir = findRepo(root)?.gitDir ?? root;
   const [index, own, of] = [join2(gitDir, "index"), join2(gitDir, "coop", "scan.index"), gitDir + indexStamp(gitDir)];
-  if (of === copied && existsSync2(own)) return { GIT_INDEX_FILE: own };
-  const copy = async () => {
-    const at = Math.floor(statSync2(index).mtimeMs / 1e3);
-    if (Date.now() / 1e3 < at + 1) return;
-    copyFileSync(index, `${own}.new`);
-    utimesSync(`${own}.new`, at, at);
-    await gitResult(root, ["-c", "core.splitIndex=false", "-c", `core.hooksPath=${join2(gitDir, "coop")}`, "update-index", "-q", "--refresh"], { env: { GIT_INDEX_FILE: `${own}.new` } });
-    renameSync(`${own}.new`, own);
-    copied = of;
-  };
-  if (!copying) {
+  const at = Math.floor((statOf(index)?.mtimeMs ?? Infinity) / 1e3);
+  if (!copying && Date.now() / 1e3 >= at + 1 && !ownIndex(root).GIT_INDEX_FILE) {
     copying = true;
-    void copy().catch(() => {
-    }).finally(() => copying = false);
+    try {
+      copyFileSync(index, `${own}.new`);
+      utimesSync(`${own}.new`, at, at);
+      const cache = await (folders ??= timedFolders(root)) ? ["-c", "core.untrackedCache=true", "-c", "status.showUntrackedFiles=all"] : [];
+      const modules = existsSync2(join2(root, ".gitmodules"));
+      const start = Math.floor(Date.now() / 1e3);
+      const out = await git(root, [...cache, "-c", "core.splitIndex=false", "-c", `core.hooksPath=${join2(gitDir, "coop")}`, ...args, ...modules ? ["--ignore-submodules=all"] : []], { GIT_INDEX_FILE: `${own}.new`, GIT_OPTIONAL_LOCKS: "1" });
+      utimesSync(`${own}.new`, start, start);
+      renameSync(`${own}.new`, own);
+      copied = of;
+      if (!modules) return out;
+    } catch {
+    } finally {
+      copying = false;
+    }
   }
-  return {};
+  return git(root, args, ownIndex(root));
 }
 function rebasedBranch(gitDir) {
   for (const dir of ["rebase-merge", "rebase-apply"]) {
@@ -485,7 +496,7 @@ function statOf(path) {
 }
 var isFile = (root) => (path) => !statOf(join2(root, path))?.isDirectory();
 async function treeStatus(root) {
-  const out = await git(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"], ownIndex(root));
+  const out = await lookAt(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
   const untracked = [];
   const tracked = [];
   let head = null;
@@ -808,8 +819,8 @@ async function trackedAs(root, path) {
 async function untrackedFiles(root) {
   return splitNul(await tryGit(root, ["ls-files", "--others", "--exclude-standard", "-z"])).filter(isFile(root));
 }
-async function knownFiles(root) {
-  return splitNul(await tryGit(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]));
+async function knownFiles(root, untracked) {
+  return [.../* @__PURE__ */ new Set([...untracked ?? [], ...splitNul(await tryGit(root, ["ls-files", "--cached", ...untracked ? [] : ["--others", "--exclude-standard"], "-z"]))])];
 }
 var NOT_AN_AREA = /^(import\b|export\s+(\*|\{[^}]*\})\s+from\b|from\s+\S+\s+import\b|#\s*include\b|using\s|package\s|use\s|require\()/;
 var CODE_FILE = /\.(c|h|cc|cpp|cxx|hh|hpp|hxx|m|mm|cs|java|kt|kts|scala|groovy|swift|go|rs|php|rb|py|pyi|js|jsx|mjs|cjs|ts|tsx|mts|cts|dart|lua|pl|pm|ex|exs|erl|hs|ml|mli|fs|fsx|clj|cljs|r|jl|vue|svelte|zig|nim|sol|sh|bash|zsh)$/i;
@@ -974,8 +985,8 @@ async function withFilter(root, paths) {
 var filtersOf = askTogether(withFilter);
 var hasFilter = async (root, path) => (await filtersOf(root, path))?.includes(path) ?? null;
 function attributesOf(root, paths) {
-  const folders = new Set(paths.flatMap((path) => path.split("/").map((_, i, parts) => parts.slice(0, i).join("/"))));
-  return [...folders].map((folder) => {
+  const folders2 = new Set(paths.flatMap((path) => path.split("/").map((_, i, parts) => parts.slice(0, i).join("/"))));
+  return [...folders2].map((folder) => {
     try {
       const stat = lstatSync(join2(root, folder, ".gitattributes"), { throwIfNoEntry: false });
       return stat ? `${stat.ino}:${stat.ctimeMs}:${stat.size}` : "";
@@ -1449,7 +1460,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+6a14a51305" : "dev";
+var BUILD = true ? "2.0.9+4225574488" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2938,10 +2949,10 @@ var LocalGraph = class _LocalGraph {
     if (!info?.uses?.length || OUTSIDE_GO.test(path)) return result;
     const here = packageFolder(path);
     const declared = new Set(info.symbols.map((symbol) => symbol.name));
-    const folders = /* @__PURE__ */ new Map([["", here]]);
+    const folders2 = /* @__PURE__ */ new Map([["", here]]);
     const folderOf = (of) => {
-      if (!folders.has(of)) folders.set(of, this.graph.qualified(path, info.imports, of));
-      return folders.get(of) ?? null;
+      if (!folders2.has(of)) folders2.set(of, this.graph.qualified(path, info.imports, of));
+      return folders2.get(of) ?? null;
     };
     const wanted = /* @__PURE__ */ new Map();
     const want = (folder, own, item) => {
@@ -3430,9 +3441,9 @@ var LocalGraph = class _LocalGraph {
     }
     return found;
   }
-  /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
-  async sync() {
-    const known = await knownFiles(this.repo.root);
+  /** Look at the whole repository again: new and removed files, and anything changed behind our back. `untracked`: see `knownFiles`. */
+  async sync(untracked) {
+    const known = await knownFiles(this.repo.root, untracked);
     this.known = known;
     const sources = known.filter(this.supported);
     const files = sources.slice(0, MAX_FILES);
@@ -5224,16 +5235,16 @@ function importSpecifiers(text2, python = false) {
 function goNeeds(path, text2, lights, aliases) {
   const words = new Set(text2.match(/[\p{L}_][\p{L}\p{N}_]*/gu));
   const own = packageFolder(path);
-  const folders = /* @__PURE__ */ new Set([own]);
+  const folders2 = /* @__PURE__ */ new Set([own]);
   const whole = /* @__PURE__ */ new Set();
   for (const [, name, from] of text2.matchAll(/^[ \t]*(?:import[ \t]*\(?[ \t]*)?([\p{L}_.][\p{L}\p{N}_]*[ \t]+)?["`]([^"`\s]+)["`][ \t]*(?:[;)/].*)?\r?$/gmu)) {
     const folder = goPackage(path, from, aliases.modules);
-    folders.add(folder);
+    folders2.add(folder);
     if (name?.trim() === "_") whole.add(folder);
   }
   return lights.filter((light) => {
     const folder = packageFolder(light.path);
-    if (light.kind !== "edit" || !light.path.endsWith(".go") || light.path === path || !folders.has(folder)) return false;
+    if (light.kind !== "edit" || !light.path.endsWith(".go") || light.path === path || !folders2.has(folder)) return false;
     if (light.path.endsWith("_test.go") && (folder !== own || !path.endsWith("_test.go"))) return false;
     const names = light.symbols;
     return !names || names.length >= LIMITS.maxSymbols || whole.has(folder) || names.some((name) => words.has(name.slice(name.lastIndexOf(".") + 1)));
@@ -6633,7 +6644,7 @@ ${state2}`;
         if (head !== graphHead || Date.now() - graphSyncedAt > GRAPH_SYNC_MS) {
           graphHead = head;
           graphSyncedAt = Date.now();
-          await code.sync();
+          await code.sync(untracked);
         }
         const graph2 = code;
         const loose = new Set(untracked);
@@ -8505,10 +8516,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const lastOf = (name) => name.slice(name.lastIndexOf(".") + 1);
     const hidden2 = /\.(cs|rs)$/.test(source) && missing.some((name) => name.includes("."));
     const lasts = /* @__PURE__ */ new Set([...hit.map((item) => lastOf(item.imported)), ...[...gained.values()].flat().map((part) => part.replace(/\(.*/s, ""))]);
-    const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
+    const folders2 = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
     const anywhere = !source.endsWith(".go");
     const asked2 = (peer?.lights ?? []).filter((light) => {
-      if (light.kind !== "edit" || extname(light.path) !== extname(source) && !rewrites(light.path, source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
+      if (light.kind !== "edit" || extname(light.path) !== extname(source) && !rewrites(light.path, source) || light.path === file.path || !(anywhere || folders2.has(packageFolder(light.path)))) return false;
       if (source.endsWith(".rs") && (holdsModule(light.path, source) || hit.some((item) => graph2.code.resolve(file.path, item.from) === light.path))) return true;
       return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || anywhere && lasts.has(lastOf(name)) || hidden2 && !name.includes(".") && !graph2.code.has(light.path));
     });
@@ -9286,15 +9297,15 @@ ${toLf(theirs.text)}
       const everything = /* @__PURE__ */ new Set([...known, ...theirs]);
       const spelled = /* @__PURE__ */ new Map();
       for (const path of /* @__PURE__ */ new Set([...known, ...theirs])) spelled.set(path.toLowerCase(), [...spelled.get(path.toLowerCase()) ?? [], path]);
-      const folders = /* @__PURE__ */ new Set();
-      for (const path of known) for (let folder = dirname3(path); folder !== "." && !folders.has(folder); folder = dirname3(folder)) folders.add(folder);
+      const folders2 = /* @__PURE__ */ new Set();
+      for (const path of known) for (let folder = dirname3(path); folder !== "." && !folders2.has(folder); folder = dirname3(folder)) folders2.add(folder);
       const sameFile = (path) => {
         const at = (name) => statSync5(join10(repo.root, name), { throwIfNoEntry: false })?.ino;
         const other = spelled.get(path.toLowerCase())?.find((name) => name !== path && (at(path) === void 0 ? foldsCase && known.includes(name) : at(name) === at(path)));
         if (other) return other;
         for (let folder = dirname3(path); folder !== dirname3(folder); folder = dirname3(folder)) {
-          if (folders.has(folder)) return void 0;
-          const same = [...folders].find((name) => name.toLowerCase() === folder.toLowerCase() && at(folder) !== void 0 && at(name) === at(folder));
+          if (folders2.has(folder)) return void 0;
+          const same = [...folders2].find((name) => name.toLowerCase() === folder.toLowerCase() && at(folder) !== void 0 && at(name) === at(folder));
           if (same) return same + path.slice(folder.length);
         }
         return void 0;
