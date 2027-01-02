@@ -508,7 +508,7 @@ It is told the files, what is wrong with each, and the way out. That is to run `
 
 - **Neither branch is built on the other.** Cases 3 and 4 count too, once the teammate has changed no file for a minute. Their agent may be done, and then only this one can still fix it. Until then, their agent is told.
 - **The teammate [deleted or moved a file](#a-teammate-deleted-or-moved-the-file-you-are-changing) that this agent changed.** This counts also when neither branch is built on the other, and then once per file. It counts as long as their work can be taken, finished or not, also if the agent was told before.
-- **It deleted a file they are changing.** The note that says so gives the same way out, whether its branch is built on theirs yet or not.
+- **It deleted a file they are changing.** The note that says so gives the same way out, whether its branch is built on theirs yet or not, unless it [leaves the file to the teammate](#you-deleted-or-moved-a-file-he-is-changing).
 - **Several teammates have a version of the same file that does not fit.** The way out is given for one of them, as a rule who changed it last, since the file can be [built on one of them](#building-on-several-teammates). One sentence names the others, at most four and how many more, once and without the command: the agent keeps what their versions use as well, or tells its user which branch has to follow. If the agent deleted the file, the way out is given for all: it can take what each of them changed. Nothing is said of others who deleted a file that the one named deleted too, or added the same test: what is left there is between their branches.
 - **The teammate it is built on added a test** that is not here and uses a declaration changed here. git merges the two, but the test can still fail. The agent is kept once per teammate, and told at most three of those files and three of the files each uses. The way out: run `coop adopt --all`, then run the tests and make both fit.
 
@@ -1162,6 +1162,8 @@ co-op never takes a deletion on its own: only `coop adopt` does, when you or you
 #### You deleted or moved a file he is changing
 
 If git carries his change over to where you moved the file, co-op says nothing of it. Otherwise your agent gets a note with the command to run: `coop adopt --all --from bob`. That note too says when git's answer is not known yet. The file stays deleted, and co-op records his version of it as what your branch is built on. So `coop restack` merges the deletion without a conflict once his branch is on `main`. What he changed in the file is yours to make where that code lives now: `coop show <file> --from bob --diff` shows it.
+
+While he is at work, his agent is told to build on yours at the same moment. So yours is told to go on, and gets the command at the end of its turn if the conflict is still there. This holds when he is the only one changing the file and no other file of yours conflicts with his.
 
 **Check that his changes were carried over.** Nothing can tell whether they were, and a clean merge without them would lose his work silently. So both commands say it:
 
