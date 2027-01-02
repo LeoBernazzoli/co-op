@@ -3133,6 +3133,82 @@ test('Python: a renamed method of a class is told, and an attribute that it sets
   }
 });
 
+test('Python: what is in a class is told also when its file has an `import *` or a `__getattr__`, a name that is gone is not (#1033)', () => {
+  const body = `from dataclasses import dataclass
+from enum import Enum
+from pydantic import BaseModel
+OPEN
+
+class Status(Enum):
+    PAID = 1
+
+class Order:
+    def __init__(self):
+        self.due = 1
+
+    def total(self):
+        return 1
+
+@dataclass
+class Line:
+    price: int
+
+class Mail(BaseModel):
+    subject: str
+
+def send(a, b): pass
+`;
+  const star = body.replace('OPEN', 'from .base import *');
+  const renamed = (text) => text.replaceAll(/\b(PAID|due|total|price|subject)\b/g, '$1_2');
+  const local = new LocalGraph({ root: tmpdir() }, graphModule, extract, () => {});
+  const use = `from .shop import Status, Order, Line, Mail, send
+def f(order: Order, line: Line, mail: Mail):
+    return Status.PAID, order.total(), order.due, line.price, mail.subject, send(1, b=2)
+`;
+  const ask = (was, now = renamed(was), code = use) => local.removed('shop.py', was, now, extract('use.py', code, 'imports').imports);
+  const all = ['Status.PAID', 'Order.total', 'Order.due', 'Line.price', 'Mail.subject'];
+  for (const text of [
+    star,
+    body.replace('OPEN', 'try:\n    from .fast import *\nexcept ImportError:\n    from .slow import *'),
+    body.replace('OPEN', 'def __getattr__(name): raise AttributeError(name)'),
+    body.replace('OPEN', '__getattr__ = partial(deprecated, module_globals=globals())'),
+    `${body.replace('OPEN', '')}\ndef __getattr__(name): raise AttributeError(name)\n`,
+  ]) {
+    assert.deepEqual(ask(text), all, text);
+    // What is gone from the file itself may come from elsewhere, and with it all that is in it.
+    assert.deepEqual(ask(text, text.replaceAll(/\b(Status|Order|Line|Mail|send)\b/g, '$1_2')), [], 'the class');
+    for (const now of [text, `${text}\nclass More: pass\n`, text.replace('send(a, b)', 'send(a)')]) assert.deepEqual(ask(text, now), [], 'still there, or no class');
+  }
+  assert.deepEqual(ask(star, renamed(star), 'from .shop import Status, Order, Line\nStatus.OTHER, Order.other, Line(other=1)\n'), []);
+
+  // Each class may be another one by the end of the file, before or after his change.
+  for (const text of [
+    `${body.replace('OPEN', '')}\nfrom .base import *\n`,
+    `${body.replace('OPEN', '')}\ntry:\n    from .fast import *\nexcept ImportError:\n    pass\n`,
+    `${star}\nStatus = Order = Line = Mail = make()\n`,
+    `${star}\nfrom .next import Status, Order, Line, Mail\n`,
+    `${star}\ndel Status, Order, Line, Mail\n`,
+    `${star}\nif OLD:\n    del Status\n    del (Order, Line)\n    del Mail\n`,
+    star.replace(/^(@dataclass\n)?class .*\n( .*\n|\n)+/gm, (text) => `if NEW:\n${text.replace(/^(?=.)/gm, '    ')}`),
+    `${star}\nfor name in names:\n    globals()[name] = make(name)\n`,
+    `${star}\nglobals()["Status"] = make()\n`,
+    `${star}\nglobals().update(more)\n`,
+    `${star}\nfor name in names:\n    setattr(sys.modules[__name__], name, make(name))\n`,
+    `${star}\nhere = sys.modules[__name__]\nsetattr(here, "Status", make())\n`,
+  ]) for (const [was, now] of [[text, renamed(text)], [star, renamed(text)], [text, renamed(star)]]) assert.deepEqual(ask(was, now), [], text);
+  // Its base may be one that the star brings.
+  const bases = body.replace(/^from .*\n/gm, '').replace('OPEN', 'from .base import *').replace('class Order:', 'class Order(Base):').replace('@dataclass\nclass Line:', 'class Line(Base):');
+  assert.deepEqual(ask(bases), []);
+});
+
+test('TypeScript: what is in a type is told also when its file has an `export *`, a name that is gone is not (#1033)', async (t) => {
+  const shop = "export * from './base';\nexport enum Status { Paid }\nexport class Cart { total() { return 1; } }\nexport interface Line { price: number }\n";
+  const use = "import { Status, Cart, Line } from './shop';\nexport const f = (cart: Cart, line: Line) => [Status.Paid, cart.total(), line.price];\nexport const line: Line = { price: 1 };\n";
+  const ask = (now) => told(t, { 'base.ts': 'export const a = 1;\n', 'shop.ts': shop }, { 'shop.ts': now }, 'use.ts', use);
+  assert.deepEqual((await ask(shop.replace('Paid', 'Settled').replace('total', 'sum').replace('price:', 'cost?:'))).sort(), ['Cart.total', 'Line.price', 'Status.Paid']);
+  for (const now of [shop, shop.replaceAll(/\b(Status|Cart|Line)\b/g, '$1s'), "export * from './base';\n"]) assert.deepEqual(await ask(now), [], now);
+});
+
 test('TypeScript, JavaScript: a lone & in the text of a component, or `export type *`, does not hide the file', async (t) => {
   const page = (jsx) => `import { Row } from './Row';\nimport type { A, B } from './Row';\ntype Both = A & B;\nexport function Page() {\n  return n > 0 && ${jsx};\n}\nexport const last = () => <Row />;\n`;
   const files = { 'Row.tsx': 'export const Row = () => <p>Terms & conditions</p>;\n' };

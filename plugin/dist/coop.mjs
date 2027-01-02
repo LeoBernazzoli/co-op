@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+9e4ea16986" : "dev";
+var BUILD = true ? "2.0.9+1db9941dab" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2310,6 +2310,7 @@ var SLICE_MS = 25;
 var MAX_RELATED_SYMBOLS = 30;
 var MAX_PLAN_NAMES = 60;
 var AMBIENT = /^(document|location|history|(local|session)Storage|(request|cancel)AnimationFrame|XMLHttpRequest|Node|Element|HTML\w*|\$|jQuery|describe|it|test|expect|jest|vi|(before|after)(Each|All)?|Awaited|NoInfer|Partial|Required|Readonly|Record|Pick|Omit|Exclude|Extract|NonNullable|Parameters|ReturnType)$/;
+var WRITES_NAMES = /\b(globals|locals|vars)\(\)\s*(\[[^\]\n]*\]\s*=(?!=)|\.update\()|\bsys\.modules\[\s*__name__\s*\]/;
 function parseLooseJson(text2) {
   let out = "";
   let inString = false;
@@ -3287,13 +3288,15 @@ var LocalGraph = class _LocalGraph {
     if (!next || (await versions(next))?.join("") !== "") return next;
     return this.graph.resolve(path, from, new Set([...among].filter((file) => file !== next)), true) ?? next;
   }
-  /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name. */
+  /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name, but not what is in a type that both versions write themselves. */
   removed(path, here, there, imports) {
     const was = this.inspect(path, here, "exports");
     const before = was?.namedExports;
     const now = this.inspect(path, there, "exports");
     const after = now?.namedExports;
-    if (!before || !after || after.has("*")) return [];
+    if (!before || !after) return [];
+    const isOpen = after.has("*");
+    if (isOpen && (path.endsWith(".rs") || WRITES_NAMES.test(here + there))) return [];
     const missing = /* @__PURE__ */ new Set();
     const fits = (form, count2) => form.min <= count2 && count2 <= form.max;
     for (const { imported, calls = [], heir, spaces } of imports) {
@@ -3307,7 +3310,7 @@ var LocalGraph = class _LocalGraph {
         missing.add(`${imported}(${old.params.join(", ")})`);
       }
     }
-    for (const item of imports) {
+    for (const item of isOpen ? [] : imports) {
       const [old, next] = [was?.signatures?.get(item.imported)?.args, now?.signatures?.get(item.imported)?.args];
       if (!old || !next) continue;
       for (const call of taken(old, item)) {
@@ -3319,7 +3322,7 @@ var LocalGraph = class _LocalGraph {
     for (const { imported, fields = [], members = [], reads = [], literals = [], indirect, index, spaces } of imports) {
       if (imported === "default" || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
-        if (!indirect || index) missing.add(imported);
+        if (!isOpen && (!indirect || index)) missing.add(imported);
       } else if (!/\.[cm]?jsx?$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) {
