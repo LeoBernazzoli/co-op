@@ -5459,6 +5459,7 @@ function rustModule(from, specifier, candidates, crates = []) {
   for (const part of rest) at = at && (part === "super" ? parent(at) : child(at, part));
   return at;
 }
+var COMPONENT = /\.(vue|svelte)$/i;
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
 var PYTHON_PACKAGES = new Set(
@@ -5486,7 +5487,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
   const python = from.endsWith(".py");
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     const base = posix.join(posix.dirname(from), specifier);
-    if (EXTENSIONS.includes(posix.extname(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
+    if ((EXTENSIONS.includes(posix.extname(from)) || COMPONENT.test(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
       if (base === ".." || base.startsWith("../")) return null;
       for (const extension of EXTENSIONS) {
         const index = posix.join(base, `index${extension}`);
@@ -5574,6 +5575,7 @@ function outermost(info2) {
   return [...names].filter((name2) => !name2.includes(".") || !names.has(rootSymbol(name2)));
 }
 var symbolsOverlap = (a, b) => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+var isRead = ({ scripts }, first, last = first) => !scripts || scripts.some(([from, to]) => from <= first && last <= to);
 var MAX_LINES_PER_RANGE = 5e3;
 function symbolsAt(info2, ranges, limit = 24) {
   const found = /* @__PURE__ */ new Set();
@@ -5587,7 +5589,7 @@ function symbolsAt(info2, ranges, limit = 24) {
         if (wider < 0) best = [symbol];
         else if (wider === 0 && !symbol.name.includes(".")) best.push(symbol);
       }
-      if (!best.length) found.add(TOP_LEVEL);
+      if (!best.length && isRead(info2, line)) found.add(TOP_LEVEL);
       for (const symbol of best) found.add(symbol.name);
     }
   }
@@ -6538,6 +6540,8 @@ var GRAMMARS = {
   ".js": "tsx",
   ".mjs": "tsx",
   ".cjs": "tsx",
+  ".vue": "typescript",
+  ".svelte": "typescript",
   ".py": "python",
   ".go": "go",
   ".java": "java",
@@ -6553,6 +6557,34 @@ var PACKAGES = {
   c_sharp: "tree-sitter-c-sharp",
   rust: "tree-sitter-rust"
 };
+function scriptsOf(source) {
+  const lineAt = (offset) => source.slice(0, offset).split("\n").length;
+  const ends = new Map([...source.matchAll(/^<\/([\w:.-]+)/gm)].map((end) => [end[1], end.index]));
+  const starts = /<!--|^<([a-z][\w:.-]*)/gim;
+  const lines = [];
+  let [code, line, grammar] = ["", 1, "typescript"];
+  for (let start2 = starts.exec(source); start2; start2 = starts.exec(source)) {
+    const name2 = start2[1];
+    if (name2?.toLowerCase() === "script") {
+      const tag = /^(?:"[^"]*"|'[^']*'|[^>"'])*>/.exec(source.slice(starts.lastIndex))?.[0] ?? "";
+      const from = starts.lastIndex + tag.length;
+      const length = tag.endsWith("/>") ? 0 : source.slice(from).search(/<\/script/i);
+      if (!tag || length < 0) break;
+      if (!/\slang=["']?(ts|typescript)\b/i.test(tag)) grammar = "tsx";
+      const src = /\ssrc=("[^"\n]+"|'[^'\n]+')/.exec(tag)?.[1];
+      code += "\n".repeat(lineAt(from) - line) + (src ? `export * from ${src};` : "") + source.slice(from, from + length);
+      line = lineAt(from + length);
+      lines.push([lineAt(start2.index), line]);
+      starts.lastIndex = from + length;
+    } else if (!name2 || (ends.get(name2) ?? 0) > start2.index) {
+      const end = source.indexOf(name2 ? `
+</${name2}` : "-->", start2.index);
+      if (end < 0) break;
+      starts.lastIndex = end;
+    }
+  }
+  return { code, lines, grammar };
+}
 var grammarOf = (path) => GRAMMARS[extname(path).toLowerCase()];
 var isSupported = (path) => grammarOf(path) !== void 0 && !/(^|\/)vendor\/.*\.go$/i.test(path);
 function wasm(file, pkg) {
@@ -6871,21 +6903,22 @@ async function loadGrammars(paths) {
 function loadExtractor() {
   loading ??= (async () => {
     await Parser.init({ locateFile: () => wasm("web-tree-sitter.wasm", "web-tree-sitter") });
-    return (path, source, check) => {
-      const grammar = grammarOf(path);
+    return (path, text, check) => {
+      const component = COMPONENT.test(path) ? scriptsOf(text) : null;
+      const [source, grammar] = component ? [component.code, component.grammar] : [text, grammarOf(path)];
       const parser = grammar && parsers.get(grammar);
       if (!parser) return null;
       const start2 = process.cpuUsage();
-      const parse = (text) => {
-        const tree2 = parser.parse(text, null, { progressCallback: ({ hasError }) => hasError && (check !== void 0 || process.cpuUsage(start2).user > MAX_BROKEN_MS * 1e3) });
+      const parse = (text2) => {
+        const tree2 = parser.parse(text2, null, { progressCallback: ({ hasError }) => hasError && (check !== void 0 || process.cpuUsage(start2).user > MAX_BROKEN_MS * 1e3) });
         if (!tree2) parser.reset();
         return tree2;
       };
-      const read = (text) => {
-        const tree2 = parse(text);
+      const read = (text2) => {
+        const tree2 = parse(text2);
         if (tree2 && !tree2.rootNode.hasError) return tree2;
-        const again = readable(text, grammar, parser);
-        if (again === text) return tree2;
+        const again = readable(text2, grammar, parser);
+        if (again === text2) return tree2;
         tree2?.delete();
         return parse(again);
       };
@@ -6902,7 +6935,13 @@ function loadExtractor() {
         if (grammar === "go") return extractGo(tree.rootNode, check);
         if (grammar === "java" || grammar === "c_sharp") return extractTypes(tree.rootNode, grammar, check);
         if (grammar === "rust") return extractRust(tree.rootNode, check);
-        return grammar === "python" ? extractPython(tree.rootNode, check) : extract(tree.rootNode, check);
+        const info2 = grammar === "python" ? extractPython(tree.rootNode, check) : extract(tree.rootNode, check);
+        if (component) {
+          info2.scripts = component.lines;
+          info2.namedExports?.set("default", null);
+          info2.repeated = component.lines.length > 1 ? [] : info2.repeated?.filter((name2) => !info2.imports.some((item) => item.local === name2));
+        }
+        return info2;
       } finally {
         tree.delete();
       }
@@ -7807,6 +7846,7 @@ export {
   CodeGraph,
   TOP_LEVEL,
   goType,
+  isRead,
   isSupported,
   loadExtractor,
   loadGrammars,

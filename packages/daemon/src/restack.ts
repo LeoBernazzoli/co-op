@@ -5,7 +5,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ImportInfo } from '@coop/graph/model';
-import { movesFreely, packageFolder } from '@coop/graph/resolve';
+import { COMPONENT, movesFreely, packageFolder } from '@coop/graph/resolve';
 import { LIMITS, type Presence } from '@coop/protocol';
 import type { LocalGraph } from './codegraph.ts';
 import {
@@ -492,8 +492,8 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     const joined: RestackResult['joined'] = [];
     for (const [path, sides] of sidesIn(stdout)) {
       const modes = sides.map((side) => side.split(' ')[0]);
-      // Only code, which a build and tests read: in a lock file, JSON or YAML an entry is several lines, and one put together wrong shows nowhere.
-      if (modes.length !== 3 || new Set(modes).size > 1 || !checkout.code?.isSupported(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
+      // Only code, which a build and tests read: in a lock file, JSON or YAML an entry is several lines, and one put together wrong shows nowhere. Nor in the style of a component.
+      if (modes.length !== 3 || new Set(modes).size > 1 || !checkout.code?.isSupported(path) || COMPONENT.test(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
       const [mine, under, main] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, base, path), await fileAt(repo.root, theirs, path)];
       const file = mine === null || under === null || main === null ? null : await joinTouching(mine, under, main).catch(() => null);
       if (!file) return null;

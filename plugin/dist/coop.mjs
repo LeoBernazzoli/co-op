@@ -1428,7 +1428,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+34a9b70e28" : "dev";
+var BUILD = true ? "2.0.9+ae7724213d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1722,6 +1722,7 @@ function outermost(info) {
   return [...names].filter((name) => !name.includes(".") || !names.has(rootSymbol(name)));
 }
 var symbolsOverlap = (a, b) => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+var isRead = ({ scripts }, first, last = first) => !scripts || scripts.some(([from, to]) => from <= first && last <= to);
 var MAX_LINES_PER_RANGE = 5e3;
 function symbolsAt(info, ranges, limit = 24) {
   const found = /* @__PURE__ */ new Set();
@@ -1735,7 +1736,7 @@ function symbolsAt(info, ranges, limit = 24) {
         if (wider < 0) best = [symbol];
         else if (wider === 0 && !symbol.name.includes(".")) best.push(symbol);
       }
-      if (!best.length) found.add(TOP_LEVEL);
+      if (!best.length && isRead(info, line)) found.add(TOP_LEVEL);
       for (const symbol of best) found.add(symbol.name);
     }
   }
@@ -1745,7 +1746,7 @@ function symbolsAt(info, ranges, limit = 24) {
 }
 function betweenDeclarations(info, before, after) {
   const [above = "", below = ""] = [before, after].map((line) => rootSymbol(symbolsAt(info, [[line, line]])[0] ?? ""));
-  return above !== below;
+  return above !== "" && below !== "" && above !== below;
 }
 
 // packages/daemon/src/daemon.ts
@@ -1807,6 +1808,7 @@ function rustModule(from, specifier, candidates, crates2 = []) {
   for (const part of rest) at = at && (part === "super" ? parent(at) : child(at, part));
   return at;
 }
+var COMPONENT = /\.(vue|svelte)$/i;
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
 var PYTHON_PACKAGES = new Set(
@@ -1834,7 +1836,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
   const python = from.endsWith(".py");
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     const base = posix.join(posix.dirname(from), specifier);
-    if (EXTENSIONS.includes(posix.extname(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
+    if ((EXTENSIONS.includes(posix.extname(from)) || COMPONENT.test(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
       if (base === ".." || base.startsWith("../")) return null;
       for (const extension of EXTENSIONS) {
         const index = posix.join(base, `index${extension}`);
@@ -3299,7 +3301,7 @@ var LocalGraph = class _LocalGraph {
     const found = /* @__PURE__ */ new Set();
     if (!gone.size && was === path) return found;
     const before = was === path ? gone : /* @__PURE__ */ new Set([...this.known, ...changed]);
-    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix2.extname(path))])) : void 0;
+    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, COMPONENT.test(path) ? ".ts" : posix2.extname(path))])) : void 0;
     const elsewhere = (file, from) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|[^/]*configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || other !== file && other.endsWith(`/${file}`.slice(Math.max(0, `/${file}`.lastIndexOf(`/${from}`)))));
     const isPackage = (file) => file.endsWith("/__init__.py") && [...among ?? []].some((other) => other.startsWith(file.slice(0, -"__init__.py".length)));
     for (const { from, names } of this.inspect(path, text2, "imports")?.modules ?? []) {
@@ -3407,7 +3409,7 @@ var LocalGraph = class _LocalGraph {
       if (imported === "default" || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if ((!isOpen || /\.[cm]?[jt]sx?$/.test(path)) && (!indirect || index)) missing.add(imported);
-      } else if (!/\.[cm]?jsx?$/.test(path)) {
+      } else if (!/\.([cm]?jsx?|vue|svelte)$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) {
           for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
@@ -3584,7 +3586,7 @@ var LocalGraph = class _LocalGraph {
     if (!hunks) {
       if (!current) return void 0;
       for (const name of outermost(current)) names.add(name);
-      if (names.size === 0) names.add(TOP_LEVEL);
+      if (names.size === 0 && current.scripts?.length !== 0) names.add(TOP_LEVEL);
     } else {
       if (current) for (const name of symbolsAt(current, hunks.newRanges, LIMITS.maxSymbols)) names.add(name);
       if (current && hunks.added.some(([first, last]) => betweenDeclarations(current, first - 1, last + 1))) names.add(TOP_LEVEL);
@@ -3602,7 +3604,7 @@ var LocalGraph = class _LocalGraph {
   /**
    * Which declarations an edit is about to touch: where the text an Edit replaces is in the
    * file as it is now, or what a Write leaves different in it. Null when that cannot be told
-   * (a notebook, a text that is not there or not known): the whole file is then assumed.
+   * (a notebook, a text that is not there or not known): the whole file is then assumed. None when it is all in a part that is not read.
    */
   editTargets(tool, input, path) {
     if (!this.supported(path)) return null;
@@ -3668,7 +3670,9 @@ var LocalGraph = class _LocalGraph {
       ranges.push([start + 1, old.length - end]);
     }
     if (ranges.some(([first, last]) => last - first > MAX_LINES_PER_RANGE)) return null;
-    const names = symbolsAt(info, ranges.map(([first, last]) => last < first ? [last, first] : [first, last]), Infinity);
+    const touched = ranges.map(([first, last]) => last < first ? [last, first] : [first, last]);
+    const names = symbolsAt(info, touched, Infinity);
+    if (!touched.every(([first, last]) => isRead(info, first, last))) return names.length ? null : [];
     if (!names.includes(TOP_LEVEL) && (top || ranges.some(([first, last]) => last < first && betweenDeclarations(info, last, first)))) names.push(TOP_LEVEL);
     return names;
   }
@@ -5852,7 +5856,7 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
     const joined3 = [];
     for (const [path, sides] of sidesIn(stdout)) {
       const modes = sides.map((side) => side.split(" ")[0]);
-      if (modes.length !== 3 || new Set(modes).size > 1 || !checkout.code?.isSupported(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
+      if (modes.length !== 3 || new Set(modes).size > 1 || !checkout.code?.isSupported(path) || COMPONENT.test(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
       const [mine, under, main2] = [await fileAt(repo.root, ours2, path), await fileAt(repo.root, base2, path), await fileAt(repo.root, theirs2, path)];
       const file = mine === null || under === null || main2 === null ? null : await joinTouching(mine, under, main2).catch(() => null);
       if (!file) return null;
