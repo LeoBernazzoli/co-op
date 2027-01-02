@@ -686,3 +686,37 @@ test('at a later prompt a session is told who was given another task since, once
   assert.ok((await gives(bob, 'Please add a night theme')).includes(`- alice (branch feat/alice): no unmerged changes on this branch; their task, in their words: "${DARK}"`));
   assert.equal(await gives(bob, 'yes, go on'), '');
 });
+
+test('a short prompt of hers, or a second session beside it, does not make her task news again', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART, 'src/page.ts': 'export const page = 1\n' });
+  await gives(alice, DARK);
+  await hasTask(bob, 'alice', DARK);
+  assert.match(await gives(bob, 'Please add a night theme'), /Add dark mode/);
+  for (const words of ['yes, go on', 'ok, commit it']) {
+    await gives(alice, words);
+    await hasTask(bob, 'alice', `${DARK}; then: ${words}`);
+    assert.equal(await gives(bob, 'go on'), '');
+  }
+  await alice.put({ 'src/page.ts': 'export const page = 2\n' });
+  await sees(bob, 'src/page.ts');
+  const read = await bob.said('PreToolUse', { tool: 'Read', file: 'src/page.ts' });
+  assert.match(read, /heads-up about src\/page\.ts: alice/);
+  assert.doesNotMatch(read, /their task/, 'told at the prompt');
+  const next = `Show the prices of the cart in the currency of the visitor${', and round them as it does'.repeat(3)}`;
+  await gives(alice, next);
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await sees(bob, 'src/cart.ts');
+  assert.match(await bob.said('PreToolUse', { tool: 'Read', file: 'src/cart.ts' }), /their task, in their words: "Show the prices/);
+  assert.equal(await gives(bob, 'go on'), '', 'told at the read');
+
+  // Told of the one that is new, and by the next daemon of none.
+  await gives(alice, 'Translate the footer', { session: 'second' });
+  await waitFor(async () => /in another session: /.test(await taskOf(bob, 'alice')), { what: 'both tasks' });
+  assert.match(await gives(bob, 'go on'), /Translate the footer/);
+  assert.equal(await gives(bob, 'go on'), '');
+  await bob.stop();
+  assert.doesNotMatch(readFileSync(join(bob.clone, '.git', 'coop', 'memory.json'), 'utf8'), /dark mode|Translate the footer/, 'no words of hers are kept');
+  await bob.said('SessionStart', { extra: { source: 'resume' } });
+  await waitFor(async () => /in another session: /.test(await taskOf(bob, 'alice')), { what: 'her board again' });
+  assert.equal(await gives(bob, 'go on'), '');
+});

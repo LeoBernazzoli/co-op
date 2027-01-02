@@ -155,6 +155,10 @@ import {
   readable,
   safeName,
   SAVED,
+  THEN,
+  BESIDE,
+  MAX_BESIDE,
+  tasksOf,
   saysGenerated,
   amongCompared,
   GENERATE_AGAIN,
@@ -212,8 +216,6 @@ const MAX_NOTES_TOLD = 10;
 /** How often the whole repository is looked at again for the code graph, besides when HEAD moves. */
 const GRAPH_SYNC_MS = 5 * 60_000;
 const MAX_GRAPH_LIST = 40;
-/** Between the task of a session and a short prompt that came after it, as teammates read them. */
-const THEN = '; then: ';
 /** A decision is no longer pushed to agents once its file has had this many commits: it is listed, flagged, instead. */
 const STALE_AFTER_COMMITS = 30;
 /** How many candidate decisions are checked against git at one tool call. */
@@ -966,7 +968,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         sessions: [...sessions].filter(([, s]) => Date.now() - s.lastSeen < REMEMBER_MS).map(([id, s]) => {
           // What it was told and stopped for once is not said again. While some of it still waits for the agent (`later`), all of it is: twice is better than never.
           const last = <T>(of: Iterable<T> = []): T[] => (s.later?.length ? [] : [...of].slice(-200));
-          const told = last([...s.seen].filter((key) => SAVED.test(key)));
+          // In a large team there are many tasks, and they leave first.
+          const isTask = (key: string) => Number(key.startsWith('known|'));
+          const told = last([...s.seen].filter((key) => SAVED.test(key)).sort((a, b) => isTask(b) - isTask(a)));
           return { id, prompt: sharePrompt ? s.prompt : '', promptAt: s.promptAt, lastSeen: s.lastSeen, told, heard: last(s.heard), left: last(s.left), pendingAck: last(s.pendingAck) };
         }).filter((s) => s.prompt || s.told.length || s.heard.length).slice(-50),
         conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200),
@@ -1041,7 +1045,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const inUse = [...sessions.values()].filter((s) => s.prompt && Date.now() - s.lastSeen <= IDLE_EXIT_MS);
     const [first, ...others] = inUse.sort((a, b) => Number(!!b.edited) - Number(!!a.edited) || b.promptAt - a.promptAt);
     // shortcut: a teammate is not told which session changed what, and of a fourth one nothing; a prompt with each light if that is ever needed.
-    const rest = others.slice(0, 2).map((s) => `; in another session: ${s.prompt.slice(0, 50)}`).join('');
+    const rest = others.slice(0, 2).map((s) => BESIDE + s.prompt.slice(0, MAX_BESIDE)).join('');
     if (!first) return lastTask.branch === own.branch && own.lights.some((light) => light.kind === 'edit') ? lastTask.what : '';
     return first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest;
   };
@@ -2415,9 +2419,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const again = s.seen.has('team');
     // Before the first scan, what this branch changed is not known yet.
     if ((again && last) || (!last && !own.branch)) return undefined;
-    const known = (peer: Presence) => `known|${peer.clientId}|${peer.what}`;
-    const there = unmerged().filter((peer) => !again || (peer.what && !s.seen.has(known(peer)) && !s.seen.has(`task|${peer.clientId}|${peer.what}`)));
-    for (const peer of there) s.seen.add(known(peer));
+    // Hashed, for it is saved.
+    const known = (peer: Presence) => tasksOf(peer).map((task) => `known|${peer.clientId}|${digest(task).slice(0, 12)}`);
+    const there = unmerged().filter((peer) => !again || (known(peer).some((key) => !s.seen.has(key)) && !s.seen.has(`task|${peer.clientId}|${tasksOf(peer)}`)));
+    for (const key of there.flatMap(known)) s.seen.add(key);
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     const note = noteTeam(s, there, (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
     if (note || last) s.seen.add('team');
