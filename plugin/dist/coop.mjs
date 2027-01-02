@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+551a582f19" : "dev";
+var BUILD = true ? "2.0.9+e23e9c2111" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5233,7 +5233,7 @@ function siblingsOf(path, candidates) {
 // packages/daemon/src/plan.ts
 import { resolve as resolve2, sep as sep2 } from "node:path";
 var status = (value) => value === "completed" || value === "in_progress" ? value : "pending";
-var withoutSecret = (text2) => text2.replace(/#[\w-]{43}(?=[_-]*(?![\w-]))/g, "#\u2026");
+var withoutSecret = (text2) => text2.replace(/#(?:[\w-]{43}|(?<=\S#)(?:\s*[\w-]){43})(?=[_-]*(?![\w-]))/g, (found) => found.split(/\s+/).length > 4 ? found : "#\u2026");
 function tasksFromTodos(todos) {
   if (!Array.isArray(todos)) return null;
   const tasks = [];
