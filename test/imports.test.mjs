@@ -545,7 +545,7 @@ test('Python: whoever finishes last is held while a renamed field or a new param
 
 test('TypeScript: a field that a type now requires, or no longer has, is told of a value written by hand (#202)', async (t) => {
   const files = {
-    'src/pricing/line.ts': 'export interface Line {\n  sku: string;\n  total: number;\n  note?: string;\n}\n\nexport interface Open extends Line {\n  open: boolean;\n}\n',
+    'src/pricing/line.ts': 'import type { Base } from "base";\n\nexport interface Line {\n  sku: string;\n  total: number;\n  note?: string;\n}\n\nexport interface Open extends Base {\n  open: boolean;\n}\n',
     'src/pricing/index.ts': "export * from './line';\n",
     'src/quote.ts': "import type { Line, Open } from './pricing/index';\n\nexport interface Quote {\n  first: Line;\n  lines: readonly Line[];\n  open: Open;\n}\n",
   };
@@ -571,7 +571,7 @@ test('TypeScript: a field that a type now requires, or no longer has, is told of
   }
   const silent = {
     'a spread or a computed key': `${line}export const a: Line = { ...b, sku: 'a' };\nexport const c: Line = { sku: 'a', [k]: 1 };\n`,
-    'a type that extends another': `${line}export const a: Open = { sku: 'a', open: true };\n`,
+    'a type that extends one of a package': `${line}export const a: Open = { sku: 'a', open: true };\n`,
     'no type of theirs': `${line}type Mine = Partial<Line>;\nexport const a: Mine = { sku: 'a' };\nexport const b: Partial<Line> = { sku: 'a' };\nexport const c = { sku: 'a' };\nexport const d = { sku: 'a' } as Line;\n`,
     'a function inside one that returns it': `${line}export function a(): Line {\n  [1].map(() => ({ sku: 'a' }));\n  return b;\n}\n`,
     'what they ask for': `${line}export const a: Line = { sku: 'a', origin: 'CN', sum: 1 };\n`,
@@ -581,6 +581,50 @@ test('TypeScript: a field that a type now requires, or no longer has, is told of
     const { json } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/a.ts', session: what, toolInput: { content } });
     assert.doesNotMatch(json?.hookSpecificOutput?.additionalContext ?? '', /will not build/, what);
   }
+});
+
+test('TypeScript: what goes to and comes from an imported function is told, unless the teammate gave it another type', async (t) => {
+  const files = {
+    'src/doc.ts': 'export interface Doc {\n  title: string;\n}\n\nexport interface Ask {\n  page: number;\n}\n',
+    'src/load.ts': "import type { Ask, Doc } from './doc';\n\nexport function load(ask: Ask): Doc {\n  return find(ask);\n}\n",
+  };
+  const { bob, alice, put, sees } = await goSetup(t, {}, files);
+  const told = async (session) => {
+    await alice.hook('SessionStart', { session });
+    const { json } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/a.ts', session, toolInput: { content: "import { load } from './load';\n\nexport const title = load({ page: 1 }).title;\n" } });
+    return json?.hookSpecificOutput?.additionalContext ?? '';
+  };
+  const his = { 'src/doc.ts': files['src/doc.ts'].replace('title', 'name').replace('page', 'from') };
+  await put(bob, his);
+  await sees(alice, his);
+  const said = await told('his types');
+  for (const name of [/`Doc\.title`/, /`Ask\.page`/, /`Ask` without `from`/]) assert.match(said, name);
+  // His function takes and gives another type, which still has both.
+  const more = { 'src/doc.ts': `${his['src/doc.ts']}\nexport interface OldDoc {\n  title: string;\n}\n\nexport interface OldAsk {\n  page: number;\n}\n`, 'src/load.ts': files['src/load.ts'].replace('Ask, Doc', 'OldAsk, OldDoc').replace('ask: Ask): Doc', 'ask: OldAsk): OldDoc') };
+  await put(bob, more);
+  await sees(alice, more);
+  assert.doesNotMatch(await told('another type'), /will not build/);
+});
+
+test('TypeScript: a field that a type had from one it extends is told, unless the teammate moved it to that type', async (t) => {
+  const files = {
+    'src/row.ts': 'export interface Row {\n  id: string;\n  due: string;\n}\n',
+    'src/loan.ts': "import type { Row } from './row';\n\nexport interface Loan extends Row {\n  total: number;\n}\n",
+  };
+  const { bob, alice, put, sees } = await goSetup(t, {}, files);
+  const told = async (session) => {
+    await alice.hook('SessionStart', { session });
+    const { json } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/a.ts', session, toolInput: { content: "import type { Loan } from './loan';\n\nexport const due = (loan: Loan) => loan.due;\n" } });
+    return json?.hookSpecificOutput?.additionalContext ?? '';
+  };
+  const his = { 'src/row.ts': files['src/row.ts'].replace('due', 'until') };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.match(await told('renamed'), /uses `Row\.due`, which bob's unmerged src\/row\.ts no longer has/);
+  const moved = { ...his, 'src/loan.ts': files['src/loan.ts'].replace('total', 'due: string;\n  total') };
+  await put(bob, moved);
+  await sees(alice, moved);
+  assert.doesNotMatch(await told('moved down'), /will not build/);
 });
 
 test('Go: a struct whose fields are given without their names has to get them all (#202)', async (t) => {
@@ -873,4 +917,52 @@ test('an edit of an __init__.py that gives the name of a module the teammate del
   const edit = async (file, old_string, new_string) => (await alice.hook('PreToolUse', { tool: 'Edit', file, session: file, toolInput: { old_string, new_string } })).stdout;
   assert.doesNotMatch(await edit('pkg/__init__.py', 'VERSION = 1\n', 'VERSION = 1\nfrom pkg.helpers import util\n'), /use\.py uses/);
   assert.match(await edit('pkg/other.py', 'return 1', 'return 2'), /use\.py uses pkg\/util\.py, which bob's unmerged version no longer has/);
+});
+
+test('Vue, Svelte: a renamed name is told of a component whose script imports it, and nothing of what only its template says', async (t) => {
+  const page = (script, template = '<p />', attributes = ' setup lang="ts"') => `<script${attributes}>\n${script}\n</script>\n\n<template>\n  ${template}\n</template>\n`;
+  const files = {
+    'src/format.ts': 'export const kindLabel = String;\nexport const keep = 1;\n',
+    'src/props.ts': 'export interface CardProps { kind: string }\nexport interface RowProps { id: string }\n',
+    'src/Old.vue': page('const a = 1;'),
+    'src/Plain.vue': page('const a = 1;'),
+    'src/Card.vue': page('export default { data: () => ({ a: 1 }) };', '<p>{{ a }}</p>', ''),
+    'src/index.ts': "export { default as Card } from './Card.vue';\nexport { default } from './Card.vue';\n",
+    'src/Mod.svelte': '<script module>\n  export const load = () => 1;\n</script>\n<script>\n  export let a;\n</script>\n<p>{a}</p>\n',
+  };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  const his = {
+    'src/format.ts': files['src/format.ts'].replace('kindLabel', 'typeLabel'),
+    'src/props.ts': files['src/props.ts'].replace('kind', 'type').replace('RowProps', 'LineProps'),
+    'src/Old.vue': null,
+    'src/Plain.vue': page('const a = 1;', '<p>token</p>'),
+    'src/Card.vue': page('const b = 1;', '<p>{{ b }}</p>'),
+    'src/Mod.svelte': '<script module>\n  export const fetchAll = () => 1;\n</script>\n<script>\n  let { b } = $props();\n</script>\n<p>{b}</p>\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  // What leaves the machine: names from the script, and of a change of the template alone none.
+  const { lights } = (await alice.who()).peers[0];
+  assert.deepEqual(['src/Card.vue', 'src/Plain.vue'].map((path) => lights.find((one) => one.path === path).symbols), [['b', 'default', '(top level)'], undefined]);
+
+  const silent = {
+    'src/NoImport.vue': page('const labels = [1];\ndefinePageMeta({ a: kindLabel });', '<p v-for="kindLabel in labels">{{ kindLabel }}</p>'),
+    'src/Default.vue': page("import Card from './Card.vue';\nimport Main, { Card as Second } from '.';", '<Card /><Main /><Second />'),
+    'src/default.ts': "import Card from './Card.vue';\nimport Main, { Card as Second } from '.';\nexport const all = [Card, Main, Second];\n",
+    'src/Field.vue': page("import type { CardProps } from './props';\nimport { keep } from './format';\ndefineProps<CardProps>();\nkeep;", '<p>{{ kind }}</p>'),
+    'src/Each.svelte': "<script>\n  import Mod from './Mod.svelte';\n  let { rows } = $props();\n</script>\n{#each rows as load}<Mod a={load} />{/each}\n",
+  };
+  for (const [file, text] of Object.entries(silent)) assert.equal(await propose(file, text), '', file);
+
+  const told = {
+    'src/Shown.vue': [page("import { kindLabel as label } from './format';", '<p>{{ label(1) }}</p>'), /src\/Shown\.vue uses `kindLabel`, which bob's unmerged src\/format\.ts no longer has/],
+    'src/Row.vue': [page("import type { RowProps } from './props';\nwithDefaults(defineProps<RowProps>(), { id: '' });"), /src\/Row\.vue uses `RowProps`/],
+    'src/Page.svelte': ["<script>\n  import Mod, { load } from './Mod.svelte';\n  $: rows = $load;\n</script>\n<Mod />\n", /src\/Page\.svelte uses `load`, which bob's unmerged src\/Mod\.svelte no longer has/],
+  };
+  for (const [file, [text, what]] of Object.entries(told)) assert.match(await propose(file, text), what, file);
+
+  await put(alice, { ...silent, 'src/Gone.vue': page("import Old from './Old.vue';", '<Old />') });
+  const { reason = '' } = (await alice.hook('Stop')).json ?? {};
+  assert.match(reason, /src\/Gone\.vue uses src\/Old\.vue, which bob's unmerged version no longer has/);
+  assert.doesNotMatch(reason, /NoImport|efault|Field|Each/);
 });

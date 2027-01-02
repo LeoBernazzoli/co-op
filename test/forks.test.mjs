@@ -14,6 +14,7 @@ const START = body('first', 'one') + '\n' + body('middle', 'two') + '\n' + body(
 let world;
 let relay;
 let project;
+let invite;
 const devs = {};
 const invites = {};
 
@@ -49,7 +50,7 @@ before(async () => {
   world = await makeWorld({ [FILE]: START, 'other.txt': 'x\n' }, ['pat']);
   project = address('origin');
   const db = join(world.dir, 'relay.db');
-  const invite = async (name, repo, to) => {
+  invite = async (name, repo, to = relay.url) => {
     const made = await run(process.execPath, [SERVER, 'invite', name, '--repo', repo, '--address', to, '--db', db]);
     assert.equal(made.code, 0, made.stderr);
     return made.stdout.trim();
@@ -93,9 +94,9 @@ test('once the project lists them, forks and the project itself share a board; a
   await Promise.all([maya, zoe, priv, pat].map((d) => d.hook('SessionStart', { session: 'listed' })));
   await Promise.all([maya, zoe, pat].map(connected));
   for (const d of [maya, zoe, pat]) assert.equal(await line(d, 'board'), join(world.dir, 'origin'));
-  assert.equal(await line(pat, 'fork'), '', 'nothing to say of the project itself');
   assert.match(await line(zoe, 'fork'), /it is on that board and not on its own, and main is upstream's$/);
   await waitFor(async () => (await names(pat)).join() === 'maya,zoe', { what: 'pat to see both forks' });
+  assert.equal(await line(pat, 'fork'), '', 'nothing to say of the project itself');
 
   assert.equal(await line(priv, 'board'), join(world.dir, 'priv'));
   assert.match(await line(priv, 'relay'), /^NOT connected .*does not open this repository/);
@@ -125,6 +126,8 @@ test('a listed fork without the project as a remote is told what to add', async 
 
 test('an own fork that the project does not list and that has no upstream gets to the board by what status says, one sentence after the other (#1050)', async () => {
   const solo = (devs.solo = developer('solo', await fork('solo', { upstream: false }), relay, invites.solo));
+  // Forked before the project had a list: with one here, the fork: line says it all at once.
+  rmSync(join(solo.clone, '.coop.json'));
   await solo.hook('SessionStart');
   await waitFor(async () => /does not open this repository \(retrying; if this is your own fork of your team's repository, run/.test(await line(solo, 'relay')), { what: 'the refusal' });
   const [add, fetch] = [...(await line(solo, 'relay')).matchAll(/`git ([^`]+)`/g)].map(([, command]) => command);
@@ -275,4 +278,33 @@ test("the project's list of forks counts with a byte order mark, as some program
   await land((seed) => writeFileSync(join(seed, '.coop.json'), `\uFEFF${JSON.stringify({ board: project, forks: [address('maya')] })}`));
   await git(maya.clone, 'fetch', '--quiet', 'upstream');
   assert.match(await line(maya, 'fork'), /it is on that board and not on its own, and main is upstream's$/);
+});
+
+test('who is connected to the board of their own fork and alone there is told so once a session, and why; with somebody else there nothing is said', async () => {
+  const start = async (name, options, clone) => {
+    const d = (devs[name] = developer(name, clone ?? (await fork(name, options)), relay, await invite(name, address('own'))));
+    await d.hook('SessionStart');
+    return d;
+  };
+  const told = async (d, session) => (await d.hook('UserPromptSubmit', { session, prompt: 'x' })).json?.systemMessage ?? '';
+  // Without the project as a remote, and without a file that says there is one, only who asks gets to know.
+  const own = await start('own', { upstream: false });
+  await connected(own);
+  const file = join(own.clone, '.coop.json');
+  const list = readFileSync(file);
+  rmSync(file);
+  assert.equal(await told(own, 'one'), '');
+  assert.match(await line(own, 'fork'), /^nobody else is on this board now; if this is your own fork of your team's repository, run `git remote add upstream /);
+  writeFileSync(file, list);
+  assert.match(await told(own, 'one'), /: the \.coop\.json here lists the forks of a project, and not this one\. To be on the project's board: have "\S*own" added to "forks"/);
+  await git(own.clone, 'remote', 'add', 'upstream', project);
+  await git(own.clone, 'fetch', '--quiet', 'upstream');
+  assert.equal(await told(own, 'one'), '');
+  assert.match(await told(own, 'two'), /^co-op is connected, and nobody else is on this checkout's board\. The fork: line of coop status says: on its own board, not on that of \S*origin \(remote upstream\)[^]* `claude plugin disable coop@coop --scope local`/);
+
+  const clone = join(world.dir, 'second');
+  await git(world.dir, ...CLONE, address('own'), clone);
+  await connected(await start('second', {}, clone));
+  await waitFor(async () => (await names(own)).join() === 'second', { what: 'the second person on the board' });
+  assert.equal(await told(own, 'four'), '');
 });

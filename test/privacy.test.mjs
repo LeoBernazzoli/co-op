@@ -316,7 +316,7 @@ test('a session that uses the daemon it finds switches off what the settings fil
   assert.equal((await shown()).code, true, 'a compaction is no start');
   await cursor('sessionStart', 'cursor-1');
   await becomes(nothing, 'what was shared to be taken back');
-  assert.doesNotMatch(readFileSync(memory, 'utf8'), /open-1/, 'nor is it kept for the next daemon');
+  assert.doesNotMatch(readFileSync(memory, 'utf8'), /The plan of|the prompt of/, 'nor is it kept for the next daemon');
   await cursor('beforeSubmitPrompt', 'cursor-1', { prompt: 'a quiet prompt' });
   await claude.hook('UserPromptSubmit', { session: 'open-1', prompt: 'a quiet prompt too' });
   await claude.hook('PostToolUse', { session: 'open-1', tool: 'TodoWrite', toolInput: { todos: [{ content: 'a quiet task', status: 'pending' }] } });
@@ -376,7 +376,7 @@ test('a session that uses the daemon it finds switches off what the settings fil
   assert.match(readFileSync(memory, 'utf8'), /The plan of open-5/);
   own({ share_prompt: false, share_plan: false });
   await claude.hook('SessionStart', { session: 'open-6' });
-  assert.doesNotMatch(readFileSync(memory, 'utf8'), /open-5/);
+  assert.doesNotMatch(readFileSync(memory, 'utf8'), /The plan of|the prompt of/);
 });
 
 test('the hook of a session that keeps its prompts home does not send them, whatever the agent', async (t) => {

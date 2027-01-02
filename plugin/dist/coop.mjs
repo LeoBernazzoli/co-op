@@ -584,7 +584,7 @@ function boardFor(origin, json) {
   try {
     const { board: board2, forks } = JSON.parse((json ?? "{}").replace(/^\uFEFF/, ""));
     if (typeof board2 !== "string" || !Array.isArray(forks)) return null;
-    return forks.some((fork) => typeof fork === "string" && writtenAddress(fork.trim()) === origin) ? writtenAddress(board2.trim()) : null;
+    return !origin || forks.some((fork) => typeof fork === "string" && writtenAddress(fork.trim()) === origin) ? writtenAddress(board2.trim()) : null;
   } catch {
     return null;
   }
@@ -648,7 +648,9 @@ async function forkNote(root, key2) {
     }
     return `on its own board, not on that of ${upstream} (remote upstream). To share that one, .coop.json on the project's main must have "board": "${upstream}" and "forks": ["${origin}"]; then git fetch upstream and start a new session`;
   }
-  return listed && listed !== origin && listed !== key2 ? "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git remote add upstream <the project's address>, git fetch upstream, and start a new session" : null;
+  if (listed && listed !== origin && listed !== key2) return "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git remote add upstream <the project's address>, git fetch upstream, and start a new session";
+  const theirs = boardFor(null, here);
+  return theirs && theirs !== origin && theirs !== key2 ? `the .coop.json here lists the forks of a project, and not this one. To be on the project's board: have "${origin}" added to "forks" on the project's main, then git remote add upstream <the project's address>, git fetch upstream, and start a new session. If this is the project itself, "board" there must be "${origin}"` : null;
 }
 async function repoKey(root) {
   const key2 = (await projectOf(root))?.key ?? await remoteKey(root, "origin");
@@ -669,6 +671,14 @@ function merging(root) {
   } catch {
     return [];
   }
+}
+var MADE = /^(?:commit|cherry-pick|revert|am)\b|\((?:pick|reword|edit|squash|fixup|continue)\): |: Merge made by /;
+async function startedFrom(root, head) {
+  if ((await tryGit(root, ["rev-parse", "--is-shallow-repository"]))?.trim() !== "true") return head;
+  const [log, history] = await Promise.all([headLog(root, 500), tryGit(root, ["rev-list", "--first-parent", "-n", "500", head])]);
+  const made = new Set(log.map((line) => line.split("	")).filter(([, , what = ""]) => MADE.test(what)).map(([commit]) => commit));
+  const commits = (history ?? "").split("\n").filter(Boolean);
+  return commits[commits.findLastIndex((commit) => made.has(commit)) + 1] ?? head;
 }
 async function trunkOf(root, knownHead, knownRefs) {
   const remote = await mainRemote(root);
@@ -733,7 +743,7 @@ ${listed}`;
     trunk = { ref, tip, base: await mergeBase(tip) };
     break;
   }
-  if (!trunk.base) return { ...trunk, base: head };
+  if (!trunk.base) return { ...trunk, base: await startedFrom(root, head) };
   const onto = trunk.tip;
   const first = onto && trunk.base !== head && [...tips.keys()].some(isRelease) ? (await tryGit(root, ["rev-list", "--first-parent", `${onto}..${head}`]))?.trim().split("\n").pop() : "";
   const having = first ? await tryGit(root, ["for-each-ref", "--sort=version:refname", "--format=%(refname)", `--contains=${first}`, ...releaseRefs]) : "";
@@ -1125,8 +1135,9 @@ async function fileHunks(root, base, files) {
   }
   return { hunks, complete };
 }
-async function commitsSince(root, commit, path) {
-  const count2 = (await tryGit(root, ["rev-list", "--count", `${commit}..HEAD`, "--", path]))?.trim();
+async function commitsSince(root, commit, at, path) {
+  const since = (range) => tryGit(root, ["rev-list", "--count", ...range, "--", path]);
+  const count2 = (commit && await since([`${commit}..HEAD`]) || await since([`--max-age=${Math.floor(at / 1e3)}`, "HEAD"]))?.trim();
   return count2 && /^\d+$/.test(count2) ? Number(count2) : null;
 }
 var fileDiff = (root, commit, path) => tryGit(root, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", commit, "--", path]);
@@ -1631,7 +1642,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+4c96203694" : "dev";
+var BUILD = true ? "2.0.9+ee91175458" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1661,6 +1672,13 @@ function isLocal(address) {
     return false;
   }
 }
+var ofSystem = (ask) => {
+  try {
+    return ask();
+  } catch {
+    return "";
+  }
+};
 function readJson(path) {
   try {
     const bytes = readFileSync3(path);
@@ -1687,7 +1705,8 @@ var NOT_IN_OWN_FILE = { server: "server_url", serverUrl: "server_url", teamToken
 var NOT_IN_REPOSITORY_FILE = { server_url: "server", serverUrl: "server", share_code: "shareCode" };
 var misnamed = (file, names, where) => Object.entries(names).flatMap(([wrong, right]) => file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []);
 function ownFile(server) {
-  const file = readJson(join3(homedir(), ".coop", "config.json"));
+  const home = ofSystem(homedir);
+  const file = home ? readJson(join3(home, ".coop", "config.json")) : {};
   const read = (key2) => String(file?.[key2] ?? "").trim() || void 0;
   const named2 = inviteOf(read("team_token"))?.address ?? read("server_url");
   const counts = named2 && (!server || server === named2);
@@ -1719,7 +1738,7 @@ async function resolveConfig(repo) {
   const address = personal ?? (typeof shared2.server === "string" ? shared2.server.trim() : "");
   const broken = invite ? !invite.secret || invite.address.includes("#") : token && (!address || /^wss?:\/\//.test(token));
   const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes("#") ? personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY : broken ? INVITE_NOT_WHOLE : token ? personal ? null : TOKEN_NOT_FOR_REPOSITORY : problem ?? (personal ? null : !file ? REPOSITORY_FILE_NOT_VALID : address && !isLocal(address) ? RELAY_NOT_CONFIRMED : null);
-  const user = sanitizeUser(env("COOP_USER") ?? setting("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(userInfo().username) || "someone";
+  const user = sanitizeUser(env("COOP_USER") ?? setting("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(ofSystem(() => userInfo().username)) || "someone";
   const share = env("COOP_SHARE_CODE") ?? setting("share_code");
   const teamAsks = share === void 0 && shared2.shareCode === true;
   const teamShares = teamAsks && Boolean(personal) && await sharedOnMain(repo.root);
@@ -1895,7 +1914,7 @@ async function ensureDaemon(repo, options) {
     if (found && await fits(found)) return found.state;
     if (found && await options.spares?.(found)) return null;
     if (failed2 && !found) return null;
-    if (!starting) continue;
+    if (!starting && !found) continue;
     if (found?.origin === "start" && found.build === BUILD && found.settings && found.state.pid !== before && !await outdated(found)) return found.state;
     const coming = child?.exitCode === null && child.signalCode === null;
     const settled = found ? found.build !== BUILD || found.settings !== "" : !coming && Date.now() - spawnedAt > 1e3;
@@ -1934,6 +1953,7 @@ function outermost(info) {
   return [...names].filter((name) => !name.includes(".") || !names.has(rootSymbol(name)));
 }
 var symbolsOverlap = (a, b) => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+var isRead = ({ scripts }, first, last = first) => !scripts || scripts.some(([from, to]) => from <= first && last <= to);
 var MAX_LINES_PER_RANGE = 5e3;
 function symbolsAt(info, ranges, limit = 24) {
   const found = /* @__PURE__ */ new Set();
@@ -1947,7 +1967,7 @@ function symbolsAt(info, ranges, limit = 24) {
         if (wider < 0) best = [symbol];
         else if (wider === 0 && !symbol.name.includes(".")) best.push(symbol);
       }
-      if (!best.length) found.add(TOP_LEVEL);
+      if (!best.length && isRead(info, line)) found.add(TOP_LEVEL);
       for (const symbol of best) found.add(symbol.name);
     }
   }
@@ -1957,13 +1977,14 @@ function symbolsAt(info, ranges, limit = 24) {
 }
 function betweenDeclarations(info, before, after) {
   const [above = "", below = ""] = [before, after].map((line) => rootSymbol(symbolsAt(info, [[line, line]])[0] ?? ""));
-  return above !== below;
+  return above !== "" && below !== "" && above !== below;
 }
 
 // packages/daemon/src/daemon.ts
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash6, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync6, lstatSync as lstatSync4, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync5, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { accessSync as accessSync2, appendFileSync, constants as constants2, existsSync as existsSync6, lstatSync as lstatSync4, mkdirSync as mkdirSync5, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync5, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { tmpdir as tmpdir2 } from "node:os";
 import { basename as basename3, dirname as dirname4, extname, join as join10 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -2019,6 +2040,7 @@ function rustModule(from, specifier, candidates, crates2 = []) {
   for (const part of rest) at = at && (part === "super" ? parent(at) : child(at, part));
   return at;
 }
+var COMPONENT = /\.(vue|svelte)$/i;
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
 function builtFrom(path) {
@@ -2050,7 +2072,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
   const python = from.endsWith(".py");
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     const base = posix.join(posix.dirname(from), specifier);
-    if (EXTENSIONS.includes(posix.extname(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
+    if ((EXTENSIONS.includes(posix.extname(from)) || COMPONENT.test(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
       if (base === ".." || base.startsWith("../")) return null;
       for (const extension of EXTENSIONS) {
         const index = posix.join(base, `index${extension}`);
@@ -2897,6 +2919,17 @@ var lacks = (heir, label) => !heir.members.includes(shapeOf(label));
 var alone = (names) => names.filter((name) => name === rootSymbol(name) || !names.includes(rootSymbol(name)));
 var OUTSIDE_GO = /(^|\/)(testdata\/|[._])/;
 var goPlatform = (path) => /((_(aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|plan9|solaris|wasip1|windows))?(_(386|amd64|arm|arm64|loong64|mips|mipsle|mips64|mips64le|ppc64|ppc64le|riscv64|s390x|wasm))?)(_test)?\.go$/.exec(path)?.[1] ?? "";
+var typeOf = (info, symbol, step) => {
+  const text2 = info?.signatures?.get(symbol)?.shape?.types?.get(step) ?? "";
+  const [, name = "", array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(text2.replace(/^Promise<(.*)>$/s, "$1").replace(/\s*\|\s*(null|undefined)\b/g, "")) ?? [];
+  const from = info?.imports.find((item) => item.local === name);
+  return { name, array, from, result: `${text2} ${from?.imported} ${from?.from}` };
+};
+var kinOf = (info, name) => {
+  const fields = info?.namedExports?.get(name);
+  return fields ? { fields, of: [] } : info?.kin?.get(name);
+};
+var fieldsOf = ({ fields = [], literals = [] }) => [...fields, ...literals.flatMap(({ at, gives }) => at.length || typeof gives === "number" ? [] : gives)];
 var LocalGraph = class _LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   known = [];
@@ -2999,9 +3032,11 @@ var LocalGraph = class _LocalGraph {
     };
     const others = new Set(also);
     const objects = /* @__PURE__ */ new Set();
+    const types = /* @__PURE__ */ new Map();
+    const language = !COMPONENT.test(path) ? path : /^<script\b[^>]*\slang=["']?(ts|typescript)\b/im.test(text2) ? ".ts" : ".js";
     const items = [...this.inspect(path, text2, "imports")?.imports ?? []];
     for (const item of items) {
-      if (item.imported === "*" || item.imported === "default" && !item.jsx && !item.calls || !item.local && !passed) continue;
+      if (item.imported === "*" || item.imported === "default" && !item.jsx && !item.calls && !item.literals || !item.local && !passed) continue;
       const source = item.index ? this.graph.origin(item.index.path, rootSymbol(item.index.name)).path : this.graph.resolveImport(path, item);
       const module = `${item.from}/${item.imported}`;
       if (path.endsWith(".py") && this.graph.resolve(path, module)) {
@@ -3019,12 +3054,55 @@ var LocalGraph = class _LocalGraph {
       for (const { path: at, symbol } of behind) {
         if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...stars[0] && { index: item.index ?? { path: source, name: item.imported } } });
       }
-      for (const { at, gives } of item.literals ?? []) {
-        const type = at.length ? this.typeAt(origin, at) : null;
-        if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
+      for (const { at, gives, part } of /\.[cm]?jsx?$/.test(language) ? [] : item.literals ?? []) {
+        const key2 = `${origin.path}#${origin.symbol} ${at.join(" ")}`;
+        if (at.length && !types.has(key2)) types.set(key2, this.typeAt(origin, at));
+        const type = at.length ? types.get(key2) : null;
+        if (!type?.symbol || type.path === path) continue;
+        add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, via: type.via, ...part ? { fields: gives } : { literals: [{ at: [], gives }] } });
+      }
+    }
+    for (const [source, uses] of /\.[cm]?tsx?$/.test(language) ? [...result] : []) {
+      for (const [i, item] of [...uses].entries()) {
+        const fields = item.kin ? [] : fieldsOf(item);
+        const kin = fields.length ? this.family({ path: source, symbol: item.imported }) : [];
+        if (kin.length < 2) continue;
+        uses[i] = { ...item, kin };
+        for (const at of kin.slice(1)) if (at.path !== path) add(at.path, { local: item.local, imported: at.symbol, from: item.from, indirect: true, via: item.via, fields, kin });
       }
     }
     return result;
+  }
+  /** TypeScript: a type and those of other files that it is made on, as they are here. Empty when one of them is not known. */
+  family(at, depth = 0) {
+    const file = join5(this.repo.root, at.path);
+    if (depth > 9 || !at.symbol || !/\.[cm]?tsx?$/.test(file) || !existsSync4(file)) return [];
+    const text2 = readFileSync6(file, "utf8");
+    if (!depth && !new RegExp(`\\b(?:interface|class)\\s+${at.symbol}\\b[^{]*\\bextends\\b|\\btype\\s+${at.symbol}\\b[^=]*=(?!\\s*\\{)|\\}\\s*&`).test(text2)) return [];
+    const info = this.inspect(at.path, text2, "exports");
+    const own2 = kinOf(info, at.symbol);
+    const parents = (own2?.of ?? []).map((parent) => {
+      const [name = "", from = ""] = parent.split(/ (.*)/s);
+      const source = this.graph.resolve(at.path, from);
+      return source ? this.family(this.graph.origin(source, name), depth + 1) : [];
+    });
+    return own2 && parents.every((list) => list.length) ? [{ ...at, of: own2.of.join() }, ...parents.flat()] : [];
+  }
+  /** TypeScript: whether what was read on a type may still be in one that it is made on, in any of `versions`; also when one is made on others now. */
+  async inheritsField(source, name, uses, versions) {
+    const [symbol = "", field = ""] = name.split(".");
+    const items = /\.[cm]?tsx?$/.test(source) ? uses.filter((item) => item.imported === symbol && fieldsOf(item).includes(field)) : [];
+    for (const { kin = [{ path: source, symbol, of: "" }] } of items) {
+      const gone = await Promise.all(kin.map(async (at) => {
+        const texts = await versions(at.path);
+        return !!texts?.length && texts.every((text2) => {
+          const own2 = kinOf(this.inspect(at.path, text2, "exports"), at.symbol);
+          return own2?.of.join() === at.of && !own2.fields.has(field) && !own2.fields.has(`${field}()`);
+        });
+      }));
+      if (!gone.includes(false)) return false;
+    }
+    return items.length > 0;
   }
   /** The names a file that is not in this checkout uses of the files here, by the file that declares them: as `imports`, with what a default import stands for. */
   uses(path, text2, also = []) {
@@ -3039,6 +3117,7 @@ var LocalGraph = class _LocalGraph {
   /** TypeScript: the type of what is inside a value of the type `at`, by what the types on the way are declared with here. */
   typeAt(at, steps) {
     let many = false;
+    const via = [];
     for (const step of steps) {
       if (step === "[]") {
         if (!many) return null;
@@ -3047,14 +3126,23 @@ var LocalGraph = class _LocalGraph {
       }
       if (many || !at.symbol || !existsSync4(join5(this.repo.root, at.path))) return null;
       const info = this.inspect(at.path, readFileSync6(join5(this.repo.root, at.path), "utf8"), "exports");
-      const [, name = "", array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? "") ?? [];
-      const from = info?.imports.find((item) => item.local === name);
+      const { name, array, from, result } = typeOf(info, at.symbol, step);
+      via.push({ path: at.path, name: `${at.symbol} ${step}`, result });
       const file = from ? this.graph.resolve(at.path, from.from) : at.path;
       if (!name || !file || !from && !info?.symbols.some((symbol) => symbol.name === name)) return null;
       at = from ? this.graph.origin(file, from.imported) : { path: file, symbol: name };
       many = array !== void 0;
     }
-    return many ? null : at;
+    return many ? null : { ...at, via };
+  }
+  /** TypeScript: whether the types on the way to a value are written in every one of `versions` as they are here. */
+  async leads({ via = [] }, versions) {
+    for (const { path, name, result } of via) {
+      const [symbol = "", step = ""] = name.split(" ");
+      const texts = await versions(path);
+      if (!texts?.length || texts.some((text2) => typeOf(this.inspect(path, text2, "exports"), symbol, step).result !== result)) return false;
+    }
+    return true;
   }
   /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
   rustImports(path, text2, also) {
@@ -3439,7 +3527,7 @@ var LocalGraph = class _LocalGraph {
       return found.filter((one) => declares(one, type));
     };
     const isInterface = (one, type) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "interface");
-    const inherits = (one, type, lent = java || isInterface(one, type), depth = 0) => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
+    const inheritsMember = (one, type, lent = java || isInterface(one, type), depth = 0) => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
     const lends = (base, member, lent, depth = 0) => {
       const from = depth < 8 && !declares(info, base) ? versions(base) : [];
       if (from.length) return from.some((other) => (lent || !isInterface(other, base)) && declares(other, `${base}.${member}`) || (other.bases?.[base] ?? []).some((next) => lends(next, member, lent, depth + 1)));
@@ -3464,7 +3552,7 @@ var LocalGraph = class _LocalGraph {
     if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(splitNodeId(id).path)?.extensions?.includes(last))) return false;
     const bare = uses.some((item) => item.calls?.includes(0));
     if (maker) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === "?" || bare && base === "System.Nullable"));
-    return !owners.some((one) => inherits(one, owner));
+    return !owners.some((one) => inheritsMember(one, owner));
   }
   /** What `merged` has twice and neither of the `sides` it was made from (#202). */
   doubled(path, merged, sides) {
@@ -3558,7 +3646,7 @@ var LocalGraph = class _LocalGraph {
     const found = /* @__PURE__ */ new Set();
     if (!gone.size && was === path) return found;
     const before = was === path ? gone : /* @__PURE__ */ new Set([...this.known, ...changed]);
-    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix2.extname(path))])) : void 0;
+    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, COMPONENT.test(path) ? ".ts" : posix2.extname(path))])) : void 0;
     const elsewhere = (file, from) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|[^/]*configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || other !== file && other.endsWith(`/${file}`.slice(Math.max(0, `/${file}`.lastIndexOf(`/${from}`)))));
     const isPackage = (file) => file.endsWith("/__init__.py") && [...among ?? []].some((other) => other.startsWith(file.slice(0, -"__init__.py".length)));
     for (const { from, names } of this.inspect(path, text2, "imports")?.modules ?? []) {
@@ -3666,7 +3754,7 @@ var LocalGraph = class _LocalGraph {
       if (imported === "default" || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if ((!isOpen || /\.[cm]?[jt]sx?$/.test(path)) && (!indirect || index)) missing.add(imported);
-      } else if (!/\.[cm]?jsx?$/.test(path)) {
+      } else if (!/\.([cm]?jsx?|vue|svelte)$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) {
           for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
@@ -3680,10 +3768,10 @@ var LocalGraph = class _LocalGraph {
           const quotes = (text2) => text2.split(new RegExp(`(?:'${name}'|"${name}")`)).length;
           if (!beside.test(there) && quotes(there) <= quotes(here)) missing.add(`${imported}.${name}`);
         }
-        const oldFields = before.get(imported);
-        const newFields = after.get(imported);
+        const oldFields = kinOf(was, imported)?.fields;
+        const newFields = kinOf(now, imported)?.fields;
         if (!oldFields || !newFields) continue;
-        for (const key2 of [...fields, ...literals.flatMap(({ at, gives }) => at.length || typeof gives === "number" ? [] : gives)]) if (oldFields.has(key2) && !newFields.has(key2) && !newFields.has(`${key2}()`)) missing.add(`${imported}.${key2}`);
+        for (const key2 of fieldsOf({ fields, literals })) if (oldFields.has(key2) && !newFields.has(key2) && !newFields.has(`${key2}()`)) missing.add(`${imported}.${key2}`);
       }
     }
     return [...missing];
@@ -3887,7 +3975,7 @@ var LocalGraph = class _LocalGraph {
     if (!hunks) {
       if (!current) return void 0;
       for (const name of outermost(current)) names.add(name);
-      if (names.size === 0) names.add(TOP_LEVEL);
+      if (names.size === 0 && current.scripts?.length !== 0) names.add(TOP_LEVEL);
     } else {
       if (current) for (const name of testsAt(current, hunks.newRanges)) names.add(name);
       if (current && hunks.added.some(([first, last]) => betweenDeclarations(current, first - 1, last + 1))) names.add(TOP_LEVEL);
@@ -3907,7 +3995,7 @@ var LocalGraph = class _LocalGraph {
   /**
    * Which declarations an edit is about to touch: where the text an Edit replaces is in the
    * file as it is now, or what a Write leaves different in it. Null when that cannot be told
-   * (a notebook, a text that is not there or not known): the whole file is then assumed.
+   * (a notebook, a text that is not there or not known): the whole file is then assumed. None when it is all in a part that is not read.
    * `tests`: name these too, to compare with a light that does.
    */
   editTargets(tool, input, path, tests = false) {
@@ -3976,6 +4064,7 @@ var LocalGraph = class _LocalGraph {
     if (ranges.some(([first, last]) => last - first > MAX_LINES_PER_RANGE)) return null;
     const touched = ranges.map(([first, last]) => last < first ? [last, first] : [first, last]);
     const names = tests ? testsAt(info, touched) : symbolsAt(info, touched, Infinity);
+    if (!touched.every(([first, last]) => isRead(info, first, last))) return names.length ? null : [];
     if (!names.includes(TOP_LEVEL) && (top || ranges.some(([first, last]) => last < first && betweenDeclarations(info, last, first)))) names.push(TOP_LEVEL);
     return names;
   }
@@ -4167,6 +4256,7 @@ var nameMain = (ref) => {
   mainName = branchName(ref?.replace(/^refs\/(?:remotes\/[^/]+|heads)\//, "") || "main");
 };
 var ACTIVE_WINDOW_MS = 15 * 6e4;
+var SAVED = /^((again|decision|gate|import|import-how|more|near|note|notice\|(behind|builder|intent|taken|untried)|ontop|plan|pushed|read|twice|above-stop|added-stop|gone-stop|import-stop|left-stop)\||(team|trial-rule|decision-rule)$)/;
 var newSessionState = () => ({ seen: /* @__PURE__ */ new Set(), pendingAck: /* @__PURE__ */ new Set(), stops: /* @__PURE__ */ new Map(), decisions: /* @__PURE__ */ new Map() });
 var MAX_MEASURED_STOPS = 3;
 function hitsOn(path, peers, now) {
@@ -6147,7 +6237,7 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
     const joined3 = [];
     for (const [path, sides] of sidesIn(stdout)) {
       const modes = sides.map((side) => side.split(" ")[0]);
-      if (modes.length !== 3 || new Set(modes).size > 1 || !checkout.code?.isSupported(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
+      if (modes.length !== 3 || new Set(modes).size > 1 || !checkout.code?.isSupported(path) || COMPONENT.test(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
       const [mine, under, main2] = [await fileAt(repo.root, ours2, path), await fileAt(repo.root, base2, path), await fileAt(repo.root, theirs2, path)];
       const file = mine === null || under === null || main2 === null ? null : await joinTouching(mine, under, main2).catch(() => null);
       if (!file) return null;
@@ -6515,6 +6605,12 @@ function readBody(req) {
 var isSystemPrompt = (prompt) => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
 async function runDaemon(repo, origin) {
   makeStateDir(repo);
+  try {
+    mkdirSync5(tmpdir2(), { recursive: true });
+    accessSync2(tmpdir2(), constants2.W_OK);
+  } catch {
+    process.env[process.platform === "win32" ? "TEMP" : "TMPDIR"] = stateDir(repo);
+  }
   const unlock = () => {
     if (startingPid(repo) === process.pid) rmSync5(lockPath(repo), { force: true });
   };
@@ -6584,6 +6680,7 @@ async function runDaemon(repo, origin) {
   const trialTimers = /* @__PURE__ */ new Map();
   const turns = /* @__PURE__ */ new Map();
   const ownTouched = /* @__PURE__ */ new Map();
+  const coarse = /* @__PURE__ */ new Map();
   const trialQueues = /* @__PURE__ */ new Map();
   let limitSaidAt = 0;
   let trialSeq = 0;
@@ -6659,8 +6756,9 @@ async function runDaemon(repo, origin) {
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
         // Of one that was killed, no end is ever heard.
         sessions: [...sessions].filter(([, s]) => Date.now() - s.lastSeen < REMEMBER_MS).map(([id, s]) => {
-          const told = [...s.seen].filter((key3) => /^([a-z]+-stop|import|twice)\|/.test(key3)).slice(-200);
-          return { id, prompt: sharePrompt ? s.prompt : "", promptAt: s.promptAt, lastSeen: s.lastSeen, told, heard: [...s.heard ?? []].slice(-200), left: [...s.left ?? []].slice(-200) };
+          const last = (of = []) => s.later?.length ? [] : [...of].slice(-200);
+          const told = last([...s.seen].filter((key3) => SAVED.test(key3)));
+          return { id, prompt: sharePrompt ? s.prompt : "", promptAt: s.promptAt, lastSeen: s.lastSeen, told, heard: last(s.heard), left: last(s.left), pendingAck: last(s.pendingAck) };
         }).filter((s) => s.prompt || s.told.length || s.heard.length).slice(-50),
         conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200),
         // The relay may not know yet that these were read, and would send them again as new.
@@ -6681,7 +6779,7 @@ async function runDaemon(repo, origin) {
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(-50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
         const list = (kept) => Array.isArray(kept) ? kept : [];
-        sessions.set(item.id, { ...newSessionState(), seen: new Set(list(item.told)), heard: new Map(list(item.heard)), left: new Set(list(item.left)), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
+        sessions.set(item.id, { ...newSessionState(), seen: new Set(list(item.told)), heard: new Map(list(item.heard)), left: new Set(list(item.left)), pendingAck: new Set(list(item.pendingAck)), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
         if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks));
       }
       for (const [id, tasks] of saved.tasks ?? []) lists.set(id, new Map(tasks));
@@ -6904,7 +7002,7 @@ async function runDaemon(repo, origin) {
     const { refs, ref, tip: main2, branches } = pushed;
     const taken2 = stack.adopted(own2.branch);
     const key3 = `pushed|${path}`;
-    const live = ({ name, tip }) => taken2.some((item) => item.branch === name) || [...peers.values()].some((peer) => peer.branch === name || peer.commits?.some((commit) => tip.startsWith(commit)));
+    const live = ({ name, tip }) => taken2.some((item) => item.branch === name) || [...peers.values()].some((peer) => peer.online && (peer.branch === name || peer.commits?.some((commit) => tip.startsWith(commit))));
     const beside = s.seen.has(key3) ? [] : branches.filter((branch) => branch.files.includes(path) && !live(branch)).slice(0, MAX_TRIAL_PEERS);
     const mine = beside.length ? readOwn(path) : { text: null };
     if ("error" in mine || mine.text === null || merging(repo.root).length || taken2.some((item) => item.path === path)) return [];
@@ -7050,8 +7148,15 @@ ${state2}`;
         let modified;
         try {
           if (gone.has(path)) throw new Error("deleted");
-          modified = statSync5(join10(repo.root, path)).mtimeMs;
+          const stat = statSync5(join10(repo.root, path));
+          modified = stat.mtimeMs;
           deletedAt.delete(path);
+          if (modified % 1e3 === 0 && stat.ctimeMs % 1e3 === 0) {
+            const [last2, hash] = [coarse.get(path), textOf2(readOwn(path))];
+            const more2 = last2?.modified === modified ? last2.more + Number(last2.hash !== hash) : 0;
+            coarse.set(path, { modified, hash, more: more2 });
+            modified += more2;
+          }
         } catch {
           const committed = hidden.has(path) ? ownCommits.last.get(path)?.at : void 0;
           modified = committed ?? deletedAt.get(path) ?? now;
@@ -7071,6 +7176,7 @@ ${state2}`;
       for (const path of ownTouched.keys()) {
         if (files.includes(path)) continue;
         ownTouched.delete(path);
+        coarse.delete(path);
         if (!rebasing) notices = notices.filter((n) => !n.id.startsWith(`overlap|${path}|`));
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
@@ -7518,7 +7624,12 @@ ${state2}`;
     if (failed2) return { ok: false, error: failed2 };
     unsureIds.delete(said);
     for (const s of sessions.values()) for (const one of [s, ...s.subagents?.values() ?? []]) one.seen.add(`decision|${id}`);
-    return { ok: true, node, id };
+    const { path, symbol } = splitNodeId(node);
+    const heard = /* @__PURE__ */ new Set(["decision-rule", ...[...sessions.values()].flatMap((s) => [...s.seen]), `decision|${id}`]);
+    const told = { ...newSessionState(), seen: new Set(heard) };
+    const before = noteDecisions(told, await decisionHits(told, path, symbol ? [symbol] : null, false, sleep2(TRIAL_WAIT_MS)), serverNow());
+    for (const seen of told.seen) if (!heard.has(seen)) for (const s of sessions.values()) s.seen.add(seen);
+    return { ok: true, node, id, ...before ? { before } : {} };
   };
   const forgetDecision = async (prefix) => {
     const matches = [...decisions.keys()].filter((id2) => prefix.length >= 4 && id2.startsWith(prefix));
@@ -7533,7 +7644,7 @@ ${state2}`;
     const key3 = `${decision.id}|${head ?? ""}`;
     let changes = changesSince.get(key3);
     if (changes === void 0) {
-      changes = decision.commit ? await commitsSince(repo.root, decision.commit, path) : null;
+      changes = await commitsSince(repo.root, decision.commit, decision.at, path);
       if (changesSince.size > 2e3) changesSince.clear();
       changesSince.set(key3, changes);
     }
@@ -7564,11 +7675,17 @@ ${state2}`;
     if (candidates.length === 0) return [];
     head = await Promise.race([headCommit(repo.root), deadline]) ?? head;
     candidates.sort((a, b) => Number(b.relation === "same") - Number(a.relation === "same") || b.decision.at - a.decision.at);
-    const hits = await Promise.all(candidates.slice(0, MAX_DECISIONS_CHECKED).map(async (candidate) => {
-      const { changes, gone } = await Promise.race([listed(candidate.decision), deadline]) ?? { changes: null, gone: false };
-      return gone || (changes ?? 0) >= STALE_AFTER_COMMITS ? [] : [{ ...candidate, changes }];
-    }));
-    return hits.flat();
+    const hits = [];
+    let late = false;
+    void deadline.then(() => late = true);
+    for (let i = 0; i < candidates.length && hits.length < MAX_DECISIONS_CHECKED && !late; i += MAX_DECISIONS_CHECKED) {
+      const some = await Promise.all(candidates.slice(i, i + MAX_DECISIONS_CHECKED).map(async (candidate) => {
+        const { changes, gone } = await Promise.race([listed(candidate.decision), deadline]) ?? { changes: null, gone: false };
+        return gone || (changes ?? 0) >= STALE_AFTER_COMMITS ? [] : [{ ...candidate, changes }];
+      }));
+      hits.push(...some.flat());
+    }
+    return hits;
   };
   const decisionsReport = async (query) => {
     const report = { ...link(), now: serverNow(), node: null, decisions: [] };
@@ -7640,7 +7757,6 @@ ${state2}`;
       if (n.id.startsWith("trial|")) heardOf.add(n.id.slice("trial|".length, n.id.lastIndexOf("|")));
       if (n.tried) (s.heard ??= /* @__PURE__ */ new Map()).set(n.tried.of, n.tried.state);
     }
-    if (some.some((n) => n.tried)) remember();
   };
   const endsUntold = (key3) => {
     const about = (n) => n.id.startsWith(`trial|${key3}|`);
@@ -7769,7 +7885,6 @@ ${state2}`;
         if (kept) kept.shown = true;
       }
       inbox = [];
-      remember();
     }
     return lines;
   };
@@ -7800,13 +7915,15 @@ ${state2}`;
     await code?.readFirst(paths, others, until);
     while (code && !code.complete && paths.some((path) => /\.(java|cs|rs)$/.test(path)) && Date.now() < soon) await sleep2(10);
   };
-  const tellPerson = (s, output) => {
+  const tellPerson = (s, output, fork) => {
     const problem = relayProblem();
     const said = [];
     const tell = (key3, line) => void (s.seen.has(key3) || (s.seen.add(key3), said.push(line)));
-    const alien = problem?.includes("does not open") ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : "";
+    const ends = ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message";
+    const alien = problem?.includes("does not open") ? ends : "";
     const away = /^(cannot reach it|it stopped answering|the connection was lost)/.test(problem ?? "") ? ". Your agent works on without it, and co-op connects by itself once it answers" : "";
     if (problem) tell("not-connected", `co-op is not connected to your team's relay: ${problem.replace(/^(cannot reach it):.*/, "$1")}${alien}${away}. For what to do, ask your agent for coop status`);
+    if (fork) tell("own-board", `co-op is connected, and nobody else is on this checkout's board. The fork: line of coop status says: ${fork}${ends}.`);
     if (config?.server && oldGit) tell("old-git", `co-op: ${oldGit}.`);
     if (config?.server && config.notApplied) tell("not-applied", `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join("\n") } : output;
@@ -7974,7 +8091,8 @@ ${state2}`;
         }
         await scanBeforeNews(s, relay?.connected);
         await isThere();
-        return tellPerson(s, context("UserPromptSubmit", [takeTeam(s), ...takeMail(s)]));
+        const fork = relay?.connected && !peers.size && !s.seen.has("own-board") && !await projectOf(repo.root) ? await forkNote(repo.root, key2) : null;
+        return tellPerson(s, context("UserPromptSubmit", [takeTeam(s), ...takeMail(s)]), fork);
       }
       case "Stop": {
         if (!relay?.connected) return tellPerson(s, null);
@@ -8027,7 +8145,6 @@ ${state2}`;
         const arrived = (news || warning) && `coop: before you finish, this arrived since your last step:
 ${[...takeMail(s, [], false, true), warning].filter(Boolean).join("\n")}
 If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
-        remember();
         return { decision: "block", reason: [stale, arrived].filter(Boolean).join("\n") };
       }
       case "SessionEnd": {
@@ -8591,11 +8708,19 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const commit = peer.commits?.find((one) => made.commits.has(one));
     return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, made.commits.get(commit), path) : void 0;
   };
+  const metAt = /* @__PURE__ */ new Map();
+  const bringing = async (base) => {
+    if (!metAt.has(base)) metAt.set(base, Date.now());
+    const command = await fetchStart(repo.root);
+    const fetched = statSync5(join10(repo.gitDir, "FETCH_HEAD"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    return fetched > metAt.get(base) && !command.includes("--unshallow") ? void 0 : command;
+  };
   const fetchFirst = async (path, those) => {
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own2.branch).some((one) => one.path === path))) return;
     for (const peer of those) {
       const base = theirVersions.get(`${peer.clientId}|${path}`)?.reply.base;
-      if (base && sharedSnapshot(path, peer) === void 0 && !await commonBase(repo.root, ownFork, base)) return `coop: first run \`${await fetchStart(repo.root)}\`: a teammate's branch starts from a commit of ${mainName} that this clone does not have, and your change may be on it already.`;
+      const fetch = base && sharedSnapshot(path, peer) === void 0 && !await commonBase(repo.root, ownFork, base) && await bringing(base);
+      if (fetch) return `coop: first run \`${fetch}\`: a teammate's branch starts from a commit of ${mainName} that this clone does not have, and your change may be on it already.`;
     }
   };
   const mainFirst = async (path, next, those) => {
@@ -8606,7 +8731,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const reply2 = theirVersions.get(`${peer.clientId}|${path}`)?.reply;
       if (!fork || !reply2?.base || typeof reply2.text !== "string" || sharedSnapshot(path, peer) !== void 0) return;
       const met = await commonBase(repo.root, fork, reply2.base);
-      if (!met) return { text: `coop: first run \`${await fetchStart(repo.root)}\`, then \`${mergeMain()}\` (commit first if git asks for it), and make this edit on what that gives: a teammate's branch starts from a commit of ${mainName} that this clone does not have, and the lines it collides with may be ${mainName}'s.` };
+      const fetch = met ? "" : await bringing(reply2.base);
+      if (!met) return fetch ? { text: `coop: first run \`${fetch}\`, then \`${mergeMain()}\` (commit first if git asks for it), and make this edit on what that gives: a teammate's branch starts from a commit of ${mainName} that this clone does not have, and the lines it collides with may be ${mainName}'s.` } : void 0;
       if (met !== fork || reply2.base === fork || await commonBase(repo.root, reply2.base, trunk) !== reply2.base) return;
       const [was, now, driver] = await Promise.all([checkedOutAt(repo.root, fork, path), checkedOutAt(repo.root, reply2.base, path), mergeAttribute(repo.root, path)]);
       if (was === null || now === null) return;
@@ -8951,7 +9077,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (standing) {
           for (const s of sessions.values()) if (s.seen.has(`gone-stop|${key3}`)) s.seen.add(`notice|${prefix}${trialSeq}`);
         }
-        if (stopped) markHeard(stopped, notices.slice(-1));
+        if (stopped) {
+          markHeard(stopped, notices.slice(-1));
+          remember();
+        }
       }
       if (undone) noteTakenBack(peers.get(peer.clientId) ?? peer);
       for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) n.first = first;
@@ -9006,8 +9135,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if ("error" in here || !light && here.text === null) return null;
       return [here.text, reply2?.status === "deleted" ? null : reply2?.text].filter((text2) => typeof text2 === "string");
     };
+    if (/\.[cm]?tsx?$/.test(source)) {
+      const holds2 = await Promise.all(uses.map((item) => graph2.leads(item, versions)));
+      uses = uses.filter((_, i) => holds2[i]);
+    }
     const missing = [];
     for (const name of graph2.removed(source, was, now, uses)) {
+      if (await graph2.inheritsField(source, name, uses, versions)) continue;
       const found = uses.filter((item) => item.imported === name);
       const behind = found.every((item) => item.indirect) ? found.flatMap((item) => item.index ?? []) : graph2.isOpen(source, now) ? [{ path: source, name }] : [];
       if (behind.length && peer && await crossed(peer, deadline)) continue;
@@ -10532,7 +10666,9 @@ ${toLf(theirs.text)}
             for (let i = 0; i < 2; i++) await new Promise((resolve5) => setImmediate(resolve5));
             if (req.socket.readableEnded || req.socket.destroyed) throw new Error("the hook did not wait for its answer, and what it was to be told waits for the next one");
           };
-          reply(res, { output: await answerHook(JSON.parse(await readBody(req)), isThere) });
+          const output = await answerHook(JSON.parse(await readBody(req)), isThere);
+          reply(res, { output });
+          if (output) remember();
         } else if (route === "GET /board") reply(res, board2());
         else if (route === "GET /view/key") reply(res, { key: viewKey });
         else if (route === "GET /view/state") reply(res, await viewState((url.searchParams.get("focus") ?? "").split(",").filter(Boolean)));
@@ -11376,6 +11512,7 @@ async function nextBoard(r) {
   const now = r.key && await repoKey(findRepo(process.cwd())?.root ?? ".");
   return now && now !== r.key ? now : null;
 }
+var OWN_FORK = "if this is your own fork of your team's repository, run `git remote add upstream <the address of that repository>` and `git fetch upstream`, then coop status again: its fork: line says what is missing";
 async function connection(r, fork) {
   if (r.connected) return `connected to ${r.server}`;
   const agent = agentHere();
@@ -11389,7 +11526,7 @@ async function connection(r, fork) {
   const note = refused ? fork === void 0 ? await forkOf(r) : fork : null;
   if (/start a new session/.test(note ?? "")) return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? "below" : "of coop status"})`;
   if (refused && await nextBoard(r)) return `NOT connected to ${r.server}: ${r.relayProblem} (its origin was set or changed since co-op started here: start a new ${agent} session)`;
-  const ownFork = note || r.key?.startsWith("root:") ? "" : `; if this is your own fork of your team's repository, run \`git remote add upstream <the address of that repository>\` and \`git fetch upstream\`, then coop status again: its fork: line says what is missing`;
+  const ownFork = note || r.key?.startsWith("root:") ? "" : `; ${OWN_FORK}`;
   const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : refused ? `${ownFork}; if this repository is your team's, ask whoever runs the relay to run \`node ~/.coop/coop-server.cjs allow <the name you were invited under> --repo ${shellPath(r.key ?? "").replace("<file>", "<what the board: line says>")}\` there: this checkout then gets in by itself` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
@@ -11564,6 +11701,8 @@ async function decide(args) {
   const result = await request(daemon, "POST", "/decide", { node: query, text: words.join(" ") }, 15e3);
   if (!result.ok) throw failed("decision not recorded", result.error);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
+  if (result.before) console.log(`${result.before}
+coop: that was recorded before yours, and no session here had been shown it. If the two do not fit together, say so in your final answer.`);
 }
 async function listDecisions(args) {
   const { flags, rest } = parseArgs(args, [], ["--json"]);
@@ -12088,7 +12227,7 @@ async function restack2(args) {
 async function status2(args) {
   parseArgs(args, [], [], 0);
   const r = await board();
-  const fork = await forkOf(r);
+  const fork = await forkOf(r) ?? (r.connected && !r.peers.length && !r.key?.startsWith("root:") ? `nobody else is on this board now; ${OWN_FORK}` : null);
   const option2 = agentHere() === "Claude Code" ? "the plugin option share_code (/plugin configure coop@coop)" : '"share_code": true in ~/.coop/config.json';
   const git2 = r.connected && await gitUserName(process.cwd()) || r.user;
   const [a, b] = [r.user, personName(git2)].map((name) => name.toLowerCase());

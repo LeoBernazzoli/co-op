@@ -473,7 +473,7 @@ A file can stop merging with a teammate's version after the edit, by a change on
 - **It stops merging with several teammates' versions**, or several of them deleted it. When one message gives the way out for more than one of them, a line after the notes names the one to build on, as a rule who changed it last, since the file can be [built on one of them](#building-on-several-teammates) only.
 - **The teammate's checkout no longer has the changes that conflicted.** The agent is told once, with the name of their branch. The conflict is gone, unless the changes went to `main` or are only put aside: committed on a branch, as after a `git worktree remove`, or in a stash while they run the tests without them. The board does not tell these apart.
 - **That conflict is not with your change.** The file is built on one teammate's version, and that version conflicts with another teammate's, or with what the first one does on another branch. The message says so, and tells the agent to leave those lines alone. The same goes for lines that this branch has from a newer `main` and that a teammate on an older one changed too. That conflict is theirs to solve, when they merge `main`, and the agent is not kept from finishing for it. If the file has a conflict of the agent's own too, the message marks the place that is `main`'s or of the version it took. co-op asks git: a conflict that would be gone once the teammate had merged `main` and kept their own lines is not the agent's. Where the place of one is not sure, beside one of the agent's own, it counts as the agent's: for example where `main` only took lines out.
-- **Her branch starts from a commit of `main` that your clone does not have**, and yours has committed something in the file or gave it to a teammate. That change may be on `main` already, and conflict only for this. The conflict is told in full all the same, and the message first says to run `git fetch`. After it the file is tried again by itself.
+- **Her branch starts from a commit of `main` that your clone does not have**, and yours has committed something in the file or gave it to a teammate. That change may be on `main` already, and conflict only for this. The conflict is told in full all the same, and the message first says to run `git fetch`. After it the file is tried again by itself. A fetch that does not bring that commit is not asked for again: count the conflict as real.
 
 #### When the merge is clean and does not build
 
@@ -529,8 +529,10 @@ co-op looks at the remote branches your clone has (`refs/remotes/origin/`, or `u
 - its last commit is at most 14 days old, it changed at most 5,000 files, and it is among the first 50, counted from the newest of each author;
 - it is not yours: your clone has no branch of that name, your branch does not have its commits, and nothing on it that `main` does not have was committed under your `user.email`;
 - it is not one that GitHub's merge queue made to test a pull request (`gh-readonly-queue/`);
-- no teammate on the board is on it, and your branch has no files taken from it: then the board tells more;
+- no teammate who is online is on it, and your branch has no files taken from it: then the board tells more;
 - if both it and `main` have changed a file since it left `main`, it merges with `main` without a conflict and no part of it is on `main` already.
+
+**The pull request of a fork** is a branch of the fork, so a clone of the project does not have it and nothing is told. On GitHub, `git config --add remote.origin.fetch '+refs/pull/*/head:refs/remotes/origin/pr/*'` makes `git fetch` bring every pull request, as `origin/pr/<number>` (in a fork on the project's board: `remote.upstream.fetch` and `upstream/pr/*`). `git fetch --prune` does not take out the closed ones: they count until they are 14 days old.
 
 When in doubt co-op says nothing. So these conflicts are not told:
 
@@ -797,7 +799,7 @@ It names each file and the lines of the result. Nobody has read the two together
 - an addition directly above a rewritten line
 - any such place where a side deleted, moved, repeated or re-indented a line
 - any such place in a file for which `.gitattributes` sets how to merge
-- any such place in a file that is not TypeScript, JavaScript, Python, Go, Java, C# or Rust: lock files, JSON and YAML too
+- any such place in a file that is not TypeScript, JavaScript, Python, Go, Java, C# or Rust: lock files, JSON, YAML, `.vue` and `.svelte` too
 
 #### When it names a file for you to check
 
@@ -993,6 +995,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - Keys of an object that such a file declares as a constant, with or without `as const` or `satisfies`: `ROUTES.cart` of `export const ROUTES = { home: '/', cart: '/cart' } as const`.
 - Members of a class imported from such a file: its fields, methods and getters on a value typed with it (`cart.total()` where `cart: Cart`) or made by it (`const cart = new Cart()`), and its static ones on the class itself (`Cart.of()`).
 - Fields given or left out by an object written by hand, when the file names its type and imports it from such a file. The type is on the variable (`const line: Line = { sku, total }`), on the parameter that the object is the default of, or is what the function returns.
+- Both of these through a function that the file imports, when its declaration names the type: what it gives (`const doc = load()`, `await load()`, where `load(): Promise<DocumentItem>`), and an object written by hand that it takes (`save({ sku, total })`), also by the constructor of an imported class.
 - The same for an object in an array or inside another object (`quote: { lines: [{ ... }] }`), as far as the declarations name the types.
 - Components used without a prop that has become required. co-op reads a typed function's required parameters and the required fields of its props, against each `<Name ... />` and call.
 
@@ -1052,7 +1055,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **TypeScript, JavaScript and Python**
 
-- A name that reaches the code through an inferred type (`const doc = load()`).
+- A name that reaches the code through an inferred type: `const doc = load()` where `load` does not say what it returns, and `const doc = store.load()`.
 - A name that an index passes on by name (`export { size } from './format'`), when he removed it from `format.ts` and left that line: his own branch does not build then.
 - A member of a class, except those of TypeScript and Python above.
 - A name that is gone from a teammate's Python file that has an `import *` itself, or a `__getattr__` of the module: it may come from there. What is in a class, an enum or a type that the file itself declares is compared all the same.
@@ -1082,10 +1085,10 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 - A function whose parameters are given by the type of its constant or by overloads.
 - A call that gives more arguments than a function takes in the other version. Only `coop adopt` looks for it, when it leaves a file out or what it takes needs a newer `main`.
-- An object with a spread or a computed key, or one that is only passed to a function or cast with `as`.
-- A type that extends another, or is not a plain list of fields and methods. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type.
+- An object with a spread or a computed key, or one that is only passed to a method or cast with `as`.
+- A type that is not a plain list of fields and methods. It may be made on others of this repository that are, by their names: `extends Row`, `Row & { ... }`, `Omit<Row, 'id'>`, not `Pick`. Of one made on a type of a package, or on anything else, co-op cannot tell what it still has. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type. Of a type made on one of another file co-op tells what is gone, not what has become required.
 - A member of a class whose text does not tell everything it has:
-  - It has a base class, an index signature, a computed name (`[key]() {}`, except one of `Symbol`), or a method that returns `this is ...`.
+  - It has a base class that is not in this repository or not named (`extends mixin(Base)`), an index signature, a computed name (`[key]() {}`, except one of `Symbol`), or a method that returns `this is ...`.
   - It is only declared (`declare class`), shares its name with an interface or a namespace, or its file gives it more from outside (`Object.assign(Cart.prototype, more)`).
 - A member of a class that became `private` or `protected`, and a parameter that a method now requires.
 - A member read on a field that the class has from its base class (`this.cart.total()`), on a value typed with type arguments (`box: Box<Item>`), or after a check that may say more of the value than its type (`cart instanceof Order`, `isOrder(cart)`).
@@ -1279,7 +1282,13 @@ It reads your source files with the parser tree-sitter: `.ts`, `.tsx`, `.js`, `.
 
 Other files, and checkouts where the graph is [off](#settings), are handled per file. There an edit anywhere in a file someone is changing counts as the same spot.
 
-The code inside a `.vue`, `.svelte` or `.astro` file is not read either. When a teammate renames a function that only such a file uses, co-op says nothing. Nor does it know which code uses a class of a `.css` file or a key of a `.json` file.
+Of a `.vue` or `.svelte` file only the `<script>` parts are read, as TypeScript or JavaScript:
+
+- **Told:** a name that the script imports and a teammate renamed or removed, also when only the template uses it, and an import of a file that is gone.
+- **Not told:** what the template alone says, such as a prop that a component no longer has or a function that Nuxt supplies without an import. Nor a name that the merge leaves in the script without its import or its declaration.
+- **A change in the template or the style** has no name. Your edit there counts as the same spot as any change of that file, and so does any edit of yours when a teammate changed nothing but the template or the style.
+
+The code inside an `.astro` file is not read. When a teammate renames a function that only such a file uses, co-op says nothing. Nor does it know which code uses a class of a `.css` file or a key of a `.json` file.
 
 - **How much is read:** up to 8,000 source files of at most 512 KB each. `coop status` says how many are left out past that number.
 - **When:** as the daemon first reaches the relay. Where there is no relay, at the first `coop` command or look at the live view.
@@ -1288,7 +1297,7 @@ The code inside a `.vue`, `.svelte` or `.astro` file is not read either. When a 
 
 Any repository works, because co-op tries real git merges on whole files. How much more it understands depends on the language:
 
-| | TypeScript, JavaScript, Python, Go, Java, C#, Rust | Everything else: PHP, Ruby, Kotlin, Swift, C, C++, `.vue`, `.svelte`, `.astro`, SQL, CSS, JSON, YAML and so on |
+| | TypeScript, JavaScript ([in `.vue` and `.svelte` files too](#the-code-graph)), Python, Go, Java, C#, Rust | Everything else: PHP, Ruby, Kotlin, Swift, C, C++, `.astro`, SQL, CSS, JSON, YAML and so on |
 | --- | --- | --- |
 | Who is changing which file, plans, notes, decisions | yes | yes |
 | Trying the merge before an edit, `coop adopt`, `coop restack` | yes | yes |
@@ -1312,6 +1321,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 - **It started from a release branch** (`release/2.1`, `releases/2.1` or `release-2.1` on the remote). Then it counts against that one. The branch of that name itself, as where a release is prepared, still counts against `main`.
 - **It started from a branch with another name** (`next`, `stable/2.1`), or from `develop` while `develop` and `main` were at the same commit. Name the branch in each clone: `git remote set-head origin <branch>`. What you start from `main` there still counts against `main`.
 - **A fix takes no feature along.** A branch for a release cannot be built on one that has commits of `main` the release lacks, nor a branch from `main` on one from `develop`: `coop adopt` refuses, and a stop does not offer it. The other way round it can. Where the release changed that same file, a teammate on `main` who builds on the fix takes that along too: check their pull request's own list of changes, since `coop diff` leaves out what was taken.
+- **A clone without `main`**, as CI makes it: `--depth 1` of one branch, or the merge commit of a pull request. What is not committed counts as your change, and in a shallow clone what was committed in it too. What the branch had before does not, so nobody is stopped for a conflict with that. `coop restack` needs `--onto` there, and `coop adopt` refuses a teammate whose branch starts from a commit that the clone does not have. To have all of it, check out the whole history: `fetch-depth: 0` in GitHub's checkout action, else `git fetch --unshallow`, with `main` as `origin/main`.
 
 #### Where an import leads
 
@@ -1404,6 +1414,7 @@ The plugin ships a skill (`coop:board`) that tells the agent when to record one 
 
 - An agent that reads the file, or edits that code or code that uses it or is used by it, sees it once per session, as attributed information. It carries its author, how long ago it was recorded, and how many commits touched the file since.
 - A decision about a whole file is shown only to who reads or edits that file. To reach the code that uses a declaration, record it on the declaration.
+- Who records one about code that already has decisions, which no session in that checkout was shown, sees those in the answer of `coop decide`. co-op does not judge whether they agree.
 - The first time in a session, the agent is told that a decision records a choice already made. When its change goes against one, it is not to stop and ask. It is to finish in a way that merges, and to say so in its final answer.
 
 **How long it counts**
@@ -1477,7 +1488,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 
 - User and branch names, and file paths.
 - The addresses of the repositories people were invited to, without any user or password in them. Of the others, only a hash.
-- Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. A test that is a call, such as `it('adds two', ...)`, goes by a short hash of its title and of those around it, never by the title. For any other file, for a file whose name says it holds secrets, and for one [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form), only its path.
+- Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files, and in the `<script>` parts of `.vue` and `.svelte` files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. A test that is a call, such as `it('adds two', ...)`, goes by a short hash of its title and of those around it, never by the title. For any other file, for a file whose name says it holds secrets, and for one [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form), only its path.
 - The ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file, and when; with a request for a teammate's version, to try the merge or to take it, also that of the commit of `main` the branch starts from, and with the answer that of the newest of your commits that this `main` has.
 - Whose work a branch is built on, or is taking at that moment, with the name of the branch it was taken from.
 - Plans, task lists and the current prompt, unless switched off. With a plan that names files, unless a subagent wrote it, goes a short hash of its session's id, by which co-op knows a session's own plan in another worktree. co-op never sends the id itself.
@@ -1546,7 +1557,7 @@ These are in the checkout's git directory (`.git/coop/`; for a git worktree, `.g
 - The current prompt of each session, your plan and the task lists of the last 50 sessions, so that they survive a restart of the daemon within 24 hours. A task list is kept when its session ends, for when it is resumed. Only while you share them.
 - Of up to 200 conflicts that your agents were told of: the file's path, whose checkout, both branches, how many places, a hash of your file and one of both versions, so that their end is still told after such a restart. Not what is in the file.
 - The ids of the last 200 notes that your agents read: the relay may not know yet that they were, and would send them again as new. Not what is in them.
-- Of the last 50 sessions, what of a teammate's each was told at the end of a turn, at most 200 of each kind, so that after such a restart it is not kept from finishing for the same again: paths, names of functions, branches, ids of checkouts, and hashes of both versions. Not what is in the files.
+- Of the last 50 sessions, what each was told and stopped for, at most 200 of each kind, so that after such a restart it is not told, stopped or kept from finishing for the same again: paths, names of functions, branches, ids of checkouts and decisions, and hashes of both versions and of its own edit. Not what is in the files, nor a teammate's prompt.
 - The checkout's id, by which the relay knows it, and the folder all this belongs to: a copy of the checkout must not take them for its own.
 - For a branch built on a teammate's work or built on by one, the versions that were shared, the lines in them that you had written too, and your own text of such a file when git put `main`'s in its place (`stack.json`, `snapshots/`), and the lists of files that git makes for co-op's own commits (`base.index`, `restack.index`).
 - A copy of git's index, the list of the files git has with their sizes and times, and of the new files in each folder, for co-op's looks at your files (`scan.index`).
@@ -1660,7 +1671,7 @@ A fork has another `origin`, so by itself it is on another board. To have everyo
 { "board": "github.com/acme/widgets", "forks": ["github.com/maya/widgets", "github.com/zoe/widgets"] }
 ```
 
-Whoever clones the project itself changes nothing. Whoever works from a listed fork needs the project as a remote, which `gh repo clone` sets up by itself, and its main fetched:
+Whoever clones the project itself changes nothing. Whoever works from a listed fork needs the project as a remote, which `gh repo fork --clone` and `gh repo clone` set up by themselves, and its main fetched:
 
 ```bash
 git remote add upstream https://github.com/acme/widgets.git
@@ -1672,7 +1683,7 @@ The next session of that checkout is on the project's board. `coop status` then 
 - **Invites are for the project's address**: `coop-server invite maya --repo github.com/acme/widgets`. The fork needs none of its own.
 - **The project's main is what counts.** Changes, trial merges, `coop adopt` and `coop restack` compare with `upstream/main`. They do not use the fork's own `main`, which is as old as its last sync. co-op never fetches: run `git fetch upstream` where this guide says `git fetch`.
 - **The project's main branch is not called `main`, `master` or `trunk`.** Run `git remote set-head upstream -a` too.
-- **The checkout could be on the project's board and is not.** Its `fork:` line says what is missing.
+- **The checkout could be on the project's board and is not.** Its `fork:` line says what is missing. You are also told at the first prompt of a session, as long as nobody else is on its board and something in it shows that there is a project: the remote `upstream`, or a `.coop.json` that lists forks.
 - **To take a fork off the board**, remove it from the list. Its checkouts move at their first session after they fetch that. To shut a person out, use `coop-server remove`.
 
 Both sides have to say it: the project by listing the fork, the developer by having the project as the remote `upstream`.

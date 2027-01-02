@@ -295,4 +295,29 @@ test('a pushed branch is told from the board while someone is on it, not of a fi
   assert.doesNotMatch(await edit(bob, LIST, FILES[LIST].replace('second', 'mine')), PUSHED);
   assert.doesNotMatch(await edit(bob, HELP, help), PUSHED);
   assert.match(await edit(bob, FLOW, flow), /origin\/feat\/alice, a pushed branch/);
+
+  // Back on the first one, and then gone, as a container that pushed: no trial is made with who is offline.
+  await git(alice.clone, 'switch', '-q', 'feat/alice');
+  await onBoard();
+  assert.doesNotMatch(await edit(bob, FLOW, flow, 'later'), PUSHED);
+  await alice.stop();
+  await waitFor(async () => (await bob.who()).peers.some((p) => !p.online), { what: 'alice offline' });
+  assert.match(await edit(bob, FLOW, flow, 'later'), /origin\/feat\/alice, a pushed branch/);
+});
+
+test('the pull request of a fork, which is in no branch of the project, is told once the clone fetches pull requests too, as the guide says', async (t) => {
+  const { alice, bob, write, commit } = await setup(t, ['alice', 'bob']);
+  const help = 'export const help = 9\n';
+  await git(alice.clone, 'switch', '-qc', 'feat/of-fork');
+  await write(alice, HELP, 'export const help = 2\n');
+  await commit(alice);
+  await git(alice.clone, 'push', '-q', 'origin', 'HEAD:refs/pull/3/head');
+  await git(alice.clone, 'switch', '-q', 'feat/alice');
+  await waitFor(async () => (await alice.who()) && (await bob.who()).peers.some((p) => p.branch === 'feat/alice' && !p.lights.length), { what: 'alice to be on the next one' });
+  await git(bob.clone, 'fetch', '-q');
+  assert.doesNotMatch(await edit(bob, HELP, help), PUSHED);
+  const [, ...config] = /`git (config --add) (remote\.origin\.fetch) '([^']+)'`/.exec(readFileSync('docs/guide.md', 'utf8'));
+  await git(bob.clone, ...config[0].split(' '), config[1], config[2]);
+  await git(bob.clone, 'fetch', '-q');
+  await waitFor(async () => /origin\/pr\/3, a pushed branch/.test(await edit(bob, HELP, help)), { what: 'word of the pull request', timeoutMs: 30_000 });
 });
