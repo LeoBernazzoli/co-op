@@ -39,7 +39,7 @@ import { MERGE_RULE, ago, branchName, buildsOn, codeLines, fromName, isLockFile,
 import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import type { RestackResult } from './restack.ts';
 import { asGit, findRepo, logPath, makeStateDir, realPath, repoRelative, stoppedPath, type Repo } from './repo.ts';
-import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate } from './translate.ts';
+import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate, type ToolCall } from './translate.ts';
 
 // Git gives its hooks variables that name one repository and index, for that command only: an agent, and a daemon, started from there go on after it.
 for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_PREFIX']) delete process.env[name];
@@ -225,6 +225,21 @@ function commandForDroid(): void {
   appendFileSync(file, `export COOP_AGENT=Droid\nexport PATH="$PATH":'${join(root, 'bin').replaceAll("'", "'\\''")}'\n`);
 }
 
+/** What the checkouts that one call is about said, as one answer: a stop in one of them stops the call. */
+function inOne(answers: (HookOutput | null)[]): HookOutput | null {
+  const said = answers.filter((one) => one !== null);
+  if (said.length < 2) return said[0] ?? null;
+  const specific = said.flatMap((one) => one.hookSpecificOutput ?? []);
+  const all = (texts: (string | undefined)[]): string | undefined => [...new Set(texts)].filter(Boolean).join('\n\n') || undefined;
+  return {
+    systemMessage: all(said.map((one) => one.systemMessage)),
+    // Codex takes no answer with this field empty.
+    hookSpecificOutput: specific.length
+      ? { ...Object.assign({}, ...specific), permissionDecisionReason: all(specific.map((one) => one.permissionDecisionReason)), additionalContext: all(specific.map((one) => one.additionalContext)) }
+      : undefined,
+  };
+}
+
 /**
  * Hook entry point. Whatever goes wrong, print nothing and exit 0: with coop
  * broken or unreachable the agent works exactly as it would without it.
@@ -258,21 +273,23 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     if (!input) return;
     const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
-    const { tool_name: tool = '', tool_input: call } = input.calls?.[0] ?? input;
-    const raw = call?.file_path ?? call?.notebook_path;
-    const file = typeof raw === 'string' ? (isAbsolute(raw) ? raw : resolve(cwd, raw)) : null;
-    // The daemon does not know the folder this session works in.
-    if (file && call?.file_path !== undefined) call.file_path = file;
-    // The edited file decides which checkout this is about. Plan files live outside
-    // any project, and other events carry no file: those belong to the session's directory.
     const home = findRepo(cwd);
-    repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
+    /** The checkouts that the call is about, each with its part of it: one patch can change files of several. */
+    const places = new Map<string, { at: Repo; calls: ToolCall[] }>();
+    for (const one of input.calls?.length ? input.calls : [input]) {
+      const call = one.tool_input;
+      const raw = call?.file_path ?? call?.notebook_path;
+      const file = typeof raw === 'string' ? (isAbsolute(raw) ? raw : resolve(cwd, raw)) : null;
+      // The daemon does not know the folder this session works in.
+      if (file && call?.file_path !== undefined) call.file_path = file;
+      // The edited file decides which checkout this is about. Plan files live outside
+      // any project, and other events carry no file: those belong to the session's directory.
+      const at = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
+      if (at) places.set(at.root, { at, calls: [...(places.get(at.root)?.calls ?? []), one] });
+    }
+    repo = [...places.values()][0]?.at ?? null;
     unanswered = 'not in a git repository';
     if (!repo) return;
-    // Reading a file of another checkout starts nothing there: it may be a folder from anywhere, with git settings of its own.
-    const start = repo.root === home?.root || EDIT_TOOLS.has(tool);
-    // Without a checkout of its own, as in Junie's calls that do not name it, a session hears its notes only here.
-    input.visiting = home !== null && !start;
     if (input.hook_event_name === 'SessionStart') commandForDroid();
     // A session starting brings the settings the daemon should run with (plugin options reach
     // hooks, not the agent's shell): a daemon still running with other ones is replaced. Not on a
@@ -280,25 +297,40 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     // when it started: two sessions open here with different settings would otherwise take the
     // daemon from each other at every compaction.
     const starting = input.hook_event_name === 'SessionStart' && input.source !== 'compact';
-    const config = starting ? await resolveConfig(repo) : null;
-    // Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
-    const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
-    // `coop stop` holds until a session starts here, which one that is open and cleared does not. One that ends needs no daemon to hear it.
-    const stopped = (!starting || input.source === 'clear') && existsSync(stoppedPath(repo));
-    const starts = start && input.hook_event_name !== 'SessionEnd' && !stopped;
-    unanswered = stopped ? 'stopped with `coop stop`' : starts ? 'the daemon did not start' : 'no daemon runs in this checkout';
-    const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
-    if (!daemon) return;
     // A prompt its session keeps home is not sent, whatever the daemon was started with: that one only hears that the user spoke, which begins a new turn.
     const { prompt } = input;
     const told = typeof prompt === 'string' && keepsPrompt() ? { ...input, prompt: isSystemPrompt(prompt) || /^\s*coop:/.test(prompt) ? undefined : '' } : input;
-    const { output: answer } = await request<{ output: HookOutput | null }>(daemon, 'POST', '/hook', told, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
-    const said = answer?.hookSpecificOutput;
-    // In a submodule or another worktree, the agent would look for the files, and run the commands, in the folder it is in.
-    if (said && repo.root !== home?.root && /\bcoop (adopt|decide|decisions|diff|graph|merge-check|msg|plan|restack|show|stack|status)\b/.test(`${said.permissionDecisionReason} ${said.additionalContext}`)) {
-      const first = said.permissionDecisionReason ? 'permissionDecisionReason' : 'additionalContext';
-      said[first] = `coop: this is about the checkout in ${repo.root}: file names start there, and coop commands are to be run there.\n${said[first]}`;
+    /** What the daemon of one checkout says; undefined without a daemon. */
+    const ask = async ({ at, calls }: { at: Repo; calls: ToolCall[] }): Promise<HookOutput | null | undefined> => {
+      // Reading a file of another checkout starts nothing there: it may be a folder from anywhere, with git settings of its own.
+      const start = at.root === home?.root || EDIT_TOOLS.has(calls[0]?.tool_name ?? '');
+      const config = starting ? await resolveConfig(at) : null;
+      // Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
+      const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
+      // `coop stop` holds until a session starts here, which one that is open and cleared does not. One that ends needs no daemon to hear it.
+      const stopped = (!starting || input.source === 'clear') && existsSync(stoppedPath(at));
+      const starts = start && input.hook_event_name !== 'SessionEnd' && !stopped;
+      unanswered = stopped ? 'stopped with `coop stop`' : starts ? 'the daemon did not start' : 'no daemon runs in this checkout';
+      const daemon = await ensureDaemon(at, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
+      if (!daemon) return undefined;
+      // Without a checkout of its own, as in Junie's calls that do not name it, a session hears its notes only here.
+      const body = { ...told, visiting: home !== null && !start, ...(input.calls?.length ? { calls } : {}) };
+      const { output: answer } = await request<{ output: HookOutput | null }>(daemon, 'POST', '/hook', body, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+      const said = answer?.hookSpecificOutput;
+      // In a submodule or another worktree, the agent would look for the files, and run the commands, in the folder it is in.
+      if (said && (at.root !== home?.root || places.size > 1) && /\bcoop (adopt|decide|decisions|diff|graph|merge-check|msg|plan|restack|show|stack|status)\b/.test(`${said.permissionDecisionReason} ${said.additionalContext}`)) {
+        const first = said.permissionDecisionReason ? 'permissionDecisionReason' : 'additionalContext';
+        said[first] = `coop: this is about the checkout in ${at.root}: file names start there, and coop commands are to be run there.\n${said[first]}`;
+      }
+      return answer;
+    };
+    const asked = await Promise.allSettled([...places.values()].map(ask));
+    const answers = asked.flatMap((one) => (one.status === 'fulfilled' && one.value !== undefined ? [one.value] : []));
+    if (!answers.length) {
+      for (const one of asked) if (one.status === 'rejected') throw one.reason;
+      return;
     }
+    const answer = inOne(answers);
     if (antigravity) output = toAntigravity(sent, answer ?? {});
     else if (kiro) {
       const { stdout, stderr } = answer ? toKiro(answer) : {};

@@ -6,11 +6,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { translate } from '../packages/daemon/src/translate.ts';
-import { COOP, developer, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'codex-token';
 const lines = (name) => Array.from({ length: 12 }, (_, i) => `export const ${name}${i} = ${i};\n`).join('');
-const FILES = Object.fromEntries(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'quiet', 'remote'].map((name) => [`src/${name}.ts`, lines(name)]));
+const FILES = Object.fromEntries(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'quiet', 'remote'].map((name) => [`src/${name}.ts`, lines(name)]));
 
 let world;
 let relay;
@@ -152,6 +152,34 @@ test('a patch for another machine is not stopped, is not an edit here, and still
   assert.ok(!(await codex.who()).own.some((light) => light.path === 'src/remote.ts'), 'the remote patch is not an edit here');
   assert.equal(answer(await codexHook('PreToolUse', patch)).permissionDecision, 'deny', 'the same patch on this machine is still stopped');
   assert.notEqual(answer(await codexHook('PreToolUse', patch)).permissionDecision, 'deny', 'and goes through once, as before');
+});
+
+test('a patch over two checkouts is checked in each of them, and both are on the board', async () => {
+  const clone = join(world.dir, 'second');
+  await git(codex.clone, 'worktree', 'add', '-q', '-b', 'feat/second', clone);
+  const second = developer('codex', clone, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
+  try {
+    await edit(claude, 'src/eight.ts', 'eight5 = 5;', 'eight5 = 500;');
+    await edit(claude, 'src/eight.ts', 'eight9 = 9;', 'eight9 = 900;');
+    await edit(claude, 'src/nine.ts', 'nine9 = 9;', 'nine9 = 900;');
+    await Promise.all(['src/eight.ts', 'src/nine.ts'].map(seen));
+    const inSecond = (name, n, to) => update(name, n, to).replace('src/', '../second/src/');
+    const patch = patchOf(update('nine', 5, 55), inSecond('eight', 5, 55));
+    const first = answer(await codexHook('PreToolUse', patch, 'two-checkouts'));
+    assert.equal(first.permissionDecision, 'deny');
+    assert.match(first.permissionDecisionReason, /checkout in .*second[\s\S]*stop before editing src\/eight\.ts[\s\S]*eight5 = 500;/);
+    assert.notEqual(answer(await codexHook('PreToolUse', patch, 'two-checkouts')).permissionDecision, 'deny', 'once');
+    apply(patch);
+    await codexHook('PostToolUse', patch, 'two-checkouts');
+    const branches = (file) => async () => (await claude.who()).peers.filter((peer) => peer.lights.some((light) => light.path === file)).map((peer) => peer.branch).join();
+    await waitFor(async () => (await branches('src/nine.ts')()) === 'feat/codex' && (await branches('src/eight.ts')()) === 'feat/second', { what: 'each file on the board of its own checkout' });
+
+    const both = answer(await codexHook('PreToolUse', patchOf(inSecond('eight', 9, 99), update('nine', 9, 99)), 'both-clash'));
+    assert.match(both.permissionDecisionReason, /eight9 = 900;[\s\S]*nine9 = 900;/, 'one answer for a clash in each');
+    assert.deepEqual(Object.keys(both).sort(), ['hookEventName', 'permissionDecision', 'permissionDecisionReason']);
+  } finally {
+    await second.stop();
+  }
 });
 
 test('a call without arguments, which Codex can send as null, brings the notes that wait', async () => {

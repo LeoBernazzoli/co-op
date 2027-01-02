@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+7680c6ba56" : "dev";
+var BUILD = true ? "2.0.9+8bf0d1e871" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -10704,6 +10704,17 @@ function commandForDroid() {
 export PATH="$PATH":'${join11(root, "bin").replaceAll("'", "'\\''")}'
 `);
 }
+function inOne(answers) {
+  const said = answers.filter((one) => one !== null);
+  if (said.length < 2) return said[0] ?? null;
+  const specific = said.flatMap((one) => one.hookSpecificOutput ?? []);
+  const all = (texts) => [...new Set(texts)].filter(Boolean).join("\n\n") || void 0;
+  return {
+    systemMessage: all(said.map((one) => one.systemMessage)),
+    // Codex takes no answer with this field empty.
+    hookSpecificOutput: specific.length ? { ...Object.assign({}, ...specific), permissionDecisionReason: all(specific.map((one) => one.permissionDecisionReason)), additionalContext: all(specific.map((one) => one.additionalContext)) } : void 0
+  };
+}
 async function hook(eventFromArgv) {
   let repo = null;
   let output = null;
@@ -10728,34 +10739,49 @@ async function hook(eventFromArgv) {
     if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
-    const { tool_name: tool = "", tool_input: call } = input.calls?.[0] ?? input;
-    const raw = call?.file_path ?? call?.notebook_path;
-    const file = typeof raw === "string" ? isAbsolute2(raw) ? raw : resolve4(cwd, raw) : null;
-    if (file && call?.file_path !== void 0) call.file_path = file;
     const home = findRepo(cwd);
-    repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
+    const places2 = /* @__PURE__ */ new Map();
+    for (const one of input.calls?.length ? input.calls : [input]) {
+      const call = one.tool_input;
+      const raw = call?.file_path ?? call?.notebook_path;
+      const file = typeof raw === "string" ? isAbsolute2(raw) ? raw : resolve4(cwd, raw) : null;
+      if (file && call?.file_path !== void 0) call.file_path = file;
+      const at = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
+      if (at) places2.set(at.root, { at, calls: [...places2.get(at.root)?.calls ?? [], one] });
+    }
+    repo = [...places2.values()][0]?.at ?? null;
     unanswered = "not in a git repository";
     if (!repo) return;
-    const start = repo.root === home?.root || EDIT_TOOLS.has(tool);
-    input.visiting = home !== null && !start;
     if (input.hook_event_name === "SessionStart") commandForDroid();
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
-    const config = starting ? await resolveConfig(repo) : null;
-    const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
-    const stopped = (!starting || input.source === "clear") && existsSync7(stoppedPath(repo));
-    const starts = start && input.hook_event_name !== "SessionEnd" && !stopped;
-    unanswered = stopped ? "stopped with `coop stop`" : starts ? "the daemon did not start" : "no daemon runs in this checkout";
-    const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
-    if (!daemon) return;
     const { prompt } = input;
     const told = typeof prompt === "string" && keepsPrompt() ? { ...input, prompt: isSystemPrompt(prompt) || /^\s*coop:/.test(prompt) ? void 0 : "" } : input;
-    const { output: answer } = await request(daemon, "POST", "/hook", told, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
-    const said = answer?.hookSpecificOutput;
-    if (said && repo.root !== home?.root && /\bcoop (adopt|decide|decisions|diff|graph|merge-check|msg|plan|restack|show|stack|status)\b/.test(`${said.permissionDecisionReason} ${said.additionalContext}`)) {
-      const first = said.permissionDecisionReason ? "permissionDecisionReason" : "additionalContext";
-      said[first] = `coop: this is about the checkout in ${repo.root}: file names start there, and coop commands are to be run there.
+    const ask = async ({ at, calls }) => {
+      const start = at.root === home?.root || EDIT_TOOLS.has(calls[0]?.tool_name ?? "");
+      const config = starting ? await resolveConfig(at) : null;
+      const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
+      const stopped = (!starting || input.source === "clear") && existsSync7(stoppedPath(at));
+      const starts = start && input.hook_event_name !== "SessionEnd" && !stopped;
+      unanswered = stopped ? "stopped with `coop stop`" : starts ? "the daemon did not start" : "no daemon runs in this checkout";
+      const daemon = await ensureDaemon(at, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
+      if (!daemon) return void 0;
+      const body = { ...told, visiting: home !== null && !start, ...input.calls?.length ? { calls } : {} };
+      const { output: answer2 } = await request(daemon, "POST", "/hook", body, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+      const said = answer2?.hookSpecificOutput;
+      if (said && (at.root !== home?.root || places2.size > 1) && /\bcoop (adopt|decide|decisions|diff|graph|merge-check|msg|plan|restack|show|stack|status)\b/.test(`${said.permissionDecisionReason} ${said.additionalContext}`)) {
+        const first = said.permissionDecisionReason ? "permissionDecisionReason" : "additionalContext";
+        said[first] = `coop: this is about the checkout in ${at.root}: file names start there, and coop commands are to be run there.
 ${said[first]}`;
+      }
+      return answer2;
+    };
+    const asked2 = await Promise.allSettled([...places2.values()].map(ask));
+    const answers = asked2.flatMap((one) => one.status === "fulfilled" && one.value !== void 0 ? [one.value] : []);
+    if (!answers.length) {
+      for (const one of asked2) if (one.status === "rejected") throw one.reason;
+      return;
     }
+    const answer = inOne(answers);
     if (antigravity) output = toAntigravity(sent, answer ?? {});
     else if (kiro) {
       const { stdout, stderr } = answer ? toKiro(answer) : {};
