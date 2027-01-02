@@ -45,6 +45,20 @@ export function goType(text: string): { of: string; name: string; many: boolean;
   return found && { of: found[1] ?? '', name: found[2] as string, many: !one, ...(channel && { channel: true }) };
 }
 
+/** Each parameter with its names. Of ten names or more with one type the grammar gives the first as types, and Go has no list with both. */
+function parametersOf(list: Node | null): { parameter: Node; names: string[] }[] {
+  const all = named(list).map((parameter) => ({ parameter, names: field(parameter, 'name').map((name) => name.text) }));
+  if (!all.some(({ names }) => names.length)) return all;
+  let first: string[] = [];
+  return all.flatMap(({ parameter, names }) => {
+    const type = names.length ? null : parameter.childForFieldName('type');
+    if (type?.type === 'type_identifier') return first.push(type.text), [];
+    names.unshift(...first);
+    first = [];
+    return [{ parameter, names }];
+  });
+}
+
 /** What a local name holds, as in `Use`: `many` of a type stand for a list, map or channel of it. */
 interface Value {
   of: string;
@@ -164,10 +178,10 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   };
   const bindParameters = (list: Node | null): void => {
     if (list?.type !== 'parameter_list') return;
-    for (const parameter of named(list)) {
+    for (const { parameter, names } of parametersOf(list)) {
       const type = parameter.childForFieldName('type')?.text;
       const value = typed(parameter.type === 'variadic_parameter_declaration' ? `[]${type}` : type);
-      for (const name of field(parameter, 'name')) bind(name.text, value);
+      for (const name of names) bind(name, value);
     }
   };
   const bindTypeParameters = (node: Node): void => {
@@ -265,6 +279,9 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
           bindTypeParameters(node);
           for (const part of [node.childForFieldName('type_parameters'), node.childForFieldName('type')]) if (part) visit(part);
         });
+      case 'parameter_list':
+        for (const { parameter } of parametersOf(node)) visit(parameter);
+        return;
       case 'parameter_declaration':
       case 'variadic_parameter_declaration':
       case 'type_parameter_declaration': {
@@ -364,14 +381,13 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   /** The type of the first value a function returns. */
   const result = (node: Node): string | undefined => {
     const given = node.childForFieldName('result');
-    return own(node, given?.type === 'parameter_list' ? named(given)[0]?.childForFieldName('type')?.text : given?.text);
+    return own(node, given?.type === 'parameter_list' ? parametersOf(given)[0]?.parameter.childForFieldName('type')?.text : given?.text);
   };
   /** The names of the leading parameters a call must give, and how many it can. */
   const asks = (node: Node): Signature => {
     const params: string[] = [];
-    for (const parameter of named(node.childForFieldName('parameters'))) {
+    for (const { parameter, names } of parametersOf(node.childForFieldName('parameters'))) {
       if (parameter.type !== 'parameter_declaration') return { params, props: null, max: Infinity };
-      const names = field(parameter, 'name').map((name) => name.text);
       for (const name of names.length ? names : ['_']) params.push(name === '_' ? `argument ${params.length + 1}` : name);
     }
     return { params, props: null, max: params.length };
