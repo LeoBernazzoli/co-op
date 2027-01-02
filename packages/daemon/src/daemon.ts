@@ -635,6 +635,8 @@ interface Notice {
   first?: string | undefined;
   /** Of a plan: `Light.by`. */
   by?: string | undefined;
+  /** Of a plan: the files it names, as long as they are on that teammate's board. */
+  planned?: string[];
 }
 
 /**
@@ -1097,6 +1099,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!config?.sharePlan) return [];
     const author = sessions.get(ownPlan.sessionId);
     if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
+    // Its session began it and has done all its tasks: what is left was only named. A new task brings it back.
+    const tasks = [...(lists.get(ownPlan.sessionId)?.values() ?? [])];
+    if (begun.size && tasks.length && tasks.every((task) => task.status === 'completed')) return [];
     const named = ownPlan.symbols;
     // A subagent's plan is news to its session and to the others of it.
     const by = ownPlan.isSubagent ? undefined : planner(ownPlan.sessionId);
@@ -1538,11 +1543,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- relay ---------------------------------------------------------------------------------
 
-  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again' | 'goOn' | 'tried' | 'main' | 'by'> = {}) => {
+  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again' | 'goOn' | 'tried' | 'main' | 'by' | 'planned'> = {}) => {
     if (noticeIds.has(id)) return;
     noticeIds.add(id);
     notices.push({ id, text, at: Date.now(), hold, ...more });
   };
+
+  const wasTold = (n: Notice): boolean => [...sessions.values()].some((s) => [s, ...(s.subagents?.values() ?? [])].some((one) => one.seen.has(`notice|${n.id}`)));
 
   /** What was queued about a file taken from a teammate is not so any more. Said again if it is once more. */
   const forgetTaken = (peerId: string, path: string): boolean => {
@@ -1686,6 +1693,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     notices = notices.filter((n) => !undone.some((l) => n.id.startsWith(`overlap|${l.path}|${peer.clientId}|`)));
     noteTakenBack(peer, previous);
 
+    const planText = (paths: string[]): string => {
+      const shown = paths.slice(0, 6).map(safeName).join(', ') + (paths.length > 6 ? ` and ${paths.length - 6} more` : '');
+      return `coop: ${fromName(peer)} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`;
+    };
+    // A file that left their board, by a merge, a change of plan or the end of the session, is not planned for whoever has not heard of it yet. If nobody has, it is news when it comes back.
+    const onBoard = new Set(peer.lights.map((l) => l.path));
+    for (const n of notices) {
+      if (!n.planned || !n.id.startsWith(`intent|${peer.clientId}|`)) continue;
+      const left = n.planned.filter((path) => onBoard.has(path));
+      if (left.length === n.planned.length) continue;
+      if (!wasTold(n)) for (const id of [n.id, ...n.planned.filter((path) => !onBoard.has(path)).map((path) => `intent|${peer.clientId}|${n.by}|${path}`)]) noticeIds.delete(id);
+      Object.assign(n, { planned: left, text: planText(left) });
+    }
+    notices = notices.filter((n) => n.planned?.length !== 0);
+
     // Someone now plans to change files this checkout already has unmerged work in: say so once.
     // By file: a plan of theirs that is carried out, or grows, is not news again for the rest of it. The plan of another session there is.
     const by = peer.lights.find((l) => l.kind === 'intent')?.by;
@@ -1693,13 +1715,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const planned = peer.lights.filter((l) => l.kind === 'intent' && mine.has(l.path) && !noticeIds.has(about + l.path)).map((l) => l.path);
     if (planned.length > 0) {
       for (const path of planned) noticeIds.add(about + path);
-      const shown = planned.slice(0, 6).map(safeName).join(', ') + (planned.length > 6 ? ` and ${planned.length - 6} more` : '');
-      addNotice(
-        `${about}${planned.length}|${planned.join(',')}`,
-        `coop: ${fromName(peer)} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
-        false,
-        { by },
-      );
+      addNotice(`${about}${planned.length}|${planned.join(',')}`, planText(planned), false, { by, planned });
     }
 
     noteBuilder(peer);
@@ -2197,7 +2213,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (isCurrent(n)) return true;
       if (key === null || !toldTrial.has(key)) return false;
       // One that was told waits for later sessions, should the file be changed on both sides again (a rebase takes it off the board for a moment).
-      if ([...sessions.values()].some((s) => [s, ...(s.subagents?.values() ?? [])].some((one) => one.seen.has(`notice|${n.id}`)))) return true;
+      if (wasTold(n)) return true;
       // Nobody heard of this one: the same conflict, when it comes back, is news.
       toldTrial.delete(key);
       triedAt.delete(key);

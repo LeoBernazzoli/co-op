@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+d96a0b04ac" : "dev";
+var BUILD = true ? "2.0.9+46319638d0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6373,6 +6373,8 @@ async function runDaemon(repo, origin) {
     if (!config?.sharePlan) return [];
     const author = sessions.get(ownPlan.sessionId);
     if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
+    const tasks = [...lists.get(ownPlan.sessionId)?.values() ?? []];
+    if (begun.size && tasks.length && tasks.every((task) => task.status === "completed")) return [];
     const named3 = ownPlan.symbols;
     const by = ownPlan.isSubagent ? void 0 : planner(ownPlan.sessionId);
     return nodes.filter((node) => !edited2.has(node) && !begun.has(node)).map((node) => ({ nodeId: node, path: node, kind: "intent", areas: [], ...named3.has(node) ? { symbols: named3.get(node) } : {}, touchedAt: at, by }));
@@ -6715,6 +6717,7 @@ ${state2}`;
     noticeIds.add(id);
     notices.push({ id, text: text2, at: Date.now(), hold, ...more2 });
   };
+  const wasTold = (n) => [...sessions.values()].some((s) => [s, ...s.subagents?.values() ?? []].some((one) => one.seen.has(`notice|${n.id}`)));
   const forgetTaken = (peerId, path) => {
     const old = notices.filter((n) => n.id.startsWith(`taken|${peerId}|${path}|`));
     for (const n of old) noticeIds.delete(n.id);
@@ -6824,18 +6827,25 @@ ${state2}`;
     const undone = previous?.branch === peer.branch ? previous.lights.filter((l) => l.kind === "edit" && !theirs.has(l.path)) : [];
     notices = notices.filter((n) => !undone.some((l) => n.id.startsWith(`overlap|${l.path}|${peer.clientId}|`)));
     noteTakenBack(peer, previous);
+    const planText = (paths) => {
+      const shown = paths.slice(0, 6).map(safeName).join(", ") + (paths.length > 6 ? ` and ${paths.length - 6} more` : "");
+      return `coop: ${fromName(peer)} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`;
+    };
+    const onBoard = new Set(peer.lights.map((l) => l.path));
+    for (const n of notices) {
+      if (!n.planned || !n.id.startsWith(`intent|${peer.clientId}|`)) continue;
+      const left = n.planned.filter((path) => onBoard.has(path));
+      if (left.length === n.planned.length) continue;
+      if (!wasTold(n)) for (const id of [n.id, ...n.planned.filter((path) => !onBoard.has(path)).map((path) => `intent|${peer.clientId}|${n.by}|${path}`)]) noticeIds.delete(id);
+      Object.assign(n, { planned: left, text: planText(left) });
+    }
+    notices = notices.filter((n) => n.planned?.length !== 0);
     const by = peer.lights.find((l) => l.kind === "intent")?.by;
     const about = `intent|${peer.clientId}|${by}|`;
     const planned = peer.lights.filter((l) => l.kind === "intent" && mine.has(l.path) && !noticeIds.has(about + l.path)).map((l) => l.path);
     if (planned.length > 0) {
       for (const path of planned) noticeIds.add(about + path);
-      const shown = planned.slice(0, 6).map(safeName).join(", ") + (planned.length > 6 ? ` and ${planned.length - 6} more` : "");
-      addNotice(
-        `${about}${planned.length}|${planned.join(",")}`,
-        `coop: ${fromName(peer)} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
-        false,
-        { by }
-      );
+      addNotice(`${about}${planned.length}|${planned.join(",")}`, planText(planned), false, { by, planned });
     }
     noteBuilder(peer);
     if (peer.online) {
@@ -7224,7 +7234,7 @@ ${state2}`;
       const key3 = trialKey(n);
       if (isCurrent(n)) return true;
       if (key3 === null || !toldTrial.has(key3)) return false;
-      if ([...sessions.values()].some((s2) => [s2, ...s2.subagents?.values() ?? []].some((one2) => one2.seen.has(`notice|${n.id}`)))) return true;
+      if (wasTold(n)) return true;
       toldTrial.delete(key3);
       triedAt.delete(key3);
       return false;

@@ -386,6 +386,52 @@ test('a plan that was carried out and merged is not planned any more, and its fi
   }
 });
 
+test('a plan that is over is not told as planned: its task list is done, or it let go of the file before the teammate asked', async (t) => {
+  const world2 = await makeWorld({ 'src/pay.ts': 'export const pay = 1;\n', 'src/cart.ts': 'export const cart = 1;\n' }, ['dana', 'eli']);
+  const relay2 = await startRelay(world2.dir, 'over-token');
+  const [dana, eli] = ['dana', 'eli'].map((name) => developer(name, world2.clones[name], relay2, 'over-token'));
+  t.after(async () => {
+    for (const dev of [dana, eli]) await dev.stop();
+    await relay2.stop();
+    world2.cleanup();
+  });
+  const present = (text) => dana.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: `# Rework pay\n\n${text}\n` } });
+  const task = (tool, toolInput, toolResponse) => dana.hook('PostToolUse', { tool, toolInput, toolResponse });
+  const sees = (expected) =>
+    waitFor(
+      async () => {
+        await dana.who();
+        return (await eli.who()).peers.find((p) => p.user === 'dana')?.lights.map((l) => `${l.kind} ${l.path}`).sort().join(', ') === expected;
+      },
+      { what: `eli to see "${expected}"` },
+    );
+  const news = async () => context(await eli.hook('PostToolUse', { tool: 'Grep' }));
+  for (const dev of [dana, eli]) await dev.hook('SessionStart');
+
+  await present('Change src/pay.ts. Round as src/cart.ts does.');
+  await task('TaskCreate', { subject: 'pay' }, { task: { id: '1', subject: 'pay' } });
+  writeFileSync(join(dana.clone, 'src/pay.ts'), 'export const pay = 2;\n');
+  await sees('edit src/pay.ts, intent src/cart.ts');
+  await task('TaskUpdate', { taskId: '1', status: 'completed' });
+  await sees('edit src/pay.ts');
+  // There was more to do.
+  await task('TaskCreate', { subject: 'cart' }, { task: { id: '2', subject: 'cart' } });
+  await sees('edit src/pay.ts, intent src/cart.ts');
+  await task('TaskUpdate', { taskId: '2', status: 'completed' });
+  await sees('edit src/pay.ts');
+
+  writeFileSync(join(eli.clone, 'src/cart.ts'), 'export const cart = 2;\n');
+  await waitFor(async () => (await eli.who()).own.length === 1, { what: "eli's change" });
+  await present('Change src/cart.ts.');
+  await sees('edit src/pay.ts, intent src/cart.ts');
+  await present('Change src/pay.ts.');
+  await sees('edit src/pay.ts');
+  assert.doesNotMatch(await news(), /plans to change/);
+  await present('Change src/cart.ts after all.');
+  await sees('edit src/pay.ts, intent src/cart.ts');
+  assert.match(await news(), /dana plans to change src\/cart\.ts, where you have unmerged changes/);
+});
+
 test("a session's own plan is not told to it or its subagents in another worktree, and to everyone else it is (#463)", async (t) => {
   const paths = ['a', 'b', 'c'].map((name) => `src/${name}.ts`);
   const world2 = await makeWorld(Object.fromEntries(paths.map((path) => [path, 'export const n = 1;\n'])), ['dana']);
