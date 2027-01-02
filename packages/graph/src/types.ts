@@ -423,6 +423,15 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
         const object = called?.childForFieldName(java ? 'object' : 'expression');
         const method = `${(name?.type === 'generic_name' ? named(name)[0] : name)?.text}()`;
         if (!/^(method_invocation|member_access_expression|identifier)$/.test(called?.type ?? '')) return null;
+        if (java && name?.text === 'verify') {
+          const imported = object?.type === 'identifier'
+            ? object.text === 'Mockito' && lookup('Mockito') === undefined
+              && info.imports.some((item) => item.local === 'Mockito' && item.imported === 'Mockito' && item.from === 'org.mockito')
+            : !object && !locals.has('verify') && !scopes.some((scope) => scope.fields.has('verify') || scope.fields.has('verify()'))
+              && info.imports.some((item) => item.from === 'org.mockito'
+                && ((item.local === 'verify' && item.imported === 'Mockito.verify') || (item.local === '*' && item.imported === 'Mockito')));
+          if (imported) return typeOf(named(node.childForFieldName('arguments'))[0]);
+        }
         return object && object.text !== 'this' ? step(object, method) : ((object ? scopes[0]?.fields.get(method)?.type : lookup(method)) ?? null);
       }
       case 'await_expression': {

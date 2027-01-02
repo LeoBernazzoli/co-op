@@ -169,6 +169,14 @@ function ownIndex(root: string): Record<string, string> {
   return gitDir + indexStamp(gitDir) === copied && existsSync(own) ? { GIT_INDEX_FILE: own } : {};
 }
 
+let inside: Promise<string[]> | null = null;
+/**
+ * For a look at a checkout with submodules: whether one is on another commit, which git sees at once, and not whether its files changed. For that git starts a
+ * `status` in each, about 50 ms for 3,000 files, and nothing of it is a change of this repository. What the developer or `.gitmodules` says of it stays. Asked once, as above.
+ */
+const notInside = async (root: string): Promise<string[]> =>
+  existsSync(join(root, '.gitmodules')) ? (inside ??= gitResult(root, ['config', '--get', 'diff.ignoreSubmodules']).then(({ code }) => (code === 0 ? [] : ['-c', 'diff.ignoreSubmodules=dirty']))) : [];
+
 /**
  * `git status` with git's index as it is now, in a copy of co-op's own where git writes what it found: the times of the files, which in git's own are missing
  * or old for nearly all files of a new worktree, and the new files of each folder. Without them git reads each of those files and opens every folder at every look,
@@ -346,7 +354,7 @@ const isFile = (root: string) => (path: string): boolean => !statOf(join(root, p
 
 /** `calm`: nobody waits for it. On macOS git's threads wait for each other at the disk: done sooner, at almost three times the processor time. */
 export async function treeStatus(root: string, calm = false): Promise<TreeStatus> {
-  const out = await lookAt(root, [...(calm && process.platform === 'darwin' ? ['-c', 'core.preloadIndex=false'] : []), '-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
+  const out = await lookAt(root, [...(await notInside(root)), ...(calm && process.platform === 'darwin' ? ['-c', 'core.preloadIndex=false'] : []), '-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
   const untracked: string[] = [];
   const tracked: string[] = [];
   let head: string | null = null;
@@ -775,8 +783,9 @@ function commandLines(args: string[]): string[][] {
 export async function changedFiles(root: string, base: string, among: string[] = []): Promise<{ files: string[]; gone: string[]; added: string[] } | null> {
   const names = among.join(' ');
   const paths = names.length > MAX_PATHS_LENGTH || !staysItself(names) ? [] : among;
+  const outside = await notInside(root);
   const index = ownIndex(root);
-  const list = (...count: string[]) => tryGit(root, ['--literal-pathspecs', 'diff', '--raw', '--no-abbrev', ...count, '--no-renames', '-z', base, '--', ...paths], index);
+  const list = (...count: string[]) => tryGit(root, [...outside, '--literal-pathspecs', 'diff', '--raw', '--no-abbrev', ...count, '--no-renames', '-z', base, '--', ...paths], index);
   const counts = await list('--numstat');
   // One file that git cannot read (no permission, a filter that is not installed) fails the count of all: listed without it.
   const out = counts ?? (await list());

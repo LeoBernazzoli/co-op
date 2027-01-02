@@ -56,7 +56,7 @@ Read the board:
                                     A declaration or a file in the code graph: what it uses, what uses it,
                                     and who is changing it or something next to it
   coop decisions [file|file#Symbol|Symbol]
-                                    Choices already made about that code (all of them when nothing is named)
+                                    Choices already made about that code (the 20 newest when nothing is named)
   coop msg inbox                    Notes received from teammates
 
 Build on a teammate's unmerged work (only from those who switched code sharing on):
@@ -673,7 +673,7 @@ async function decide(args: string[]): Promise<void> {
   if (!(await decisionGraphReady(daemon, query))) throw new Error(`decision not recorded: ${GRAPH_NOT_READY}`);
   const result = await request<DecideResult>(daemon, 'POST', '/decide', { node: query, text: words.join(' ') }, 15_000);
   if (!result.ok) throw failed('decision not recorded', result.error);
-  console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
+  console.log(`coop: recorded for ${safeName(result.node ?? '')}. Agents working on that code, or next to it, are shown it once.`);
   if (result.before) console.log(`${result.before}\ncoop: that was recorded before yours, and no session here had been shown it. If the two do not fit together, say so in your final answer.`);
 }
 
@@ -689,7 +689,7 @@ async function listDecisions(args: string[]): Promise<void> {
       return;
     }
     if (!result.ok) throw failed('not withdrawn', result.error);
-    console.log(`coop: withdrawn the decision about ${result.node ?? 'that code'}.`);
+    console.log(`coop: withdrawn the decision about ${result.node ? safeName(result.node) : 'that code'}.`);
     return;
   }
   const daemon = await daemonHere();
@@ -711,7 +711,7 @@ async function listDecisions(args: string[]): Promise<void> {
   if (!r.connected) console.log(`coop: ${await connection(r)}`);
   if (r.error) throw new Error(r.error);
   if (r.decisions.length === 0) {
-    if (r.connected) console.log(r.node ? `No decisions recorded about ${r.node}.` : 'No decisions recorded in this repository.');
+    if (r.connected) console.log(r.node ? `No decisions recorded about ${safeName(r.node)}.` : 'No decisions recorded in this repository.');
     return;
   }
   const lines: string[] = [];
@@ -757,7 +757,7 @@ const MAX_IDS_SHOWN = 12;
 
 function idList(ids: string[]): string {
   if (ids.length === 0) return 'nothing in the files that co-op reads';
-  const shown = ids.slice(0, MAX_IDS_SHOWN).join(', ');
+  const shown = ids.slice(0, MAX_IDS_SHOWN).map(safeName).join(', ');
   if (ids.length >= GRAPH_LIST_LIMIT) return `${shown} and more (list capped at ${GRAPH_LIST_LIMIT})`;
   return shown + (ids.length > MAX_IDS_SHOWN ? ` and ${ids.length - MAX_IDS_SHOWN} more` : '');
 }
@@ -773,18 +773,18 @@ function graphLines(r: GraphReport): string[] {
   const node = r.node;
   if (!node) {
     const many = `${r.matches.length}${r.matches.length >= GRAPH_LIST_LIMIT ? '+' : ''}`;
-    const list = r.matches.map((id) => `  ${id}`);
+    const list = r.matches.map((id) => `  ${safeName(id)}`);
     if (r.part) return [`coop: nothing called "${r.query}" in the code graph; names and paths that contain it: ${many}. Ask for one of:`, ...list];
     if (r.matches.length > 1) return [`coop: "${r.query}" names ${many} declarations; ask for one of:`, ...list];
     return [`coop: nothing called "${r.query}" in the code graph, and no name or path contains it (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
   }
   const lines: string[] = [];
   const range = (l: [number, number]) => (l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]}-${l[1]}`);
-  if (node.unread) lines.push(`${node.id}  a kind of file that co-op does not read: what it declares and uses is not known`);
-  else if (node.symbol) lines.push(`${node.id}  ${node.kind}, ${node.lines ? range(node.lines) : 'unknown lines'}${node.exported ? ', exported' : ''}`);
+  if (node.unread) lines.push(`${safeName(node.id)}  a kind of file that co-op does not read: what it declares and uses is not known`);
+  else if (node.symbol) lines.push(`${safeName(node.id)}  ${node.kind}, ${node.lines ? range(node.lines) : 'unknown lines'}${node.exported ? ', exported' : ''}`);
   else {
     const moreDeclarations = node.declares.length >= GRAPH_LIST_LIMIT ? '+' : '';
-    lines.push(`${node.id}  file, ${node.declares.length}${moreDeclarations} declaration(s)`);
+    lines.push(`${safeName(node.id)}  file, ${node.declares.length}${moreDeclarations} declaration(s)`);
     const width = Math.min(40, Math.max(0, ...node.declares.map((d) => d.name.length)));
     for (const d of node.declares) {
       const by = d.changing.length ? `  <- ${d.changing.map((a) => activityLabel(a, r.now)).join('; ')}` : '';
@@ -795,7 +795,7 @@ function graphLines(r: GraphReport): string[] {
   if (node.changing.length) lines.push(`  changing:  ${node.changing.map((a) => activityLabel(a, r.now)).join('; ')}`);
   else lines.push('  changing:  nobody');
   for (const near of node.near) {
-    lines.push(`  nearby:    ${activityLabel(near.activity, r.now)} is changing ${near.id}, which ${near.relation === 'uses' ? 'this uses' : 'uses this'}`);
+    lines.push(`  nearby:    ${activityLabel(near.activity, r.now)} is changing ${safeName(near.id)}, which ${near.relation === 'uses' ? 'this uses' : 'uses this'}`);
   }
   for (const user of node.plans) lines.push(`  plans:     ${user}'s plan names this file: coop plan ${shellName(user)}`);
   for (const decision of node.decisions) lines.push(`  decided:   ${decisionLine(decision, r.now)}`);
@@ -902,8 +902,14 @@ async function mergeCheck(args: string[]): Promise<void> {
   let untried = false;
   let mains = false;
   let taken = false;
+  const said = new Set<string>();
   for (const file of r.files) {
-    const head = `${safeName(file.path)} with ${file.user}'s unmerged version`;
+    // Of a checkout that shares no code, is offline or does not answer, one line for all its files.
+    const whole = /code sharing|checkout (is|did) /.test(file.error ?? '') ? `${file.user}|${file.error}` : '';
+    if (said.has(whole)) continue;
+    if (whole) said.add(whole);
+    const paths = whole ? [...new Set(r.files.flatMap(({ path, user, error }) => (`${user}|${error}` === whole ? path : [])))] : [file.path];
+    const head = `${paths.slice(0, 4).map(safeName).join(', ')}${paths.length > 4 ? ` and ${paths.length - 4} more` : ''} with ${file.user}'s unmerged version`;
     if (file.error) {
       // The hooks told whoever asks that a binary lock file conflicts. Of another file it is not known: text that is not UTF-8 is called binary too, and git merges it.
       const isLock = isBinary(file.error) && isLockFile(file.path);
@@ -1399,7 +1405,8 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  const said = error instanceof Error ? error.message : String(error);
+  const gone = error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT' && (error as NodeJS.ErrnoException).syscall === 'uv_cwd';
+  const said = gone ? 'the current folder no longer exists; change to a folder that exists and run the command again' : error instanceof Error ? error.message : String(error);
   console.error(`coop: ${said.replace('not connected to the relay', '$& (coop status says why)')}`);
   process.exitCode = process.argv.includes('--exit-code') ? 2 : 1;
 });

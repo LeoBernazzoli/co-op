@@ -289,7 +289,7 @@ A team does not have to update on one day. **Update the relay first**, then peop
 - **Up to 1.5, a relay or a plugin passes on only 40 of the files that a branch took from a teammate's.** With more of them, merge the teammate's branch first, as `coop adopt` says, until all are updated.
 - **1.3 does not take the relay's address from an invite.** Set `server_url` as well, or update.
 - **1.2 and earlier may be on another board.** 1.3 changed how a board is named for addresses with capital letters or ssh aliases, and for Azure DevOps or Bitbucket Server. [Forks](#working-from-forks) that the project lists are on its board from 1.4.1 on.
-- **In 2.x two things never change.** One is the protocol number: a relay refuses a checkout with another one. The other is how a board gets its name from the repository's address: with two names, two people sit on two boards. One kind of address is an exception: up to 2.0.9, a repository of a group named `scm` on GitLab, such as `gitlab.com/scm/team/repo`, shared the board of another repository. After the update it has its own. Such a team updates on one day, and with invites whoever runs the relay opens the repository again with `coop-server allow`.
+- **In 2.x two things never change.** One is the protocol number: a relay refuses a checkout with another one. The other is how a board gets its name from the repository's address: with two names, two people sit on two boards. One kind of address is an exception: up to 2.0.9, a repository of a group named `scm` on GitLab, such as `gitlab.com/scm/team/repo`, or of an organization named `scm` on Azure DevOps, such as `dev.azure.com/scm/web/_git/shop`, shared the board of another repository. After the update it has its own. Such a team updates on one day, and with invites whoever runs the relay opens the repository again with `coop-server allow`.
 - **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one. The first session on 1.5 or later does not take over a plan or task list saved by 1.4.1 or older: teammates see them again when your agent writes new ones. One on 2.0.3 or later keeps the tasks of a plan saved by 2.0.2 or older, not its title, text and planned files. A task list begun on 1.5 or 1.6 goes on, but those versions did not save which task is which: if one was deleted from it, or two sessions had a list, teammates may see the wrong task as done.
 
 ### Trying it alone
@@ -327,9 +327,9 @@ co-op's messages point your agent to the command it needs. The easy way to run o
 
 ```
 coop who [--json]                  who is working where, and the order to merge branches in that are built on one another
-coop plan [user] [--full]          what the others intend to do
+coop plan [user] [--full]          what the others intend to do; <user>:<branch> when that person has several checkouts
 coop graph <file|file#Symbol|Symbol>   a declaration: what it uses, what uses it, who is on it or next to it
-coop decisions [file|file#Symbol|Symbol]   choices already made about that code
+coop decisions [file|file#Symbol|Symbol]   choices already made about that code; with no name, the 20 newest of all
 coop show <file|file#Symbol> [--from user] [--diff] [--all]   a teammate's unmerged version, if they share it; --all: a long one whole
 coop merge-check [file] [--from user] [--exit-code]  a trial merge of your changed files with theirs: each conflict, both sides (--exit-code: 0 merges, 1 conflict, 2 not known)
 coop adopt <file>... --from <user> [--no-deps] build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust; --no-deps: without those)
@@ -643,7 +643,7 @@ A stop is still never a lock: the same edit sent again goes through and she is t
 
 co-op tries the merge again after every change, on either side, made by any means. An agent is told when its file stops merging with hers and where, when it conflicts in more places, when either of them deletes it or puts it back while it conflicts, and when it merges again.
 
-- **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict, and marks the lines that are not your change but `main`'s (`main's`) or of a version you took (`carol's, as you took it`). Of a file that one of you deleted or moved it waits longer than a note does for git to tell whether the change is carried over, and says "not tried" when git still has not. With `--exit-code` (for scripts and hooks, also with `--json`), it ends with `0` when all that was tried merges (or there is nothing to try), `1` when a change of yours conflicts (`main's` and `as you took it` do not count), and `2` when that is not known (the relay is not connected, a file was not tried, or something else went wrong):
+- **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict, and marks the lines that are not your change but `main`'s (`main's`) or of a version you took (`carol's, as you took it`). Of a file that one of you deleted or moved it waits longer than a note does for git to tell whether the change is carried over, and says "not tried" when git still has not. It says so too of a teammate who changed the same file and shares no code, or went offline in the last 12 hours. An offline checkout that is on no branch, as a finished CI run leaves it, is not counted. With `--exit-code` (for scripts and hooks, also with `--json`), it ends with `0` when your changes merge with those of everyone on the board who changed the same files (or nobody did), `1` when a change of yours conflicts (`main's` and `as you took it` do not count), and `2` when that is not known (the relay is not connected, a file was not tried, or something else went wrong). In CI, check out the whole history (`fetch-depth: 0`): in a shallow clone the commits it came with do not count as your change, and the answer is `0`. As a git hook:
 
   ```sh
   #!/bin/sh
@@ -1134,6 +1134,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A type that shares its name with one inside a type that the file's classes extend or implement (`Line` beside `Base.Line`), unless the file imports it by name.
 - One of several methods of the same name, when another still takes as many arguments.
 - A value whose type is worked out and not written: what a generic method gives, a lambda's parameter.
+- In Java, what a method call gives that its declaration does not say. One narrow exception follows a receiver by the first argument's type: `verify(mail).send("bob")` is followed only for Mockito's `verify`, imported by name or through `org.mockito.Mockito.*`, or called as `Mockito.verify(mail)` after importing `org.mockito.Mockito`. Another `verify`, including one declared in the file or imported from another class, is not followed.
 - A name that one method declares with two types.
 - A type whose file was written again under the same name in Kotlin, Scala or Groovy, with the same package. Also in Razor: without `@namespace`, any Razor file of that name counts.
 
@@ -1536,7 +1537,7 @@ It never writes:
 Text from teammates always says whose it is, and is framed as information. The agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another. It does not remove it.
 
 - **All text** is cut at a maximum length. Control characters are taken out, and so are characters that do not show, including those that turn the direction of the text.
-- **Their words** are in quotes, where a `"` of theirs becomes `'`. A path with a space in it is in quotes too.
+- **Their words** are in quotes, where a `"` of theirs becomes `'`. A path with a space in it is in quotes too, in most messages.
 - **Their code** is set in, or, where `coop show` and `coop diff` print it to be copied, as it is. There a line that would read as one of co-op's (`coop: ...`) has `> ` in front, and the first line says so.
 - **A name** that does not look like a person's is shown as one word (`Bob_Smith_Acme_`, which commands take).
 - **A branch** has a dash for every sign that is not plain in a sentence and in a shell.
