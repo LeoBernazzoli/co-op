@@ -289,7 +289,7 @@ test('merge-check --from answers for that teammate, whatever another one changed
   // Nor is he taken for her when her code is not shared.
   await carol.stop();
   await developer('carol', carol.clone, relay, 'which-token', { COOP_SHARE_CODE: 'false' }).hook('SessionStart');
-  await waitFor(async () => /carol changed the same files but did not switch on code sharing/.test(await check('carol')), { what: 'carol without code sharing' });
+  await waitFor(async () => /with carol's unmerged version: not tried \(carol has not switched on code sharing/.test(await check('carol')), { what: 'carol without code sharing' });
   assert.equal(await check('bob'), nothing);
 });
 
