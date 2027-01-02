@@ -199,7 +199,7 @@ import { join as join3 } from "node:path";
 // packages/daemon/src/git.ts
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync as existsSync2, lstatSync, readFileSync as readFileSync2, rmSync, statSync as statSync2 } from "node:fs";
+import { copyFileSync, existsSync as existsSync2, lstatSync, readFileSync as readFileSync2, renameSync, rmSync, statSync as statSync2, utimesSync } from "node:fs";
 import { isIP } from "node:net";
 import { delimiter, join as join2 } from "node:path";
 
@@ -348,7 +348,7 @@ var settings = async (root) => {
   monitor ??= new Promise((resolve5) => runGit(["-C", root, "config", "--type=bool", "--get", "core.fsmonitor"], { timeout: 15e3 }, (error, stdout) => resolve5(!error && stdout.trim() === "true" ? "true" : "false")));
   return ["-C", root, "-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "-c", "log.showSignature=false", "-c", "diff.interHunkContext=0", "-c", `core.fsmonitor=${await monitor}`];
 };
-async function git(root, args) {
+async function git(root, args, env2 = {}) {
   const before = await settings(root);
   return new Promise((resolve5, reject) => {
     runGit(
@@ -358,7 +358,7 @@ async function git(root, args) {
         timeout: 15e3,
         // This runs in the background while the developer and the agent use git:
         // never take the index lock out from under them.
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", ...env2 }
       },
       (error, stdout) => error ? reject(error) : resolve5(stdout)
     );
@@ -375,8 +375,34 @@ async function gitResult(root, args, options = {}) {
     );
   });
 }
-var tryGit = (root, args) => git(root, args).then((out) => out, () => null);
+var tryGit = (root, args, env2) => git(root, args, env2).then((out) => out, () => null);
 var splitNul = (out) => out ? out.split("\0").filter(Boolean) : [];
+function indexStamp(gitDir) {
+  const index = statSync2(join2(gitDir, "index"), { throwIfNoEntry: false });
+  return [index?.ino, index?.mtimeMs, index?.size].join();
+}
+var copied = "";
+var copying = false;
+function ownIndex(root) {
+  const gitDir = findRepo(root)?.gitDir ?? root;
+  const [index, own, of] = [join2(gitDir, "index"), join2(gitDir, "coop", "scan.index"), gitDir + indexStamp(gitDir)];
+  if (of === copied && existsSync2(own)) return { GIT_INDEX_FILE: own };
+  const copy = async () => {
+    const at = Math.floor(statSync2(index).mtimeMs / 1e3);
+    if (Date.now() / 1e3 < at + 1) return;
+    copyFileSync(index, `${own}.new`);
+    utimesSync(`${own}.new`, at, at);
+    await gitResult(root, ["-c", "core.splitIndex=false", "-c", `core.hooksPath=${join2(gitDir, "coop")}`, "update-index", "-q", "--refresh"], { env: { GIT_INDEX_FILE: `${own}.new` } });
+    renameSync(`${own}.new`, own);
+    copied = of;
+  };
+  if (!copying) {
+    copying = true;
+    void copy().catch(() => {
+    }).finally(() => copying = false);
+  }
+  return {};
+}
 function rebasedBranch(gitDir) {
   for (const dir of ["rebase-merge", "rebase-apply"]) {
     try {
@@ -457,7 +483,7 @@ function statOf(path) {
 }
 var isFile = (root) => (path) => !statOf(join2(root, path))?.isDirectory();
 async function treeStatus(root) {
-  const out = await git(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
+  const out = await git(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"], ownIndex(root));
   const untracked = [];
   const tracked = [];
   let head = null;
@@ -708,7 +734,8 @@ function commandLines(args) {
 async function changedFiles(root, base, among = []) {
   const names = among.join(" ");
   const paths = names.length > MAX_PATHS_LENGTH || names.includes("\uFFFD") || names !== names.normalize("NFC") ? [] : among;
-  const list = (...count2) => tryGit(root, ["--literal-pathspecs", "diff", "--raw", "--no-abbrev", ...count2, "--no-renames", "-z", base, "--", ...paths]);
+  const index = ownIndex(root);
+  const list = (...count2) => tryGit(root, ["--literal-pathspecs", "diff", "--raw", "--no-abbrev", ...count2, "--no-renames", "-z", base, "--", ...paths], index);
   const counts = await list("--numstat");
   const out = counts ?? await list();
   if (out === null) return null;
@@ -1420,7 +1447,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+e822b6392a" : "dev";
+var BUILD = true ? "2.0.9+2fe96554e0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3656,7 +3683,7 @@ import { mkdirSync as mkdirSync5, readFileSync as readFileSync7, readdirSync as 
 import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
-import { accessSync, chmodSync as chmodSync2, constants, copyFileSync, linkSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync5, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, copyFileSync as copyFileSync2, linkSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync as renameSync2, rmdirSync, rmSync as rmSync5, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname2, join as join7, relative as relative2 } from "node:path";
 function linked(from, to) {
   try {
@@ -3694,25 +3721,25 @@ function writeBatch(root, files, log) {
     let installed = false;
     cleanup.push((rollback) => {
       if (rollback && installed) {
-        if (original) renameSync(backup, file);
+        if (original) renameSync2(backup, file);
         else unlinkSync(file);
       }
       rmSync5(dir, { recursive: true, force: true });
     });
     if (text2 === null) {
-      renameSync(file, backup);
+      renameSync2(file, backup);
       installed = true;
       return;
     }
     writeFileSync3(next, text2, { mode: mode ?? 438, flag: "wx" });
     if (original) {
       if (mode === void 0) chmodSync2(next, original.mode & 511);
-      if (!linked(file, backup)) copyFileSync(file, backup);
-      renameSync(next, file);
+      if (!linked(file, backup)) copyFileSync2(file, backup);
+      renameSync2(next, file);
     } else {
       if (!linked(next, file)) {
         if (lstatSync2(file, { throwIfNoEntry: false })) throw new Error("a file has just appeared there");
-        renameSync(next, file);
+        renameSync2(next, file);
       }
     }
     installed = true;
@@ -6107,7 +6134,7 @@ async function runDaemon(repo, origin) {
     if (Date.now() - asked2 < 450 || silent >= STALLED_MS || !isAlive(readState(repo)?.pid)) break;
   }
   if (!acquireLock(repo)) return;
-  for (const name of ["base.index", "restack.index"]) rmSync6(join10(stateDir(repo), `${name}.lock`), { force: true });
+  for (const name of ["base.index", "restack.index", "scan.index.new"]) rmSync6(join10(stateDir(repo), `${name}.lock`), { force: true });
   const log = (line) => {
     try {
       appendFileSync(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
@@ -6375,19 +6402,15 @@ async function runDaemon(repo, origin) {
   };
   let hidden = /* @__PURE__ */ new Map();
   let hiddenKey = "";
-  const indexStamp = () => {
-    const index = statSync5(join10(repo.gitDir, "index"), { throwIfNoEntry: false });
-    return [index?.ino, index?.mtimeMs, index?.size].join();
-  };
   const gitWrites = () => readdirSync3(repo.gitDir).some((name) => {
     const lock = /index.*\.lock$/.test(name) && statSync5(join10(repo.gitDir, name), { throwIfNoEntry: false });
     return lock && lock.size === 0 && Date.now() - lock.mtimeMs < 6e4;
   });
-  const rulesOf = (paths) => gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync6(join10(repo.gitDir, "info", "sparse-checkout")) ? indexStamp() : ""}`;
+  const rulesOf = (paths) => gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync6(join10(repo.gitDir, "info", "sparse-checkout")) ? indexStamp(repo.gitDir) : ""}`;
   let lookAgain = null;
   const findHidden = async (paths) => {
     const missing = [...new Set(paths)].filter((path) => !existsSync6(join10(repo.root, path))).sort();
-    const key3 = [head, missing.length ? indexStamp() : "", ...missing].join("\0");
+    const key3 = [head, missing.length ? indexStamp(repo.gitDir) : "", ...missing].join("\0");
     if (key3 === hiddenKey) return;
     const away = await hiddenFiles(repo.root, missing);
     if (!away) return;
@@ -6487,7 +6510,7 @@ async function runDaemon(repo, origin) {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
-      const index = indexStamp();
+      const index = indexStamp(repo.gitDir);
       const look2 = lookAtHead();
       const asked2 = treeStatus(repo.root);
       const refs = branchRefs(repo.root);
@@ -6549,7 +6572,7 @@ ${state2}`;
       wasCut = cut;
       const { hunks: read2, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && complete && !cut && latest === state2 && !existsSync6(join10(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, away, hunks: read2 } : null;
+      diffed = tracked && complete && !cut && latest === state2 && !existsSync6(join10(repo.gitDir, "index.lock")) && indexStamp(repo.gitDir) === index ? { key: key3, files, gone, away, hunks: read2 } : null;
       const hunks = new Map(read2);
       if (taken2.length > 0) {
         const loose = new Set(untracked);
