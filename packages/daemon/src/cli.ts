@@ -640,6 +640,7 @@ async function decide(args: string[]): Promise<void> {
   const result = await request<DecideResult>(daemon, 'POST', '/decide', { node: query, text: words.join(' ') }, 15_000);
   if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? 'unknown error'}`);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
+  if (result.before) console.log(`${result.before}\ncoop: that was recorded before yours, and no session here had been shown it. If the two do not fit together, say so in your final answer.`);
 }
 
 async function listDecisions(args: string[]): Promise<void> {

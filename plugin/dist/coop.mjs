@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+9fef3ce6dd" : "dev";
+var BUILD = true ? "2.0.9+e334217012" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7145,7 +7145,12 @@ ${state2}`;
     const failed = await askRelay(id, { t: "decide", id, node, text: body, commit: await headCommit(repo.root) ?? "" });
     if (failed) return { ok: false, error: failed };
     for (const s of sessions.values()) for (const one of [s, ...s.subagents?.values() ?? []]) one.seen.add(`decision|${id}`);
-    return { ok: true, node, id };
+    const { path, symbol } = splitNodeId(node);
+    const heard = /* @__PURE__ */ new Set(["decision-rule", ...[...sessions.values()].flatMap((s) => [...s.seen]), `decision|${id}`]);
+    const told = { ...newSessionState(), seen: new Set(heard) };
+    const before = noteDecisions(told, await decisionHits(told, path, symbol ? [symbol] : null, false, sleep2(TRIAL_WAIT_MS)), serverNow());
+    for (const seen of told.seen) if (!heard.has(seen)) for (const s of sessions.values()) s.seen.add(seen);
+    return { ok: true, node, id, ...before ? { before } : {} };
   };
   const forgetDecision = async (prefix) => {
     const matches = [...decisions.keys()].filter((id2) => prefix.length >= 4 && id2.startsWith(prefix));
@@ -11038,6 +11043,8 @@ async function decide(args) {
   const result = await request(daemon, "POST", "/decide", { node: query, text: words.join(" ") }, 15e3);
   if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? "unknown error"}`);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
+  if (result.before) console.log(`${result.before}
+coop: that was recorded before yours, and no session here had been shown it. If the two do not fit together, say so in your final answer.`);
 }
 async function listDecisions(args) {
   const { flags, rest } = parseArgs(args, [], ["--json"]);

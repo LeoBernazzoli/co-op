@@ -111,6 +111,17 @@ test('one step away in the same file counts too, and what is further off does no
   assert.equal((await editing(bob, 'bob-3c', CLOCK, 'return String(n);')).stdout, '', 'once per session');
 });
 
+test('who records one about code that a teammate decided about is shown that decision, when no session here was', async () => {
+  const first = await alice.coop('decide', `${CLOCK}#zone`, 'Minutes from UTC.');
+  assert.doesNotMatch(first.stdout, /before yours/, 'nothing was decided about it');
+  await listed(bob, 'zone', /UTC/);
+  await bob.hook('SessionStart', { session: 'bob-beside' });
+  const second = await bob.coop('decide', `${CLOCK}#zone`, 'Hours from UTC.');
+  assert.match(second.stdout, /recorded for src\/clock\.ts#zone\.[^\n]*\ncoop: decision about `zone` in src\/clock\.ts \(by alice, moments ago\): "Minutes from UTC\."\ncoop: that was recorded before yours, and no session here had been shown it\./);
+  assert.doesNotMatch((await bob.coop('decide', `${CLOCK}#zone`, 'Never negative.')).stdout, /before yours/, 'told by now, and the other one is its own');
+  assert.match(context(await read(bob, 'bob-beside', TOOLBAR)), /decision about `Toolbar`/, 'what another session here heard is still news to this one');
+});
+
 test('files the graph cannot read still carry decisions, per file', async () => {
   const recorded = await alice.coop('decide', README, 'Documentation is written in English.');
   assert.match(recorded.stdout, /recorded for README\.md/);

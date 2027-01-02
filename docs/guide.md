@@ -1383,6 +1383,7 @@ The plugin ships a skill (`coop:board`) that tells the agent when to record one 
 
 - An agent that reads the file, or edits that code or code that uses it or is used by it, sees it once per session, as attributed information. It carries its author, how long ago it was recorded, and how many commits touched the file since.
 - A decision about a whole file is shown only to who reads or edits that file. To reach the code that uses a declaration, record it on the declaration.
+- Who records one about code that already has decisions, which no session in that checkout was shown, sees those in the answer of `coop decide`. co-op does not judge whether they agree.
 - The first time in a session, the agent is told that a decision records a choice already made. When its change goes against one, it is not to stop and ask. It is to finish in a way that merges, and to say so in its final answer.
 
 **How long it counts**
