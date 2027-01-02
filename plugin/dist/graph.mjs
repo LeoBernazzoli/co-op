@@ -5792,7 +5792,8 @@ function exportsOf(root, info2, locals) {
 function usesOf(root, info2, locals, unclear, repoGlob, globs) {
   const found = /* @__PURE__ */ new Map();
   const heirs = [];
-  const own = /* @__PURE__ */ new Set([...unclear, ...info2.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf(".") + 1))]);
+  const starred = globs.some((path) => path.some(capital));
+  const own = /* @__PURE__ */ new Set([...unclear, ...info2.symbols.flatMap(({ name: name2 }) => starred || !name2.includes(".") ? [name2.slice(name2.lastIndexOf(".") + 1)] : [])]);
   for (const node of root.descendantsOfType(["type_parameter", "const_parameter"])) own.add(node?.childForFieldName("name")?.text ?? "");
   const glob = globs.length === 1 && !/^(std|core|alloc)$/.test(globs[0][0] ?? "") && !globs[0].some(capital) ? globs[0] : void 0;
   if (glob) {
