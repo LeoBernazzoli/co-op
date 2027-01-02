@@ -1025,16 +1025,24 @@ export function attributesOf(root: string, paths: string[]): string {
   }).join('|');
 }
 
-/** What .gitattributes says of merging a file, by `root|path`, for as long as those that count for it are as they were (`state`). */
-const mergeAttributes = new Map<string, { state: string; value: Promise<string> }>();
+/** What .gitattributes says of merging a file and of who writes it, by `root|path`, for as long as those that count for it are as they were (`state`). */
+const mergeAttributes = new Map<string, { state: string; values: Promise<string[]> }>();
 
-/** The `merge` attribute of a file: `union`, `unset` (`-merge` and `binary`: git merges no line of it), `unspecified`, or a driver's name. */
-export async function mergeAttribute(root: string, path: string): Promise<string> {
+const attributes = (root: string, path: string): Promise<string[]> => {
   const state = attributesOf(root, [path]);
   const key = `${root}|${path}`;
   let known = mergeAttributes.get(key);
-  if (known?.state !== state) mergeAttributes.set(key, (known = { state, value: tryGit(root, ['check-attr', '-z', 'merge', '--', path]).then((out) => out?.split('\0')[2] ?? '') }));
-  return known.value;
+  if (known?.state !== state) mergeAttributes.set(key, (known = { state, values: tryGit(root, ['check-attr', '-z', 'merge', 'linguist-generated', '--', path]).then((out) => out?.split('\0') ?? []) }));
+  return known.values;
+};
+
+/** The `merge` attribute of a file: `union`, `unset` (`-merge` and `binary`: git merges no line of it), `unspecified`, or a driver's name. */
+export const mergeAttribute = async (root: string, path: string): Promise<string> => (await attributes(root, path))[2] ?? '';
+
+/** Whether a tool writes the file, as GitHub is told it (`linguist-generated`); undefined when nothing is said of it. */
+export async function generatedAttribute(root: string, path: string): Promise<boolean | undefined> {
+  const value = (await attributes(root, path))[5] ?? '';
+  return /^(set|true)$/.test(value) ? true : /^(unset|false)$/.test(value) ? false : undefined;
 }
 
 /** The files that these `<commit>:<path>` name, null for one that is not there, by one git process. Null when it cannot be told. */
