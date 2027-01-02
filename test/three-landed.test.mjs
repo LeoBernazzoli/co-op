@@ -367,8 +367,18 @@ test('in a shallow clone, which no fetch brings the start of an older branch, a 
   await w.commit(bob);
   await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(rate)'));
   await git(clone, 'fetch', '-q', 'origin');
-  await waitFor(async () => /src\/flow\.ts as you have it now would not merge with alice's unmerged version: 1 conflict/.test(await said(bob)), { what: 'the conflict' });
+  let heard = '';
+  await waitFor(async () => /src\/flow\.ts as you have it now would not merge with alice's unmerged version: 1 conflict/.test((heard = await said(bob))), { what: 'the conflict' });
   assert.match((await bob.coop('merge-check', FLOW)).stdout, /1 conflict\n[^]*load\(tax\)[^]*load\(rate\)/);
+  // A plain fetch was run above and changes nothing, however often: the command that co-op names has to bring that start.
+  const adopt = () => bob.coop('adopt', '--all', '--from', 'alice');
+  const command = /^coop: cannot find a common base with alice: git (.+) and try again\n$/.exec((await adopt()).stderr)?.[1] ?? '';
+  assert.ok(heard.includes(FIRST.replace('git fetch', `git ${command}`)), heard);
+  await git(clone, ...command.split(' '));
+  assert.match((await adopt()).stderr, /your version of src\/flow\.ts does not merge cleanly with alice's/);
+  await w.write(bob, FLOW, FILES[FLOW]);
+  const { code, stderr } = await adopt();
+  assert.equal(code, 0, stderr);
 });
 
 test('work of which most lines are on their main, but not in that place, not all of it or no longer, still conflicts with what they made of it (#409)', async (t) => {

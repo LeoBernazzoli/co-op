@@ -584,6 +584,10 @@ async function fetchMain(root) {
   const remote = await mainRemote(root);
   return remote === "origin" ? "git fetch" : `git fetch ${remote}`;
 }
+async function fetchStart(root) {
+  const fetch = await fetchMain(root);
+  return (await tryGit(root, ["rev-parse", "--is-shallow-repository"]))?.trim() === "true" ? fetch.replace("fetch", "fetch --unshallow") : fetch;
+}
 async function forkNote(root, key2) {
   const [origin, upstream, project] = await Promise.all([remoteKey(root, "origin"), remoteKey(root, "upstream"), projectOf(root)]);
   if (!origin) return null;
@@ -1420,7 +1424,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+9e4ea16986" : "dev";
+var BUILD = true ? "2.0.9+1b17fec82f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7804,7 +7808,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return { ...answer, text: text2, ...versions.length ? { under: versions } : {} };
     } catch (error) {
       log(`could not rebuild ${peer.user}'s ${path}: ${String(error)}`);
-      return { ...answer, ok: false, text: "", error: `${peer.user}'s ${path} is too large to be sent whole, and what changed in it does not apply to main as this checkout knows it: ${await fetchMain(repo.root)}` };
+      return { ...answer, ok: false, text: "", error: `${peer.user}'s ${path} is too large to be sent whole, and what changed in it does not apply to main as this checkout knows it: ${await fetchStart(repo.root)}` };
     }
   };
   const askCode = (peer, path, symbol, want, toMerge = want === "adopt", late, limit = CODE_TIMEOUT_MS) => {
@@ -8077,7 +8081,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own.branch).some((one) => one.path === path))) return;
     for (const peer of those) {
       const base = theirVersions.get(`${peer.clientId}|${path}`)?.reply.base;
-      if (base && sharedSnapshot(path, peer) === void 0 && !await commonBase(repo.root, ownFork, base)) return `coop: first run \`${await fetchMain(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
+      if (base && sharedSnapshot(path, peer) === void 0 && !await commonBase(repo.root, ownFork, base)) return `coop: first run \`${await fetchStart(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
     }
   };
   const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {
@@ -9240,7 +9244,7 @@ ${toLf(theirs.text)}
         }
         return void 0;
       };
-      const noCommonBase = async () => fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who3);
+      const noCommonBase = async () => fail(`cannot find a common base with ${peer.user}: ${await fetchStart(repo.root)} and try again`, who3);
       const got = /* @__PURE__ */ new Map();
       let bytes = 0;
       const skipped = [];
