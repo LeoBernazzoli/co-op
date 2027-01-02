@@ -575,6 +575,8 @@ interface Trunk {
   /** The commit that branch is at. */
   tip: string | null;
   base: string;
+  /** Of a release branch: the commit that the main it was made from is at. */
+  cutFrom?: string;
 }
 /** The last answer, by the commits it was worked out from: this is asked at every scan and hook. */
 let lastTrunk: { key: string; trunk: Trunk } | null = null;
@@ -593,7 +595,7 @@ export function merging(root: string): string[] {
 }
 
 /**
- * The main branch, or `develop` or another with a main's name when this checkout forked from that. Which one is told by their first-parent
+ * The main branch, or `develop`, a release branch or another with a main's name when this checkout forked from that. Which one is told by their first-parent
  * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
  * from main and merged into develop to be tried there is not on that history, so it still counts against main.
  * Null when there is no commit at all. `knownHead`: HEAD, `knownRefs`: `branchRefs`, when these are being asked for already.
@@ -604,12 +606,18 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
   const remoteHead = `refs/remotes/${remote}/HEAD`;
   const [mainRefs, developRefs] = [refsOf(remote, ['main', 'master', 'trunk']), refsOf(remote, ['develop', 'dev'])];
   const wanted = [remoteHead, ...mainRefs, ...developRefs];
+  const release = `refs/remotes/${remote}/release`;
+  const releaseRefs = [release, `${release}s`, `${release}-*`];
   const [head, refs] = await Promise.all([
     knownHead ?? headCommit(root),
-    knownRefs ?? tryGit(root, [...REFS, ...wanted]),
+    knownRefs ?? tryGit(root, [...REFS, ...wanted, ...releaseRefs]),
   ]);
   if (!head) return null;
-  const listed = (refs ?? '').split('\n').filter((line) => wanted.includes(line.split(' ', 1)[0] as string)).join('\n');
+  // A branch that is itself called so may be the preparation of a release: a change like any other, until it is merged.
+  const itself = `refs/remotes/${remote}/${branchOnDisk(findRepo(root)?.gitDir ?? '')}`;
+  const isRelease = (ref: string): boolean => ref.startsWith(release) && /^(?:s?\/|-)./.test(ref.slice(release.length)) && ref !== itself;
+  const counts = (ref: string): boolean => wanted.includes(ref) || isRelease(ref);
+  const listed = (refs ?? '').split('\n').filter((line) => counts(line.split(' ', 1)[0] as string)).join('\n');
   // What main brings in a merge that is not committed yet is not this checkout's change.
   const heads = [head, ...merging(root)];
   const key = `${heads}\n${listed}`;
@@ -668,6 +676,19 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
   }
   // Not remembered: in a shallow clone a fetch can bring the common commit without moving any branch.
   if (!trunk.base) return { ...trunk, base: head };
+  // A fix for a release goes there: what only that branch has is not this checkout's change, and a teammate on main is not to take it along.
+  const onto = trunk.tip;
+  const first = onto && trunk.base !== head && [...tips.keys()].some(isRelease) ? (await tryGit(root, ['rev-list', '--first-parent', `${onto}..${head}`]))?.trim().split('\n').pop() : '';
+  const having = first ? await tryGit(root, ['for-each-ref', '--sort=version:refname', '--format=%(refname)', `--contains=${first}`, ...releaseRefs]) : '';
+  let least = Infinity;
+  for (const ref of (having ?? '').split('\n').filter((name) => isRelease(name) && tips.has(name))) {
+    const tip = tips.get(ref) as string;
+    // Only merged there, as into a staging branch, it still counts against main. Of a release made from another, the nearer one.
+    const here = await leftAt(tip, ['--exclude-first-parent-only', `^${head}`]);
+    if (!here || (await gitResult(root, ['merge-base', '--is-ancestor', here, onto as string])).code !== 1) continue;
+    const ahead = Number(await tryGit(root, ['rev-list', '--count', `${tip}..${head}`]));
+    if (ahead < least) [least, trunk] = [ahead, { ref, tip, base: await mergeBase(tip), cutFrom: onto as string }];
+  }
   lastTrunk = { key, trunk };
   return trunk;
 }
@@ -677,6 +698,18 @@ export const baseCommit = async (root: string): Promise<string | null> => (await
 
 /** The main branch, or the develop this checkout forked from, as last seen on the remote; else the local one. */
 export const mainRef = async (root: string): Promise<string | null> => (await trunkOf(root))?.ref ?? null;
+
+/**
+ * Whether a branch that started at `base` goes to another one than `trunk`, which is not to get its work with a fix: to main where this is a release, to develop where
+ * this is main. By the commits that one has on its own first-parent history, as in `trunkOf`. `refs`: `branchRefs`.
+ */
+export async function startsElsewhere(root: string, { ref, cutFrom }: Pick<Trunk, 'ref' | 'cutFrom'>, base: string, refs: string): Promise<boolean> {
+  const isOwn = async (of: string, other: string): Promise<boolean | undefined> => (await tryGit(root, ['rev-list', '--first-parent', of, '--exclude-first-parent-only', `^${other}`]))?.includes(base);
+  if (!ref) return false;
+  if (cutFrom) return (await isOwn(ref, cutFrom)) === false;
+  for (const develop of refsOf(await mainRemote(root), ['develop', 'dev'])) if (develop !== ref && refs.includes(`${develop} `) && (await isOwn(develop, ref))) return true;
+  return false;
+}
 
 /** How long the paths on one command line may be together: Windows takes 32,767 characters for all of it. */
 const MAX_PATHS_LENGTH = 24_000;

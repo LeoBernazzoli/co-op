@@ -445,6 +445,20 @@ test('a trial made while git has written the files of another branch and not mov
   assert.match(await says('new'), /\(your line 12\)/);
 });
 
+test('a conflict that moved to other lines on one branch is no news, and a new session hears where it is now (#343)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const file = join(alice.clone, FILE);
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,').replace('  row30,', '  theirs,') });
+  const says = async (session) => JSON.stringify((await alice.hook('Stop', { session })).json) + (await told(alice, { tool: 'Bash', session }));
+  writeFileSync(file, START.replace('  row10,', '  mine,'));
+  assert.match(await says('one'), /would not merge[^.]*\(your line 12\)/);
+  writeFileSync(file, START.replace('  row30,', '  mine,'));
+  assert.doesNotMatch(await says('one'), /your line/);
+  const second = await says('two');
+  assert.match(second, /would not merge[^.]*\(your line 32\)/);
+  assert.doesNotMatch(second, /your line 12/);
+});
+
 test('the end of a conflict that only a stop told of is news, though the end of an earlier one was told (#343)', async (t) => {
   const { alice, teammate } = await setup(t, { [FILE]: START });
   const file = join(alice.clone, FILE);
