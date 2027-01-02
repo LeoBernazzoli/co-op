@@ -5146,7 +5146,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const problem =
           unsafe ??
           (inner.some((folder) => nameOnDisk(repo, join(repo.root, path))?.startsWith(folder)) ? 'is in another repository or worktree inside this checkout: coop only writes files that are part of the repository' : null) ??
-          (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ??
+          (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with ${mainName}, once their branch is merged` : null) ??
           (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ??
           // Git does not say it of a file in a submodule, where neither a diff nor a commit of this repository would show what is written.
           (ignored === null ? 'is in a submodule, or git cannot say whether it ignores it: coop only writes files that are part of the repository' : null) ??
