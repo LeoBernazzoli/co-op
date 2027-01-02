@@ -426,6 +426,8 @@ async function nextBoard(r: Link): Promise<string | null> {
   return now && now !== r.key ? now : null;
 }
 
+const OWN_FORK = "if this is your own fork of your team's repository, run `git remote add upstream <the address of that repository>` and `git fetch upstream`, then coop status again: its fork: line says what is missing";
+
 /** `fork`: the `fork:` line, when the caller shows it below this one. */
 async function connection(r: Link, fork?: string | null): Promise<string> {
   if (r.connected) return `connected to ${r.server}`;
@@ -442,7 +444,7 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
   if (/start a new session/.test(note ?? '')) return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? 'below' : 'of coop status'})`;
   if (refused && (await nextBoard(r))) return `NOT connected to ${r.server}: ${r.relayProblem} (its origin was set or changed since co-op started here: start a new ${agent} session)`;
   // Opened to their own fork, they would be connected with nobody else there (#1050).
-  const ownFork = note || r.key?.startsWith('root:') ? '' : `; if this is your own fork of your team's repository, run \`git remote add upstream <the address of that repository>\` and \`git fetch upstream\`, then coop status again: its fork: line says what is missing`;
+  const ownFork = note || r.key?.startsWith('root:') ? '' : `; ${OWN_FORK}`;
   const fix = /^no invite or team token/.test(r.relayProblem)
     ? `; set ${set}, ${then}`
     : /wrong team token/.test(r.relayProblem)
@@ -1248,7 +1250,8 @@ async function restack(args: string[]): Promise<void> {
 async function status(args: string[]): Promise<void> {
   parseArgs(args, [], [], 0);
   const r = await board();
-  const fork = await forkOf(r);
+  // A fork without the project as a remote: nothing here says that it is one.
+  const fork = (await forkOf(r)) ?? (r.connected && !r.peers.length && !r.key?.startsWith('root:') ? `nobody else is on this board now; ${OWN_FORK}` : null);
   const option = agentHere() === 'Claude Code' ? 'the plugin option share_code (/plugin configure coop@coop)' : '"share_code": true in ~/.coop/config.json';
   // A colleague's invite works too, under their name: only this line shows it.
   const git = (r.connected && (await gitUserName(process.cwd()))) || r.user;

@@ -453,12 +453,12 @@ export interface Project {
   remote: string;
 }
 
-/** `board` in a `.coop.json` whose `forks` list the repository `origin`; else null. */
-function boardFor(origin: string, json: string | null): string | null {
+/** `board` in a `.coop.json` whose `forks` list the repository `origin`, or any when that is null; else null. */
+function boardFor(origin: string | null, json: string | null): string | null {
   try {
     const { board, forks } = JSON.parse((json ?? '{}').replace(/^\uFEFF/, '')) as { board?: unknown; forks?: unknown };
     if (typeof board !== 'string' || !Array.isArray(forks)) return null;
-    return forks.some((fork) => typeof fork === 'string' && writtenAddress(fork.trim()) === origin) ? writtenAddress(board.trim()) : null;
+    return !origin || forks.some((fork) => typeof fork === 'string' && writtenAddress(fork.trim()) === origin) ? writtenAddress(board.trim()) : null;
   } catch {
     return null;
   }
@@ -550,7 +550,11 @@ export async function forkNote(root: string, key: string | null): Promise<string
     }
     return `on its own board, not on that of ${upstream} (remote upstream). To share that one, .coop.json on the project's main must have "board": "${upstream}" and "forks": ["${origin}"]; then git fetch upstream and start a new session`;
   }
-  return listed && listed !== origin && listed !== key ? "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git remote add upstream <the project's address>, git fetch upstream, and start a new session" : null;
+  if (listed && listed !== origin && listed !== key) return "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git remote add upstream <the project's address>, git fetch upstream, and start a new session";
+  const theirs = boardFor(null, here);
+  return theirs && theirs !== origin && theirs !== key
+    ? `the .coop.json here lists the forks of a project, and not this one. To be on the project's board: have "${origin}" added to "forks" on the project's main, then git remote add upstream <the project's address>, git fetch upstream, and start a new session. If this is the project itself, "board" there must be "${origin}"`
+    : null;
 }
 
 /** What identifies "the same repository" across machines: the project a fork belongs to, else the origin URL, else the root commit. */
