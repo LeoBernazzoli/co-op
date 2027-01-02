@@ -667,3 +667,8 @@ test('shell examples avoid trailing comments that interactive zsh treats as argu
     }
   }
 });
+
+test('a code reply keeps only the string under versions it was sent', () => {
+  const reply = sanitizeCodeReply({ id: 'reply-1234', ok: true, text: 'body', under: [123, null, { x: 1 }, 'real'] });
+  assert.deepEqual(reply.under, ['real']);
+});
