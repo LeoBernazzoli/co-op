@@ -3786,10 +3786,12 @@ test('what one daemon read of the code is not parsed again by the next, in anoth
   // First in a worktree, in whose clone co-op never ran.
   const own = join(main, '.git/worktrees/tree/coop');
   mkdirSync(own);
-  // In a clone of another user it leaves nothing: the next one parses all.
-  const user = process.getuid && t.mock.method(process, 'getuid', () => -1);
-  await start(tree, dirname(own));
-  user?.mock.restore();
+  // In a clone of another user it leaves nothing: the next one parses all. Windows does not tell whose it is.
+  if (process.getuid) {
+    const user = t.mock.method(process, 'getuid', () => -1);
+    await start(tree, dirname(own));
+    user.mock.restore();
+  }
   const first = await start(tree, dirname(own));
   assert.equal(first.parsed.length, 122);
   assert.notDeepEqual(first.read[120].symbols, first.read[121].symbols);
