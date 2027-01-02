@@ -4799,6 +4799,42 @@ test("TypeScript, JavaScript: a name used in import('./map').then(...) is told w
   ]) assert.deepEqual(await use(code), [], code);
 });
 
+test('Python: a field read on self.order is told, where the class body gives order its type', async (t) => {
+  const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
+  const files = { 'shop/__init__.py': '', 'shop/order.py': order, 'shop/other.py': 'class Other:\n    total: int\n' };
+  const use = (text) => told(t, files, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/mail.py', `from .order import Order\nfrom .other import Other\n\n\n${text}\n`);
+  const mail = (body, line, decorator = '') => `class Mail:\n    ${body}\n\n    ${decorator ? decorator + '\n    ' : ''}def text(self):\n        ${line}`;
+  // As today.
+  assert.deepEqual(await use('def text(order: Order):\n    return order.total'), ['Order.total']);
+  for (const text of [
+    mail('order: Order', 'return self.order.total'),
+    mail('order: Order', 'return self.order.total', '@property'),
+    mail('order: Order | None = None', 'return self.order.total'),
+    mail('order: Order', 'return [self.order.total + n for n in range(3)]'),
+    mail('orders: list[Order]', 'return sum(one.total for one in self.orders)'),
+    mail('orders: list[Order]', 'for one in self.orders:\n            print(one.total)'),
+    `@dataclass\n${mail('order: Order', 'return self.order.total')}`,
+  ]) assert.deepEqual(await use(text), ['Order.total'], text);
+  // Another type, or one that the text does not tell.
+  for (const text of [
+    mail('order: Other', 'return self.order.total'),
+    mail('order = None', 'return self.order.total'),
+    mail('order = Order()', 'return self.order.total'),
+    mail('order: Order', 'return [self.order.total for self in others]'),
+    mail('order: Order', 'self = other\n        return self.order.total'),
+    mail('order: Order', 'return self.order.total', '@staticmethod'),
+    mail('order: Order', 'return self.order.total', '@classmethod'),
+    mail('order: Order', 'return self.order.total', '@outer\n    @staticmethod'),
+    mail('order: Order', 'return self.order.note'),
+    mail('order: Order', 'return self.order.parent.total'),
+    mail('orders: list[Order]', 'return self.orders.total'),
+    mail('order: Order', 'return self.order.total if hasattr(self.order, "total") else 0'),
+    mail('order: Order\n\n    @property\n    def order(self): ...', 'return self.order.total'),
+    mail('order: Order', 'class Line:\n            def text(self):\n                return self.order.total'),
+    `order: Order = load()\n\n\n${mail('size: int', 'return self.order.total')}`,
+  ]) assert.deepEqual(await use(text), [], text);
+});
+
 test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an annotation say the type of a value', async (t) => {
   const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
   const use = (body) => told(t, { 'shop/__init__.py': '', 'shop/order.py': order }, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/routes.py', `import typing\nfrom typing import Annotated, Literal, Optional, Tuple\n\nfrom .order import Order\n\n\n${body}\n`);
@@ -4883,4 +4919,45 @@ test('Python: an import in `with suppress(ImportError)` is no break, nor one tha
     'with suppress(ImportError):\n    import fastjson\nfrom .fast import total',
     'with suppress(ImportError):\n    import fastjson\n\ndef f():\n    from .fast import total',
   ]) assert.deepEqual(await use(code), ['total'], code);
+});
+
+test('an import of a built file by its path leads to what it is built from (#1038)', async (t) => {
+  const set = 'export function run() {}\n';
+  const files = {
+    'packages/nodes/package.json': '{ "name": "@shop/nodes", "main": "dist/index.js" }',
+    'packages/nodes/src/index.ts': '',
+    'packages/nodes/src/items/set.ts': set,
+    'packages/plain/package.json': '{ "name": "plain" }',
+    'packages/plain/items/set.ts': set,
+    // Here `dist` is in git.
+    'packages/kept/package.json': '{ "name": "kept" }',
+    'packages/kept/dist/set.js': set,
+    'packages/kept/src/set.ts': set,
+  };
+  const use = (path, from, source) => told(t, files, { [source]: 'export function start() {}\n' }, path, `import { run } from '${from}';\nrun();\n`);
+  const [nodes, plain] = ['packages/nodes/src/items/set.ts', 'packages/plain/items/set.ts'];
+  for (const [path, from, source] of [
+    ['packages/nodes/test/set.test.ts', '../dist/items/set.js', nodes],
+    ['packages/nodes/test/set.test.ts', '../dist/items/set', nodes],
+    ['packages/nodes/test/deep/set.test.ts', '../../dist/esm/items/set.js', nodes],
+    ['packages/nodes/test/set.test.ts', '../dist/cjs/items/set.js', nodes],
+    ['apps/web/page.ts', '@shop/nodes/dist/items/set', nodes],
+    ['apps/web/page.ts', '@shop/nodes/dist/items/set.js', nodes],
+    ['packages/plain/test/set.test.ts', '../dist/items/set.js', plain],
+    ['apps/web/page.ts', 'plain/dist/items/set', plain],
+    ['apps/web/page.ts', 'kept/dist/set.js', 'packages/kept/dist/set.js'],
+  ]) assert.deepEqual(await use(path, from, source), ['run'], `${from} in ${path}`);
+  assert.deepEqual(await use('apps/web/page.ts', 'kept/dist/set.js', 'packages/kept/src/set.ts'), [], 'the file that is there comes first');
+  assert.deepEqual(await use('packages/nodes/test/set.test.ts', '../mydist/items/set.js', nodes), []);
+
+  // A guess is never a reason to say that an import is broken: the build may take a file that moved from its new place.
+  const resolve = (from, specifier, among = Object.keys(files), sure = false) => resolveAmong(from, specifier, new Set(among), { baseUrl: null, paths: [] }, undefined, sure);
+  const sure = (specifier) => resolve('packages/nodes/test/set.test.ts', specifier, undefined, true);
+  assert.equal(sure('../dist/items/set.js'), null);
+  assert.equal(sure('../src/items/set.js'), nodes);
+
+  for (const built of ['set.mjs', 'set.cjs', 'set.d.ts']) assert.equal(resolve('packages/nodes/test/set.test.ts', `../dist/items/${built}`), nodes, built);
+  assert.equal(resolve('test/a.test.ts', '../dist/a.js', ['a.ts', 'src/a.ts']), 'src/a.ts', 'in the root, and `src/` first');
+  assert.equal(resolve('test/a.test.ts', '../dist/esm/a.js', ['src/a.ts', 'src/esm/a.ts']), 'src/esm/a.ts', 'a folder of the sources with that name');
+  assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
 });

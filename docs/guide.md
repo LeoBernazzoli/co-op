@@ -328,7 +328,7 @@ coop plan [user] [--full]          what the others intend to do
 coop graph <file|file#Symbol|Symbol>   a declaration: what it uses, what uses it, who is on it or next to it
 coop decisions [file|file#Symbol|Symbol]   choices already made about that code
 coop show <file|file#Symbol> [--from user] [--diff] [--all]   a teammate's unmerged version, if they share it; --all: a long one whole
-coop merge-check [file] [--from user]  a trial merge of your changed files with theirs: each conflict, both sides
+coop merge-check [file] [--from user] [--exit-code]  a trial merge of your changed files with theirs: each conflict, both sides (--exit-code: 0 merges, 1 conflict, 2 not known)
 coop adopt <file>... --from <user> [--no-deps] build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust; --no-deps: without those)
 coop adopt --all --from <user>     build on their unmerged version of the files they changed
     --from <user>:<branch>         the same commands, when that person has several checkouts
@@ -638,7 +638,14 @@ A stop is still never a lock: the same edit sent again goes through and she is t
 
 co-op tries the merge again after every change, on either side, made by any means. An agent is told when its file stops merging with hers and where, when it conflicts in more places, when either of them deletes it or puts it back while it conflicts, and when it merges again.
 
-- **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict, and marks the lines that are not your change but `main`'s (`main's`) or of a version you took (`carol's, as you took it`). Of a file that one of you deleted or moved it waits longer than a note does for git to tell whether the change is carried over, and says "not tried" when git still has not.
+- **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict, and marks the lines that are not your change but `main`'s (`main's`) or of a version you took (`carol's, as you took it`). Of a file that one of you deleted or moved it waits longer than a note does for git to tell whether the change is carried over, and says "not tried" when git still has not. With `--exit-code` (for scripts and hooks, also with `--json`), it ends with `0` when all that was tried merges (or there is nothing to try), `1` when a change of yours conflicts (`main's` and `as you took it` do not count), and `2` when that is not known (the relay is not connected, a file was not tried, or something else went wrong):
+
+  ```sh
+  #!/bin/sh
+  # .git/hooks/pre-push: a conflict stops the push, and a relay that is away does not
+  coop merge-check --exit-code
+  [ $? -ne 1 ]
+  ```
 - **Part of your branch is on `main` already, squashed or rebased, you went on on the same branch, and she changed that part since.** The two changes fit, but git conflicts once her branch is on `main` and yours has not merged `main` before that. No edit is stopped for it. The note at the edit and `coop merge-check` say that the file merges "once you have merged main", with the command. Your agent is told of it once, also when she makes her change later. On her side they say "once they have merged main": there is nothing for her to do.
 - **A shell command wrote, moved or deleted the file** (`cat > file`, `sed -i`, a script). Nothing stops it before. If the file then conflicts with hers, the answer to that same command says so, as after an edit. When that takes longer than 1.2 seconds, or the command changed more than twelve files that teammates change too, it is told after a later call. With a teammate who shares no code nothing can be tried: your agent is told that both are changing the same code, for at most four files at a time, and so is theirs.
 - **Both wrote the same lines, and both are still at work.** One of the two is told to build on the other's version. The other one is told to leave its change as it is and go on, and to build on hers only if the conflict is still there when the rest of its task is done. Which of two checkouts goes on is always the same. Someone who changed no file for a minute does not count as at work.
@@ -991,7 +998,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **Python**
 
-- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `alias_generator`, or an `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` or a `tuple[Loan, ...]` in a `for`, or a value made by it (`loan = Loan(...)`). A type inside `Annotated[Loan, ...]`, `Optional[Loan]` or quotes (`list["Loan"]`) is read as that type. Or they are given to it by name (`Loan(due=...)`).
+- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `alias_generator`, or an `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` or a `tuple[Loan, ...]` in a `for`, or a value made by it (`loan = Loan(...)`). In a method this includes `self.loan.due` and `loan.due` in a `for loan in self.loans` when the class body declares `loan: Loan` or `loans: list[Loan]`, respectively. A type inside `Annotated[Loan, ...]`, `Optional[Loan]` or quotes (`list["Loan"]`) is read as that type. Or they are given to it by name (`Loan(due=...)`).
 - Methods and attributes of an imported class that has no base class and no decorator: `loan.renew()`, and `loan.due` where a method of the class sets `self.due`. They are read on the same values as the fields above, or on the class itself (`Loan.parse(text)`).
 - Members and methods of an imported enum, read on the enum itself: `Status.ACTIVE`. Its only base is `Enum`, `IntEnum`, `StrEnum`, `Flag` or `IntFlag` of the standard library, alone or with `str` or `int` beside it.
 - The parameters a function now requires or no longer has, against what each call gives by position and by name. Of a class they are those of its own `__init__`: `Loan(book, days=3)`.
@@ -1315,7 +1322,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 - After those, it looks for a package of the repository by its name (`@acme/ui`, from any `package.json` below the root). The import leads to the file its `exports`, `types` or `main` name. When that file is built and not in git, it leads to the package's `src/index` or `index`.
 - An import of `@acme/ui` leads nowhere when the nearest `package.json` that asks for it does so by a version or a tag (`^2.0.0`, `latest`) and is in no workspace with it, as in an example: the published version is installed there, and its code here is not looked at. Workspaces are read from `workspaces` in a `package.json` and `packages:` in a `pnpm-workspace.yaml`. Where co-op cannot read them, or the package is `private`, the import leads to the one here.
 - `@acme/ui/button` leads also to `button` in the package's folder.
-- When none of these is there, the import leads to what the built file is named after: for `dist/forms/button.js` that is `src/forms/button`, or else `forms/button` in the package's folder. Last comes `button` in the package's `src/`.
+- When none of these is there, the import leads to what the built file is named after: for `dist/forms/button.js` that is `src/forms/button`, or else `forms/button` in the package's folder. Last comes `button` in the package's `src/`. An import that has the path of the built file itself (`../dist/forms/button.js`, `@acme/ui/dist/forms/button`) leads to the same two places when that file is not in git, also from `dist/esm/` and `dist/cjs/`.
 - A name that starts with a `#` (`#lib/money`) leads to the file that `imports` names in the nearest `package.json` above the file, the one in the root included.
 
 **Python**

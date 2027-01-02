@@ -922,7 +922,6 @@ test('a message with fields of the wrong type ends its own connection at most', 
       { t: 'overlap', path: 'a.ts', peerClientId: odd },
       { t: 'code-request', to: odd, ...code },
       { t: 'code-reply', to: odd, ...code },
-      { t: 'code-reply', to: 'client-000001', ...code, under: [odd] },
     ]) {
       const client = await join1x(t, relay, { token });
       client.send(message);
@@ -930,7 +929,7 @@ test('a message with fields of the wrong type ends its own connection at most', 
       await stillUp(relay);
     }
     const client = await join1x(t, relay, { token });
-    for (const message of [presence({ lights: [odd, 1, null, { path: odd, symbols: [odd] }], branch: odd, builtOn: odd, taking: odd }), { t: 'plan', title: odd, tasks: [odd], nodes: [odd] }, { t: 'note', id: odd, to: odd }, { t: 'decide', id: odd }, { t: 'undecide', id: odd }, { t: 'ack', ids: [odd] }]) client.send(message);
+    for (const message of [presence({ lights: [odd, 1, null, { path: odd, symbols: [odd] }], branch: odd, builtOn: odd, taking: odd }), { t: 'plan', title: odd, tasks: [odd], nodes: [odd] }, { t: 'note', id: odd, to: odd }, { t: 'decide', id: odd }, { t: 'undecide', id: odd }, { t: 'ack', ids: [odd] }, { t: 'code-reply', to: 'client-000001', ...code, under: [odd] }]) client.send(message);
     await client.settled();
     await relay.stop();
   }
