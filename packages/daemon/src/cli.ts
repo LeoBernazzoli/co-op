@@ -558,11 +558,20 @@ async function plan(args: string[]): Promise<void> {
     return;
   }
 
-  const isWanted = (name: string, wanted = user) => personName(name).toLowerCase() === personName(wanted).toLowerCase();
-  const colon = user.lastIndexOf(':');
-  let matches = r.plans.filter((p) => isWanted(p.user));
-  if (!matches.length && colon >= 0) matches = r.plans.filter((p) => isWanted(p.user, user.slice(0, colon)) && peerOf(p)?.branch === branchName(user.slice(colon + 1)));
-  if (matches.length === 0 && r.ownPlan && isWanted(r.user)) {
+  const isWanted = (name: string, wanted: string) => personName(name).toLowerCase() === personName(wanted).toLowerCase();
+  /** The plans of a user, or with `user:branch` the one of the checkout on that branch. */
+  const plansOf = (wanted: string): PeerPlan[] => {
+    const colon = wanted.lastIndexOf(':');
+    const byName = r.plans.filter((p) => isWanted(p.user, wanted));
+    if (byName.length || colon < 0) return byName;
+    return r.plans.filter((p) => isWanted(p.user, wanted.slice(0, colon)) && peerOf(p)?.branch === branchName(wanted.slice(colon + 1)));
+  };
+  const isOwn = (wanted: string) => Boolean(r.ownPlan) && isWanted(r.user, wanted);
+  // `@maya` is maya, as with --from, unless somebody has the @ in their name.
+  const asked = user.startsWith('@') ? [user, user.slice(1)] : [user];
+  const wanted = asked.find((name) => plansOf(name).length > 0 || isOwn(name)) ?? user;
+  const matches = plansOf(wanted);
+  if (matches.length === 0 && r.ownPlan && isOwn(wanted)) {
     if (offline) console.log(`coop: ${offlineLine}`);
     console.log(planLines('your plan', r.ownPlan, full).join('\n'));
     return;

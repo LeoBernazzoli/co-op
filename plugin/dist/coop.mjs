@@ -1628,7 +1628,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+ff02806e22" : "dev";
+var BUILD = true ? "2.0.9+7ab2919826" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -11470,11 +11470,18 @@ Read one with: coop plan <user> [--full]`);
     else if (r.connected) console.log("Nobody has shared a plan.");
     return;
   }
-  const isWanted = (name, wanted = user) => personName(name).toLowerCase() === personName(wanted).toLowerCase();
-  const colon = user.lastIndexOf(":");
-  let matches = r.plans.filter((p) => isWanted(p.user));
-  if (!matches.length && colon >= 0) matches = r.plans.filter((p) => isWanted(p.user, user.slice(0, colon)) && peerOf(p)?.branch === branchName(user.slice(colon + 1)));
-  if (matches.length === 0 && r.ownPlan && isWanted(r.user)) {
+  const isWanted = (name, wanted2) => personName(name).toLowerCase() === personName(wanted2).toLowerCase();
+  const plansOf = (wanted2) => {
+    const colon = wanted2.lastIndexOf(":");
+    const byName = r.plans.filter((p) => isWanted(p.user, wanted2));
+    if (byName.length || colon < 0) return byName;
+    return r.plans.filter((p) => isWanted(p.user, wanted2.slice(0, colon)) && peerOf(p)?.branch === branchName(wanted2.slice(colon + 1)));
+  };
+  const isOwn = (wanted2) => Boolean(r.ownPlan) && isWanted(r.user, wanted2);
+  const asked2 = user.startsWith("@") ? [user, user.slice(1)] : [user];
+  const wanted = asked2.find((name) => plansOf(name).length > 0 || isOwn(name)) ?? user;
+  const matches = plansOf(wanted);
+  if (matches.length === 0 && r.ownPlan && isOwn(wanted)) {
     if (offline) console.log(`coop: ${offlineLine}`);
     console.log(planLines("your plan", r.ownPlan, full).join("\n"));
     return;
