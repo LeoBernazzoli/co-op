@@ -486,6 +486,12 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       if (type) use(type);
       if (node.type !== 'generic_name') return;
     }
+    if (!java && node.type === 'identifier' && (parent.type === 'constant_pattern' || (/^(is|as)_expression$/.test(parent.type) && parent.childForFieldName('right')?.id === node.id))) {
+      // A name declared here (e.g. `const int Folder = 1;`) is a constant, not a type.
+      const type = typeAt(node);
+      if (type) use(type);
+      return;
+    }
     if (java && node.type === 'switch_label') {
       // Both a switch rule and a statement group put the label directly under the switch block's child.
       const expression = parent.parent?.parent;

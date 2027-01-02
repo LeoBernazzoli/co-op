@@ -53,7 +53,8 @@ const times = (text, part) => text.split(part).length - 1;
 const heard = async (dev, session) => context(await dev.hook('UserPromptSubmit', { session, prompt: 'go on' }));
 
 test('while the relay waits for its database, the command waits for the relay', async () => {
-  const other = new DatabaseSync(join(world.dir, 'relay.db'));
+  // It waits its turn: the relay may be writing just now.
+  const other = new DatabaseSync(join(world.dir, 'relay.db'), { timeout: 5_000 });
   other.exec('BEGIN IMMEDIATE');
   // Less than the five seconds of the relay, more than a command used to wait.
   setTimeout(() => other.close(), 4_400);
