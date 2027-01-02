@@ -5029,6 +5029,23 @@ test('Java: a method that a class has from its base class is told when it is cal
   ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
 });
 
+test('Java: verify of Mockito gives what it is given', async (t) => {
+  const files = { 'shop/Mail.java': 'package shop; public class Mail { public void send(String to) { } }' };
+  const renamed = { 'shop/Mail.java': files['shop/Mail.java'].replace('send', 'deliver') };
+  const java = (body, brought = 'import static org.mockito.Mockito.*;', more = '') =>
+    told(t, files, renamed, 'shop/OrderTest.java', `package shop; ${brought} class OrderTest { Mail mail; Other other; void sends(Mail given) { ${body} } ${more} }`);
+  // As today.
+  assert.deepEqual(await java('mail.send("bob");'), ['Mail.send']);
+
+  for (const body of ['verify(mail).send("bob");', 'verify(given, times(2)).send("bob");', 'verify(this.mail, never()).send("bob");']) assert.deepEqual(await java(body), ['Mail.send'], body);
+  assert.deepEqual(await java('verify(mail).send("bob");', 'import static org.mockito.Mockito.verify;'), ['Mail.send']);
+  assert.deepEqual(await java('Mockito.verify(mail).send("bob");', 'import org.mockito.Mockito;'), ['Mail.send']);
+
+  assert.deepEqual(await java('verify(other).send("bob");'), []);
+  assert.deepEqual(await java('verify(mail).send("bob");', 'import static shop.Checks.verify;'), [], 'of another class');
+  assert.deepEqual(await java('verify(mail).send("bob");', undefined, 'Other verify(Mail mail) { return null; }'), [], 'of its own');
+});
+
 test("TypeScript, JavaScript: a name used in import('./map').then(...) is told when a teammate removed it", async (t) => {
   const map = 'export function Map() {}\nexport default 1;\n';
   const files = { 'src/map.tsx': map, 'src/other.tsx': map, 'src/page.tsx': '' };
@@ -5227,4 +5244,28 @@ test('an import of a built file by its path leads to what it is built from (#103
   assert.equal(resolve('test/a.test.ts', '../dist/a.js', ['a.ts', 'src/a.ts']), 'src/a.ts', 'in the root, and `src/` first');
   assert.equal(resolve('test/a.test.ts', '../dist/esm/a.js', ['src/a.ts', 'src/esm/a.ts']), 'src/esm/a.ts', 'a folder of the sources with that name');
   assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
+});
+
+test('a declaration is found with the end of its path, when one file only has it (#1210)', () => {
+  const files = {
+    'src/cart.ts': 'export function total() {}\n',
+    'src/pay.ts': 'export function pay() {}\n',
+    'web/pay.ts': 'export function pay() {}\n',
+    'index.ts': 'export const a = 1;\n',
+    'src/index.ts': 'export const b = 1;\n',
+  };
+  const code = new CodeGraph();
+  code.setUniverse(Object.keys(files));
+  for (const [path, source] of Object.entries(files)) code.set(path, extract(path, source));
+  // As today.
+  assert.deepEqual(code.find('cart.ts'), ['src/cart.ts']);
+  assert.deepEqual(code.find('src/cart.ts#total'), ['src/cart.ts#total']);
+
+  assert.deepEqual(code.find('cart.ts#total'), ['src/cart.ts#total']);
+  assert.deepEqual(code.find('./cart.ts#total'), ['src/cart.ts#total']);
+
+  assert.deepEqual(code.find('cart.ts#tax'), [], 'it declares no such thing');
+  assert.deepEqual(code.find('pay.ts#pay'), [], 'two files end that way');
+  assert.deepEqual(code.find('index.ts#a'), ['index.ts#a']);
+  assert.deepEqual(code.find('index.ts#b'), [], 'index.ts is a file of its own, without a b');
 });

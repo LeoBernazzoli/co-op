@@ -396,6 +396,8 @@ function ownIndex(root) {
   const own2 = join2(gitDir, "coop", "scan.index");
   return gitDir + indexStamp(gitDir) === copied && existsSync2(own2) ? { GIT_INDEX_FILE: own2 } : {};
 }
+var inside = null;
+var notInside = async (root) => existsSync2(join2(root, ".gitmodules")) ? inside ??= gitResult(root, ["config", "--get", "diff.ignoreSubmodules"]).then(({ code }) => code === 0 ? [] : ["-c", "diff.ignoreSubmodules=dirty"]) : [];
 async function lookAt(root, args) {
   const gitDir = findRepo(root)?.gitDir ?? root;
   const [index, own2, of] = [join2(gitDir, "index"), join2(gitDir, "coop", "scan.index"), gitDir + indexStamp(gitDir)];
@@ -506,7 +508,7 @@ function statOf(path) {
 }
 var isFile = (root) => (path) => !statOf(join2(root, path))?.isDirectory();
 async function treeStatus(root, calm = false) {
-  const out = await lookAt(root, [...calm && process.platform === "darwin" ? ["-c", "core.preloadIndex=false"] : [], "-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
+  const out = await lookAt(root, [...await notInside(root), ...calm && process.platform === "darwin" ? ["-c", "core.preloadIndex=false"] : [], "-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
   const untracked = [];
   const tracked = [];
   let head = null;
@@ -796,8 +798,9 @@ function commandLines(args) {
 async function changedFiles(root, base, among = []) {
   const names = among.join(" ");
   const paths = names.length > MAX_PATHS_LENGTH || !staysItself(names) ? [] : among;
+  const outside = await notInside(root);
   const index = ownIndex(root);
-  const list = (...count2) => tryGit(root, ["--literal-pathspecs", "diff", "--raw", "--no-abbrev", ...count2, "--no-renames", "-z", base, "--", ...paths], index);
+  const list = (...count2) => tryGit(root, [...outside, "--literal-pathspecs", "diff", "--raw", "--no-abbrev", ...count2, "--no-renames", "-z", base, "--", ...paths], index);
   const counts = await list("--numstat");
   const out = counts ?? await list();
   if (out === null) return null;
@@ -1653,7 +1656,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+dd5667ee42" : "dev";
+var BUILD = true ? "2.0.9+0e4ce51649" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1878,7 +1881,7 @@ function spawnDaemon(repo, script, origin) {
   makeStateDir(repo);
   rmSync2(stoppedPath(repo), { force: true });
   const out = openSync(logPath(repo), "a", 384);
-  const child = spawn(process.execPath, ["--max-semi-space-size=2", script, "daemon", "--root", repo.root, "--origin", origin], {
+  const child = spawn(process.execPath, [script, "daemon", "--root", repo.root, "--origin", origin], {
     // Windows does not remove or rename a folder that a process works in.
     cwd: process.platform === "win32" ? homedir2() : repo.root,
     detached: true,
@@ -9840,14 +9843,16 @@ ${toLf(theirs.text)}
         const again = !trial.whole && !trial.ends && trial.conflicts.some((one) => !one.main && !one.taken) && !isLockFile(path) && await isGenerated(path, mine.text ?? "");
         return { path, user: fromName(peer), ...again ? { way: `A tool writes ${safeName(path)}: ${generateAgain()}` } : {}, ...trial.whole ? { whole: trial.whole } : {}, ...trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}, conflicts: located(path, trial.conflicts).map((one) => ({ ...one, ours: cut(one.ours), theirs: cut(one.theirs) })), once: onceOf(trial), first: trial.ends ? noteEnds(path, fromName(peer), trial.ends) : conflictCount(trial) ? await fetchFirst(path, [peer]) : void 0 };
       };
-      files.push(...await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check)));
+      const unasked = [...peers.values()].filter((peer) => peer.online ? !peer.code : !isDetached(peer.branch)).flatMap((peer) => peer.lights.flatMap((light) => light.kind === "edit" && light.path === path && !isHere(light) && !(light.commit && isPassed(peer)) ? { peer, light } : []));
+      const refused = async ({ peer }) => ({ path, user: fromName(peer), error: (await askCode(peer, path, "", "text")).error, conflicts: [] });
+      const asked2 = ({ peer }) => !from || ids.has(peer.clientId);
+      files.push(...await Promise.all([...sharingOn(path, Infinity).filter(asked2).map(check), ...unasked.filter(asked2).map(refused)]));
     }
     const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
     if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...unlisted.size ? { clean: unlisted.size } : {} };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : "you have no unmerged changes", files };
-    const silent = [...peers.values()].filter((peer) => (!from || ids.has(peer.clientId)) && !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
     return {
-      note: silent.length ? `${[...new Set(silent.map((peer) => peer.user))].join(", ")} changed the same files but did not switch on code sharing, so no merge can be tried` : `${from ? `no checkout of ${from}'s that` : "no teammate who"} is online has unmerged changes to the same files${[...peers.values()].map((peer) => amongCompared(peer.lights)).find(Boolean) ?? amongCompared(own2.lights)}`,
+      note: `${from ? `no checkout of ${from}'s that` : "no teammate who"} is online has unmerged changes to the same files${[...peers.values()].map((peer) => amongCompared(peer.lights)).find(Boolean) ?? amongCompared(own2.lights)}`,
       files
     };
   };
@@ -10957,6 +10962,7 @@ ${toLf(theirs.text)}
   await joinBoard();
   joinedAt = Date.now();
   if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? "no origin remote and no commits: cannot join a room yet" : "no relay configured: running local only");
+  (await import("node:v8")).setFlagsFromString("--semi-space-growth-factor=1");
   void rescan();
   setInterval(() => {
     void rescan(true);
@@ -11407,7 +11413,7 @@ Read the board:
                                     A declaration or a file in the code graph: what it uses, what uses it,
                                     and who is changing it or something next to it
   coop decisions [file|file#Symbol|Symbol]
-                                    Choices already made about that code (all of them when nothing is named)
+                                    Choices already made about that code (the 20 newest when nothing is named)
   coop msg inbox                    Notes received from teammates
 
 Build on a teammate's unmerged work (only from those who switched code sharing on):
@@ -11509,28 +11515,28 @@ async function nodeHere(typed2, use = "node") {
   }
   typed2 = given + symbol;
   if (isAbsolute2(given)) {
-    const inside2 = repoRelative(repo, given);
-    if (!inside2) throw new Error(`${given} is not a file of this checkout (${repo.root})`);
-    return asGit(inside2) + symbol;
+    const inside3 = repoRelative(repo, given);
+    if (!inside3) throw new Error(`${given} is not a file of this checkout (${repo.root})`);
+    return asGit(inside3) + symbol;
   }
   const path = asGit(given);
   const bare = !/[/.]/.test(path);
   if (!path || bare && use === "node") return typed2;
   typed2 = path + symbol;
   if (realPath(".") === repo.root) return typed2;
-  const inside = asGit(repoRelative(repo, path) ?? "");
-  if (!inside) return typed2;
-  if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
+  const inside2 = asGit(repoRelative(repo, path) ?? "");
+  if (!inside2) return typed2;
+  if (/^\.\.?[\\/]/.test(path)) return inside2 + symbol;
   const hasFile = (file) => bare ? statSync6(file, { throwIfNoEntry: false })?.isFile() : existsSync7(file);
   if (hasFile(join11(repo.root, path))) return typed2;
   const { own: own2, peers } = await board();
   const changed = (file) => [own2, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
   if (changed(path)) return typed2;
   if (bare && use === "show") {
-    const edited = (light) => light.path === inside && light.kind === "edit";
-    return own2.some(edited) || peers.some((peer) => peer.lights.some(edited)) ? inside + symbol : typed2;
+    const edited = (light) => light.path === inside2 && light.kind === "edit";
+    return own2.some(edited) || peers.some((peer) => peer.lights.some(edited)) ? inside2 + symbol : typed2;
   }
-  return hasFile(path) || changed(inside) ? inside + symbol : typed2;
+  return hasFile(path) || changed(inside2) ? inside2 + symbol : typed2;
 }
 var isFileHere = (path) => statSync6(join11(findRepo(process.cwd())?.root ?? ".", path), { throwIfNoEntry: false })?.isFile() ?? false;
 async function changedHere(typed2, use) {
@@ -11896,7 +11902,7 @@ async function decide(args) {
   if (!await decisionGraphReady(daemon, query)) throw new Error(`decision not recorded: ${GRAPH_NOT_READY}`);
   const result = await request(daemon, "POST", "/decide", { node: query, text: words.join(" ") }, 15e3);
   if (!result.ok) throw failed("decision not recorded", result.error);
-  console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
+  console.log(`coop: recorded for ${safeName(result.node ?? "")}. Agents working on that code, or next to it, are shown it once.`);
   if (result.before) console.log(`${result.before}
 coop: that was recorded before yours, and no session here had been shown it. If the two do not fit together, say so in your final answer.`);
 }
@@ -11912,7 +11918,7 @@ async function listDecisions(args) {
       return;
     }
     if (!result.ok) throw failed("not withdrawn", result.error);
-    console.log(`coop: withdrawn the decision about ${result.node ?? "that code"}.`);
+    console.log(`coop: withdrawn the decision about ${result.node ? safeName(result.node) : "that code"}.`);
     return;
   }
   const daemon = await daemonHere();
@@ -11934,7 +11940,7 @@ async function listDecisions(args) {
   if (!r.connected) console.log(`coop: ${await connection(r)}`);
   if (r.error) throw new Error(r.error);
   if (r.decisions.length === 0) {
-    if (r.connected) console.log(r.node ? `No decisions recorded about ${r.node}.` : "No decisions recorded in this repository.");
+    if (r.connected) console.log(r.node ? `No decisions recorded about ${safeName(r.node)}.` : "No decisions recorded in this repository.");
     return;
   }
   const lines = [];
@@ -11970,7 +11976,7 @@ var GRAPH_LIST_LIMIT = 40;
 var MAX_IDS_SHOWN = 12;
 function idList(ids) {
   if (ids.length === 0) return "nothing in the files that co-op reads";
-  const shown = ids.slice(0, MAX_IDS_SHOWN).join(", ");
+  const shown = ids.slice(0, MAX_IDS_SHOWN).map(safeName).join(", ");
   if (ids.length >= GRAPH_LIST_LIMIT) return `${shown} and more (list capped at ${GRAPH_LIST_LIMIT})`;
   return shown + (ids.length > MAX_IDS_SHOWN ? ` and ${ids.length - MAX_IDS_SHOWN} more` : "");
 }
@@ -11984,18 +11990,18 @@ function graphLines(r) {
   const node = r.node;
   if (!node) {
     const many = `${r.matches.length}${r.matches.length >= GRAPH_LIST_LIMIT ? "+" : ""}`;
-    const list = r.matches.map((id) => `  ${id}`);
+    const list = r.matches.map((id) => `  ${safeName(id)}`);
     if (r.part) return [`coop: nothing called "${r.query}" in the code graph; names and paths that contain it: ${many}. Ask for one of:`, ...list];
     if (r.matches.length > 1) return [`coop: "${r.query}" names ${many} declarations; ask for one of:`, ...list];
     return [`coop: nothing called "${r.query}" in the code graph, and no name or path contains it (${r.indexed} files read). Give a file path, path#Symbol or a declaration name.`];
   }
   const lines = [];
   const range = (l) => l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]}-${l[1]}`;
-  if (node.unread) lines.push(`${node.id}  a kind of file that co-op does not read: what it declares and uses is not known`);
-  else if (node.symbol) lines.push(`${node.id}  ${node.kind}, ${node.lines ? range(node.lines) : "unknown lines"}${node.exported ? ", exported" : ""}`);
+  if (node.unread) lines.push(`${safeName(node.id)}  a kind of file that co-op does not read: what it declares and uses is not known`);
+  else if (node.symbol) lines.push(`${safeName(node.id)}  ${node.kind}, ${node.lines ? range(node.lines) : "unknown lines"}${node.exported ? ", exported" : ""}`);
   else {
     const moreDeclarations = node.declares.length >= GRAPH_LIST_LIMIT ? "+" : "";
-    lines.push(`${node.id}  file, ${node.declares.length}${moreDeclarations} declaration(s)`);
+    lines.push(`${safeName(node.id)}  file, ${node.declares.length}${moreDeclarations} declaration(s)`);
     const width = Math.min(40, Math.max(0, ...node.declares.map((d) => d.name.length)));
     for (const d of node.declares) {
       const by = d.changing.length ? `  <- ${d.changing.map((a) => activityLabel(a, r.now)).join("; ")}` : "";
@@ -12006,7 +12012,7 @@ function graphLines(r) {
   if (node.changing.length) lines.push(`  changing:  ${node.changing.map((a) => activityLabel(a, r.now)).join("; ")}`);
   else lines.push("  changing:  nobody");
   for (const near of node.near) {
-    lines.push(`  nearby:    ${activityLabel(near.activity, r.now)} is changing ${near.id}, which ${near.relation === "uses" ? "this uses" : "uses this"}`);
+    lines.push(`  nearby:    ${activityLabel(near.activity, r.now)} is changing ${safeName(near.id)}, which ${near.relation === "uses" ? "this uses" : "uses this"}`);
   }
   for (const user of node.plans) lines.push(`  plans:     ${user}'s plan names this file: coop plan ${shellName(user)}`);
   for (const decision of node.decisions) lines.push(`  decided:   ${decisionLine(decision, r.now)}`);
@@ -12104,8 +12110,13 @@ async function mergeCheck(args) {
   let untried = false;
   let mains = false;
   let taken2 = false;
+  const said = /* @__PURE__ */ new Set();
   for (const file of r.files) {
-    const head = `${safeName(file.path)} with ${file.user}'s unmerged version`;
+    const whole = /code sharing|checkout (is|did) /.test(file.error ?? "") ? `${file.user}|${file.error}` : "";
+    if (said.has(whole)) continue;
+    if (whole) said.add(whole);
+    const paths = whole ? [...new Set(r.files.flatMap(({ path, user, error }) => `${user}|${error}` === whole ? path : []))] : [file.path];
+    const head = `${paths.slice(0, 4).map(safeName).join(", ")}${paths.length > 4 ? ` and ${paths.length - 4} more` : ""} with ${file.user}'s unmerged version`;
     if (file.error) {
       const isLock = isBinary(file.error) && isLockFile(file.path);
       lockConflict ||= isLock;

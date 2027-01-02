@@ -513,6 +513,19 @@ test('coop who says when it does not name every declaration that changed in a fi
   for (const file of ['src/many.ts', 'src/few.ts']) rmSync(join(bob.clone, file));
 });
 
+test('a path with a space is in quotes in what graph, decide and decisions print', async () => {
+  write(bob, 'src/my cart.ts', 'export const total = () => 1;\n');
+  await bob.who();
+  const said = async (...args) => (await bob.coop(...args)).stdout;
+  assert.match(await said('graph', 'src/my cart.ts'), /^"src\/my cart\.ts"  file, 1 declaration/);
+  assert.match(await said('graph', 'src/my cart.ts#total'), /^"src\/my cart\.ts#total"  /);
+  assert.match(await said('decisions', 'src/my cart.ts'), /^No decisions recorded about "src\/my cart\.ts"\./);
+  assert.match(await said('decide', 'src/my cart.ts', 'totals are in cents'), /^coop: recorded for "src\/my cart\.ts"\./);
+  const [{ id }] = JSON.parse(await said('decisions', 'src/my cart.ts', '--json')).decisions;
+  assert.match(await said('decisions', 'forget', id), /^coop: withdrawn the decision about "src\/my cart\.ts"\./);
+  rmSync(join(bob.clone, 'src/my cart.ts'));
+});
+
 test('merge-check --exit-code: 0 when all merges, 1 when a change of yours conflicts, 2 when that is not known', async (t) => {
   const text = 'one\ntwo\nthree\nfour\nfive\n';
   const own = await makeWorld({ 'a.txt': text, 'b.txt': text, 'c.txt': text, 'd.txt': text }, ['ann', 'ben']);
@@ -565,6 +578,69 @@ test('merge-check --exit-code: 0 when all merges, 1 when a change of yours confl
   await ben.stop();
   assert.equal((await away.coop('merge-check', '--exit-code')).code, 2, 'without the relay nobody knows');
   assert.equal((await away.coop('merge-check', '--exit-code', '--json')).code, 2, 'without the relay with --json');
+});
+
+test('merge-check names whoever cannot be asked for their version, and --exit-code is 2 then (#1206)', async (t) => {
+  const text = 'one\ntwo\nthree\nfour\nfive\n';
+  const HERS = ['a.txt', 'c.txt', 'e.txt', 'f.txt', 'my cart.txt'];
+  const own = await makeWorld(Object.fromEntries([...HERS, 'b.txt', 'd.txt'].map((file) => [file, text])), ['ann', 'old', 'ben', 'cy', 'ci']);
+  const at = (dir, name, share) => developer(name, own.clones[dir], relay, TOKEN, { COOP_SHARE_CODE: share });
+  const [ann, old, ben, cy, ci] = [at('ann', 'ann', 'true'), at('old', 'ann', 'true'), at('ben', 'ben', 'true'), at('cy', 'cy', 'false'), at('ci', 'ci', 'true')];
+  t.after(async () => {
+    for (const dev of [ann, old, ben, cy, ci]) await dev.stop();
+    own.cleanup();
+  });
+  const commit = async (dev, file, from, to) => {
+    write(dev, file, readFileSync(join(dev.clone, file), 'utf8').replace(from, to));
+    await git(dev.clone, 'commit', '-qam', to);
+  };
+  // cy's commit is on main, which she has not fetched, and in ben's branch. ann's branch goes on in another clone than the one she left.
+  await commit(cy, 'd.txt', 'one', 'CY');
+  await git(ben.clone, 'pull', '-q', cy.clone, 'feat/cy');
+  await git(ben.clone, 'push', '-q', 'origin', 'HEAD:main');
+  await commit(ann, 'b.txt', 'one', 'ONE');
+  await git(old.clone, 'fetch', '-q', ann.clone, 'feat/ann');
+  await git(old.clone, 'checkout', '-q', '-B', 'feat/ann', 'FETCH_HEAD');
+  await commit(ann, 'b.txt', 'two', 'TWO');
+  // What CI checks out for a pull request of ann's: main with her branch merged into it, on no branch.
+  await git(ci.clone, 'fetch', '-q', 'origin');
+  await git(ci.clone, 'checkout', '-q', '--detach', 'origin/main');
+  await git(ci.clone, 'pull', '-q', '--no-rebase', '--no-edit', ann.clone, 'feat/ann');
+  for (const file of ['b.txt', 'd.txt']) write(ben, file, readFileSync(join(ben.clone, file), 'utf8').replace('five', 'FIVE'));
+  for (const dev of [ann, old, ben, cy, ci]) await dev.hook('SessionStart');
+  const seen = (what, ok) => waitFor(async () => ok((await ben.who()).peers), { what });
+  await seen('four checkouts', (peers) => peers.length === 4 && peers.every((peer) => peer.user === 'cy' || peer.lights.length === 1));
+  for (const dev of [old, ci]) await dev.stop();
+  await seen('the clone left behind and the CI run, offline', (peers) => peers.filter((peer) => !peer.online).length === 2);
+  const check = (...args) => ben.coop('merge-check', ...args);
+  const code = async (...args) => (await check(...args, '--exit-code')).code;
+  assert.deepEqual([await code(), await code('b.txt'), await code('d.txt')], [0, 0, 0], 'not for a clone left behind, a CI run that is over, nor for what is on main');
+  assert.equal((await check()).stdout, "b.txt with ann's unmerged version: merges cleanly\n");
+
+  // On no branch either, but at work.
+  await git(cy.clone, 'checkout', '-q', '--detach');
+  for (const file of HERS) {
+    write(cy, file, text.replace('one', 'CY'));
+    write(ben, file, text.replace('one', 'BEN'));
+  }
+  await cy.who();
+  await seen("cy's files", (peers) => peers.some((peer) => peer.user === 'cy' && peer.lights.length === 5));
+  const { stdout, code: plain } = await check();
+  assert.match(stdout, /^a\.txt, c\.txt, e\.txt, f\.txt and 1 more with cy's unmerged version: not tried \(cy has not switched on code sharing for their checkout\)$/m);
+  assert.match(stdout, /^b\.txt with ann's unmerged version: merges cleanly$/m);
+  assert.equal(stdout.match(/not tried/g).length, 1, stdout);
+  assert.equal(plain, 0, 'without the option, as before');
+  assert.match((await check('my cart.txt')).stdout, /^"my cart\.txt" with cy's unmerged version: not tried/);
+  assert.deepEqual(JSON.parse((await check('--json')).stdout).files.filter(({ error }) => error).map(({ path }) => path).sort(), HERS);
+  assert.deepEqual([await code(), await code('--json'), await code('a.txt'), await code('--from', 'cy')], [2, 2, 2, 2]);
+  assert.deepEqual([await code('b.txt'), await code('--from', 'ann')], [0, 0], 'only what was asked about');
+  write(ben, 'b.txt', text.replace('one', 'BEN'));
+  assert.equal(await code(), 1, 'a conflict is known, whatever else is not');
+
+  await ann.stop();
+  await seen('ann offline', (peers) => peers.filter((peer) => !peer.online).length === 3);
+  assert.match((await check('b.txt')).stdout, /^b\.txt with ann's unmerged version: not tried \(ann's checkout is offline: [^\n]*\)\n$/);
+  assert.equal(await code('b.txt'), 2);
 });
 
 test('coop plan @alice is the plan of alice', async () => {
