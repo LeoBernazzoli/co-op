@@ -908,7 +908,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let mainCommits: { fork: string | null; commits: Set<string> } = { fork: null, commits: new Set() };
   /** What `startsElsewhere` said of the commits teammates' branches started at, with the branches of this clone as they were then. */
   let startedAtOf = { refs: '', known: new Map<string, Promise<boolean>>() };
-  /** Teammates whose branch has what this one's is not to get: they are not to be built on here. */
+  /** Teammates whose branch has what this one's is not to get, or starts at a commit that no fetch brings: they are not to be built on here. */
   const notToBuildOn = new Set<string>();
   /** What commits made of a file, by range and path: see `sharedBase`. */
   const fileStepsOf = new Map<string, ReturnType<typeof fileSteps>>();
@@ -3559,14 +3559,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, made.commits.get(commit) as string, path) : undefined;
   };
 
-  /** By the commit that a teammate's branch starts from: when a conflict first asked for it. */
+  /** By the commit that a teammate's branch starts from: when a trial first missed it. */
   const metAt = new Map<string, number>();
   /** The command that brings `base`, which is not here; undefined once a fetch did not: none does, as for the merge commit that CI makes of a pull request. In a shallow clone a plain one proves nothing. */
   const bringing = async (base: string): Promise<string | undefined> => {
     if (!metAt.has(base)) metAt.set(base, Date.now());
     const command = await fetchStart(repo.root);
-    const fetched = statSync(join(repo.gitDir, 'FETCH_HEAD'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    return fetched > (metAt.get(base) as number) && !command.includes('--unshallow') ? undefined : command;
+    const last = join(repo.gitDir, 'FETCH_HEAD');
+    // One of another branch alone says nothing of main.
+    const fetched = (statSync(last, { throwIfNoEntry: false })?.mtimeMs ?? 0) > (metAt.get(base) as number) && (!ownMain || readFileSync(last, 'utf8').includes(`branch '${mainName}' of `));
+    return fetched && !command.includes('--unshallow') ? undefined : command;
   };
   /** Said before the advice on a conflict with one of `those`: their branch starts from a commit of main that is not here, and what this branch did to `path` may be on it (#409). */
   const fetchFirst = async (path: string, those: Presence[]): Promise<string | undefined> => {
@@ -3827,7 +3829,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const tryInTurn = byTurns();
   const tryNow = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start: ReturnType<typeof startOf>, deadline?: Promise<void>): Promise<Trial> => {
     const [sides, driver, elsewhere] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path), isElsewhere(theirs.base)]);
-    if (elsewhere) notToBuildOn.add(peer.clientId);
+    const lost = !!theirs.base && !!ownFork && !(await commonBase(repo.root, ownFork, theirs.base)) && !(await bringing(theirs.base));
+    if (elsewhere || lost) notToBuildOn.add(peer.clientId);
     else notToBuildOn.delete(peer.clientId);
     let trial = await trialMerge(mine, sides.base, sides.theirs, driver);
     // From the commit replaced here too, and only to count fewer: what was taken back here is no conflict to git, whatever they made of it since.

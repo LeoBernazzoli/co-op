@@ -435,10 +435,18 @@ test('a fetch that does not bring the commit a teammate\'s branch starts from, a
   await w.commit(bob);
   const check = async () => (await bob.coop('merge-check', FLOW)).stdout;
   await waitFor(async () => (await check()).includes(FIRST), { what: 'the advice to fetch' });
+  // Of another branch alone: that says nothing of main.
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:other');
+  await git(bob.clone, 'fetch', '-q', 'origin', 'other');
+  assert.ok((await check()).includes(FIRST));
   await git(bob.clone, 'fetch', '-q', 'origin');
   assert.match(await check(), /1 conflict\n/);
   assert.ok(!(await check()).includes(FIRST), await check());
-  assert.match(await edit('two'), /^coop: stop before editing[^]*alice/);
+  // `coop adopt` needs that commit too.
+  const stop = await edit('two');
+  assert.match(stop, /^coop: stop before editing[^]*alice[^]*their version is not one to build on here/);
+  assert.doesNotMatch(stop, /coop adopt/);
+  assert.match((await bob.coop('adopt', '--all', '--from', 'alice')).stderr, /cannot find a common base/);
 });
 
 test('work of which most lines are on their main, but not in that place, not all of it or no longer, still conflicts with what they made of it (#409)', async (t) => {
