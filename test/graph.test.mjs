@@ -5321,3 +5321,43 @@ test('a declaration is found with the end of its path, when one file only has it
   assert.deepEqual(code.find('index.ts#a'), ['index.ts#a']);
   assert.deepEqual(code.find('index.ts#b'), [], 'index.ts is a file of its own, without a b');
 });
+
+test('Java and C#: a member is told that comes with all of its class, by import static shop.Money.* or using static Shop.Money', async (t) => {
+  const files = {
+    'Money.cs': 'namespace Shop; public static class Money { public const int Max = 1; public static int Round(int n) => n; }',
+    'Base.cs': 'namespace Shop; public class Base { protected int Round(int n) => n; }',
+    'shop/Money.java': 'package shop; public class Money { public static final int MAX = 1; public static int round(int n) { return n; } }',
+    'shop/Base.java': 'package shop; public class Base { protected int round(int n) { return n; } }',
+    'shop/Kind.java': 'package shop; public enum Kind { OPEN, CLOSED }',
+  };
+  const renamed = {
+    'Money.cs': files['Money.cs'].replace('Max', 'Limit').replace('Round', 'Whole'),
+    'shop/Money.java': files['shop/Money.java'].replace('MAX', 'LIMIT').replace('round', 'whole'),
+    'shop/Kind.java': files['shop/Kind.java'].replace('OPEN', 'OPENED'),
+  };
+  const java = (body, of = '', names = '*') => told(t, files, renamed, 'web/Page.java', `package web; import static shop.Money.${names}; import static shop.Kind.*; import shop.Base; class Page${of} { ${body} }`);
+  const cs = (body, of = '') => told(t, files, renamed, 'Page.cs', `using static Shop.Money; using Shop; namespace Web; class Page${of} { ${body} }`);
+  assert.deepEqual(await java('int a() { return round(2); }', '', 'round'), ['Money.round'], 'by its name, as today');
+  const typeStars = { 'foreign/Outer.java': 'package foreign; public class Outer { public static final int VALUE = 1; public static class Inner { } }' };
+  assert.deepEqual(await told(t, typeStars, { 'foreign/Outer.java': typeStars['foreign/Outer.java'].replace('VALUE', 'LIMIT') }, 'web/Page.java', 'package web; import foreign.Outer.*; class Page { int a() { return VALUE; } }'), [], 'a type import brings no member');
+  const shadowed = { ...files, 'shop/Kind.java': 'package shop; public enum Kind { OPEN, MAX }' };
+  assert.deepEqual(await told(t, shadowed, { 'shop/Kind.java': shadowed['shop/Kind.java'].replace('MAX', 'LIMIT') }, 'web/Page.java', 'package web; import static shop.Money.MAX; import static shop.Kind.*; class Page { int a() { return MAX; } }'), [], 'a named import is nearer');
+
+  assert.deepEqual(await java('int a() { return round(2); }'), ['Money.round']);
+  assert.deepEqual(await java('int a(int n) { return n > MAX ? 1 : n; }'), ['Money.MAX']);
+  assert.deepEqual(await java('Object a() { return OPEN; }'), ['Kind.OPEN'], 'an enum');
+  assert.deepEqual(await cs('int A() => Round(2);'), ['Money.Round']);
+  assert.deepEqual(await cs('int A() { return 2 * Max; }'), ['Money.Max']);
+
+  // Nearer than that class: what the file declares, and what its class may have from its base.
+  for (const [body, of] of [
+    ['int a() { return round(2); } int round(int n) { return n; }'], ['int a(int MAX) { return MAX; }'], ['int a() { int MAX = 2; return MAX; }'], ['static final int MAX = 2; int a() { return MAX; }'],
+    ['int a() { return round(2); }', ' extends Base'], ['int a(Other other) { return other.round(2) + other.MAX; }'],
+    ['int a(Door door) { switch (door) { case OPEN: return 1; default: return 0; } }'], ['int a(Door door) { return switch (door) { case OPEN -> 1; default -> 0; }; }'],
+  ]) assert.deepEqual(await java(body, of), [], body + (of ?? ''));
+  for (const [body, of] of [
+    ['int A() => Round(2); int Round(int n) => n;'], ['int A(int Max) => Max;'], ['const int Max = 2; int A() => Max;'], ['int A() => Round(2);', ' : Base'],
+    ['int A(Other other) => other.Round(2) + other.Max;'], ['int A() => F(Max: 1);'], ['Other A() => new Other { Max = 1 };'],
+    ['object A() => new { Max = 1 };'], ['Other A(Other other) => other with { Max = 1 };'], ['bool A(Other other) => other is { Max: 1 };'], ['[Limit(Max = 1)] int A() => 1;'],
+  ]) assert.deepEqual(await cs(body, of), [], body + (of ?? ''));
+});
