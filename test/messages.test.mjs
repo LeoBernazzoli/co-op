@@ -154,6 +154,36 @@ test('a conflict goes with the changes to the branch that is made for them: not 
   await alice.heard(/src\/cart\.ts now merges cleanly with bob's unmerged version/);
 });
 
+test('while git has written the files of another branch and not moved HEAD, the board stays as it was, and no conflict is over (#477)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const inBob = (...args) => git(bob.clone, ...args);
+  const gitDir = join(bob.clone, '.git');
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+  await sees(alice, 'src/cart.ts');
+  await alice.heard(/would not merge with bob's unmerged version/);
+  await inBob('commit', '-qam', 'his');
+  const board = async () => {
+    await bob.put({});
+    const [{ branch, lights }] = (await alice.who()).peers;
+    return [branch, ...lights.map((light) => light.path)];
+  };
+  // As `git switch` does it: the files, under the lock of the index, then the index, then HEAD.
+  const [files, head] = ['index.lock', 'HEAD.lock'].map((name) => join(gitDir, name));
+  writeFileSync(files, '');
+  writeFileSync(join(bob.clone, 'src/cart.ts'), CART);
+  assert.deepEqual(await board(), ['feat/bob', 'src/cart.ts'], 'the files are being written');
+  writeFileSync(head, 'ref: refs/heads/main\n');
+  rmSync(files);
+  await inBob('read-tree', '--reset', '-u', 'main');
+  assert.deepEqual(await board(), ['feat/bob', 'src/cart.ts'], 'HEAD is not moved yet');
+  assert.equal(await alice.said(), '');
+  writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+  rmSync(head);
+  await waitFor(async () => (await board()).join() === 'main', { what: "bob's board on main" });
+  assert.equal(await alice.said(), '', 'his commit is on the other branch');
+});
+
 test('that a conflict ended while no daemon ran here, or was not told before it stopped, is told by the next one to the session that goes on (#477)', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
   const conflict = /would not merge with bob's unmerged version/;

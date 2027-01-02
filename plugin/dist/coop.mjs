@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+f189e13ef7" : "dev";
+var BUILD = true ? "2.0.9+e7ca43f8ee" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6416,11 +6416,17 @@ async function runDaemon(repo, origin) {
     return [index?.ino, index?.mtimeMs, index?.size].join();
   };
   const gitWrites = () => readdirSync3(repo.gitDir).some((name) => {
-    const lock = /index.*\.lock$/.test(name) && statSync5(join10(repo.gitDir, name), { throwIfNoEntry: false });
-    return lock && lock.size === 0 && Date.now() - lock.mtimeMs < 6e4;
+    const lock = /index.*\.lock$|^HEAD\.lock$/.test(name) && statSync5(join10(repo.gitDir, name), { throwIfNoEntry: false });
+    return lock && (lock.size === 0 || name === "HEAD.lock") && Date.now() - lock.mtimeMs < 6e4;
   });
   const rulesOf = (paths) => gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync6(join10(repo.gitDir, "info", "sparse-checkout")) ? indexStamp() : ""}`;
   let lookAgain = null;
+  const lookSoon = () => {
+    lookAgain ??= setTimeout(() => {
+      lookAgain = null;
+      void rescan();
+    }, 1e3);
+  };
   const findHidden = async (paths) => {
     const missing = [...new Set(paths)].filter((path) => !existsSync6(join10(repo.root, path))).sort();
     const key3 = [head, missing.length ? indexStamp() : "", ...missing].join("\0");
@@ -6519,12 +6525,14 @@ async function runDaemon(repo, origin) {
     }
     shutdown(true);
   };
-  const scanOnce = async () => {
+  const scanOnce = async (again = 3) => {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
       const index = indexStamp();
       const look2 = lookAtHead();
+      const between = () => gitWrites() || headStamp() !== look2.on;
+      const later = () => again > 0 ? sleep2(100).then(() => scanOnce(again - 1)) : lookSoon();
       const asked2 = treeStatus(repo.root);
       const refs = branchRefs(repo.root);
       const [{ branch, rebasing, head: at, untracked: listed2, state: state2 }, trunk] = await Promise.all([asked2, trunkOf(repo.root, asked2.then((status3) => status3.head), refs)]);
@@ -6538,7 +6546,9 @@ async function runDaemon(repo, origin) {
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
       const recorded = stack.recorded(branch).map((item) => item.path);
       await findHidden([...recorded, ...diffed?.files ?? []]);
-      if (fork) stack.setUndone(branch, ...await undoneFiles(branch, fork, rebasing !== null));
+      const undone = fork ? await undoneFiles(branch, fork, rebasing !== null) : null;
+      if (between()) return later();
+      if (undone) stack.setUndone(branch, ...undone);
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
       ownFork = fork;
@@ -6555,10 +6565,10 @@ ${state2}`;
       let [untracked, latest] = [listed2, state2];
       for (const settled = new Set(ownGone); base && tracked?.gone.some((path) => !settled.has(path)); ) {
         for (const path of tracked.gone) settled.add(path);
-        const later = await treeStatus(repo.root);
-        untracked = later.untracked;
-        if (later.state === latest) break;
-        latest = later.state;
+        const later2 = await treeStatus(repo.root);
+        untracked = later2.untracked;
+        if (later2.state === latest) break;
+        latest = later2.state;
         tracked = await changedFiles(repo.root, base);
       }
       if (base && !known && !tracked) throw new Error("git diff failed");
@@ -6632,6 +6642,7 @@ ${state2}`;
         for (let i = 0; i < files.length; i += MAX_GIT_AT_ONCE) await Promise.all(files.slice(i, i + MAX_GIT_AT_ONCE).map(name));
       }
       await reading;
+      if (between()) return later();
       const now = Date.now();
       const lights = files.map((path) => {
         let modified;
@@ -6672,12 +6683,7 @@ ${state2}`;
       for (const light of lights) if (heldBack.has(named3(light))) delete light.symbols;
       const unsettled = fresh.filter(({ path }) => changing || !existsSync6(join10(repo.root, path)) && untracked.includes(path));
       for (const light of filtered2 ? unsettled : fresh) delete light.symbols;
-      if (unsettled.length) {
-        lookAgain ??= setTimeout(() => {
-          lookAgain = null;
-          void rescan();
-        }, 1e3);
-      }
+      if (unsettled.length) lookSoon();
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       asTaken = unchanged;

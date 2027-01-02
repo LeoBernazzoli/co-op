@@ -457,21 +457,24 @@ test('while git writes the files, a version and new names wait, and come without
   const names = async () => (await alice.who()).own[0]?.symbols;
   const show = () => bob.coop('show', FILE, '--from', 'alice');
   await waitFor(async () => (await alice.who()).graph.indexed === 1, { what: 'the code graph' });
+  // On the board before git starts: until it is done, that stays as it was (#477).
+  change('const i = 1;', 'const i = 3;');
+  assert.deepEqual(await names(), ['i']);
+  await waitFor(async () => (await bob.who()).peers[0]?.lights.length === 1, { what: "alice's change" });
   writeFileSync(lock, '');
   change('const a = 1;', 'const a = 3;');
-  assert.equal(await names(), undefined);
-  await waitFor(async () => (await bob.who()).peers[0]?.lights.length === 1, { what: "alice's change" });
+  assert.deepEqual(await names(), ['i']);
   assert.match((await show()).stderr, /was being written: try again in a moment/);
   let heard = (await bob.hook('PostToolUse', { tool: 'Edit', file: FILE })).stdout;
   assert.doesNotMatch(heard, /would not merge/);
   rmSync(lock);
-  await waitFor(async () => (await bob.who()).peers[0].lights[0].symbols?.join() === 'a', { timeoutMs: 10_000, what: 'the names' });
+  await waitFor(async () => (await bob.who()).peers[0].lights[0].symbols?.join() === 'a,i', { timeoutMs: 10_000, what: 'the names' });
   await waitFor(async () => /would not merge with alice's/.test((heard += (await bob.hook('PostToolUse', { tool: 'Bash' })).stdout)), { what: 'bob to hear of the conflict' });
   // Left behind by a git that ended.
   writeFileSync(lock, '');
   utimesSync(lock, new Date(0), new Date(0));
   change('const b = 1;', 'const b = 3;');
-  assert.deepEqual(await names(), ['a', 'b']);
+  assert.deepEqual(await names(), ['a', 'b', 'i']);
   assert.match((await show()).stdout, /const b = 3;/);
 });
 

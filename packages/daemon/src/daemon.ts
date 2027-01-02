@@ -1135,17 +1135,24 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * Whether git may be writing the files: those on disk can be of two branches then. Its lock is empty until they are written:
    * one with the index in it is of a commit that waits for its message or its hooks. A git that a hook runs has a lock of its own, `index.lock.lock`.
+   * A switch of branch moves HEAD last, and locks that too.
    * shortcut: an empty lock older than a minute counts as left behind by a git that ended, raise it if a checkout that takes longer is met.
    */
   const gitWrites = (): boolean =>
     readdirSync(repo.gitDir).some((name) => {
-      const lock = /index.*\.lock$/.test(name) && statSync(join(repo.gitDir, name), { throwIfNoEntry: false });
-      return lock && lock.size === 0 && Date.now() - lock.mtimeMs < 60_000;
+      const lock = /index.*\.lock$|^HEAD\.lock$/.test(name) && statSync(join(repo.gitDir, name), { throwIfNoEntry: false });
+      return lock && (lock.size === 0 || name === 'HEAD.lock') && Date.now() - lock.mtimeMs < 60_000;
     });
   /** While this stays, so does what git says of a filter on these files; null while git may be writing them. A sparse checkout can have the rules in the index alone. */
   const rulesOf = (paths: string[]): string | null =>
     gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync(join(repo.gitDir, 'info', 'sparse-checkout')) ? indexStamp() : ''}`;
   let lookAgain: NodeJS.Timeout | null = null;
+  const lookSoon = (): void => {
+    lookAgain ??= setTimeout(() => {
+      lookAgain = null;
+      void rescan();
+    }, 1_000);
+  };
   /** Asked at every scan: git's other signs that nothing changed are the same after `git sparse-checkout set`, which writes the index. */
   const findHidden = async (paths: string[]): Promise<void> => {
     const missing = [...new Set(paths)].filter((path) => !existsSync(join(repo.root, path))).sort();
@@ -1280,12 +1287,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     shutdown(true);
   };
 
-  const scanOnce = async (): Promise<void> => {
+  /** `again`: how often more when git writes the files meanwhile. */
+  const scanOnce = async (again = 3): Promise<void> => {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
       const index = indexStamp();
       const look = lookAtHead();
+      // A switch of branch writes the files before it moves HEAD. What is read meanwhile is of two branches, and a teammate would hear that a conflict is gone (#477).
+      const between = (): boolean => gitWrites() || headStamp() !== look.on;
+      const later = (): Promise<void> | void => (again > 0 ? sleep(100).then(() => scanOnce(again - 1)) : lookSoon());
       const asked = treeStatus(repo.root);
       const refs = branchRefs(repo.root);
       const [{ branch, rebasing, head: at, untracked: listed, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head), refs)]);
@@ -1300,7 +1311,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
       const recorded = stack.recorded(branch).map((item) => item.path);
       await findHidden([...recorded, ...(diffed?.files ?? [])]);
-      if (fork) stack.setUndone(branch, ...(await undoneFiles(branch, fork, rebasing !== null)));
+      const undone = fork ? await undoneFiles(branch, fork, rebasing !== null) : null;
+      if (between()) return later();
+      if (undone) stack.setUndone(branch, ...undone);
       // What the branch builds on is not this checkout's change: it is measured from there.
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
@@ -1411,6 +1424,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         for (let i = 0; i < files.length; i += MAX_GIT_AT_ONCE) await Promise.all(files.slice(i, i + MAX_GIT_AT_ONCE).map(name));
       }
       await reading;
+      if (between()) return later();
       const now = Date.now();
       const lights: Light[] = files.map((path) => {
         // The file's own mtime says when it was last worked on, whoever did it:
@@ -1466,12 +1480,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const unsettled = fresh.filter(({ path }) => changing || (!existsSync(join(repo.root, path)) && untracked.includes(path)));
       // Not known either when git failed: asked again at the next look.
       for (const light of filtered ? unsettled : fresh) delete light.symbols;
-      if (unsettled.length) {
-        lookAgain ??= setTimeout(() => {
-          lookAgain = null;
-          void rescan();
-        }, 1_000);
-      }
+      if (unsettled.length) lookSoon();
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       asTaken = unchanged;
