@@ -85,6 +85,8 @@ export interface PresenceUpdate {
   branch: string;
   /** What the developer asked their agent to do, truncated. Empty when sharing is off. */
   what: string;
+  /** `what` keeps the task when a short prompt goes on with it. Absent from an older checkout or relay: each "yes" is then all of it. */
+  keepsTask?: boolean;
   lights: Light[];
   /**
    * This checkout answers requests for its unmerged version of the files it
@@ -350,6 +352,7 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
   return {
     branch: text(r.branch, LIMITS.maxBranchLength),
     what: text(r.what, LIMITS.maxWhatLength),
+    ...(r.keepsTask === true ? { keepsTask: true } : {}),
     lights,
     ...(r.code === true ? { code: true } : {}),
     ...(builtOn ? { builtOn } : {}),
@@ -460,7 +463,7 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
   // Source text is kept byte for byte, only capped: whoever shows it to an agent cleans it for display.
   const body = typeof r.text === 'string' ? r.text : '';
   const delta = typeof r.delta === 'object' && r.delta !== null ? (r.delta as Record<string, unknown>) : {};
-  const under = (Array.isArray(r.under) ? r.under : []).map(String);
+  const under = (Array.isArray(r.under) ? r.under : []).filter((version): version is string => typeof version === 'string');
   const [apart, landed] = [r.apart, r.landed].map((some) => (Array.isArray(some) ? some : []).filter(isSnapshotHash).slice(0, LIMITS.maxAdopted)) as [string[], string[]];
   const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) <= LIMITS.maxUnderBytes;
   return {

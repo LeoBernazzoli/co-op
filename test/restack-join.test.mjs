@@ -60,9 +60,8 @@ test('changes that touch are joined on top of the version that was taken, again 
   assert.equal(read(alice, R), all(V1, swap('m15()\nm16()', 'b15(carol)\nm16(alice)'))(MAIN));
 });
 
-test('one file with a real conflict, or one that is not code, and nothing is written', async (t) => {
+for (const DATA of ['data.json', 'Card.vue']) test(`one file with a real conflict, or one that is not code, and nothing is written (${DATA})`, async (t) => {
   const { alice, bob, carol, change, adopt, commit, land, read, restack, seed } = await world(t);
-  const DATA = 'data.json';
   const json = (a, b) => `{\n  "a": ${a},\n  "b": ${b},\n  "c": 3\n}\n`;
   const data = async (value) => {
     writeFileSync(join(seed, DATA), value);
@@ -86,7 +85,7 @@ test('one file with a real conflict, or one that is not code, and nothing is wri
   const real = await restack(alice);
   assert.deepEqual([real.code, real.status, real.conflicts.map((c) => c.path), real.joined], [1, 'conflicts', [A, R], []]);
 
-  // Without it, a JSON file whose neighbouring lines both changed, then a file git is told not to merge.
+  // Without it, a file whose neighbouring lines both changed, then a file git is told not to merge.
   // Not with `change`: the file is then as on main, so it leaves the board and nobody can wait to see it there.
   writeFileSync(join(alice.clone, R), swap('b20()', 'c20()')(read(alice, R)));
   writeFileSync(join(alice.clone, DATA), json(1, 'true'));

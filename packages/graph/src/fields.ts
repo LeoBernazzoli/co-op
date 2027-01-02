@@ -1,6 +1,6 @@
 /** Extra syntax read only for a comparison with a sharing teammate. */
 import type { Node } from 'web-tree-sitter';
-import type { ImportInfo, Signature } from './model.ts';
+import type { ImportInfo, Kin, Signature } from './model.ts';
 
 /** `isOrder(): this is Order`: after a call of it the value has more than its type says. */
 const SAYS_MORE = /^:\s*(asserts\s+)?this\s+is\b/;
@@ -11,23 +11,50 @@ function plainKey(member: Node): string | null {
   return /^(property|method)_signature$/.test(member.type) && key?.type === 'property_identifier' && !SAYS_MORE.test(member.childForFieldName('return_type')?.text ?? '') ? memberName(key) : null;
 }
 
-/** Only closed, explicit object shapes. Inherited or computed fields may still exist. One that every object has is there as `name()`: nobody is told that it is gone. */
-export function declaredFields(root: Node): Map<string, Set<string> | null> {
-  const shapes = new Map<string, Set<string> | null>();
+/** The type that another is made on, by name, null for what has none. `Omit<Cart, 'total'>` has no others than `Cart`; `Pick` has what it lists, also when `Cart` lost it. */
+function parentName(type: Node | null): string | null {
+  const name = type?.type === 'generic_type' ? type.childForFieldName('name') : type;
+  if (/^(Omit|Partial|Required|Readonly)$/.test(name?.text ?? '')) return parentName(type?.childForFieldName('type_arguments')?.firstNamedChild ?? null);
+  return /^(type_)?identifier$/.test(name?.type ?? '') ? name!.text : null;
+}
+
+/** With what each has from the types of its own file: `of` is left with those of others. */
+export function withParents(own: Map<string, Kin | null>): Map<string, Kin | null> {
+  const found = new Map<string, Kin | null>();
+  const close = (name: string): Kin | null => {
+    if (found.has(name)) return found.get(name)!;
+    // For one that is made on itself.
+    found.set(name, null);
+    const kin = own.get(name);
+    const parents = kin?.of.map((parent) => (own.has(parent) ? close(parent) : { fields: new Set<string>(), of: [parent] }));
+    if (kin && parents!.every((parent) => parent !== null)) found.set(name, { fields: new Set([kin, ...parents!].flatMap((one) => [...one!.fields])), of: parents!.flatMap((parent) => parent!.of) });
+    return found.get(name)!;
+  };
+  for (const name of own.keys()) close(name);
+  return found;
+}
+
+/** Only explicit object shapes, and what they are made on. Computed fields may still exist. One that every object has is there as `name()`: nobody is told that it is gone. */
+export function declaredFields(root: Node): Map<string, Kin | null> {
+  const shapes = new Map<string, Kin | null>();
   for (const statement of root.namedChildren) {
     const node = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement;
     if (node?.type !== 'interface_declaration' && node?.type !== 'type_alias_declaration') continue;
     const name = node.childForFieldName('name')?.text;
     if (!name) continue;
     const body = node.childForFieldName('body') ?? node.childForFieldName('value');
-    if (!body || !['interface_body', 'object_type'].includes(body.type)) continue;
-    if (shapes.has(name) || node.namedChildren.some((c) => c?.type === 'extends_type_clause')) {
+    if (!body) continue;
+    const flat = (part: Node | null): (Node | null)[] => (part?.type === 'intersection_type' ? part.namedChildren.flatMap(flat) : [part]);
+    const parts = [...flat(body), ...(node.namedChildren.find((child) => child?.type === 'extends_type_clause')?.namedChildren ?? [])];
+    const bodies = parts.filter((part) => /^(interface_body|object_type)$/.test(part?.type ?? ''));
+    const of = parts.filter((part) => !bodies.includes(part)).map(parentName);
+    if (shapes.has(name) || of.includes(null)) {
       shapes.set(name, null);
       continue;
     }
     const fields = new Set<string>();
-    shapes.set(name, fields);
-    for (const member of body.namedChildren) {
+    shapes.set(name, { fields, of: of as string[] });
+    for (const member of bodies.flatMap((part) => part!.namedChildren)) {
       if (!member || member.type === 'comment') continue;
       const key = plainKey(member);
       if (key === null) {
@@ -99,17 +126,19 @@ export function objectKeys(root: Node): Map<string, Set<string>> {
 }
 
 /** What a class has: on its values, and on itself. One that only the class can use, or that every object has, is there as `name()`: nobody is told of it, nor that it is gone. */
-type Members = { fields: Set<string>; statics: Set<string> };
+type Members = Kin & { statics: Set<string> };
 
 /** What makes a parameter of a constructor a field too: `private`, `readonly`. */
 const fieldModifier = (param: Node | null): Node | null => param?.children.find((child) => /^(accessibility_modifier|override_modifier|readonly)$/.test(child?.type ?? '')) ?? null;
 
 const isStaticMember = (member: Node): boolean => member.children.some((child) => child?.type === 'static');
 
-/** Null where the text does not tell all of them: with a base class, an index signature, a computed name, or a method that says what else `this` is. */
+/** Null where the text does not tell all of them: with a base class that has no name, an index signature, a computed name, or a method that says what else `this` is. */
 function membersOf(node: Node): Members | null {
-  if (node.namedChildren.some((part) => part?.type === 'class_heritage' && part.firstNamedChild?.type !== 'implements_clause')) return null;
-  const members: Members = { fields: new Set(), statics: new Set() };
+  const base = node.namedChildren.find((part) => part?.type === 'class_heritage')?.namedChildren.find((part) => part?.type !== 'implements_clause');
+  const of = base ? parentName(base.childForFieldName('value')) : undefined;
+  if (of === null) return null;
+  const members: Members = { fields: new Set(), statics: new Set(), of: of ? [of] : [] };
   const isHidden = (modifier: Node | null) => modifier?.type === 'accessibility_modifier' && modifier.text !== 'public';
   for (const member of node.childForFieldName('body')?.namedChildren ?? []) {
     if (!member || /^(comment|decorator|class_static_block)$/.test(member.type)) continue;
@@ -252,14 +281,18 @@ function requiredFields(body: Node | undefined): Set<string> | null {
 const COMPONENT_TYPE = /^(React\.)?(FC|FunctionComponent)$/;
 
 /**
- * What each top-level function asks of its callers (#85), and each type of its values (#202). `shapes` is `declaredFields(root)`.
+ * What each top-level function asks of its callers (#85), and each type of its values (#202). `shapes` is `declaredFields(root)`, with parents.
  * What a function with overloads, or a constant with a type other than a function component (`const parse: Parse = ...`), asks is written there and not in its own parameters.
  * shortcut: overloads, `memo()` and `forwardRef()` are not read; add them if such a component is missed.
  */
-export function signatures(root: Node, shapes: Map<string, Set<string> | null>): Map<string, Signature> {
+export function signatures(root: Node, shapes: Map<string, Kin | null>): Map<string, Signature> {
   const bodies = new Map<string, Node>();
   const functions: [string, Node, Node?][] = [];
   const overloaded = new Set<string>();
+  /** The constructors of each class. */
+  const classes = new Map<string, (Node | null)[]>();
+  const textOf = (type: Node | null | undefined): string => type?.firstNamedChild?.text ?? '';
+  const typesOf = (params: (Node | null)[]): Map<string, string> => new Map(params.map((param, i) => [`(${i})`, textOf(param?.childForFieldName('type'))]));
   for (const statement of root.namedChildren) {
     const value = statement?.type === 'export_statement' ? statement.childForFieldName('value') : null;
     // `export default ({ title }: Props) => ...`
@@ -269,11 +302,13 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
     const name = node.childForFieldName('name')?.text;
     if (node.type === 'interface_declaration' || node.type === 'type_alias_declaration') {
       const body = node.childForFieldName('body') ?? node.childForFieldName('value');
-      if (name && body && shapes.get(name)) bodies.set(name, body);
+      if (name && body && shapes.get(name)?.of.length === 0) bodies.set(name, body);
     } else if (node.type === 'function_signature') {
       if (name) overloaded.add(name);
     } else if (node.type === 'function_declaration') {
       if (name) functions.push([name, node]);
+    } else if (/^(abstract_)?class_declaration$/.test(node.type)) {
+      if (name) classes.set(name, (node.childForFieldName('body')?.namedChildren ?? []).filter((member) => member?.childForFieldName('name')?.text === 'constructor'));
     } else if (node.type === 'lexical_declaration') {
       for (const declarator of node.namedChildren) {
         const id = declarator?.childForFieldName('name');
@@ -300,7 +335,11 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
     const type = params.length ? list[0]?.childForFieldName('type')?.firstNamedChild : null;
     const ofType = (of: Node | null | undefined) => (of?.type === 'object_type' ? requiredFields(of) : of?.type === 'type_identifier' ? requiredFields(bodies.get(of.text)) : null);
     const props = declared ? ofType(declared.firstNamedChild?.childForFieldName('type_arguments')?.firstNamedChild) : ofType(type);
-    found.set(name, { params, props, max: list.some((param) => param.childForFieldName('pattern')?.type === 'rest_pattern') ? Infinity : list.length });
+    found.set(name, { params, props, max: list.some((param) => param.childForFieldName('pattern')?.type === 'rest_pattern') ? Infinity : list.length, shape: { required: new Set(), types: typesOf(list).set('()', textOf(fn.childForFieldName('return_type'))) } });
+  }
+  for (const [name, makers] of classes) {
+    const list = makers.length === 1 ? makers[0]!.childForFieldName('parameters')?.namedChildren.filter((child) => child?.type !== 'comment') : undefined;
+    if (list) found.set(name, { params: [], props: null, shape: { required: new Set(), types: typesOf(list) } });
   }
   for (const [name, body] of bodies) {
     const required = requiredFields(body);
@@ -325,7 +364,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   if (imports.length === 0 && !/\b(?:require|import)\b/.test(root.text)) return direct;
   const byName = new Map(imports.map((item) => [item.local, item]));
   /** A value of an import, or of an object type of this file, by what its fields hold. */
-  type Binding = { item?: ImportInfo; fields?: Map<string, Binding | null>; array: boolean };
+  type Binding = { item?: ImportInfo; /** As in `Literal`. */ at?: string[]; fields?: Map<string, Binding | null>; array: boolean };
   const bindings = new Map<string, Binding | null>();
   const scopes: Map<string, Binding | null>[] = [];
   /** In how many scopes under the top of the file each name is bound. */
@@ -356,9 +395,13 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   /** Reads a field: what it holds, when the type is written in this file. */
   const fieldOf = (of: Binding | null, key: Node | null): Binding | null => {
     if (!of || of.array || !/^(shorthand_)?property_identifier(_pattern)?$/.test(key?.type ?? '')) return null;
-    if (of.item) (of.item.fields ??= []).push(key!.text);
+    if (of.item && of.at) (of.item.literals ??= []).push({ at: of.at, gives: [key!.text], part: true });
+    else if (of.item) (of.item.fields ??= []).push(key!.text);
     return of.fields?.get(key!.text) ?? null;
   };
+  /** One of a list. Whether what a call gives is one is looked up where the function is. */
+  const elementOf = (list: Binding | null): Binding | null => (list?.array ? { ...list, array: false } : list?.at ? { ...list, at: [...list.at, '[]'] } : null);
+  const imported = (name: Node | null | undefined): ImportInfo | undefined => (name?.type === 'identifier' && !inner.get(name.text) ? byName.get(name.text) : undefined);
   /** What `valueOf` said since a name was last bound: of `a.b.c.d` each part is asked for all that is before it. */
   const values = new Map<number, Binding | null>();
   /** `doc`, `props.doc`, without counting it as read. */
@@ -375,9 +418,12 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
     if (node.type === 'call_expression') {
       const callee = node.childForFieldName('function');
       if (callee?.type === 'member_expression' && /^(filter|slice|sort|toSorted|reverse|toReversed)$/.test(callee.childForFieldName('property')?.text ?? '')) {
-        const list = valueOf(callee.childForFieldName('object'));
-        value = list?.array ? list : null;
+        const element = elementOf(valueOf(callee.childForFieldName('object')));
+        value = element && { ...element, array: true };
       }
+      // At the top of the file `const { f } = require('./a')` is the import itself.
+      const item = imported(callee);
+      if (item && item.imported !== '*') value = { item, at: ['()'], array: false };
     } else {
       const member = node.type === 'member_expression';
       const of = valueOf(member ? node.childForFieldName('object') : node.firstNamedChild);
@@ -555,7 +601,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
     } else if (kind === 'for_in_statement') {
       const node = cursor.currentNode;
       const list = node.childForFieldName('operator')?.text === 'of' ? valueOf(node.childForFieldName('right')) : null;
-      bind(node.childForFieldName('left'), list?.array ? { ...list, array: false } : null);
+      bind(node.childForFieldName('left'), elementOf(list));
     } else if (kind === 'member_expression') {
       const node = cursor.currentNode;
       const [object, property] = [node.childForFieldName('object'), node.childForFieldName('property')];
@@ -599,20 +645,18 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const name = cursor.currentNode.childForFieldName('name') ?? cursor.currentNode.firstNamedChild;
       if (/identifier$/.test(name?.type ?? '')) bound.add(name!.text);
     } else if (kind === 'jsx_element') filled = cursor.currentNode.namedChildCount > 2;
-    else if (kind === 'jsx_self_closing_element' || kind === 'jsx_opening_element' || kind === 'call_expression') {
+    else if (kind === 'jsx_self_closing_element' || kind === 'jsx_opening_element' || kind === 'call_expression' || kind === 'new_expression') {
       // How an imported function is used: what its signature is checked against (#85).
       const node = cursor.currentNode;
-      const callee = node.childForFieldName('name') ?? node.childForFieldName('function');
-      // At the top of the file `const { f } = require('./a')` is the import itself.
-      const item = callee?.type === 'identifier' && !inner.get(callee.text) ? byName.get(callee.text) : null;
+      const callee = node.childForFieldName('name') ?? node.childForFieldName('function') ?? node.childForFieldName('constructor');
+      const item = imported(callee);
       const args = node.childForFieldName('arguments');
       const arrow = args?.type === 'arguments' ? args.firstNamedChild : null;
       const method = callee?.childForFieldName('property')?.text ?? '';
       const slots = /^(map|filter|find|some|every|forEach|flatMap)$/.test(method) ? [0] : /^(sort|toSorted)$/.test(method) ? [0, 1] : method === 'reduce' ? [1] : null;
       if (slots && arrow?.type === 'arrow_function') {
-        const list = valueOf(callee?.childForFieldName('object'));
-        if (list?.array) {
-          const element = { ...list, array: false };
+        const element = elementOf(valueOf(callee?.childForFieldName('object')));
+        if (element) {
           const params = arrow.childForFieldName('parameters')?.namedChildren.filter((child) => child && child.type !== 'comment');
           if (params) {
             for (const index of slots) if (params[index]?.type === 'required_parameter') elements.set(params[index]!.id, element);
@@ -632,11 +676,12 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const known = args?.namedChildren.filter(valueOf);
       const check = (callee?.childForFieldName('property') ?? callee)?.text ?? '';
       if (known?.length && check !== 'isArray' && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known.forEach(narrow);
-      const given = (kind === 'call_expression' ? (args?.type === 'arguments' ? args.namedChildren : null) : node.childrenForFieldName('attribute'))?.filter((child) => child?.type !== 'comment');
+      const given = (args || kind === 'call_expression' ? (args?.type === 'arguments' ? args.namedChildren : null) : node.childrenForFieldName('attribute'))?.filter((child) => child?.type !== 'comment');
       if (item && given && !given.some((child) => child?.type === 'jsx_expression' || child?.type === 'spread_element')) {
         if (kind === 'call_expression') (item.calls ??= []).push(given.length);
+        if (args) given.forEach((value, i) => written(value, item, [`(${i})`]));
         // What stands between the tags is the `children` prop.
-        else (item.jsx ??= []).push([...given.map((child) => (child?.firstNamedChild ? memberName(child.firstNamedChild) : '')), ...(filled && kind === 'jsx_opening_element' ? ['children'] : [])]);
+        else if (kind !== 'new_expression') (item.jsx ??= []).push([...given.map((child) => (child?.firstNamedChild ? memberName(child.firstNamedChild) : '')), ...(filled && kind === 'jsx_opening_element' ? ['children'] : [])]);
       }
     }
     if (cursor.gotoFirstChild()) {
@@ -932,6 +977,9 @@ interface Scope {
   parent: Scope | null;
   /** The names of a class body are not seen from its methods. */
   isClass: boolean;
+  /** True for a method's first parameter, false for another binding of self. */
+  self?: boolean;
+  annotations?: Set<string>;
 }
 
 const PYTHON_SCOPES = new Set(['function_definition', 'class_definition', 'lambda', 'list_comprehension', 'set_comprehension', 'dictionary_comprehension', 'generator_expression']);
@@ -969,6 +1017,7 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
   const top: Scope = { names: new Map(), parent: null, isClass: false };
   let scope = top;
   const bind = (name: string | undefined, value: (() => Typed | null) | null = null, where = scope) => {
+    if (name === 'self') where.self = false;
     if (name) where.names.set(name, where.names.has(name) ? null : value);
   };
   /** As written in the code: `import a.b` is used as `a.b.name`. */
@@ -1031,6 +1080,20 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     return item?.is === 'one' ? { item: item.item, is: 'many' } : null;
   };
   const annotated = (node: Node | null | undefined, from: Scope): Typed | null => node ? typeOf(node.text, from, 0) : null;
+  /** Follow one step from self. Class bodies do not inherit fields from the module. */
+  const selfField = (node: Node, from: Scope): Typed | null => {
+    const object = node.childForFieldName('object');
+    if (object?.type !== 'identifier' || object.text !== 'self') return null;
+    const field = node.childForFieldName('attribute')?.text;
+    if (!field || lookup(`self.${field}?`, from)) return null;
+    for (let at: Scope | null = from; at; at = at.parent) {
+      if (at.isClass || at.self === false) return null;
+      if (at.self && at.parent) {
+        return at.parent.annotations?.has(field) ? lookup(field, at.parent) : null;
+      }
+    }
+    return null;
+  };
   const later: (() => void)[] = [];
   /** Up to where an `AttributeError` is caught. */
   let caught = 0;
@@ -1042,11 +1105,17 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     if (PYTHON_SCOPES.has(kind)) scope = { names: new Map(), parent: scope, isClass: kind === 'class_definition' };
     const here = scope;
     if (kind === 'parameters' || kind === 'lambda_parameters') {
-      for (const param of children(cursor.currentNode)) {
+      const params = children(cursor.currentNode);
+      for (const param of params) {
         const name = param.childForFieldName('name') ?? (param.type === 'identifier' ? param : param.firstNamedChild);
         const type = param.childForFieldName('type');
         if (name?.type === 'identifier') bind(name.text, type && (() => annotated(type, here)));
         else bind(name?.firstNamedChild?.text);
+        if (kind === 'parameters' && here.parent?.isClass && param === params[0] && name?.text === 'self') {
+          const definition = cursor.currentNode.parent?.parent;
+          here.self = definition?.type !== 'decorated_definition' || !children(definition).some((part) =>
+            part.type === 'decorator' && /^(?:builtins\.)?(?:staticmethod|classmethod)$/.test(part.firstNamedChild?.text ?? ''));
+        }
       }
     } else if (kind === 'assignment' || kind === 'augmented_assignment' || kind === 'for_statement' || kind === 'for_in_clause') {
       const node = cursor.currentNode;
@@ -1057,16 +1126,18 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
         if (left && left.type !== 'attribute') for (const id of left.descendantsOfType('identifier')) bind(id?.text);
       } else if (kind === 'assignment') {
         const type = node.childForFieldName('type');
-        if (type) bind(left.text, () => annotated(type, here));
-        else if (right?.type === 'call') {
+        if (type) {
+          if (here.isClass) (here.annotations ??= new Set()).add(left.text);
+          bind(left.text, () => annotated(type, here));
+        } else if (right?.type === 'call') {
           bind(left.text, () => {
             const item = imported(right.childForFieldName('function')?.text ?? '', here);
             return item && { item, is: 'one' };
           });
         } else bind(left.text);
-      } else if (kind !== 'augmented_assignment' && right?.type === 'identifier') {
+      } else if (kind !== 'augmented_assignment' && (right?.type === 'identifier' || right?.type === 'attribute')) {
         bind(left.text, () => {
-          const list = lookup(right.text, here);
+          const list = right.type === 'identifier' ? lookup(right.text, here) : selfField(right, here);
           return list?.is === 'many' ? { item: list.item, is: 'one' } : null;
         });
       } else bind(left.text);
@@ -1080,10 +1151,10 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
       const node = cursor.currentNode;
       const object = node.childForFieldName('object');
       const field = node.childForFieldName('attribute')?.text;
-      if (object?.type === 'identifier' && field) {
+      if ((object?.type === 'identifier' || object?.type === 'attribute') && field) {
         const isNeeded = node.startIndex >= caught && !field.startsWith('_');
         later.push(() => {
-          const value = lookup(object.text, here);
+          const value = object.type === 'identifier' ? lookup(object.text, here) : selfField(object, here);
           if (isNeeded && value && value.is !== 'many' && !lookup(`${object.text}?`, here) && !lookup(`${value.item.local}?`, here)) (value.item.reads ??= []).push(field);
           if (value?.is === 'one') (value.item.fields ??= []).push(field);
           else if (value?.is === 'name') {

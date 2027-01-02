@@ -63,9 +63,10 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop show <file|file#Symbol> [--from <user>] [--diff] [--all]
                                     Their version, as it is on their disk right now, of a file they are
                                     changing or of one declaration in it. --diff: what they changed in it
-  coop merge-check [file] [--from <user>]
+  coop merge-check [file] [--from <user>] [--exit-code]
                                     A trial merge of your changed files with theirs: where the two
                                     would conflict today, with both sides of each conflict
+                                    --exit-code: ends with 0 (merges), 1 (conflict) or 2 (not known)
   --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
@@ -426,6 +427,8 @@ async function nextBoard(r: Link): Promise<string | null> {
   return now && now !== r.key ? now : null;
 }
 
+const OWN_FORK = "if this is your own fork of your team's repository, run `git remote add upstream <the address of that repository>` and `git fetch upstream`, then coop status again: its fork: line says what is missing";
+
 /** `fork`: the `fork:` line, when the caller shows it below this one. */
 async function connection(r: Link, fork?: string | null): Promise<string> {
   if (r.connected) return `connected to ${r.server}`;
@@ -442,7 +445,7 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
   if (/start a new session/.test(note ?? '')) return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? 'below' : 'of coop status'})`;
   if (refused && (await nextBoard(r))) return `NOT connected to ${r.server}: ${r.relayProblem} (its origin was set or changed since co-op started here: start a new ${agent} session)`;
   // Opened to their own fork, they would be connected with nobody else there (#1050).
-  const ownFork = note || r.key?.startsWith('root:') ? '' : `; if this is your own fork of your team's repository, run \`git remote add upstream <the address of that repository>\` and \`git fetch upstream\`, then coop status again: its fork: line says what is missing`;
+  const ownFork = note || r.key?.startsWith('root:') ? '' : `; ${OWN_FORK}`;
   const fix = /^no invite or team token/.test(r.relayProblem)
     ? `; set ${set}, ${then}`
     : /wrong team token/.test(r.relayProblem)
@@ -557,11 +560,20 @@ async function plan(args: string[]): Promise<void> {
     return;
   }
 
-  const isWanted = (name: string, wanted = user) => personName(name).toLowerCase() === personName(wanted).toLowerCase();
-  const colon = user.lastIndexOf(':');
-  let matches = r.plans.filter((p) => isWanted(p.user));
-  if (!matches.length && colon >= 0) matches = r.plans.filter((p) => isWanted(p.user, user.slice(0, colon)) && peerOf(p)?.branch === branchName(user.slice(colon + 1)));
-  if (matches.length === 0 && r.ownPlan && isWanted(r.user)) {
+  const isWanted = (name: string, wanted: string) => personName(name).toLowerCase() === personName(wanted).toLowerCase();
+  /** The plans of a user, or with `user:branch` the one of the checkout on that branch. */
+  const plansOf = (wanted: string): PeerPlan[] => {
+    const colon = wanted.lastIndexOf(':');
+    const byName = r.plans.filter((p) => isWanted(p.user, wanted));
+    if (byName.length || colon < 0) return byName;
+    return r.plans.filter((p) => isWanted(p.user, wanted.slice(0, colon)) && peerOf(p)?.branch === branchName(wanted.slice(colon + 1)));
+  };
+  const isOwn = (wanted: string) => Boolean(r.ownPlan) && isWanted(r.user, wanted);
+  // `@maya` is maya, as with --from, unless somebody has the @ in their name.
+  const asked = user.startsWith('@') ? [user, user.slice(1)] : [user];
+  const wanted = asked.find((name) => plansOf(name).length > 0 || isOwn(name)) ?? user;
+  const matches = plansOf(wanted);
+  if (matches.length === 0 && r.ownPlan && isOwn(wanted)) {
     if (offline) console.log(`coop: ${offlineLine}`);
     console.log(planLines('your plan', r.ownPlan, full).join('\n'));
     return;
@@ -662,6 +674,7 @@ async function decide(args: string[]): Promise<void> {
   const result = await request<DecideResult>(daemon, 'POST', '/decide', { node: query, text: words.join(' ') }, 15_000);
   if (!result.ok) throw failed('decision not recorded', result.error);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
+  if (result.before) console.log(`${result.before}\ncoop: that was recorded before yours, and no session here had been shown it. If the two do not fit together, say so in your final answer.`);
 }
 
 async function listDecisions(args: string[]): Promise<void> {
@@ -685,7 +698,7 @@ async function listDecisions(args: string[]): Promise<void> {
   if (query.trim() && !(await decisionGraphReady(daemon, query))) {
     if (!json) throw new Error(GRAPH_NOT_READY);
     const { server, connected, key, relayProblem, now } = await request<BoardReport>(daemon, 'GET', '/board', undefined, 1_000);
-    console.log(JSON.stringify({ server, connected, key, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    console.log(JSON.stringify({ server, connected, key, relayProblem, now, node: null, decisions: [], more: 0, error: GRAPH_NOT_READY }));
     process.exitCode = 1;
     return;
   }
@@ -703,10 +716,14 @@ async function listDecisions(args: string[]): Promise<void> {
   }
   const lines: string[] = [];
   let node = '';
-  for (const decision of r.decisions) {
+  // Of one file, all: the line at the end leads there.
+  const shown = r.decisions.slice(0, r.node ? undefined : MAX_FILES_SHOWN);
+  const more = r.decisions.length - shown.length + r.more;
+  for (const decision of shown.sort((a, b) => a.node.localeCompare(b.node) || b.at - a.at)) {
     if (decision.node !== node) lines.push(safeName((node = decision.node)));
     lines.push(`  ${decisionLine(decision, r.now)}`);
   }
+  if (more) lines.push(`... and ${more} older. All about one file or declaration: coop decisions <file|file#Symbol>`);
   console.log(lines.join('\n'));
 }
 
@@ -840,9 +857,16 @@ async function show(args: string[]): Promise<void> {
   if (r.truncated) console.log('coop: cut, too large to send whole');
 }
 
+/** For `--exit-code`: 1 when a change of yours conflicts, 2 when that is not known. Of an error on the way the last lines of this file say it. */
+function mergeCheckExitCode({ files, error }: MergeCheckReport): 0 | 1 | 2 {
+  if (files.some((file) => !file.error && (file.split || file.whole || file.conflicts.some((one) => !one.main && !one.taken)))) return 1;
+  return error || files.some((file) => file.error) ? 2 : 0;
+}
+
 async function mergeCheck(args: string[]): Promise<void> {
-  const { flags, rest } = parseArgs(args, ['--from'], ['--json'], 1);
+  const { flags, rest } = parseArgs(args, ['--from'], ['--json', '--exit-code'], 1);
   const json = flags.has('--json');
+  const asked = flags.has('--exit-code');
   const target = rest[0] ? await changedHere(rest[0], 'file') : '';
   if (target) {
     if (!isFileHere(target)) {
@@ -852,7 +876,7 @@ async function mergeCheck(args: string[]): Promise<void> {
         const message = `${target} is not a file of this checkout or a changed file (merge-check takes a file, not a declaration or folder)`;
         if (json) {
           console.log(JSON.stringify({ files: [], error: message }));
-          process.exitCode = 1;
+          process.exitCode = asked ? 2 : 1;
           return;
         }
         throw new Error(message);
@@ -862,7 +886,8 @@ async function mergeCheck(args: string[]): Promise<void> {
   const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: target, from: flags.get('--from') ?? '' }, 90_000);
   if (json) {
     console.log(JSON.stringify(r));
-    if (r.error) process.exitCode = 1;
+    if (asked) process.exitCode = mergeCheckExitCode(r);
+    else if (r.error) process.exitCode = 1;
     return;
   }
   if (r.error) throw new Error(r.error);
@@ -919,6 +944,7 @@ async function mergeCheck(args: string[]): Promise<void> {
   if (mains) lines.push('', `Where it says ${mainName}'s, the conflict is not with your change: it is between ${mainName} and their version, and theirs to solve when they merge ${mainName}. Leave ${mainName}'s lines as they are, since copying theirs would undo that work.`);
   if (taken) lines.push('', 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
   console.log(lines.join('\n'));
+  if (asked) process.exitCode = mergeCheckExitCode(r);
 }
 
 const ADOPT_STATE: Record<AdoptResult['files'][number]['state'], string> = {
@@ -1131,6 +1157,13 @@ async function restack(args: string[]): Promise<void> {
           `move what you changed in it, and what uses it here, to where that code is now, then delete it and run coop adopt --drop <file>. If not, it comes with that merge.`,
       ]
     : [];
+  const gone = r.files.filter((file) => file.gone && !(r.ok && file.absent));
+  const givenUp = gone.length
+    ? [
+        `${gone.slice(0, MAX_FILES_SHOWN).map((file) => safeName(file.path)).join(', ')}${gone.length > MAX_FILES_SHOWN ? ` and ${gone.length - MAX_FILES_SHOWN} more` : ''}: as far as this checkout knows, ${[...new Set(gone.map((file) => personName(file.user)))].join(' and ')} no longer changes ${gone.length === 1 ? 'it' : 'them'}, and ${r.onto} does not have what you took. ` +
+          `If it is merged by now: ${await fetchHere()} and run this again. If it was given up, it reaches ${r.onto} with your branch: take out what nothing here needs, then run coop adopt --drop <file>.`,
+      ]
+    : [];
   const back = r.files.filter((file) => file.back);
   const deletes = back.length
     ? [
@@ -1139,7 +1172,7 @@ async function restack(args: string[]): Promise<void> {
       ]
     : [];
   if (r.ok) {
-    const waiting = r.files.filter((file) => file.role === 'taken' && !file.landed && !file.absent && !file.back).length;
+    const waiting = r.files.filter((file) => file.role === 'taken' && !file.landed && !file.absent && !file.back && !file.gone).length;
     console.log(
       [
         `coop: merged ${r.onto} into your branch (${(r.commit ?? '').slice(0, 10)}), on top of the versions that were shared:`,
@@ -1173,6 +1206,7 @@ async function restack(args: string[]): Promise<void> {
         }),
         ...lacking,
         ...nowhere,
+        ...givenUp,
         ...deletes,
         ...r.undone
           .filter((file) => file.yours)
@@ -1211,14 +1245,14 @@ async function restack(args: string[]): Promise<void> {
   if (r.status === 'waiting' && r.files.length) {
     const several = new Set(r.files.map((file) => file.user)).size > 1 ? ' <user>' : '';
     const above = r.files.every((file) => file.role === 'given');
-    lines.push(above ? `Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.` : `The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`);
+    if (above || !r.files.every((file) => file.role === 'given' || file.gone)) lines.push(above ? `Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.` : `The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`);
     const named = r.conflicts.filter(({ count }) => count).map(({ path, deleted }) => `${safeName(path)}${deleted === 'there' ? ` (deleted on ${r.onto}: make your change where that code lives now, and delete the old file)` : ''}`);
     if (named.length) lines.push(`That merge conflicts in ${named.join(', ')}. Nobody else will solve it: do it in that merge, on your branch.`);
     const twice = r.conflicts.filter(({ count }) => !count).map(({ path }) => safeName(path));
     if (twice.length) lines.push(`In ${twice.join(', ')} that merge leaves lines twice that your branch and ${r.onto} both have, without a conflict. Make it with git merge --no-commit ${r.onto}, and where that is the same code twice, take one copy out before you commit.`);
     lines.push(`If ${above ? 'their' : 'that'} work is on ${r.onto} in another shape, say so: ${landed}${several}.`);
     if (flags.has('--landed')) lines.push(...nowhere);
-    lines.push(...deletes);
+    lines.push(...givenUp, ...deletes);
   }
   if (r.status === 'conflicts') {
     for (const conflict of r.conflicts) if (conflict.count) lines.push(`  ${safeName(conflict.path)}: ${count(conflict.count, 'conflict')}`);
@@ -1248,7 +1282,8 @@ async function restack(args: string[]): Promise<void> {
 async function status(args: string[]): Promise<void> {
   parseArgs(args, [], [], 0);
   const r = await board();
-  const fork = await forkOf(r);
+  // A fork without the project as a remote: nothing here says that it is one.
+  const fork = (await forkOf(r)) ?? (r.connected && !r.peers.length && !r.key?.startsWith('root:') ? `nobody else is on this board now; ${OWN_FORK}` : null);
   const option = agentHere() === 'Claude Code' ? 'the plugin option share_code (/plugin configure coop@coop)' : '"share_code": true in ~/.coop/config.json';
   // A colleague's invite works too, under their name: only this line shows it.
   const git = (r.connected && (await gitUserName(process.cwd()))) || r.user;
@@ -1366,5 +1401,5 @@ async function main(): Promise<void> {
 main().catch((error: unknown) => {
   const said = error instanceof Error ? error.message : String(error);
   console.error(`coop: ${said.replace('not connected to the relay', '$& (coop status says why)')}`);
-  process.exitCode = 1;
+  process.exitCode = process.argv.includes('--exit-code') ? 2 : 1;
 });

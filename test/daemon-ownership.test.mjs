@@ -1,5 +1,6 @@
 // Which daemon speaks for a checkout, and what it does while nobody needs it (#216).
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -121,6 +122,32 @@ test('a daemon that stalls is given time; one that is stuck is replaced, and let
   await waitFor(() => !alive(pid), { timeoutMs: 3_000, what: 'the first daemon to end' });
   for (let i = 0; i < 5; i++) assert.ok(await clash(`s${i}`), `clash ${i}`);
   assert.equal(stateIn(gitDir).pid, next);
+});
+
+test('an older daemon that takes the checkout while a hook starts its own is replaced too', async (t) => {
+  const { dev } = await start(t, ['alice']);
+  const alice = dev('alice');
+  await alice.hook('SessionStart');
+  const { build } = stateIn(join(alice.clone, '.git'));
+  await alice.stop();
+  // Two older ones, one after the other, as the hooks of an older session start them: each goes when it is told to.
+  const older = [process.pid, process.ppid];
+  const serve = () => writeFileSync(join(alice.clone, '.git/coop/daemon.json'), JSON.stringify({ pid: older[0], port: server.address().port, secret: 'x', build: '1.4.1+older' }));
+  const server = createServer((req, res) => {
+    if (req.url === '/stop') {
+      older.shift();
+      if (older.length) serve();
+      else rmSync(join(alice.clone, '.git/coop/daemon.json'));
+    }
+    res.end(JSON.stringify({ ok: true, build: '1.4.1+older', settings: 'any', origin: 'start' }));
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => server.close());
+  rmSync(join(alice.clone, '.git/coop/stopped'), { force: true });
+  serve();
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  assert.deepEqual(older, []);
+  assert.equal(stateIn(join(alice.clone, '.git')).build, build);
 });
 
 test('while one process waits for a silent daemon no other is started, and a daemon that lost the checkout saves nothing', posix, async (t) => {

@@ -196,13 +196,13 @@ test('the page marks capped Uses, Used by and Declares lists as 40+ and leaves s
 test('the board page uses singular "file" for one file in the code graph', async () => {
   const { $, poll } = open();
   await poll(board({ graph: { available: true, indexing: false, loading: false, indexed: 1, total: 1 } }));
-  assert.match($('status').textContent, /1 file in the code graph\b/);
+  assert.match($('files').textContent, /1 file in the code graph\b/);
   await poll(board({ graph: { available: true, indexing: false, loading: false, indexed: 2, total: 2 } }));
-  assert.match($('status').textContent, /2 files in the code graph\b/);
+  assert.match($('files').textContent, /2 files in the code graph\b/);
   await poll(board({ graph: { available: true, indexing: true, loading: false, indexed: 1, total: 1 } }));
-  assert.match($('status').textContent, /Reading the code: 1 of 1 file\b/);
+  assert.match($('files').textContent, /Reading the code: 1 of 1 file\b/);
   await poll(board({ graph: { available: true, indexing: true, loading: false, indexed: 1, total: 2 } }));
-  assert.match($('status').textContent, /Reading the code: 1 of 2 files\b/);
+  assert.match($('files').textContent, /Reading the code: 1 of 2 files\b/);
 });
 
 test('a selection distinguishes no answer from a graph that has nothing on the file', async () => {
@@ -447,4 +447,90 @@ test('a selection waits for the code graph before reporting that it has no exact
   await graph({ indexing: false, node: null });
   await look({ indexed: 2 });
   assert.match($('side').textContent, /The code graph has nothing on this\./);
+});
+
+test('a screen reader says once when two people come to the same code, and not at every look how many files are read', async () => {
+  const { $, poll } = open();
+  $('scroll').clientWidth = 1000;
+  // What a screen reader reads out by itself: each text as it is written there.
+  const live = [...PAGE.matchAll(/<div id="([\w-]+)"[^>]*(?:role="(?:status|alert|log)"|aria-live="(?:polite|assertive)")/g)].map(([, id]) => id);
+  const writes = () => live.reduce((sum, id) => sum + $(id).writes, 0);
+  const text = () => live.map((id) => $(id).textContent).join('\n');
+  const people = [person('alice', { own: true }), person('bob')];
+  const overlap = (name, touchedAt = 1) => ({ uses: false, ids: [`src/cart.ts#${name}`], lights: [0, 1].map((at) => ({ person: at, kind: 'edit', touchedAt, active: true })) });
+  const reading = (indexed) => ({ people, graph: { available: true, indexing: true, loading: false, indexed, total: 7000 } });
+
+  await poll(board(reading(100)));
+  let before = writes();
+  for (const indexed of [900, 2300, 4100]) await poll(board(reading(indexed)));
+  assert.equal(writes(), before, 'the count of files that are read');
+
+  await poll(board({ people, overlaps: [overlap('total')] }));
+  assert.match(text(), /total/, 'what the two are on');
+  assert.match(text(), /bob/, 'who it is');
+  before = writes();
+  // The same one, five minutes and another edit later: nothing new to say.
+  await poll(board({ people, overlaps: [overlap('total', 2)], now: Date.now() + 300_000 }));
+  assert.equal(writes(), before, 'said once');
+  await poll(board({ people, overlaps: [overlap('total'), overlap('tax')] }));
+  assert.match(text(), /tax/, 'the next one');
+
+  // What was there when the page was opened is read in its place, not called out.
+  const later = open();
+  later.$('scroll').clientWidth = 1000;
+  await later.poll(board({ people, overlaps: [overlap('total')] }));
+  assert.doesNotMatch(live.map((id) => later.$(id).textContent).join('\n'), /total/);
+});
+
+test('of overlaps that come at once a few are named, and one that is only out of sight for a while is not called out again', async () => {
+  const { $, page, poll } = open();
+  $('scroll').clientWidth = 1000;
+  const people = [person('alice', { own: true }), person('bob'), person('<b>carol</b>')];
+  const overlap = (id, ...who) => ({ uses: false, ids: [id], lights: who.map((at) => ({ person: at, kind: 'edit', touchedAt: 1, active: true })) });
+  const look = (overlaps, more) => poll(board({ people, overlaps, ...more }));
+  const said = () => $('overlap-status').textContent;
+  const writes = () => $('overlap-status').writes;
+  const first = overlap('src/cart.ts#total', 0, 1);
+
+  // The daemon has just started: what it finds then was there before the page.
+  await look([], { connected: false });
+  await look([], { graph: { available: false, loading: true, indexing: false, indexed: 0, total: 0 } });
+  await look([], { branch: '' });
+  await look([first]);
+  assert.equal(said(), '');
+
+  const ten = Array.from({ length: 10 }, (_, i) => overlap(`src/f${i}.ts#f${i}`, 0, 1));
+  await look([...ten, first]);
+  assert.equal(said(), '10 new overlaps: you and bob on f0 in src/f0.ts; you and bob on f1 in src/f1.ts; you and bob on f2 in src/f2.ts; and 7 more.');
+
+  // The link to the relay goes, and everybody with it, and comes back.
+  const before = writes();
+  await look([], { connected: false });
+  await look([...ten, first]);
+  assert.equal(writes(), before, 'after the link came back');
+  // The daemon sends a hundred at most: one that is not among them for a while has not ended.
+  await look([first], { moreOverlaps: 10 });
+  await look([...ten, first], { moreOverlaps: 1 });
+  assert.equal(writes(), before, 'after the list was full');
+
+  // One that ended is no news any more, and is when it comes again.
+  await look([first]);
+  assert.equal(said(), '');
+  await look([ten[0], first]);
+  assert.equal(said(), 'New overlap: you and bob on f0 in src/f0.ts.');
+
+  // Somebody else comes to the same code. What they wrote is text.
+  await look([ten[0], overlap('src/cart.ts#total', 0, 1, 2)]);
+  assert.equal(said(), 'New overlap: you and bob and <b>carol</b> on total in src/cart.ts.');
+  assert.deepEqual($('overlap-status').children, []);
+
+  // A tab in the background is not read out: it is said when somebody looks at it again, though nothing has changed since.
+  const uses = { ...overlap('', 1, 2), uses: true, ids: ['src/"a" & b.ts#pay', 'src/cart.ts#total'] };
+  const last = board({ people, overlaps: [ten[0], overlap('src/cart.ts#total', 0, 1, 2), uses] });
+  page.document.hidden = true;
+  await poll(last);
+  assert.doesNotMatch(said(), /pay/);
+  page.document.hidden = false;
+  await poll(last);
+  assert.equal(said(), 'New overlap: bob and <b>carol</b>, where pay in src/"a" & b.ts uses total in src/cart.ts.');
 });

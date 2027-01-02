@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall, keepOut, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
-import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, gateWrote, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, readable, shellName, shellPath } from '../packages/daemon/src/policy.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, gateWrote, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteStanding, noteTeam, readable, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -578,6 +578,17 @@ test('the team note names who is there once, capped and attributed, and its task
   const away = peer({ online: false, lights: files.slice(0, 1) });
   assert.match(noteTeam(newSessionState(), [away]), /- alice \(branch feat\/export\): unmerged changes in a\.ts when they went offline;/);
   assert.match(notePlan(newSessionState(), [{ path: 'a.ts', hits: hitsOn('a.ts', [away], NOW) }], NOW).note, /a\.ts: alice had unmerged changes/);
+});
+
+test('what still stands after a compaction stays one short text, however much it is', () => {
+  const side = (user, clash, blind = []) => ({ user, clash, blind });
+  assert.equal(noteStanding([side('alice', [])], []), undefined);
+  const five = noteStanding([side('alice', ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'])], ['alice']);
+  assert.match(five, /\n- not merging with alice's unmerged version: a\.ts, b\.ts, c\.ts, d\.ts and 1 more \(coop merge-check --from alice\)\n- this branch is built on unmerged work of alice, which is merged first \(coop stack\)\n/);
+  const many = noteStanding(['alice', 'bob', 'carol', 'dave', 'erin'].map((user) => side(user, ['src/a.ts'], ['src/b.ts'])), []);
+  assert.match(many, /\n- changed by alice too, where you were stopped once and went on: src\/b\.ts\n/);
+  assert.match(many, /\n- and more with others: coop who\n/);
+  for (const text of [five, many]) assert.ok(text.length < 450, `${text.length} characters`);
 });
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
