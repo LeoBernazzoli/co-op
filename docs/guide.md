@@ -1028,7 +1028,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - A member used on the element of a list or array in `for (var line : order.lines())` or `foreach (var line in order.Lines)`, when the declaration gives its element type.
 - In C#, also what an initializer sets: `new Ledger { Name = "a" }`.
 - In C#, a constant or nested type named directly after `is` (`order.Status is Status.Done`, `item is Order.Line`), when nothing here shadows the type name.
-- An `@Override` or `override` of a method that is gone.
+- An `@Override` or `override` of a method that is gone. In Java also one that the class has from further up, through other types of this repository.
 - In Java, a method that a class here has from the class it is made on, when it is called as `check(order)`, `this.check(order)` or `super.check(order)`, in the class that is made on it or in one made on that. co-op says nothing when an interface that the class writes beside that one has a method of that name, or may because it is not in the repository, when a class around the place has a method of that name, when a static import brings one, or may because the class of its `*` is not in the repository, when two of the classes around the place have a base, or in `new Other() { ... }` and in an enum.
 
 **Rust**
@@ -1043,8 +1043,8 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **Java, C# and Rust**
 
 - Members of what a field, a method or a Java enum constant of this repository is declared to give: `shelf.find("a").reserved`, `Status.PAID.label()`, `var ledger = await shelf.Find("a")`, `open()?.ledger`. The teammate's version has to declare the same there.
-- A method that has become required by the interface, abstract class or trait that a class or an `impl` is made on.
-- Calls with a number of arguments that no form of the function takes any more.
+- A method that has become required by the interface, abstract class or trait that a class or an `impl` is made on. In Java also by one further up, as far as interfaces and abstract classes of this repository lead to it.
+- Calls with a number of arguments that no form of the function takes any more. In Java also calls of a method that is gone while a field of its name is still there (`order.total()`).
 
 #### What this comparison does not see
 

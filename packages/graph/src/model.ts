@@ -20,6 +20,8 @@ export interface SymbolInfo {
   namespace?: string;
   /** C#: a static class, which no value has as its type. */
   isStatic?: true;
+  /** Java: an abstract class, which leaves what is asked of it to those made on it. */
+  isAbstract?: true;
 }
 
 /** Go, only for an import check: a name the file uses and does not declare in a scope of its own. */
