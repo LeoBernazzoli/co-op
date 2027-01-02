@@ -111,6 +111,33 @@ export function planTitle(text: string): string {
   return title.slice(0, LIMITS.maxPlanTitle);
 }
 
+/** Expand shell-style `{a,b}` path alternatives; leaves `{id}` and spaced `{ a, b }` code spans intact. */
+const expandBraces = (token: string): string[] => {
+  if (!token.includes('{') || !token.includes('}') || !token.includes(',')) return [token];
+  let out = [token];
+  for (let i = 0; i < 8; i++) {
+    const next: string[] = [];
+    let changed = false;
+    for (const item of out) {
+      const m = /\{([^{}\s,]*,[^{}\s]*)\}/.exec(item);
+      if (!m || m.index === undefined) {
+        next.push(item);
+        continue;
+      }
+      changed = true;
+      const before = item.slice(0, m.index);
+      const after = item.slice(m.index + m[0].length);
+      for (const alt of (m[1] ?? '').split(',')) {
+        if (next.length >= 32) break;
+        next.push(`${before}${alt}${after}`);
+      }
+    }
+    out = next;
+    if (!changed || out.length >= 32) break;
+  }
+  return out;
+};
+
 /**
  * Which of the repository's files a plan talks about. Pure string matching
  * against the known file list: no model call, and nothing is invented. A bare
@@ -174,16 +201,29 @@ export function mentionedFiles(text: string, files: string[]): string[] {
       found.add(root);
       return ' ';
     }
-    return tryToken(token) ? ' ' : span;
+    if (tryToken(token)) return ' ';
+    const expanded = expandBraces(token);
+    if (expanded.length > 1) {
+      let matched = false;
+      for (const candidate of expanded) {
+        if (found.size >= LIMITS.maxPlanNodes) break;
+        if (tryToken(candidate)) matched = true;
+      }
+      if (matched) return ' ';
+    }
+    return span;
   });
 
   // The text and the target of a Markdown link are two tokens.
   for (const raw of rest.replaceAll('](', ' ').match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
-    // More than a name: `src/pay.ts:42-50`, `src/a.ts,src/b.ts`, `("src/pay.ts")`.
-    if (!tryToken(raw)) {
-      for (const part of raw.match(/[\w@.+\-/[\]()$~&\\]+/g) ?? []) {
-        if (!tryToken(part) && part.includes('\\')) for (const piece of part.split('\\')) tryToken(piece);
+    for (const item of expandBraces(raw)) {
+      if (found.size >= LIMITS.maxPlanNodes) break;
+      // More than a name: `src/pay.ts:42-50`, `src/a.ts,src/b.ts`, `("src/pay.ts")`.
+      if (!tryToken(item)) {
+        for (const part of item.match(/[\w@.+\-/[\]()$~&\\]+/g) ?? []) {
+          if (!tryToken(part) && part.includes('\\')) for (const piece of part.split('\\')) tryToken(piece);
+        }
       }
     }
   }
