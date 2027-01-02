@@ -1473,7 +1473,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+f0c8b87956" : "dev";
+var BUILD = true ? "2.0.9+31b035eb29" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4065,12 +4065,13 @@ function plainCode(lines) {
     added: lines.some(isOurs) ? " (the first `> ` before `coop:` is not in the file)" : ""
   };
 }
-var adoptAll = (user) => `coop adopt --all --from ${shellName(user)}`;
+var adoptAll = (user, only) => `coop adopt ${only === void 0 ? "--all" : shellPath(only)} --from ${shellName(user)}`;
+var aloneOf = (peer, path) => peer.lights.filter((light) => light.kind === "edit").length > LIMITS.maxAdopted ? path : void 0;
 var PUTS_FILES = "puts the files they changed in your working tree, but for those it names as not taken";
-var buildOnTop = (user) => `Both of you rewrite the same lines here, so no placement of this edit merges, and retrying it leaves a conflict that a person resolves by hand. Build on their version instead, now, before you write more of this file:
-    ${adoptAll(user)}
-It ${PUTS_FILES}, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines, without undoing theirs. You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. Your user still reviews your change alone: \`coop diff\` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with \`coop restack\`.`;
-var buildOnTopHint = (user) => `If no placement can merge (they rewrote, re-indented or took out the lines yours goes into), build on their version: ${adoptAll(user)}, then make the edit inside their lines; \`coop diff\` still shows your change alone.`;
+var buildOnTop = (user, only) => `Both of you rewrite the same lines here, so no placement of this edit merges, and retrying it leaves a conflict that a person resolves by hand. Build on their version instead, now, before you write more of this file:
+    ${adoptAll(user, only)}
+It ${only === void 0 ? PUTS_FILES : "puts that file as they have it, and the files of theirs it imports, in your working tree"}, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines, without undoing theirs. You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. Your user still reviews your change alone: \`coop diff\` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with \`coop restack\`.`;
+var buildOnTopHint = (user, only) => `If no placement can merge (they rewrote, re-indented or took out the lines yours goes into), build on their version: ${adoptAll(user, only)}, then make the edit inside their lines; \`coop diff\` still shows your change alone.`;
 var buildOnRestructure = (user) => `Build on their restructure instead, now, finished or not: coop adopt --all --from ${shellName(user)} takes the files they added or changed, but for those it names as not taken, merged with your changes, and their deletions (a file they deleted is removed here if you have not changed it; one you changed stays, for you to move that change to where the code lives now and then delete the file, and correct what still imports it here). Then make your change in their new files. Your user still reviews your change alone: \`coop diff\` shows it without their work. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`;
 var ONLY_IF_NOT = `
 Only if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.`;
@@ -4189,7 +4190,7 @@ ${who3}
       const again2 = session.seen.has(told2);
       session.seen.add(told2);
       return {
-        deny: head + (again2 ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) + undoFirst(onTop) + ONLY_IF_NOT + also(measured),
+        deny: head + (again2 ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer), aloneOf(onTop.peer, path))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer), aloneOf(onTop.peer, path))) + undoFirst(onTop) + ONLY_IF_NOT + also(measured),
         overlapWith: []
       };
     }
@@ -4198,7 +4199,7 @@ ${who3}
     for (const hit of measured) if (forecast(hit)?.rewrite === "theirs") session.seen.add(tight(hit));
     return {
       deny: head + (stuck ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.` : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
-${buildOnTopHint(fromName(hint.peer))}${undoFirst(hint)}` : "") + `
+${buildOnTopHint(fromName(hint.peer), aloneOf(hint.peer, path))}${undoFirst(hint)}` : "") + `
 If this edit is still needed as it is, retry it: it will go through and they will be notified.` + also(measured),
       overlapWith: []
     };
@@ -4692,7 +4693,7 @@ function notePushed(path, main2, { name, spec, author, at, conflicts }, others) 
 var noteEnds = (path, user, ends, start = "coop: ") => `${start}${safeName(path)} does not merge with ${user}'s unmerged version, and only its line ends are why: git has CRLF there, and ` + (ends === "mine" ? "yours has LF, so to git you change every line. Edit the lines you need instead of writing the whole file, or give it its CRLF back: then it merges." : "theirs has LF, so to git they changed every line. That is theirs to put right: go on with your change, and say so in your final answer.");
 var noteBehind = (path, user, merge) => `coop: a part of your branch is on main already, and ${user} changed ${safeName(path)} there since. Commit, then ${merge}, before their branch is merged: once it is on main too, git conflicts in that part.`;
 var noteMainMoved = (path, there, user, more2, merge) => `coop: main moved ${safeName(path)} to ${safeName(there)}, where ${user} has unmerged changes to it${more2 ? `; the same goes for ${more2} more of the files you changed` : ""}. To git that is one file, and co-op does not try the two versions. Commit, then ${merge}, before you go on with it.`;
-function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests: manifests2 = [], once: once2, between, main: main2 = false, ends } = {}) {
+function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests: manifests2 = [], once: once2, between, main: main2 = false, ends, only } = {}) {
   const count2 = trialCount(report);
   const { path } = report;
   const user = fromName(report);
@@ -4721,7 +4722,7 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   if (isLockFile(path) && !main2) return noteLock(path, user, manifests2, adopt2 !== "no");
   if (report.generated && between === void 0 && !ends) {
     if (adopt2 === "theirs") return void 0;
-    return `coop: ${safeName(path)} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}. A tool writes this file: ${GENERATE_AGAIN} Say so in your final answer.` + (adopt2 === "first" ? ` Only if you build your branch on ${user}'s: undo your change to this file before \`${adoptAll(user)}\`, and run that tool after it.` : "");
+    return `coop: ${safeName(path)} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}. A tool writes this file: ${GENERATE_AGAIN} Say so in your final answer.` + (adopt2 === "first" ? ` Only if you build your branch on ${user}'s: undo your change to this file before \`${adoptAll(user, only)}\`, and run that tool after it.` : "");
   }
   const where = [...report.conflicts].sort((a, b) => Number(Boolean(a.main || a.taken)) - Number(Boolean(b.main || b.taken))).slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? linesOf2(conflict.lines) : "";
@@ -4736,7 +4737,7 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   if (ends) return noteEnds(path, user, ends);
   return `coop: ${safeName(path)} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. ` + TRIAL_RULE + `Both sides of each conflict: coop merge-check ${shellPath(path)}` + // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
   (adopt2 === "first" || adopt2 === "theirs" ? `
-If no placement can merge (they rewrote or re-indented the lines yours goes into), ` + (adopt2 === "first" ? "build on their version" : `one of you builds on the other's version. You are both at work now, and that is for ${user} to do: leave your change as it is and go on. Only if it still conflicts when the rest of your task is done, do it yourself`) + `: undo your change to those lines, run \`${adoptAll(user)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.` : "");
+If no placement can merge (they rewrote or re-indented the lines yours goes into), ` + (adopt2 === "first" ? "build on their version" : `one of you builds on the other's version. You are both at work now, and that is for ${user} to do: leave your change as it is and go on. Only if it still conflicts when the rest of your task is done, do it yourself`) + `: undo your change to those lines, run \`${adoptAll(user, only)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.` : "");
 }
 
 // packages/daemon/src/stack.ts
@@ -8787,7 +8788,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const after = report.whole !== void 0 && await follows(peer);
       const undone = !peers.get(peer.clientId)?.lights.some((l) => l.kind === "edit" && l.path === path);
       if (undone && !stopped) return void triedAt.delete(key3);
-      const how = { between, main: main2, ends: trial.ends, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other2) => other2.kind === "edit").map((other2) => other2.path)).filter((other2) => !unsafeToWrite(other2) && !takenElsewhere(peer, other2)) };
+      const how = { between, main: main2, ends: trial.ends, only: aloneOf(peer, path), movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other2) => other2.kind === "edit").map((other2) => other2.path)).filter((other2) => !unsafeToWrite(other2) && !takenElsewhere(peer, other2)) };
       const note = count2 === 0 && last && endsUntold(key3) ? void 0 : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
       const goesOn = report.whole ? report.whole === "deleted-here" && sharingOn(path).length === 1 : clientId > peer.clientId;
@@ -11717,11 +11718,12 @@ async function adopt(args) {
   const width = Math.min(48, Math.max(0, ...r.files.map((file) => file.path.length)));
   const lines = [`coop: your branch now builds on ${r.user}'s unmerged version of ${count(r.files.length, "file")} (their branch ${r.branch || "unknown"}):`];
   const news = r.files.filter((file) => file.state !== "same" && file.state !== "kept");
-  for (const file of news.length ? news : r.files) {
+  const shown = news.length ? news : r.files.slice(0, MAX_FILES_SHOWN);
+  for (const file of shown) {
     const why = [file.added ? "a new file of theirs" : "", file.because ? `imported by ${safeName(file.because)}` : ""].filter(Boolean).join(", ");
     lines.push(`  ${safeName(file.path).padEnd(width)}  ${ADOPT_STATE[file.state]}${why ? ` (${why})` : ""}`);
   }
-  if (news.length && news.length < r.files.length) lines.push(`  nothing newer in the other ${count(r.files.length - news.length, "file")}`);
+  if (shown.length < r.files.length) lines.push(`  nothing newer in the other ${count(r.files.length - shown.length, "file")}`);
   lines.push(...left);
   const yours = r.files.flatMap(({ path, yours: yours2 }) => yours2 ? [`  ${safeName(path)}  ${count(yours2.lines, "line")}, in the file as you had it: git show ${yours2.blob}`] : []);
   if (yours.length) lines.push(`Lines that you had written too, and not committed, are gone here: the version you took before had them, and this one does not. Put back those lines that your task needs, not the whole file, which lacks what came just now, and say so in your final answer:`, ...yours);
