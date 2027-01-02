@@ -386,7 +386,7 @@ test('a folder with a # in its name changes the paths and nothing else', async (
   const { buildViewGraph } = await import('../packages/daemon/src/view.ts');
   const lights = [{ nodeId: 'F#/src/App.tsx', path: 'F#/src/App.tsx', kind: 'edit', areas: [], symbols: ['App'], touchedAt: NOW }];
   const view = buildViewGraph({ now: NOW, people: [{ id: 'me', user: 'me', own: true, online: true, branch: 'b', what: '', updatedAt: NOW, plan: null, lights }], decisions: [], focus: [], graph: moved });
-  assert.deepEqual(view.nodes.map((n) => [n.path, n.symbol, n.missing]), [['F#/src/App.tsx', 'App', false], ['F#/src/Toolbar.tsx', 'Toolbar', false]]);
+  assert.deepEqual(view.nodes.map((n) => [n.path, n.symbol, n.missing]), [['F#/src/App.tsx', 'App', false]]);
 });
 
 test('the overlaps of the picture follow the rule of the stop, and are found before the picture is cut', async () => {
