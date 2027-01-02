@@ -2,6 +2,7 @@
 // checkout must notice and open it again, instead of believing it is connected while its
 // edits reach nobody. Short liveness timings stand in for the real half minute.
 import assert from 'node:assert/strict';
+import dns from 'node:dns';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -123,6 +124,21 @@ test('a host name that is not found is said as such', async () => {
   link.start();
   try {
     await waitFor(() => /^cannot reach it: this machine does not find its host name/.test(link.problem ?? ''), { what: 'the unknown host to be named' });
+  } finally {
+    link.stop();
+  }
+});
+
+test('a host name the resolver cannot answer for is said as not found too (#1105)', async (t) => {
+  // What a restricted network gives: EAI_AGAIN, not ENOTFOUND.
+  t.mock.method(dns, 'lookup', (hostname, options, callback) => {
+    if (typeof options === 'function') callback = options;
+    process.nextTick(() => callback(Object.assign(new Error(`getaddrinfo EAI_AGAIN ${hostname}`), { code: 'EAI_AGAIN', syscall: 'getaddrinfo', hostname })));
+  });
+  const link = new Relay('ws://no-such-host.invalid:7667', hello, { onMessage() {}, onDown() {}, log() {} }, QUICK);
+  link.start();
+  try {
+    await waitFor(() => /^cannot reach it: this machine does not find its host name/.test(link.problem ?? ''), { what: 'the unresolved host to be named' });
   } finally {
     link.stop();
   }

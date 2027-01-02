@@ -1578,9 +1578,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** `file`: where the agent wrote it. Of one with a git filter, nothing is told. */
   const setPlanText = async ({ id: sessionId, isSubagent }: LocalSession, text: string, file: unknown): Promise<void> => {
+    // A plan outside this checkout has no filter of ours: an enclosing repository's `.git` (as under a `TMPDIR` inside one) does not count (#1105).
     const at = typeof file === 'string' ? findRepo(file) : null;
-    const name = at && repoRelative(at, file as string);
-    if (name && (await withFilter(at.root, [name]))?.length !== 0) return;
+    const name = at && at.root === repo.root ? repoRelative(at, file as string) : null;
+    if (name && (await withFilter(repo.root, [name]))?.length !== 0) return;
     const clean = withoutSecret(text).slice(0, LIMITS.maxPlanText);
     // Files the plan names, plus the files of the declarations it names in code spans.
     const symbols = code?.namedIn(clean) ?? new Map<string, string[]>();

@@ -269,6 +269,8 @@ test('a hook call that co-op cannot answer is in the trace too, once and with th
   const outside = join(world.dir, 'outside');
   const broken = join(world.dir, 'broken');
   for (const dir of [outside, broken]) mkdirSync(dir);
+  // No checkout here, also when the temporary folder itself is inside one (#1105).
+  writeFileSync(join(outside, '.git'), 'gitdir: /nonexistent\n');
   await git(broken, 'init', '-q');
   // A file where the daemon's folder would be: it cannot start.
   writeFileSync(join(broken, '.git', 'coop'), '');

@@ -539,3 +539,27 @@ test("a session's own plan is not told to it or its subagents in another worktre
   await waitFor(async () => (await other.who()).peers.some((p) => p.branch === 'mine' && p.online && p.lights.some((l) => l.kind === 'intent')), { what: "the subagent's plan" });
   assert.match(context(await other.hook('PreToolUse', { session: 'planner', extra: { agent_id: 'two' }, ...edit, file: 'src/b.ts' })), /branch mine\) plans to change it/);
 });
+
+test('a plan written outside the checkout, under another repository that git cannot answer for, is still shared (#1105)', async (t) => {
+  const world2 = await makeWorld({ 'src/pay.ts': 'export const pay = 1;\n' }, ['dana', 'eli']);
+  const relay2 = await startRelay(world2.dir, 'outside-token');
+  const [dana, eli] = ['dana', 'eli'].map((name) => developer(name, world2.clones[name], relay2, 'outside-token'));
+  t.after(async () => {
+    for (const dev of [dana, eli]) await dev.stop();
+    await relay2.stop();
+    world2.cleanup();
+  });
+  for (const dev of [dana, eli]) await dev.hook('SessionStart');
+  // A folder that looks like a checkout whose git cannot answer, as a TMPDIR inside one does: it is not dana's.
+  const outside = join(world2.dir, 'somewhere');
+  const plan = join(outside, '.claude', 'plans', 'pay.md');
+  mkdirSync(join(outside, '.git'), { recursive: true });
+  mkdirSync(join(outside, '.claude', 'plans'), { recursive: true });
+  writeFileSync(plan, '# Rework pay\n\nChange src/pay.ts.\n');
+  await dana.hook('PostToolUse', { tool: 'Write', absoluteFile: plan });
+  await waitFor(
+    async () => (await eli.who()).peers.some((p) => p.user === 'dana' && p.lights.some((l) => l.kind === 'intent' && l.path === 'src/pay.ts')),
+    { what: "dana's plan from outside the checkout" },
+  );
+  assert.match((await eli.coop('plan', 'dana')).stdout, /Rework pay/);
+});

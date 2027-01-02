@@ -134,7 +134,8 @@ export function tlsProblem(url: string, timeoutMs = 5000): Promise<string | null
     };
     const timer = setTimeout(() => done(null), timeoutMs);
     socket.once('secureConnect', () => done(secure ? null : SPEAKS_TLS));
-    socket.once('error', (error: NodeJS.ErrnoException) => done(error.code === 'ENOTFOUND' ? NO_SUCH_HOST : secure ? (TLS_PROBLEMS[error.code ?? ''] ?? null) : null));
+    // EAI_AGAIN is what a restricted network or a resolver that cannot answer gives: no name found either (#1105).
+    socket.once('error', (error: NodeJS.ErrnoException) => done(error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN' ? NO_SUCH_HOST : secure ? (TLS_PROBLEMS[error.code ?? ''] ?? null) : null));
   });
 }
 

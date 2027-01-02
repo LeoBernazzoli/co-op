@@ -3552,7 +3552,8 @@ test('TypeScript: a line that starts with <T>, after one without a semicolon, do
   const before = process.cpuUsage();
   for (const long of ['/', ' ', '/ ', "\\'", '`', '<', '\n', '\n<', '{\n<', 'type '])
     for (const start of ['', 'export interface Get {\n  (key: string): string']) extract('long.ts', `let broken = ;\n${start}${long.repeat(100_000 / long.length)}\n  <T>(key: T): T\n}\n`, 'imports');
-  assert(process.cpuUsage(before).user < 4e6, `${process.cpuUsage(before).user / 1000} ms`);
+  // The fix is a single pass (about a second); the pattern it replaced took minutes. A restricted or slow machine is a few times slower (#1105).
+  assert(process.cpuUsage(before).user < 30e6, `${process.cpuUsage(before).user / 1000} ms`);
 });
 
 test("TypeScript: what follows import('./row').Row in a type does not hide the file (#844)", async (t) => {

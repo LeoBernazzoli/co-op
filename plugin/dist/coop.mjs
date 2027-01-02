@@ -1425,7 +1425,7 @@ function tlsProblem(url, timeoutMs = 5e3) {
     };
     const timer = setTimeout(() => done(null), timeoutMs);
     socket.once("secureConnect", () => done(secure ? null : SPEAKS_TLS));
-    socket.once("error", (error) => done(error.code === "ENOTFOUND" ? NO_SUCH_HOST : secure ? TLS_PROBLEMS[error.code ?? ""] ?? null : null));
+    socket.once("error", (error) => done(error.code === "ENOTFOUND" || error.code === "EAI_AGAIN" ? NO_SUCH_HOST : secure ? TLS_PROBLEMS[error.code ?? ""] ?? null : null));
   });
 }
 var Relay = class {
@@ -1628,7 +1628,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+425d40b8f9" : "dev";
+var BUILD = true ? "2.0.9+a0de5188ed" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7111,8 +7111,8 @@ ${state2}`;
   };
   const setPlanText = async ({ id: sessionId, isSubagent }, text2, file) => {
     const at = typeof file === "string" ? findRepo(file) : null;
-    const name = at && repoRelative(at, file);
-    if (name && (await withFilter(at.root, [name]))?.length !== 0) return;
+    const name = at && at.root === repo.root ? repoRelative(at, file) : null;
+    if (name && (await withFilter(repo.root, [name]))?.length !== 0) return;
     const clean = withoutSecret(text2).slice(0, LIMITS.maxPlanText);
     const symbols = code?.namedIn(clean) ?? /* @__PURE__ */ new Map();
     const nodes = [.../* @__PURE__ */ new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
