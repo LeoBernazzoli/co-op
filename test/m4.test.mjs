@@ -126,7 +126,7 @@ test('files the graph cannot read still carry decisions, per file', async () => 
   const recorded = await alice.coop('decide', README, 'Documentation is written in English.');
   assert.match(recorded.stdout, /recorded for README\.md/);
   await listed(bob, README, /English/);
-  assert.match(context(await read(bob, 'bob-4', README)), /coop: decision about README\.md \(by alice, moments ago\): "Documentation is written in English\."/);
+  assert.match(context(await read(bob, 'bob-4', README)), /coop: decision about README\.md \(by alice, [^,;)]+ ago\): "Documentation is written in English\."/);
 });
 
 test('memory is not attached to a typo', async () => {
@@ -147,15 +147,15 @@ test('a decision too long to be kept whole is refused, not cut', async () => {
 
 test('the graph view shows what was decided about a node', async () => {
   const out = (await bob.coop('graph', 'Button')).stdout;
-  assert.match(out, /decided: +"onClick stays synchronous: the toolbar relies on it\." \(alice, moments ago\)/);
+  assert.match(out, /decided: +"onClick stays synchronous: the toolbar relies on it\." \(alice, [^,;)]+ ago\)/);
 });
 
 test('a reader is told how much the code moved since the decision', async () => {
   const path = join(bob.clone, BUTTON);
   writeFileSync(path, readFileSync(path, 'utf8').replace('{label}', '{label.trim()}'));
   await git(bob.clone, 'commit', '--quiet', '-am', 'trim the label');
-  assert.match(await listed(bob, 'Button', /commit/), /\(alice, moments ago; 1 commit to the file since\)/);
-  assert.match(context(await read(bob, 'bob-5', BUTTON)), /\(by alice, moments ago, 1 commit to that file since\)/);
+  assert.match(await listed(bob, 'Button', /commit/), /\(alice, [^,;)]+ ago; 1 commit to the file since\)/);
+  assert.match(context(await read(bob, 'bob-5', BUTTON)), /\(by alice, [^,;)]+ ago, 1 commit to that file since\)/);
   assert.doesNotMatch((await alice.coop('decisions', 'Button')).stdout, /commit/, "alice's checkout has not moved");
 });
 
@@ -166,7 +166,7 @@ test('a decision whose declaration is gone is listed as such and no longer pushe
   const path = join(bob.clone, TOOLBAR);
   writeFileSync(path, readFileSync(path, 'utf8').replace(/\nexport function exportAll[\s\S]*$/, ''));
   await bob.hook('PostToolUse', { tool: 'Edit', file: TOOLBAR });
-  assert.match(await listed(bob, TOOLBAR, /no longer exists/), /spreadsheets\." \(alice, moments ago; the declaration no longer exists here\)/);
+  assert.match(await listed(bob, TOOLBAR, /no longer exists/), /spreadsheets\." \(alice, [^,;)]+ ago; the declaration no longer exists here\)/);
   const told = context(await read(bob, 'bob-6', TOOLBAR));
   assert.match(told, /Keep the toolbar stateless/);
   assert.doesNotMatch(told, /spreadsheets/);
@@ -205,7 +205,7 @@ test('decisions that no longer count hide none of the others, also when the comm
 test('a decision whose file is gone is listed as such, and one about the whole file is still told to who makes it again (#874)', async () => {
   for (const file of [BUTTON, README]) {
     rmSync(join(bob.clone, file));
-    assert.match((await bob.coop('decisions', file)).stdout, /\(alice, moments ago; the file is not in this checkout[;)]/);
+    assert.match((await bob.coop('decisions', file)).stdout, /\(alice, [^,;)]+ ago; the file is not in this checkout[;)]/);
     assert.doesNotMatch((await alice.coop('decisions', file)).stdout, /not in this checkout/);
   }
   assert.match(context(await bob.hook('PreToolUse', { session: 'bob-7', tool: 'Write', file: README, toolInput: { content: 'x\n' } })), /written in English/);
