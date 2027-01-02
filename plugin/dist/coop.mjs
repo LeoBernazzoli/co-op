@@ -1460,7 +1460,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+29c65e85ca" : "dev";
+var BUILD = true ? "2.0.9+5448978257" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2679,6 +2679,8 @@ var LocalGraph = class _LocalGraph {
   stats = /* @__PURE__ */ new Map();
   queue = [];
   pumping = false;
+  /** By path, what was read of its text as it is now and as it was before, by their hashes: after a switch of branch often comes the one back. */
+  versions = /* @__PURE__ */ new Map();
   total = 0;
   leftOut = 0;
   baseVersions = /* @__PURE__ */ new Map();
@@ -3445,14 +3447,14 @@ var LocalGraph = class _LocalGraph {
     const sources = known.filter(this.supported);
     const files = sources.slice(0, MAX_FILES);
     try {
-      if (await this.loadGrammars(files)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
+      if (await this.loadGrammars(files)) for (const seen of [this.stats, this.versions, this.baseVersions, this.checked]) seen.clear();
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
     this.graph.setUniverse(files);
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
-    for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
+    for (const seen of [this.stats, this.versions]) for (const path of seen.keys()) if (!present.has(path)) seen.delete(path);
     this.total = files.length;
     this.leftOut = sources.length - files.length;
     this.queue = files;
@@ -3495,6 +3497,7 @@ var LocalGraph = class _LocalGraph {
       signature = `${stat.mtimeMs}:${stat.size}`;
     } catch {
       this.stats.delete(path);
+      this.versions.delete(path);
       this.graph.delete(path);
       return;
     }
@@ -3502,11 +3505,16 @@ var LocalGraph = class _LocalGraph {
     this.stats.set(path, signature);
     let info = null;
     try {
-      info = this.extract(path, readFileSync6(join5(this.repo.root, path), "utf8"));
+      const text2 = readFileSync6(join5(this.repo.root, path), "utf8");
+      const hash = createHash4("sha1").update(text2).digest("base64url");
+      const before = this.versions.get(path) ?? [];
+      const now = before.find((one) => one.hash === hash) ?? { hash, info: JSON.parse(JSON.stringify(this.extract(path, text2))) };
+      this.versions.set(path, [now, ...before.filter((one) => one !== now)].slice(0, 2));
+      info = now.info;
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
-    if (info) this.graph.set(path, JSON.parse(JSON.stringify(info)));
+    if (info) this.graph.set(path, info);
     else this.graph.delete(path);
   }
   async baseVersion(base, path) {

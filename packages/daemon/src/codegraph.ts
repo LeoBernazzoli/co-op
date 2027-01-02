@@ -481,6 +481,8 @@ export class LocalGraph {
   private stats = new Map<string, string>();
   private queue: string[] = [];
   private pumping = false;
+  /** By path, what was read of its text as it is now and as it was before, by their hashes: after a switch of branch often comes the one back. */
+  private versions = new Map<string, { hash: string; info: FileInfo | null }[]>();
   private total = 0;
   private leftOut = 0;
   private baseVersions = new Map<string, FileInfo | null>();
@@ -1350,14 +1352,14 @@ export class LocalGraph {
     const files = sources.slice(0, MAX_FILES);
     try {
       // What was looked at without its grammar, a first file in a new language, is looked at again.
-      if (await this.loadGrammars(files)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
+      if (await this.loadGrammars(files)) for (const seen of [this.stats, this.versions, this.baseVersions, this.checked]) seen.clear();
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
     this.graph.setUniverse(files);
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
-    for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
+    for (const seen of [this.stats, this.versions]) for (const path of seen.keys()) if (!present.has(path)) seen.delete(path);
     this.total = files.length;
     this.leftOut = sources.length - files.length;
     this.queue = files;
@@ -1403,6 +1405,7 @@ export class LocalGraph {
       signature = `${stat.mtimeMs}:${stat.size}`;
     } catch {
       this.stats.delete(path);
+      this.versions.delete(path);
       this.graph.delete(path);
       return;
     }
@@ -1410,12 +1413,17 @@ export class LocalGraph {
     this.stats.set(path, signature);
     let info: FileInfo | null = null;
     try {
-      info = this.extract(path, readFileSync(join(this.repo.root, path), 'utf8'));
+      const text = readFileSync(join(this.repo.root, path), 'utf8');
+      const hash = createHash('sha1').update(text).digest('base64url');
+      const before = this.versions.get(path) ?? [];
+      // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
+      const now = before.find((one) => one.hash === hash) ?? { hash, info: JSON.parse(JSON.stringify(this.extract(path, text))) as FileInfo | null };
+      this.versions.set(path, [now, ...before.filter((one) => one !== now)].slice(0, 2));
+      info = now.info;
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
-    // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
-    if (info) this.graph.set(path, JSON.parse(JSON.stringify(info)) as FileInfo);
+    if (info) this.graph.set(path, info);
     else this.graph.delete(path);
   }
 

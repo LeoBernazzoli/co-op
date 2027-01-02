@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { before, test } from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -3475,6 +3475,35 @@ test('what an edit is about is read before the rest: its file, those it imports,
     assert.deepEqual(read, first);
     assert.deepEqual([...graph.relations('order.ts', ['total'])[0].uses], until ? ['price.ts#price'] : ['index.ts']);
   }
+});
+
+test('a file that is again as it was before its last change, as after a switch of branch and back, is not parsed again (#1081)', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-again-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const [one, two] = ['export const one = 1;\n', 'export const two = 2;\n'];
+  const parsed = [];
+  let loaded = false;
+  const loadGrammars = async () => {
+    const first = !loaded;
+    loaded = true;
+    return first;
+  };
+  const graph = new LocalGraph({ root }, { ...graphModule, loadGrammars }, (path, text) => (parsed.push(text), loaded ? extract(path, text) : null), () => {});
+  // A time of its own for each, as a switch of branch gives them.
+  const names = (text, at) => {
+    writeFileSync(join(root, 'a.ts'), text);
+    utimesSync(join(root, 'a.ts'), at, at);
+    graph.refresh('a.ts');
+    return graph.code.file('a.ts')?.symbols.map((symbol) => symbol.name);
+  };
+  assert.equal(names(one, 1), undefined, 'its language is not there yet');
+  await graph.sync();
+  assert.deepEqual(names(one, 2), ['one']);
+  assert.deepEqual(names(two, 3), ['two']);
+  assert.deepEqual(names(one, 4), ['one']);
+  assert.deepEqual(names(two, 5), ['two']);
+  assert.deepEqual(parsed, [one, one, two]);
 });
 
 test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
