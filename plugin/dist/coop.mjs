@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+665cca41d4" : "dev";
+var BUILD = true ? "2.0.9+17c7c05f95" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6255,7 +6255,10 @@ async function runDaemon(repo, origin) {
         shared: 2,
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
-        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
+        sessions: [...sessions].map(([id, s]) => {
+          const told = [...s.seen].filter((key3) => /^([a-z]+-stop|import|twice)\|/.test(key3)).slice(-200);
+          return { id, prompt: sharePrompt ? s.prompt : "", promptAt: s.promptAt, lastSeen: s.lastSeen, told, heard: [...s.heard ?? []].slice(-200), left: [...s.left ?? []].slice(-200) };
+        }).filter((s) => s.prompt || s.told.length || s.heard.length).slice(-50),
         conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200)
       };
       writeFileSync5(memoryPath, JSON.stringify(saved), { mode: 384 });
@@ -6271,11 +6274,12 @@ async function runDaemon(repo, origin) {
       if (saved.plan && saved.shared !== 2) saved.plan = { tasks: saved.plan.tasks, at: saved.plan.at, sessionId: saved.plan.sessionId };
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
-        sessions.set(item.id, { ...newSessionState(), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
+        const list = (kept) => Array.isArray(kept) ? kept : [];
+        sessions.set(item.id, { ...newSessionState(), seen: new Set(list(item.told)), heard: new Map(list(item.heard)), left: new Set(list(item.left)), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
         if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks));
       }
       for (const [id, tasks] of saved.tasks ?? []) lists.set(id, new Map(tasks));
-      for (const [key3, told] of saved.conflicts ?? []) toldTrial.set(key3, { ...told, ours: -1 });
+      for (const [key3, told] of saved.conflicts ?? []) toldTrial.set(key3, { ...told, ours: -1, was: told.ours === -1 ? told.was : told.ours });
       const plan2 = saved.plan ? sanitizePlanUpdate(saved.plan) : null;
       if (plan2 && saved.plan && (plan2.title || plan2.text || plan2.tasks.length)) {
         const symbols = /* @__PURE__ */ new Map();
@@ -7240,7 +7244,6 @@ ${state2}`;
       return !peer || !changesMoved(peer, path.join("|"));
     });
     const unheard = unheardBy(s).filter((n) => mainMoved.now || !endedKey(n));
-    markHeard(s, unheard);
     const fresh = unheard.flatMap((n) => {
       const all = unheard.flatMap(({ moved }) => moved && moved.peerId === n.moved?.peerId ? moved : []);
       if (all.length < 2) return [n];
@@ -7273,6 +7276,7 @@ ${state2}`;
       (s.toldLast ??= /* @__PURE__ */ new Map()).set(again.topic, state2);
       return goOn ?? text2;
     }))];
+    markHeard(s, unheard);
     const ways = fresh.flatMap((n) => {
       const id = n.id.split("|")[1] ?? "";
       const [path, peer] = [trialKey(n)?.slice(id.length + 1), peers.get(id)];
@@ -7539,6 +7543,7 @@ ${state2}`;
         const arrived = (news || warning) && `coop: before you finish, this arrived since your last step:
 ${[...takeMail(s, [], false, true), warning].filter(Boolean).join("\n")}
 If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
+        remember();
         return { decision: "block", reason: [stale, arrived].filter(Boolean).join("\n") };
       }
       case "SessionEnd": {
@@ -8371,9 +8376,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const main2 = mains > 0 && mains === count2;
       const ours = count2 - trial.conflicts.filter((one) => one.main || one.taken).length;
       const between = main2 ? "main" : count2 > 0 && ours === 0 ? trial.conflicts[0]?.taken : void 0;
-      const turned = same && count2 > 0 && (ours ? ours > (told.ours ?? count2) : told.ours !== 0);
+      const moreThan = (was) => count2 > 0 && (ours ? ours > (was ?? count2) : was !== 0);
+      const turned = same && moreThan(told.ours);
       const names = trial.split?.join("|");
-      const before = same ? turned || count2 > 0 && (report.whole !== told.whole || names !== told.names) || (places2 ?? 0) > (told.places ?? Infinity) ? 0 : told.count : void 0;
+      const other = same && (count2 > 0 && (report.whole !== told.whole || names !== told.names) || (places2 ?? 0) > (told.places ?? Infinity));
+      const before = same ? turned || other ? 0 : told.count : void 0;
+      const standing = same && told.ours === -1 && count2 > 0 && count2 <= told.count && !other && !moreThan(told.was) ? told.state : void 0;
+      const word = standing ?? (count2 > 0 ? digest(JSON.stringify([names ?? text2, theirs.status, theirs.text, between])) : "");
       const warned = forewarned.get(key3);
       let stopped;
       if (warned && warned.from !== text2) {
@@ -8385,19 +8394,22 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const after = report.whole !== void 0 && await follows(peer);
       const undone = !peers.get(peer.clientId)?.lights.some((l) => l.kind === "edit" && l.path === path);
       if (undone && !stopped) return void triedAt.delete(key3);
-      const how = { between, main: main2, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit").map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
+      const how = { between, main: main2, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other2) => other2.kind === "edit").map((other2) => other2.path)).filter((other2) => !unsafeToWrite(other2) && !takenElsewhere(peer, other2)) };
       const note = count2 === 0 && last && endsUntold(key3) ? void 0 : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
       const goOn = onTop && !report.whole && clientId > peer.clientId && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: "theirs" }) : void 0;
       if (count2 === 0) toldTrial.delete(key3);
-      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2, places: places2, whole: report.whole, names });
+      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2, places: places2, whole: report.whole, names, state: note ? word : told?.state });
       if (trial.at !== null) {
         for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, "");
       }
       if (note) {
         const prefix = `trial|${key3}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
-        addNotice(`${prefix}${++trialSeq}`, note, count2 > 0 && !(after && report.whole !== "deleted-here"), { ...short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: "", text: short } } : {}, ...goOn ? { goOn } : {}, tried: { of: `${on}|${key3}`, state: count2 > 0 ? digest(JSON.stringify([names ?? text2, theirs.status, theirs.text, between])) : "" }, main: main2 });
+        addNotice(`${prefix}${++trialSeq}`, note, count2 > 0 && !(after && report.whole !== "deleted-here"), { ...short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: "", text: short } } : {}, ...goOn ? { goOn } : {}, tried: { of: `${on}|${key3}`, state: word }, main: main2 });
+        if (standing) {
+          for (const s of sessions.values()) if (s.seen.has(`gone-stop|${key3}`)) s.seen.add(`notice|${prefix}${trialSeq}`);
+        }
         if (stopped) markHeard(stopped, notices.slice(-1));
       }
       if (undone) noteTakenBack(peers.get(peer.clientId) ?? peer);

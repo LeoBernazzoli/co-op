@@ -208,6 +208,50 @@ test('after a stash or a switch of branch by hand, the edit that follows a promp
   }
 });
 
+test('what held a session once does not hold it again when its daemon is another one, and a state file without it is read as before', async (t) => {
+  const name = 'export function money(n) {\n  return n\n}\n';
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART, 'src/old.ts': CART, 'src/fmt.ts': CART });
+  const memory = join(alice.clone, '.git/coop/memory.json');
+  rmSync(join(bob.clone, 'src/old.ts'));
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100'), 'src/fmt.ts': `${name}\n${CART}` });
+  for (const path of ['src/cart.ts', 'src/old.ts', 'src/fmt.ts']) await sees(alice, path);
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7'), 'src/old.ts': CART.replace('sum = 0', 'sum = 7'), 'src/fmt.ts': `${CART}\n${name}` });
+  /** All that holds a session, turn by turn, until it may finish. */
+  const holds = async (session) => {
+    let all = '';
+    for (let one; (one = await alice.said('Stop', { session })); ) all += one;
+    return all;
+  };
+  const ALL = [/src\/cart\.ts as you have it now would not merge with bob's/, /bob deleted or moved src\/old\.ts, which you changed/, /src\/fmt\.ts adds `money`, and bob's/];
+  /** The next daemon knows all of it by now: another session is held for it. */
+  const again = async (session) => {
+    let all = '';
+    await waitFor(async () => (all += await holds(session)) && ALL.every((what) => what.test(all)), { timeoutMs: 20_000, what: `${session} to be held for all` });
+  };
+  await again('first');
+  assert.doesNotMatch(readFileSync(memory, 'utf8'), /sum =|return n/, 'no code');
+
+  // She goes on in them, with no more in conflict: told of, they are the same.
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 8'), 'src/old.ts': CART.replace('sum = 0', 'sum = 8') });
+  assert.equal(await holds('first'), '');
+  await alice.stop();
+  // One more daemon in between, which could try nothing.
+  await offline(bob, alice);
+  await alice.stop();
+  await bob.who();
+  await again('second');
+  assert.equal(await holds('first'), '');
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 8').replace('return 2', 'return 7') });
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100').replace('return 2', 'return 8') });
+  await sees(alice, 'src/cart.ts');
+  assert.match(await holds('first'), /src\/cart\.ts .*2 conflicts/, 'one more is news');
+
+  await alice.stop();
+  const saved = JSON.parse(readFileSync(memory, 'utf8'));
+  writeFileSync(memory, JSON.stringify({ ...saved, sessions: saved.sessions.map(({ id, prompt, promptAt, lastSeen }) => ({ id, prompt, promptAt, lastSeen })) }));
+  await again('first');
+});
+
 test('three holds are the most for one prompt, not for a session', async (t) => {
   const { alice, bob } = await team(t, { 'src/cart.ts': CART });
   await alice.said();
