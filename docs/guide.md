@@ -1013,7 +1013,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **Go**
 
 - Names of the file's own package and of the packages it imports.
-- Fields and methods of their types, where the declarations say the type of what comes before the dot. In `l.OnHand`, that is a parameter, a receiver, a variable, an element of a slice or a map (`levels[0].OnHand`, or in a `for ... range`), also of one whose type has a name (`type Levels []Level`), of a part of a slice or array (`levels[1:]`), or of the slice the builtin `append` gives. It can also be a field of a struct written on the spot, or of a slice, array or map of one (`tests := []struct{ level stock.Level }{}`), as in table tests. It can be a value received from a channel (`<-jobs` or `for job := range jobs`). It can also be what a function returns: `stock.New().Find("a").OnHand`.
+- Fields and methods of their types, where the declarations say the type of what comes before the dot. In `l.OnHand`, that is a parameter, a receiver, a variable, an element of a slice or a map (`levels[0].OnHand`, or in a `for ... range`), also of one whose type has a name (`type Levels []Level`), of a part of a slice or array (`levels[1:]`), or of the slice the builtin `append` gives. It can be a value received from a channel (`<-jobs` or `for job := range jobs`). It can also be what a function returns: `stock.New().Find("a").OnHand`. The same on a field of a struct written without a name, as the cases of a table test hold it (`tests := []struct{ level stock.Level }{...}`, then `tt.level.Free()`, `tests[i].level.Free()`, in a `for ... range` over a slice, array or map of one, or inside `t.Run`).
 - Structs written without field names (`Row{"a", 1}`), which have to give every field.
 
 **Java and C#**
@@ -1029,6 +1029,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - What a path names in another file: `use crate::store::open`, `store::open(1)`.
 - What `use crate::store::*` or `use super::*` brings, when the file has the name in no other way. With two or more such lines, exactly one of the modules has to have the name. co-op says nothing when one of them cannot be read to the end: another crate, the standard library, the variants of an enum, a module with a macro or with `pub use serde::*`.
 - The functions, variants and fields of its types: `Loan::new`, `Loan { due }`. Also `loan.due`, where a parameter, a variable or a field of `self` is declared `Loan`, `&Loan` or `Box<Loan>`.
+- The same on the elements of a list in a loop, when a parameter or a `let` is declared `Vec<Loan>`, `[Loan]` or `[Loan; 3]` (with any `&` or `&mut`): `for loan in loans`, `&loans`, `&mut loans`, `loans.iter()`, `loans.iter_mut()` or `loans.into_iter()`. It says nothing for `loans.iter().enumerate()`, a `HashMap`, a list of `Option<Loan>`, a `Vec` the file declares itself, or where one function uses a name for two types.
 - Members of a name bound directly by `Some(x)` or `Ok(x)` in `if let`, `while let`, `let ... else` or `match`, where the type of the value can be followed and the constructor is not shadowed by another import.
 - A module that is deleted or moved takes its names with it.
 
@@ -1133,6 +1134,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A type that shares its name with one inside a type that the file's classes extend or implement (`Line` beside `Base.Line`), unless the file imports it by name.
 - One of several methods of the same name, when another still takes as many arguments.
 - A value whose type is worked out and not written: what a generic method gives, a lambda's parameter.
+- In Java, what a method call gives that its declaration does not say. One narrow exception follows a receiver by the first argument's type: `verify(mail).send("bob")` is followed only for Mockito's `verify`, imported by name or through `org.mockito.Mockito.*`, or called as `Mockito.verify(mail)` after importing `org.mockito.Mockito`. Another `verify`, including one declared in the file or imported from another class, is not followed.
 - A name that one method declares with two types.
 - A type whose file was written again under the same name in Kotlin, Scala or Groovy, with the same package. Also in Razor: without `@namespace`, any Razor file of that name counts.
 

@@ -1,6 +1,7 @@
 // What is typed after `coop`: options it does not have, --help, and files named from a subfolder (#215). What a hook sends (#698).
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { shellPath } from '../packages/daemon/src/policy.ts';
@@ -660,4 +661,25 @@ test('coop plan @alice is the plan of alice', async () => {
   const nobody = await bob.coop('plan', '@nobody');
   assert.equal(nobody.code, 1);
   assert.match(nobody.stderr, /no shared plan from "@?nobody" \(plans from: [^)]*alice/);
+});
+
+test('a command in a folder that was deleted says so, but a hook stays quiet', { skip: process.platform === 'win32' && 'Windows does not delete a folder that a program is in' }, async (t) => {
+  // Delete the empty folder while a child is in it, then start the real CLI there.
+  const inGone = (args, input) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'coop-gone-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    return run(process.execPath, ['-e', `require('node:fs').rmdirSync(process.cwd()); const child = require('node:child_process').spawnSync(process.execPath, ${JSON.stringify([COOP, ...args])}, { stdio: 'inherit' }); if (child.error) throw child.error; process.exitCode = child.status ?? 1;`], { cwd, env: env(), input });
+  };
+  for (const command of ['who', 'status', 'plan']) {
+    const { code, stdout, stderr } = await inGone([command]);
+    assert.equal(code, 1, command);
+    assert.equal(stdout, '', command);
+    assert.match(stderr, /^coop: [^\n]*folder[^\n]*\n$/, command);
+    assert.match(stderr, /change to a folder that exists and run the command again/, command);
+    assert.doesNotMatch(stderr, /uv_cwd|ENOENT/, command);
+  }
+
+  assert.deepEqual(await inGone(['hook'], JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'gone' })), { code: 0, stdout: '', stderr: '' });
+  // An error before the command asks for its folder is still that error, not a wrong-folder warning.
+  assert.deepEqual(await inGone(['who', '--nope']), { code: 1, stdout: '', stderr: 'coop: unknown option --nope (see coop help)\n' });
 });

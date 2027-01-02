@@ -69,6 +69,7 @@ interface Value {
   sequence?: 'slice' | 'array';
   builtinAppend?: true;
   held?: true;
+  /** A struct written without a name, or a list, map or channel of one: each field it has, by its type. */
   fields?: Map<string, Value | null>;
   steps: string[];
 }
@@ -119,6 +120,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     use({ of, name }, calls);
   };
   const fieldOf = (value: Value | null | undefined, name: string, calls?: number): void => {
+    // A field of a struct without a name is nobody else's to rename.
     if (!value || value.many || value.fields) return;
     const { of, held, steps, builtinAppend } = value;
     const builtin = builtinAppend ? { builtinAppend } : {};
@@ -146,11 +148,11 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     }
     if (node.type === 'slice_type' || node.type === 'array_type' || node.type === 'implicit_length_array_type') {
       const element = typeOf(node.childForFieldName('element'));
-      if (element?.fields) return { ...element, many: true, sequence: node.type === 'slice_type' ? 'slice' : 'array' };
+      if (element?.fields && !element.many) return { ...element, many: true, sequence: node.type === 'slice_type' ? 'slice' : 'array' };
     }
     if (node.type === 'map_type') {
       const element = typeOf(node.childForFieldName('value'));
-      if (element?.fields) return { ...element, many: true };
+      if (element?.fields && !element.many) return { ...element, many: true };
     }
     return typed(node.text);
   };
@@ -236,7 +238,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   /** `{A: 1}` of a type: a bare key is a field of a struct, or a constant of a map or an array. */
   const literal = (body: Node | null, value: Value | null, indexed: boolean): void => {
     const items = named(body);
-    if (value && !value.many && !value.held && !value.fields && !value.steps.length && !indexed && items.length && items.every((item) => item.type !== 'keyed_element')) use({ of: value.of, name: value.name }, undefined, { at: [], gives: items.length });
+    if (value && !value.many && !value.held && !value.steps.length && !value.fields && !indexed && items.length && items.every((item) => item.type !== 'keyed_element')) use({ of: value.of, name: value.name }, undefined, { at: [], gives: items.length });
     for (const item of items) {
       const key = item.type === 'keyed_element' ? named(item.childForFieldName('key'))[0] : null;
       const element = named(item.type === 'keyed_element' ? item.childForFieldName('value') : item)[0];
