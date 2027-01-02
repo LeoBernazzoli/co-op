@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+e822b6392a" : "dev";
+var BUILD = true ? "2.0.9+a2ce9a397d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5523,10 +5523,10 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
   if (!fork) return refuse(`this branch and ${name} have no commit in common`, { onto: name });
   if (known.length === 0) {
     const plain2 = await gitResult(repo.root, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", `refs/heads/${branch}`, theirs], { timeoutMs: 6e4 });
-    const [tree2, ...names] = plain2.stdout.split("\0").filter(Boolean);
+    const [tree2, ...names2] = plain2.stdout.split("\0").filter(Boolean);
     const loose2 = tree2 && !checkout.own.rebasing && !merging(repo.root).length ? await inTheWay(repo.root, head, tree2, fork !== head && fork !== theirs) : [];
     if (loose2.length) return refuse(commitFirst(loose2), { onto: name });
-    const finds = tree2 && plain2.code === 1 ? `git finds conflicts${names.length ? ` in ${nameList(names.map(safeName))}` : ""}, to solve in that merge` : "git could not say whether it conflicts";
+    const finds = tree2 && plain2.code === 1 ? `git finds conflicts${names2.length ? ` in ${nameList(names2.map(safeName))}` : ""}, to solve in that merge` : "git could not say whether it conflicts";
     const needs = plain2.code === 0 ? "is all it needs" : `is what it needs, and ${finds}`;
     return refuse(`as far as this checkout knows, this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge ${needs}. If coop adopt ran on it in another worktree, check it out there again and run coop restack there`, { status: "nothing" });
   }
@@ -5571,6 +5571,8 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
   const movedOn = /* @__PURE__ */ new Set();
   const undone = [];
   const missing = [];
+  const movedTo = /* @__PURE__ */ new Map();
+  let names;
   const noteUndone = (path, user, kept, yours = false) => {
     if (!undone.some((file) => file.path === path && file.kept === kept && Boolean(file.yours) === yours)) undone.push({ path, user, kept, ...yours ? { yours } : {} });
   };
@@ -5601,7 +5603,14 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
   const elsewhere = (path) => () => addedElsewhere(checkout, path, checkout.ownBase ?? fork, untracked);
   for await (const item of readTogether(repo.root, [fork, theirs, head], known)) {
     const said = force && (!whose || item.user.toLowerCase() === whose.toLowerCase());
-    const [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head, item.path)];
+    let [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head, item.path)];
+    if (item.role === "taken" && item.hash !== GONE_HASH && atFork !== null && atTarget === null) {
+      const newName = (await (names ??= movedBetween(repo.root, checkout.ownBase ?? fork, theirs))).get(item.path);
+      if (newName) {
+        movedTo.set(item.path, newName);
+        atTarget = await fileAt(repo.root, theirs, newName);
+      }
+    }
     const kept = stack.versions(item.under, item.baseHash);
     const movedHere = kept && item.role === "given" && item.fork && item.fork !== fork ? await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork) : null;
     const onHere = movedHere ?? kept;
@@ -5626,7 +5635,7 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
       }
       text2 = versions.at(-1);
     }
-    const gone = item.role === "taken" && text2 !== GONE && text2 !== atFork && atHead === null;
+    const gone = item.role === "taken" && text2 !== GONE && text2 !== atFork && atHead === null && !movedTo.has(item.path);
     if (gone) carried.add(item.path);
     if (bases.has(item.path) && !gone) {
       if (item.role === "taken") landed.push(item);
@@ -5748,8 +5757,8 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
   };
   const stopTwice = async (ours2, tree2, base2, conflicts = []) => {
     const twice = await twiceIn(ours2, tree2, waits, conflicts);
-    const names = twice.map(({ path }) => path);
-    return twice.length ? result({ status: "conflicts", files, conflicts: names.map((path) => ({ path, count: 0 })), missing: twice, fork: base2, error: `git would put lines that this branch and ${name} both have there twice, without a conflict: ${names.join(", ")}` }) : null;
+    const names2 = twice.map(({ path }) => path);
+    return twice.length ? result({ status: "conflicts", files, conflicts: names2.map((path) => ({ path, count: 0 })), missing: twice, fork: base2, error: `git would put lines that this branch and ${name} both have there twice, without a conflict: ${names2.join(", ")}` }) : null;
   };
   if (landed.length === 0 && !partly && back.length < known.length) {
     const others2 = [...new Set(known.map((item) => item.user))].join(", ");
@@ -5773,18 +5782,19 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
     const again = guesses.length ? await restack(checkout, onto, force, whose, new Set(guesses)) : null;
     if (again?.ok) return again;
     const whole = last.size ? null : await join32(merged.stdout, tree, base, ours, theirs);
-    if (!whole) return result({ status: "conflicts", files, conflicts, missing: missing.filter((file) => conflicted.includes(file.path)), fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
+    if (!whole) return result({ status: "conflicts", files, conflicts, missing: missing.filter((file) => conflicted.includes(movedTo.get(file.path) ?? file.path)), fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
     ({ tree, joined: joined2 } = whole);
   } else if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split("\n")[0] ?? "no output"}`, { onto: name, files });
   const stop2 = await stopTwice(ours, tree, base);
   if (stop2) return stop2;
   const merges = /* @__PURE__ */ new Set([...bases.keys(), ...others.keys(), ...waits.keys(), ...joined2.map((file) => file.path)]);
   for await (const { path } of readTogether(repo.root, [ours, theirs, tree, fork], [...merges].map((path2) => ({ path: path2 })))) {
-    const [mine, main2, now, atFork] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path), await fileAt(repo.root, fork, path)];
+    const at = movedTo.get(path) ?? path;
+    const [mine, main2, now, atFork] = [await fileAt(repo.root, ours, path) ?? await fileAt(repo.root, ours, at), await fileAt(repo.root, theirs, at), await fileAt(repo.root, tree, at), await fileAt(repo.root, fork, path)];
     const from = mergedFrom.get(path);
     if (from && now === null && mine === null && main2 !== null && !carried.has(path) && files.some((file) => file.landed && file.user === from.user)) noteUndone(path, from.user, false);
     if (now === null || mine === null || main2 === null) continue;
-    const lost = async (side, other2, steps) => from !== void 0 && (await lostInMerge(atFork, from.previous, from.version, side, other2, now, async () => (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "-U0", base, tree, "--", path])).stdout, steps)).length > 0;
+    const lost = async (side, other2, steps) => from !== void 0 && (await lostInMerge(atFork, from.previous, from.version, side, other2, now, async () => (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "-U0", "-M", base, tree, "--", path, at])).stdout, steps)).length > 0;
     const [his, used] = [waits.get(path) ?? from, bases.has(path) ? bases.get(path) : atFork];
     const back2 = his && cameBack(used, his.version, mine, main2, now);
     if (back2 && !lacks2(atFork, main2, now)) undone.splice(0, undone.length, ...undone.filter((file) => file.path !== path));
@@ -5852,7 +5862,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       if (bases.get(path) === null && here && there && [here, there].every((name2) => existsSync5(join9(repo.root, name2)))) misfits2.push({ path: here, own: true, source: there, missing: [path], why: "moved" });
     }
   }
-  return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined: joined2, missing, fork, misfits: misfits2 });
+  return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone: undone.map((file) => ({ ...file, path: movedTo.get(file.path) ?? file.path })), joined: joined2, missing, fork, misfits: misfits2 });
 }
 
 // packages/daemon/src/view.ts
@@ -8981,6 +8991,7 @@ ${toLf(theirs.text)}
     settledAt = at;
     const back = [];
     const done = [];
+    const names = /* @__PURE__ */ new Map();
     for (const item of stack.recorded(branch)) {
       const key3 = `${fork}|${item.baseHash}`;
       if (!item.fork || item.fork === fork || notLanded.get(item.path) === key3) continue;
@@ -8994,7 +9005,11 @@ ${toLf(theirs.text)}
           continue;
         }
       }
-      const landed = (count3) => landedShare(before, versions.slice(0, count3), now) >= LANDED;
+      const gone = before !== null && now === null && item.hash !== GONE_HASH;
+      if (gone && !names.has(item.fork)) names.set(item.fork, await movedBetween(repo.root, await stack.effectiveBase(branch, item.fork), fork));
+      const name = gone && names.get(item.fork)?.get(item.path);
+      const there = name ? await fileAt(repo.root, fork, name) : now;
+      const landed = (count3) => landedShare(before, versions.slice(0, count3), there) >= LANDED;
       if (landed(versions.length)) {
         done.push(item);
         continue;
