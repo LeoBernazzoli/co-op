@@ -284,6 +284,20 @@ export function codeLines(lines: readonly string[], max = MAX_CODE_LINES): strin
   return shown.join('\n');
 }
 
+/** How a line of co-op begins, also in letters of other scripts that look the same. */
+const AS_OURS = /^[\s\u2800>]*[cсϲ][oоο]-?[oоο][pрρ]\s*[:∶]/iu;
+/**
+ * Code for the output of a command, where agents copy it from: as it is, but for a line that would read as one of co-op, which gets a `> ` in front,
+ * and one with control characters, which a terminal would obey. `added`: what to say of the first.
+ */
+export function plainCode(lines: readonly string[]): { lines: string[]; added: string } {
+  const isOurs = (line: string) => AS_OURS.test(visible(line).normalize('NFKC'));
+  return {
+    lines: lines.map((line) => (isOurs(line) ? `> ${visible(line)}` : /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(line.replace(/\r$/, '')) ? visible(line) : line)),
+    added: lines.some(isOurs) ? ' (the first `> ` before `coop:` is not in the file)' : '',
+  };
+}
+
 /** The command that builds this branch on everything a teammate changed. */
 const adoptAll = (user: string): string => `coop adopt --all --from ${shellName(user)}`;
 
