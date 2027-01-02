@@ -286,7 +286,7 @@ export interface HookInput {
   /** Copilot's name for it. */
   tool_result?: unknown;
   prompt?: unknown;
-  /** Set by the hook when the call is another agent's: what it amounts to (translate.ts). */
+  /** Set by the hook when the call does not say it, or is another agent's: what it amounts to (translate.ts). */
   calls?: ToolCall[];
   /** Set by the hook: which agent called, when what it can be told differs from Claude Code. */
   agent?: 'cursor' | 'copilot';
@@ -3857,10 +3857,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const lasts = new Set([...hit.map((item) => lastOf(item.imported)), ...[...gained.values()].flat().map((part) => part.replace(/\(.*/s, ''))]);
     const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
     const anywhere = !source.endsWith('.go');
+    const wildcard = missing.some((name) => !name.includes('.') && !name.endsWith(')')) && graph.rustWildcard(file.path, source, now);
     const asked = (peer?.lights ?? []).filter((light) => {
       if (light.kind !== 'edit' || (extname(light.path) !== extname(source) && !rewrites(light.path, source)) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
       // Rust: the modules a path goes through say what is in them.
       if (source.endsWith('.rs') && (holdsModule(light.path, source) || hit.some((item) => graph.code.resolve(file.path, item.from) === light.path))) return true;
+      // A file can pass on a name with only a change to an import, which the board lists at the top level.
+      if (wildcard && light.symbols?.includes(TOP_LEVEL)) return true;
       return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || (anywhere && lasts.has(lastOf(name))) || (hidden && !name.includes('.') && !graph.code.has(light.path)));
     });
     const unknown = { missing: [], gained: new Map<string, string[]>() };

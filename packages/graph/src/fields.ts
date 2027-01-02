@@ -965,12 +965,11 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     let text = raw.trim();
     if (/^(["'])(.*)\1$/s.test(text)) text = text.slice(1, -1).trim();
     text = text.replace(/\s*\|\s*None$|^None\s*\|\s*/, '');
-    const optional = /^(?:typing\.)?Optional\[(.*)\]$/.exec(text);
+    const optional = /^(?:typing\.)?Optional\[(.*)\]$/s.exec(text);
     if (optional) return typeOf(optional[1] as string, from, depth + 1);
-    const generic = /^((?:typing\.)?(?:Annotated|[\w.]+))\[(.*)\]$/.exec(text);
+    const generic = /^([\w.]+)\[(.*)\]$/s.exec(text);
     if (!generic) {
-      // A quoted name is a name, not a type: `list["Order"]`.
-      const item = /^[\w.]+$/.test(text) || /^["'][\w.]+["']$/.test(text) ? imported(text, from) : null;
+      const item = imported(text, from);
       return item && { item, is: 'one' };
     }
     const collection = generic[1] as string;

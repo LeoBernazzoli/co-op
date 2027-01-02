@@ -153,6 +153,10 @@ export interface FileInfo {
   broken?: true;
   /** Go: its types that have members this file does not list: with an embedded type, or made from another type. Rust: its types that a derive or an attribute co-op does not know may give members to. */
   open?: string[];
+  /** Rust, only for an export check: module-level wildcard imports and whether other modules can see them. A path that may name a type or an alias is unknown. */
+  rustGlobs?: { from: string; public: boolean; uncertain?: true }[];
+  /** Rust, only for an export check: inline modules and modules whose file may be named by an attribute. */
+  rustAlternates?: string[];
   /** Rust, only for an export check: the `Type.Variant` of its enums whose variants are all written here, though a derive co-op does not know may give the type more functions; none of an enum whose attribute is not a derive. */
   variants?: string[];
   /** Go, only for an import check. */

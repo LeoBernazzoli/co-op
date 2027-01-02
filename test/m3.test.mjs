@@ -16,6 +16,7 @@ const LONG = 'src/long.ts';
 const CONSTS = 'src/consts.ts';
 const READER = 'src/reader.ts';
 const SHARED = 'src/shared.ts';
+const GAPS = ['inside', 'below', 'gone', 'imports', 'documented'].map((name) => `src/gap-${name}.ts`);
 const MANY_COUNT = 41;
 const MANY_NAMES = Array.from({ length: MANY_COUNT }, (_, i) => `f${i}`);
 
@@ -46,6 +47,7 @@ const FILES = {
     `import { shared } from './shared';\nexport const value${i} = shared(${i});\n`,
   ])),
   [CONSTS]: 'export const A = 1;\nexport const B = 2;\nexport const C = 3;\n\nexport const D = 4;\n\nexport const E = 5;\n',
+  ...Object.fromEntries(GAPS.map((file) => [file, `import './util';\n\nexport function one() {\n  return 1;\n}\n\n${file.includes('documented') ? '/** Two. */\n' : ''}export function two() {\n  return 2;\n}\n`])),
   [LONG]: `export function first() {\n  return 1;\n}\n${'// more\n'.repeat(5200)}export function last() {\n  return 2;\n}\n`,
   [UTIL]: 'export function formatDate(d: Date): string {\n  return d.toISOString();\n}\n\nexport function other(n: number): number {\n  return n + 1;\n}\n',
 };
@@ -196,6 +198,26 @@ test('a whole new text is judged by what it changes, not by the whole file', asy
   await lightOf(bob, 'alice', LONG, (l) => l.symbols?.includes('last'));
   assert.equal(await stopped('w-11', text.replace('return 1;', 'return 10;')), false);
   assert.equal(await stopped('w-12', text.replace('return 1;', 'return 10;').replace('return 2;', 'return 21;')), true, 'however far apart its changes are');
+});
+
+test('what an Edit adds below a blank line is next to the declaration under it, not to the one above', async () => {
+  const [inside, below, gone, imports, documented] = GAPS;
+  for (const file of [inside, documented]) await edit(alice, file, 'return 1;', 'return 10;');
+  await edit(alice, below, 'function two()', 'function two(n = 2)');
+  await edit(alice, gone, 'export function one() {\n  return 1;\n}\n\n', '');
+  await edit(alice, imports, "import './util';\n", "import './util';\n\nconst hers = 1;\n");
+  for (const [file, name] of [[inside, 'one'], [documented, 'one'], [below, 'two'], [gone, 'one'], [imports, 'hers']]) await lightOf(bob, 'alice', file, (l) => l.symbols?.includes(name));
+  const his = 'function his() {}\n';
+  const stopped = async (session, file, from, to) => deny(await bob.hook('PreToolUse', { session, tool: 'Edit', file, toolInput: { old_string: from, new_string: to } }));
+  assert.equal(await stopped('g-1', inside, '}\n\nexport function two', `}\n\n${his}\nexport function two`), false, 'git merges it with a change of the one above');
+  assert.equal(await stopped('g-2', inside, '  return 1;\n}', `  return 1;\n}\n\n${his.trim()}`), false, 'also when only the one above is named');
+  assert.equal(await stopped('g-3', documented, '}\n\n/** Two. */\n', `}\n\n${his}\n/** Two. */\n`), false, 'above the comment of the next one');
+  assert.equal(await stopped('g-4', inside, '  return 1;\n}', `  return 1;\n}\n${his.trim()}`), true, 'right under its last line');
+  assert.equal(await stopped('g-5', below, '  return 1;\n}', `  return 1;\n}\n\n${his.trim()}`), true, 'the line under it is changed');
+  // Git conflicts here. The names that a light has do not tell it from the first two.
+  assert.equal(await stopped('g-6', gone, '  return 1;\n}', `  return 1;\n}\n\n${his.trim()}`), false);
+  assert.equal(await stopped('g-7', imports, "import './util';\n", `import './util';\n\n${his}`), false);
+  assert.equal(await stopped('g-8', imports, "import './util';\n\nexport", `import './util';\n\n${his}\nexport`), true, 'the blank line is in the text it replaces');
 });
 
 test('a renamed function is named as it was and as it is', async () => {

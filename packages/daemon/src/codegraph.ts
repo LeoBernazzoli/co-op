@@ -11,7 +11,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
 import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt } from '@coop/graph/model';
-import { byNamespace, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
+import { byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
 import { inMerge, lineEnds, type Together } from './merge.ts';
@@ -546,6 +546,23 @@ export class LocalGraph {
     return info;
   }
 
+  /** A crate can start from a file of its own name, with children beside it instead of under its stem. */
+  private rustHoldsModule(module: string, path: string, among?: ReadonlySet<string>): boolean {
+    if (holdsModule(module, path)) return true;
+    const seen = new Set<string>();
+    for (let at: string | null = path; at && !seen.has(at); at = this.graph.resolve(at, 'super', among)) {
+      if (at === module) return true;
+      seen.add(at);
+    }
+    return false;
+  }
+
+  /** A missing name may be passed on by a wildcard whose target a peer changes at the top level. */
+  rustWildcard(path: string, source: string, text: string): boolean {
+    return source.endsWith('.rs') && (this.inspect(source, text, 'exports')?.rustGlobs ?? []).some((glob) =>
+      !glob.uncertain && (glob.public || this.rustHoldsModule(source, path)));
+  }
+
   /**
    * Resolve named imports in a proposed file without putting it in the checkout's graph.
    * In Go a use names a package: it is asked of the file that declares it here, and of all of `also`, which may have declared it before.
@@ -913,13 +930,53 @@ export class LocalGraph {
         const isHere = (file: string) => theirs.get(file) != null || ((!theirs.has(file) || changed.has(file)) && existsSync(join(this.repo.root, file)));
         const now = new Set(before);
         for (const file of [source, ...changed, ...theirs.keys()]) isHere(file) ? now.add(file) : now.delete(file);
+        const checked = new Map<string, (FileInfo | null)[]>();
+        const exportsAt = (file: string): (FileInfo | null)[] => {
+          const known = checked.get(file);
+          if (known) return known;
+          const other = theirs.get(file);
+          const texts = typeof other === 'string' ? [other] : [];
+          if ((other === undefined || changed.has(file)) && existsSync(join(this.repo.root, file))) texts.push(readFileSync(join(this.repo.root, file), 'utf8'));
+          const found = texts.map((text) => this.inspect(file, text, 'exports'));
+          checked.set(file, found);
+          return found;
+        };
+        const inFile = (file: string, name: string): boolean => {
+          const versions = exportsAt(file);
+          return versions.length > 0 && versions.every((one) => one && !one.broken && !one.rustAlternates?.includes(name) && one.imports.some((item) => item.local === name && item.imported === '*' && item.from === `self::${name}`));
+        };
+        const globFile = (at: string, from: string): string | null => {
+          const parts = from.split('::');
+          const first = parts[0] as string;
+          const found = this.graph.resolve(at, from, now);
+          if (!found || !now.has(found)) return null;
+          // A file of this name is not necessarily the module: an inline or `#[path]` declaration can stand in for it.
+          if (!/^(crate|self|super)$/.test(first) && this.graph.resolve(at, `self::${first}`, now) && !inFile(at, first)) return null;
+          for (let i = 1; i < parts.length; i++) {
+            const name = parts[i] as string;
+            if (name === 'super') continue;
+            const parent = this.graph.resolve(at, parts.slice(0, i).join('::'), now);
+            if (!parent || !now.has(parent) || !inFile(parent, name)) return null;
+          }
+          return found;
+        };
+        const gives = (one: FileInfo | null, found: string, at: string, name: string, depth: number): boolean => {
+          if (!one || one.broken || one.namedExports?.has('*') || one.symbols.some((symbol) => symbol.name === name)) return true;
+          if (one.imports.some((item) => item.local === name && (item.imported === '*' || depth > 5 || stands(found, item.from, item.imported, depth + 1)))) return true;
+          return (one.rustGlobs ?? []).some((glob) => {
+            if (!glob.public && !this.rustHoldsModule(found, at, now)) return false;
+            if (glob.uncertain || depth > 5) return true;
+            const target = globFile(found, glob.from);
+            if (!target) return true;
+            const versions = exportsAt(target);
+            return !versions.length || versions.some((each) => gives(each, target, found, name, depth + 1));
+          });
+        };
         const stands = (at: string, from: string, name: string, depth = 0): boolean => {
           const found = this.graph.resolve(at, from, now);
           if (found && now.has(found)) {
             const text = theirs.get(found) ?? readFileSync(join(this.repo.root, found), 'utf8');
-            const one = this.inspect(found, text, 'exports');
-            if (!one || one.broken || one.namedExports?.has('*') || one.symbols.some((symbol) => symbol.name === name)) return true;
-            return one.imports.some((item) => item.local === name && (item.imported === '*' || depth > 5 || stands(found, item.from, item.imported, depth + 1)));
+            return gives(this.inspect(found, text, 'exports'), found, at, name, depth);
           }
           // Only a crate's root, by this checkout's Cargo.toml, leads to a file that is gone: the crate may have moved.
           if (found) return true;
@@ -1320,8 +1377,9 @@ export class LocalGraph {
       if (old.shape && next.shape) {
         const fresh = [...next.shape.required].filter((name) => !old.shape!.required.has(name));
         for (const { at, gives } of literals) {
-          if (at.length) continue;
-          // Without names it has to give every field: only one that was right before is told.
+          // Only one that was right before is told: a mock may give the part it needs.
+          if (at.length || (typeof gives !== 'number' && [...old.shape.required].some((name) => !gives.includes(name)))) continue;
+          // Without names it has to give every field.
           for (const name of fresh) if (typeof gives === 'number' ? gives === old.shape.required.size && gives < next.shape.required.size : !gives.includes(name)) parts.add(name);
         }
       }
@@ -1353,14 +1411,19 @@ export class LocalGraph {
     const files = sources.slice(0, MAX_FILES);
     try {
       // What was looked at without its grammar, a first file in a new language, is looked at again.
-      if (await this.loadGrammars(files)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
+      if (await this.loadGrammars(sources)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
-    this.graph.setUniverse(files);
+    // Those past the limit too: an import leads to them all the same. Not in Python, where what is in a file decides where its name leads.
+    this.graph.setUniverse(sources.filter((path, i) => i < MAX_FILES || !path.endsWith('.py')));
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
-    for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
+    for (const path of this.stats.keys()) {
+      if (present.has(path)) continue;
+      this.stats.delete(path);
+      this.graph.delete(path);
+    }
     this.total = files.length;
     this.leftOut = sources.length - files.length;
     this.queue = files;
@@ -1515,18 +1578,26 @@ export class LocalGraph {
       const body = old.trim().length;
       let at = text.indexOf(old);
       if (at < 0) return null;
-      const was = old.split('\n');
-      const now = String(edit.now ?? '').replace(/\r\n/g, '\n').split('\n');
-      let kept = 0;
-      while (kept < was.length && was[kept] === now[kept]) kept++;
-      // The text it replaces is all still there, around what it adds.
-      const inserts = now.length > was.length && was.slice(kept).every((line, i) => line === now[now.length - was.length + kept + i]);
       while (at >= 0) {
-        ranges.push([lineOf(at + lead), lineOf(at + lead + body - 1)]);
+        // In whole lines, with three of those below: git puts what is added as far down as it goes.
+        const rest = text.slice(at + old.length).trimEnd().split('\n', 4).join('\n');
+        const was = (old + rest).split('\n');
+        const now = (String(edit.now ?? '').replace(/\r\n/g, '\n') + rest).split('\n');
+        let kept = 0;
+        while (kept < was.length && was[kept] === now[kept]) kept++;
+        // The text it replaces is all still there, around what it adds.
+        const inserts = now.length > was.length && was.slice(kept).every((line, i) => line === now[now.length - was.length + kept + i]);
+        const [first, last] = [lineOf(at + lead), lineOf(at + lead + body - 1)];
         const after = lineOf(at) + kept - 1;
+        const [above, below] = [lines[after - 1], lines[after]].map((line) => line?.trim() === '');
         // Not next to a blank line: git mostly merges what goes there, and that is where most of what is added goes.
-        const tight = after >= lines.length - 1 || ![lines[after - 1], lines[after]].some((line) => line?.trim() === '');
-        if (inserts && tight && betweenDeclarations(info, after, after + 1)) top = true;
+        if (inserts && (after >= lines.length - 1 || (!above && !below)) && betweenDeclarations(info, after, after + 1)) top = true;
+        // The comment of a declaration is outside it.
+        let under = after + 1;
+        while (first <= after && after < last && /^\s*(\/[/*]|\*|#)/.test(lines[under - 1] ?? '')) under++;
+        // Below a blank line it is next to the declaration under it only. The blank line counts when the text it replaces has it.
+        const apart = inserts && above && !below && betweenDeclarations(info, after, under);
+        ranges.push(apart ? [Math.max(first, after < last ? after : after + 1), under] : [first, last]);
         if (all !== true) break;
         at = text.indexOf(old, at + old.length);
       }

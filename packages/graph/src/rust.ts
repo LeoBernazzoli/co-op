@@ -58,6 +58,7 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
   let repoGlob = false;
   /** The modules of which the file brings everything. */
   const globs = new Map<string, string[]>();
+  const exportedGlobs: { parts: string[]; public: boolean }[] = [];
   const seen = new Set<string>();
   /** What a path names: up to the first type in it, whose variants and functions answer for it. */
   const bring = (path: string[], local: string): string[] => {
@@ -94,6 +95,7 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
       const whole = bring(fromFile(path, depth), local);
       if (!depth && local === '*' && !/^(std|core|alloc)$/.test(whole[0] ?? '')) repoGlob = true;
       if (!depth && local === '*') globs.set(path.join(), path.slice(0, -1));
+      if (check === 'exports' && local === '*' && node.parent?.type === 'source_file') exportedGlobs.push({ parts: path.slice(0, -1), public: isPublic });
       // What a module inside brings is not for the code around it, which alone is followed.
       if (local !== '*' && (whole.length > 1 || whole[0] !== local) && !(depth && check === 'imports')) {
         if (locals.has(local) && locals.get(local)?.join() !== whole.join()) unclear.add(local);
@@ -189,7 +191,13 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
     }
   };
   items(root, '', 0, false);
-  if (check === 'exports') exportsOf(root, info, locals);
+  if (check === 'exports') {
+    if (exportedGlobs.length) info.rustGlobs = exportedGlobs.map(({ parts, public: visible }) => ({
+      from: parts.join('::'), public: visible,
+      ...(parts.some(capital) || locals.has(parts[0] ?? '') ? { uncertain: true } : {}),
+    }));
+    exportsOf(root, info, locals);
+  }
   if (check === 'imports') usesOf(root, info, locals, unclear, repoGlob, [...globs.values()]);
   return info;
 }
@@ -220,10 +228,10 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
   const needs: NonNullable<FileInfo['needs']> = (info.needs = new Map());
   const signatures = (info.signatures = new Map());
   const takes: NonNullable<FileInfo['takes']> = (info.takes = new Map());
-  // What a macro declares, or `use other::*` brings, is not written here.
-  if (named(root).some((node) => /^macro_invocation|expression_statement$/.test(node.type)) || info.imports.some((item) => item.local === '*' && item.from !== 'self')) names.set('*', null);
+  // What a macro declares is not written here. Wildcards are checked where a name is used.
+  if (named(root).some((node) => /^macro_invocation|expression_statement$/.test(node.type))) names.set('*', null);
   for (const name of locals.keys()) names.set(name, null);
-  for (const item of info.reexports) names.set(item.exported, null);
+  for (const item of info.reexports) if (item.exported !== '*') names.set(item.exported, null);
   const twice = new Set<string>();
   const callable = (node: Node, name: string): void => {
     names.set(name, null);
@@ -253,6 +261,7 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
     // A derive writes functions of a type, and no variant of an enum: only an attribute that is not a derive, whose macro
     // may write the whole enum anew, leaves the variants unknown.
     const exact = given && node.type === 'enum_item' && attributes.every((attribute) => /^#\[\s*derive\b/.test(attribute.text) || wordsOf(attribute).every((word) => PLAIN.test(word)));
+    if (name && node.type === 'mod_item' && (node.childForFieldName('body') || attributes.some((attribute) => /\bpath\s*=/.test(attribute.text)))) (info.rustAlternates ??= []).push(name);
     attributes = [];
     if (node.type === 'foreign_mod_item') for (const item of named(node.childForFieldName('body'))) names.set(item.childForFieldName('name')?.text ?? '', null);
     // shortcut: a macro that is gone is never told, since an exported one may be in any file of the crate; look for it there if one is missed.

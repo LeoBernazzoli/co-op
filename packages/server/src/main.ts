@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createSecureContext } from 'node:tls';
+import { createSecureContext, rootCertificates } from 'node:tls';
 import { parseArgs } from 'node:util';
 import { DEFAULT_PORT } from '@coop/protocol';
 import { openDatabase, People } from './access.ts';
@@ -98,6 +98,23 @@ function tlsValidity(cert: string | Buffer): string {
     return `warning: TLS certificate expired on ${time(validTo)}; nobody can connect until it is renewed`;
   }
   return `TLS certificate valid until ${time(validTo)}`;
+}
+
+/**
+ * A warning when the file has the certificate without the one that signed it, null when nothing is missing (#1096).
+ * Browsers find the missing one by themselves and Node.js does not, so no co-op would get in.
+ */
+function tlsChain(pem: string | Buffer): string | null {
+  const [leaf, ...others] = (String(pem).match(/-----BEGIN (X509 )?CERTIFICATE-----[^]*?-----END \1CERTIFICATE-----/g) ?? []).map((one) => new X509Certificate(one));
+  // By its signature and not with checkIssued, which says no to a self-signed certificate that may not sign others.
+  if (!leaf || (leaf.issuer === leaf.subject && leaf.verify(leaf.publicKey))) return null;
+  const signed = (signer: X509Certificate) => leaf.checkIssued(signer) && leaf.verify(signer.publicKey);
+  // Anywhere in the file: who connects gets all of them, and puts them in order.
+  if (others.some(signed) || rootCertificates.some((root) => signed(new X509Certificate(root)))) return null;
+  return (
+    'warning: the TLS certificate comes without the one that signed it, and co-op cannot check it then: give --tls-cert the file with the whole chain (fullchain.pem, not cert.pem). ' +
+    'If an authority of your own signed it directly, it works on every machine that trusts that authority'
+  );
 }
 
 /** How often a running relay looks at the certificate it uses. */
@@ -303,6 +320,8 @@ async function main(): Promise<void> {
       ...(known ? { address: known } : {}),
     });
     if (note) console.log(note);
+    const unchained = tls && tlsChain(tls.cert);
+    if (unchained) console.log(unchained);
     return;
   }
 
@@ -354,6 +373,8 @@ async function main(): Promise<void> {
         server.reloadTls(reloaded);
         current = reloaded;
         log(`TLS certificate and key read again: ${tlsValidity(reloaded.cert)}`);
+        const unchained = tlsChain(reloaded.cert);
+        if (unchained) log(unchained);
       } catch (error) {
         log(`TLS certificate and key not reloaded, the old pair stays: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -364,6 +385,8 @@ async function main(): Promise<void> {
       if (warning) log(warning);
     }, DAY_MS).unref();
   }
+  const unchained = tls && tlsChain(tls.cert);
+  if (unchained) log(unchained);
   // Last: who reads this line may send a SIGHUP, which would end a relay that does not expect one yet.
   if (tls) log(tlsValidity(tls.cert));
 }

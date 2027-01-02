@@ -370,6 +370,24 @@ test("each platform's file says what to run, whatever the paths hold", () => {
   } else assert.match(plist, /<string>\/home\/a"b\\c\/%h\/\$HOME\/&lt;&amp;&gt;\.cjs<\/string>/);
 });
 
+test('install says at its end that the certificate comes without the one that signed it (#1096)', { skip }, async (t) => {
+  const m = machine(t);
+  const port = await freePort();
+  const openssl = (args) => execFileSync('openssl', args.split(' '), { cwd: m.home, stdio: 'ignore' });
+  openssl('req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=authority -keyout authority.key.pem -out authority.pem');
+  openssl('req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=localhost -keyout key.pem -out request.pem');
+  writeFileSync(join(m.home, 'names.txt'), 'subjectAltName=DNS:localhost\n');
+  openssl('x509 -req -in request.pem -CA authority.pem -CAkey authority.key.pem -CAcreateserial -days 1 -extfile names.txt -out cert.pem');
+  writeFileSync(join(m.home, 'fullchain.pem'), readFileSync(join(m.home, 'cert.pem'), 'utf8') + readFileSync(join(m.home, 'authority.pem'), 'utf8'));
+  const install = (cert) => m.server('install', '--host', '127.0.0.1', '--port', port, '--address', `wss://localhost:${port}`, '--tls-cert', cert, '--tls-key', 'key.pem');
+  const alone = await install('cert.pem');
+  assert.equal(alone.code, 0, alone.stderr);
+  assert.match(alone.stdout, /\nwarning: [^\n]*fullchain\.pem[^\n]*\n$/);
+  const whole = await install('fullchain.pem');
+  assert.equal(whole.code, 0, whole.stderr);
+  assert.doesNotMatch(whole.stdout, /warning/);
+});
+
 test('install takes no address at which the relay cannot answer (#851)', { skip }, async (t) => {
   const m = machine(t);
   const port = await freePort();

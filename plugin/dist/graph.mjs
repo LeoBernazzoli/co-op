@@ -4813,11 +4813,11 @@ function importedPythonFields(root, imports) {
     let text = raw.trim();
     if (/^(["'])(.*)\1$/s.test(text)) text = text.slice(1, -1).trim();
     text = text.replace(/\s*\|\s*None$|^None\s*\|\s*/, "");
-    const optional = /^(?:typing\.)?Optional\[(.*)\]$/.exec(text);
+    const optional = /^(?:typing\.)?Optional\[(.*)\]$/s.exec(text);
     if (optional) return typeOf(optional[1], from, depth2 + 1);
-    const generic = /^((?:typing\.)?(?:Annotated|[\w.]+))\[(.*)\]$/.exec(text);
+    const generic = /^([\w.]+)\[(.*)\]$/s.exec(text);
     if (!generic) {
-      const item2 = /^[\w.]+$/.test(text) || /^["'][\w.]+["']$/.test(text) ? imported(text, from) : null;
+      const item2 = imported(text, from);
       return item2 && { item: item2, is: "one" };
     }
     const collection = generic[1];
@@ -5587,6 +5587,7 @@ function extractRust(root, check) {
   const unclear = /* @__PURE__ */ new Set();
   let repoGlob = false;
   const globs = /* @__PURE__ */ new Map();
+  const exportedGlobs = [];
   const seen = /* @__PURE__ */ new Set();
   const bring = (path, local) => {
     const type = path.findIndex(capital);
@@ -5621,6 +5622,7 @@ function extractRust(root, check) {
       const whole = bring(fromFile(path, depth), local);
       if (!depth && local === "*" && !/^(std|core|alloc)$/.test(whole[0] ?? "")) repoGlob = true;
       if (!depth && local === "*") globs.set(path.join(), path.slice(0, -1));
+      if (check === "exports" && local === "*" && node.parent?.type === "source_file") exportedGlobs.push({ parts: path.slice(0, -1), public: isPublic });
       if (local !== "*" && (whole.length > 1 || whole[0] !== local) && !(depth && check === "imports")) {
         if (locals.has(local) && locals.get(local)?.join() !== whole.join()) unclear.add(local);
         locals.set(local, whole);
@@ -5707,7 +5709,14 @@ function extractRust(root, check) {
     }
   };
   items(root, "", 0, false);
-  if (check === "exports") exportsOf(root, info2, locals);
+  if (check === "exports") {
+    if (exportedGlobs.length) info2.rustGlobs = exportedGlobs.map(({ parts: parts2, public: visible }) => ({
+      from: parts2.join("::"),
+      public: visible,
+      ...parts2.some(capital) || locals.has(parts2[0] ?? "") ? { uncertain: true } : {}
+    }));
+    exportsOf(root, info2, locals);
+  }
   if (check === "imports") usesOf(root, info2, locals, unclear, repoGlob, [...globs.values()]);
   return info2;
 }
@@ -5728,9 +5737,9 @@ function exportsOf(root, info2, locals) {
   const needs = info2.needs = /* @__PURE__ */ new Map();
   const signatures2 = info2.signatures = /* @__PURE__ */ new Map();
   const takes = info2.takes = /* @__PURE__ */ new Map();
-  if (named(root).some((node) => /^macro_invocation|expression_statement$/.test(node.type)) || info2.imports.some((item) => item.local === "*" && item.from !== "self")) names.set("*", null);
+  if (named(root).some((node) => /^macro_invocation|expression_statement$/.test(node.type))) names.set("*", null);
   for (const name2 of locals.keys()) names.set(name2, null);
-  for (const item of info2.reexports) names.set(item.exported, null);
+  for (const item of info2.reexports) if (item.exported !== "*") names.set(item.exported, null);
   const twice = /* @__PURE__ */ new Set();
   const callable = (node, name2) => {
     names.set(name2, null);
@@ -5758,6 +5767,7 @@ function exportsOf(root, info2, locals) {
     const given = /^(struct|enum|union|impl)_item$/.test(node.type) && words.some((word) => !PLAIN.test(word));
     if (type && given) (info2.open ??= []).push(type);
     const exact = given && node.type === "enum_item" && attributes.every((attribute) => /^#\[\s*derive\b/.test(attribute.text) || wordsOf(attribute).every((word) => PLAIN.test(word)));
+    if (name2 && node.type === "mod_item" && (node.childForFieldName("body") || attributes.some((attribute) => /\bpath\s*=/.test(attribute.text)))) (info2.rustAlternates ??= []).push(name2);
     attributes = [];
     if (node.type === "foreign_mod_item") for (const item of named(node.childForFieldName("body"))) names.set(item.childForFieldName("name")?.text ?? "", null);
     if (name2 && (ITEMS[node.type] || node.type === "mod_item") && node.type !== "macro_definition") callable(node, name2);

@@ -486,3 +486,56 @@ for (const [language, { files, his, fits, breaks, said }] of Object.entries(REAC
     for (const name of said) assert.match(context, name);
   });
 }
+
+test('Rust: a changed glob can pass on a name through a file with no matching declaration (#1007)', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod base;\npub mod extra;\npub mod stock;\npub mod desk;\npub mod other;\n',
+    'src/stock.rs': 'pub use crate::base::*;\npub struct File;\npub struct Count;\n',
+    'src/base.rs': 'pub struct Shelf;\n',
+    'src/extra.rs': 'pub struct File;\n',
+    'src/desk.rs': '',
+    'src/other.rs': '',
+  };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  const his = {
+    'src/stock.rs': 'pub use crate::base::*;\npub struct Node;\npub struct Total;\n',
+    'src/base.rs': 'pub use crate::extra::*;\npub struct Shelf;\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.equal(await propose('src/desk.rs', 'use crate::stock::File;\nfn show(_: &File) {}\n'), '');
+  assert.match(await propose('src/other.rs', 'use crate::stock::Count;\nfn show(_: &Count) {}\n'), /`Count`/);
+});
+
+test('Rust: unrelated top-level edits are not asked for unless a wildcard may still supply the missing name (#1007)', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod base;\npub mod stock;\npub mod plain;\npub mod wide;\npub mod desk;\npub mod other;\npub mod last;\n',
+    'src/stock.rs': 'use crate::base::*;\npub struct File;\n',
+    'src/plain.rs': 'pub struct Count;\n',
+    'src/wide.rs': 'pub use crate::base::*;\npub struct Order;\n',
+    'src/base.rs': 'pub struct Shelf;\n',
+    'src/desk.rs': '',
+    'src/other.rs': '',
+    'src/last.rs': '',
+  };
+  const his = {
+    'src/stock.rs': 'use crate::base::*;\npub struct Node;\n',
+    'src/plain.rs': 'pub struct Total;\n',
+    'src/wide.rs': 'pub use crate::base::*;\npub struct Record;\n',
+  };
+  for (let i = 0; i < 13; i++) {
+    const path = `src/unrelated${i}.rs`;
+    files['src/lib.rs'] += `pub mod unrelated${i};\n`;
+    files[path] = `pub struct Item${i};\n`;
+    his[path] = `use std::fs::*;\n${files[path]}`;
+  }
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  await put(bob, his);
+  await sees(alice, his);
+  assert.match(await propose('src/desk.rs', 'use crate::stock::File;\nfn show(_: &File) {}\n'), /`File`/);
+  assert.match(await propose('src/other.rs', 'use crate::plain::Count;\nfn show(_: &Count) {}\n'), /`Count`/);
+  // More than the existing bound: do not infer that the unread peer files supply nothing.
+  assert.equal(await propose('src/last.rs', 'use crate::wide::Order;\nfn show(_: &Order) {}\n'), '');
+});
