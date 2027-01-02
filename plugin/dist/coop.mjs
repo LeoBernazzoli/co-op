@@ -694,6 +694,7 @@ ${listed}`;
 var baseCommit = async (root) => (await trunkOf(root))?.base ?? null;
 var mainRef = async (root) => (await trunkOf(root))?.ref ?? null;
 var MAX_PATHS_LENGTH = 24e3;
+var staysItself = (name) => !name.includes("\uFFFD") && name === name.normalize("NFC");
 function commandLines(args) {
   const lines = [];
   let left = 0;
@@ -709,7 +710,7 @@ function commandLines(args) {
 }
 async function changedFiles(root, base, among = []) {
   const names = among.join(" ");
-  const paths = names.length > MAX_PATHS_LENGTH || names.includes("\uFFFD") || names !== names.normalize("NFC") ? [] : among;
+  const paths = names.length > MAX_PATHS_LENGTH || !staysItself(names) ? [] : among;
   const list = (...count2) => tryGit(root, ["--literal-pathspecs", "diff", "--raw", "--no-abbrev", ...count2, "--no-renames", "-z", base, "--", ...paths]);
   const counts = await list("--numstat");
   const out = counts ?? await list();
@@ -756,19 +757,19 @@ async function isIgnored(root, path) {
   const { code } = await gitResult(root, ["check-ignore", "-q", "--", path]);
   return code === 0 ? true : code === 1 ? false : null;
 }
-var unmerged = null;
-async function isUnmerged(root, path) {
-  unmerged ??= new Promise(setImmediate).then(() => {
-    unmerged = null;
-    return tryGit(root, ["ls-files", "--unmerged", "-z"]).then(splitNul);
-  });
-  return (await unmerged).some((line) => line.slice(line.indexOf("	") + 1) === path);
+async function indexFlags(root, paths) {
+  const asked2 = new Set(paths);
+  const ask = (part) => tryGit(root, ["--literal-pathspecs", "ls-files", "-v", "--stage", "-z", "--", ...part.every(staysItself) ? part : []]);
+  const listed = await Promise.all(commandLines([...asked2]).map(ask));
+  if (listed.includes(null)) return null;
+  const lines = listed.flatMap(splitNul).map((line) => ({ line, path: line.slice(line.indexOf("	") + 1) })).filter(({ path }) => asked2.has(path));
+  const those = (flag) => lines.filter(({ line }) => flag.test(line)).map(({ path }) => path);
+  return { hidden: those(/^[Sa-z] /), unmerged: those(/^\S+ \d+ \w+ [1-3]\t/) };
 }
-async function hiddenFiles(root, missing) {
-  if (!missing.length) return [];
-  const listed = await tryGit(root, ["--literal-pathspecs", "ls-files", "-t", "-z", "--", ...missing]);
-  return listed === null ? null : splitNul(listed).filter((line) => line.startsWith("S ")).map((line) => line.slice(2));
-}
+var flagsOf = askTogether(indexFlags);
+var isUnmerged = async (root, path) => (await flagsOf(root, path))?.unmerged.includes(path) ?? false;
+var isHidden = async (root, path) => (await flagsOf(root, path))?.hidden.includes(path) ?? null;
+var hiddenFiles = async (root, paths) => (await indexFlags(root, paths))?.hidden ?? null;
 async function outsideSparse(root, path) {
   if ((await tryGit(root, ["config", "--type=bool", "core.sparseCheckout"]))?.trim() !== "true") return false;
   const { code, stdout } = await gitResult(root, ["sparse-checkout", "check-rules", "-z"], { input: `${path}\0` });
@@ -1422,7 +1423,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+bc1934cc06" : "dev";
+var BUILD = true ? "2.0.9+ef0547e934" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5235,7 +5236,8 @@ function siblingsOf(path, candidates) {
 // packages/daemon/src/plan.ts
 import { resolve as resolve2, sep as sep2 } from "node:path";
 var status = (value) => value === "completed" || value === "in_progress" ? value : "pending";
-var withoutSecret = (text2) => text2.replace(/#(?:[\w-]{43}|(?<=\S#)(?:\s*[\w-]){43})(?=[_-]*(?![\w-]))/g, (found) => found.split(/\s+/).length > 4 ? found : "#\u2026");
+var INVITE = /(#|%23|(?:COOP_TOKEN|team_token)["'`]?[\s:=]+["'`]?)(?:[\w-]{43}|(?<=[^\s#]#|%23)(?:\s*[\w-]){43})(?=[_-]*(?![\w-]))/g;
+var withoutSecret = (text2) => text2.replace(INVITE, (found, sign) => found.slice(sign.length).split(/\s+/).length > 4 ? found : `${sign}\u2026`);
 function tasksFromTodos(todos) {
   if (!Array.isArray(todos)) return null;
   const tasks = [];
@@ -6643,9 +6645,9 @@ ${state2}`;
       const named3 = ({ path, symbols: symbols2 }) => `${path}\0${symbols2}`;
       const told = /* @__PURE__ */ new Set([...own.lights.map(named3), ...heldBack]);
       const fresh = lights.filter((light) => light.symbols && !told.has(named3(light)));
-      const [early, late] = await Promise.all([asking, withFilter(repo.root, fresh.map(({ path }) => path).filter((path) => !added.has(path)))]);
+      const [early, late, unseen] = await Promise.all([asking, withFilter(repo.root, fresh.map(({ path }) => path).filter((path) => !added.has(path))), hiddenFiles(repo.root, fresh.map(({ path }) => path).filter((path) => existsSync6(join10(repo.root, path))))]);
       const changing = rules === null || rulesOf(watched) !== rules;
-      const filtered2 = changing ? null : early && late && [...early, ...late];
+      const filtered2 = changing ? null : early && late && unseen && [...early, ...late, ...unseen];
       heldBack = new Set(lights.filter((light) => filtered2?.includes(light.path) || heldBack.has(named3(light))).map(named3));
       for (const light of lights) if (heldBack.has(named3(light))) delete light.symbols;
       const unsettled = fresh.filter(({ path }) => changing || !existsSync6(join10(repo.root, path)) && untracked.includes(path));
@@ -7056,7 +7058,7 @@ ${state2}`;
   const recordDecision = async (query, text2) => {
     const long = tooLong(text2, LIMITS.maxDecisionLength);
     if (long) return { ok: false, error: long };
-    const body = text2.trim();
+    const body = withoutSecret(text2).trim();
     if (!body) return { ok: false, error: "say what was decided" };
     const { node, error } = await resolveNode(query);
     if (!node) return { ok: false, error };
@@ -7147,7 +7149,7 @@ ${state2}`;
       };
       const timer = setTimeout(() => done({ ok: false, online: 0, error: "the relay did not answer" }), SEND_TIMEOUT_MS);
       awaitingSent.set(id, done);
-      if (!relay?.send({ t: "note", id, to: asSent(to), about, text: text2 })) done({ ok: false, online: 0, error: "not connected to the relay" });
+      if (!relay?.send({ t: "note", id, to: asSent(to), about, text: withoutSecret(text2) })) done({ ok: false, online: 0, error: "not connected to the relay" });
     });
   };
   const trialKey = (n) => n.hold && n.id.startsWith("trial|") ? n.id.slice("trial|".length, n.id.lastIndexOf("|")) : null;
@@ -7301,7 +7303,7 @@ ${state2}`;
   const takeTeam = (s, last = false) => {
     if (s.seen.has("team") || !last && !own.branch) return void 0;
     const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
-    const note = noteTeam(s, unmerged2(), (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
+    const note = noteTeam(s, unmerged(), (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));
     if (note || last) s.seen.add("team");
     return note;
   };
@@ -7350,7 +7352,7 @@ ${state2}`;
     return await trackedAs(repo.root, onDisk) ?? (known.includes(onDisk) ? onDisk : known[0]);
   };
   const isHere = (light) => light.commit !== void 0 && (ownCommits.commits.includes(light.commit) || made.commits.has(light.commit) || mainCommits.commits.has(light.commit));
-  const unmerged2 = () => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
+  const unmerged = () => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
   const hitsOf = (path, now, s) => {
     const hits = hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id));
     const mine = hits.length ? readOwn(path) : { text: "" };
@@ -7714,15 +7716,16 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return send({ error: `${me}'s ${request2.path} is too large (${Math.round(size2 / 1024)} KB)` });
     }
     const emptied = justEmptied(request2.path, onDisk);
-    const [ignored, unmerged3, fork, filtered2] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), hasFilter(repo.root, request2.path)]);
-    if (ignored === null || filtered2 === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored, or has a filter` });
+    const [ignored, unmerged2, unseen, fork, filtered2] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), isHidden(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), hasFilter(repo.root, request2.path)]);
+    if (ignored === null || unseen === null || filtered2 === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored, is marked to be left alone, or has a filter` });
     const disk = ignored ? { text: null } : onDisk;
     if (disk.text !== null && filtered2) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
     const on = branchOnDisk(repo.gitDir);
     if (rules === null || rulesOf([request2.path]) !== rules || textOf2(readOwn(request2.path)) !== textOf2(onDisk) || on && on !== own.branch) {
       return again ? send({ error: `${me}'s ${request2.path} was being written: try again in a moment` }) : rescan().then(() => answerCode(from, user, request2, true));
     }
-    if (unmerged3) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
+    if (unseen && existsSync6(join10(repo.root, request2.path))) return send({ error: `${me} told git to leave their ${request2.path} alone (git update-index): coop never sends it` });
+    if (unmerged2) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? "";
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request2.path) : null;
     if (emptied && (before !== null || basename2(request2.path) !== "__init__.py")) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
@@ -9228,6 +9231,9 @@ ${toLf(theirs.text)}
       publish();
       const theirs = new Set(peer.lights.filter((light) => light.kind === "edit").map((light) => light.path));
       const known = await knownFiles(repo.root);
+      const inner = known.filter((path) => path.endsWith("/"));
+      const unseen = await hiddenFiles(repo.root, [...theirs]);
+      if (!unseen) return fail("git cannot say which files it is told to leave alone in this checkout: try again", who3);
       const aliases = loadAliases(repo.root, known, theirs);
       const everything = /* @__PURE__ */ new Set([...known, ...theirs]);
       const spelled = /* @__PURE__ */ new Map();
@@ -9262,8 +9268,8 @@ ${toLf(theirs.text)}
           const light = takenAt(one).some(({ from: from2 }) => from2 === peer.clientId) && peer.lights.find((light2) => light2.kind === "edit" && light2.path === one);
           if (light) await theirVersion(peer, light);
         }
-        const problem = unsafe ?? (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? // Git does not say it of a file in a submodule, where neither a diff nor a commit of this repository would show what is written.
-        (ignored === null ? "is in a submodule, or git cannot say whether it ignores it: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? takenElsewhere(peer, path);
+        const problem = unsafe ?? (inner.some((folder) => nameOnDisk(repo, join10(repo.root, path))?.startsWith(folder)) ? "is in another repository or worktree inside this checkout: coop only writes files that are part of the repository" : null) ?? (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? // Git does not say it of a file in a submodule, where neither a diff nor a commit of this repository would show what is written.
+        (ignored === null ? "is in a submodule, or git cannot say whether it ignores it: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? (!away && unseen.includes(path) ? "is marked in this checkout to be left alone (git update-index): git would show what coop writes there in no diff and no commit" : null) ?? takenElsewhere(peer, path);
         return problem ? { problem } : got.size && i < LIMITS.maxAdopted ? { asked: await ask(path) } : {};
       };
       for await (const [{ path, because, named: named3 }, { problem, asked: asked2 }] of inTurn(queue, look2, MAX_ASKED_AT_ONCE)) {
@@ -9727,7 +9733,7 @@ ${toLf(theirs.text)}
     now: serverNow(),
     own: own.lights,
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
-    peers: unmerged2(),
+    peers: unmerged(),
     mergeOrder: orderHere(),
     plans: [...plans.values()],
     notes: noteHistory,
@@ -9746,7 +9752,7 @@ ${toLf(theirs.text)}
       found.push({ ...who3, kind: light.kind, touchedAt: changedAt(light), symbols: light.symbols ?? [] });
     };
     for (const light of own.lights) add(light, { user: ownName() ?? "you", branch: own.branch, online: true, own: true });
-    for (const peer of unmerged2()) for (const light of peer.lights) add(light, { user: peer.user, branch: peer.branch, online: peer.online, own: false });
+    for (const peer of unmerged()) for (const light of peer.lights) add(light, { user: peer.user, branch: peer.branch, online: peer.online, own: false });
     return found;
   };
   const graphState = () => code ? { available: true, loading: false, ...code.progress } : { available: false, loading: graphLoading, indexed: 0, total: 0, leftOut: 0, indexing: false };

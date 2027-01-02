@@ -139,6 +139,46 @@ test('coop adopt leaves another repository inside the checkout alone, and takes 
   }
 });
 
+test('a file that git is told to leave alone is neither given nor written: only its path is told', async () => {
+  const [path, at] = ['config/local.ts', (await git(alice.clone, 'rev-parse', 'HEAD')).trim()];
+  const [file, committed] = [join(alice.clone, path), 'export const local = 2;\n'];
+  writeFileSync(file, committed);
+  await git(alice.clone, 'commit', '-qam', 'local');
+  theirs.set(path, 'export const local = 3;\n');
+  board();
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 1, { what: 'their file' });
+  try {
+    for (const flag of ['skip-worktree', 'assume-unchanged']) {
+      await git(alice.clone, 'update-index', `--${flag}`, path);
+      // Above the line that the branch changed, where git's line numbers would name it.
+      const onDisk = `export const privateName = "stays here", ${flag[0]}Only = 1;\n${committed}`;
+      writeFileSync(file, onDisk);
+      const light = (await alice.who()).own.find((one) => one.path === path);
+      assert.deepEqual([light?.path, light?.symbols], [path, undefined], flag);
+      for (const want of ['text', 'diff', 'symbol', 'adopt']) {
+        const answer = await ask(path, want);
+        assert.deepEqual([answer.ok, answer.text], [false, ''], `${flag}: ${want}`);
+        assert.match(answer.error, /told git to leave their config\/local\.ts alone/);
+      }
+      assert.match((await alice.coop('adopt', path, '--from', 'mallory')).stderr, /config\/local\.ts is marked in this checkout to be left alone/);
+      assert.equal(readFileSync(file, 'utf8'), onDisk, flag);
+      await git(alice.clone, 'update-index', `--no-${flag}`, path);
+    }
+    // One that a sparse checkout keeps away has the same mark, and is given as the branch has it.
+    await git(alice.clone, 'reset', '--quiet', '--hard');
+    await git(alice.clone, 'sparse-checkout', 'set', '--no-cone', '/src/');
+    assert.equal(existsSync(file), false);
+    const { ok, status, text } = await ask(path);
+    assert.deepEqual([ok, status, text], [true, 'modified', committed]);
+  } finally {
+    await git(alice.clone, 'update-index', '--no-skip-worktree', '--no-assume-unchanged', path);
+    await git(alice.clone, 'sparse-checkout', 'disable');
+    theirs.clear();
+    board();
+    await git(alice.clone, 'reset', '--quiet', '--hard', at);
+  }
+});
+
 test('a file taken out of git and ignored is deleted to teammates, whatever is on disk', async () => {
   await git(alice.clone, 'rm', '--quiet', '--cached', 'config/local.ts');
   writeFileSync(join(alice.clone, '.gitignore'), 'config/local.ts\n');

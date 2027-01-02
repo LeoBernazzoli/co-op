@@ -45,6 +45,8 @@ Unless you ask for it, your files stay on your machine: no line of them is sent.
 - plans, task lists and your current prompt (as "what I am working on"), which you can [turn off](#settings);
 - decisions and notes.
 
+Of a file that you told git to leave alone (`git update-index --skip-worktree` or `--assume-unchanged`), nothing but its path leaves, and that only when a commit of your branch changed it.
+
 One setting, off by default, lets teammates' agents read your version of the files you have changed: [code sharing](#unmerged-code-on-request).
 
 #### How co-op knows what is related
@@ -576,6 +578,7 @@ It gives only files it has changed against `main`, as they are on disk at that m
 - a binary file or one that is not UTF-8;
 - a symbolic link or anything behind a linked folder;
 - a file with merge conflicts not resolved yet;
+- a file that you [told git to leave alone](#what-leaves-your-machine);
 - a file [whose name says it holds secrets](#files-whose-name-says-they-hold-secrets);
 - a file [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form).
 
@@ -1485,7 +1488,7 @@ It never writes:
 
 - a hidden file or directory (`.github/`, `.claude/`, `.gitignore`);
 - one that an agent co-op supports reads by its name as instructions or settings, in capitals or not: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.local.md`, `AGENTS.override.md`, `AGENT.md`, `GEMINI.md`, `REVIEW.md`, `opencode.json`, `opencode.jsonc`, `_agents/`, `_agent/`;
-- a file whose name says it holds secrets, or that git ignores here;
+- a file whose name says it holds secrets, that git ignores here, or that you [told git to leave alone](#what-leaves-your-machine);
 - a name that Windows reads as another one (`GIT~1`, one with `:`, one that ends with a dot or a space);
 - a path that leaves the repository through a link, or that is in a submodule, or in another repository or worktree inside the checkout.
 
