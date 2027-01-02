@@ -33,7 +33,7 @@ import {
   type StackReport,
   TRIAL_WAIT_MS,
 } from './daemon.ts';
-import { fetchMain, forkNote, gitUserName, knownFiles } from './git.ts';
+import { fetchMain, forkNote, gitUserName, knownFiles, repoKey } from './git.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, branchName, buildsOn, codeLines, fromName, isLockFile, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
@@ -369,6 +369,12 @@ const agentHere = (): string =>
 
 const forkOf = (r: Link): Promise<string | null> => forkNote(findRepo(process.cwd())?.root ?? '.', r.key);
 
+/** The board of the next session here, when the origin was set or changed since this checkout's daemon started; else null. */
+async function nextBoard(r: Link): Promise<string | null> {
+  const now = r.key && (await repoKey(findRepo(process.cwd())?.root ?? '.'));
+  return now && now !== r.key ? now : null;
+}
+
 /** `fork`: the `fork:` line, when the caller shows it below this one. */
 async function connection(r: Link, fork?: string | null): Promise<string> {
   if (r.connected) return `connected to ${r.server}`;
@@ -380,9 +386,12 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
   if ([INVITE_NOT_WHOLE, BAD_ADDRESS].includes(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
   // A checkout that could be on the project's board needs no other invite; one that is on it already has to be let in there.
-  if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === undefined ? await forkOf(r) : fork) ?? '')) {
-    return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? 'below' : 'of coop status'})`;
-  }
+  const refused = /does not open/.test(r.relayProblem);
+  const note = refused ? (fork === undefined ? await forkOf(r) : fork) : null;
+  if (/start a new session/.test(note ?? '')) return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? 'below' : 'of coop status'})`;
+  if (refused && (await nextBoard(r))) return `NOT connected to ${r.server}: ${r.relayProblem} (its origin was set or changed since co-op started here: start a new ${agent} session)`;
+  // Opened to their own fork, they would be connected with nobody else there (#1050).
+  const ownFork = note || r.key?.startsWith('root:') ? '' : `; if this is your own fork of your team's repository, run \`git remote add upstream <the address of that repository>\` and \`git fetch upstream\`, then coop status again: its fork: line says what is missing`;
   const fix = /^no invite or team token/.test(r.relayProblem)
     ? `; set ${set}, ${then}`
     : /wrong team token/.test(r.relayProblem)
@@ -391,16 +400,18 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
         ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}`
         : /know your invite/.test(r.relayProblem)
           ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite`
-          : /does not open/.test(r.relayProblem)
-            ? `; if this repository is your team's, ask whoever runs the relay to run \`node ~/.coop/coop-server.cjs allow <the name you were invited under> --repo ${shellPath(r.key ?? '').replace('<file>', '<what the board: line says>')}\` there: this checkout then gets in by itself`
+          : refused
+            ? `${ownFork}; if this repository is your team's, ask whoever runs the relay to run \`node ~/.coop/coop-server.cjs allow <the name you were invited under> --repo ${shellPath(r.key ?? '').replace('<file>', '<what the board: line says>')}\` there: this checkout then gets in by itself`
             : '';
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 
 /** Which board this is: two checkouts see each other when this line is the same in both. */
-function boardName(key: string | null): string {
-  if (!key) return 'none yet: git names no origin and no commit here';
-  return key.startsWith('root:') ? `first commit ${key.slice(5, 17)} (this repository has no origin)` : key;
+async function boardName(r: Link): Promise<string> {
+  if (!r.key) return 'none yet: git names no origin and no commit here';
+  if (!r.key.startsWith('root:')) return r.key;
+  const next = await nextBoard(r);
+  return `first commit ${r.key.slice(5, 17)} (${next ? `the origin was set since co-op started here: start a new session to be on the board of ${next}` : 'this repository has no origin'})`;
 }
 
 const symbolLabel = (name: string): string => (name === TOP_LEVEL ? 'imports/top level' : safeName(name));
@@ -1186,7 +1197,7 @@ async function status(args: string[]): Promise<void> {
       ...(r.connected && r.relayVersion !== undefined && !serves(r.relayVersion ?? '')
         ? [`update:  the relay is older than this plugin (${r.relayVersion ?? 'it does not say its version'}) and leaves out what it does not know: whoever runs it should update it`]
         : []),
-      `board:   ${boardName(r.key)}`,
+      `board:   ${await boardName(r)}`,
       ...(fork ? [`fork:    ${fork}`] : []),
       `lights:  ${r.own.length} of yours, ${r.peers.reduce((n, p) => n + p.lights.length, 0)} from ${r.peers.length} other checkout(s)`,
       `plans:   ${r.plans.length} shared by others${r.ownPlan ? ', yours is shared' : ''}`,
