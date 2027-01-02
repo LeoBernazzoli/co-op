@@ -592,6 +592,8 @@ interface LocalSession extends SessionState {
   prompt: string;
   promptAt: number;
   lastSeen: number;
+  /** It changed a file here, itself or through a subagent. */
+  edited?: true;
   /** How many times this session was kept from finishing to hear something, since the last prompt. */
   holds: number;
   /** When its context began; 0 for one that goes on from an earlier one. */
@@ -984,15 +986,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return one;
   };
 
-  /** The most recent prompt of a session still in use: "what this checkout is working on". */
+  /** "What this checkout is working on": the prompts of the sessions still in use, those that changed files first, then the most recent. */
   const currentWhat = (): string => {
     if (!config?.sharePrompt) return '';
-    let latest: LocalSession | null = null;
-    for (const s of sessions.values()) {
-      if (!s.prompt || Date.now() - s.lastSeen > IDLE_EXIT_MS) continue;
-      if (!latest || s.promptAt > latest.promptAt) latest = s;
-    }
-    return latest?.prompt ?? '';
+    const inUse = [...sessions.values()].filter((s) => s.prompt && Date.now() - s.lastSeen <= IDLE_EXIT_MS);
+    const [first, ...others] = inUse.sort((a, b) => Number(!!b.edited) - Number(!!a.edited) || b.promptAt - a.promptAt);
+    // shortcut: a teammate is not told which session changed what, and of a fourth one nothing; a prompt with each light if that is ever needed.
+    const rest = others.slice(0, 2).map((s) => `; in another session: ${s.prompt.slice(0, 50)}`).join('');
+    return first ? first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest : '';
   };
 
   /** What the others are told of whose unmerged work this branch is built on. */
@@ -2514,6 +2515,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const edit of edits) {
       written.add(edit.path);
       if (input.hook_event_name !== 'PostToolUse' || hasFailed(input)) continue;
+      session(sessionId).edited = true;
       // Of a file that the call deleted, what comes there next is not the agent's.
       if (existsSync(join(repo.root, edit.path))) edited.add(edit.path);
       else edited.delete(edit.path);

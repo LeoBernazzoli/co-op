@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+f3fd534c39" : "dev";
+var BUILD = true ? "2.0.9+987f6b211c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1541,9 +1541,17 @@ function settingsDigest(config) {
 
 // packages/daemon/src/client.ts
 var LOCK_GRACE_MS = 5e3;
+function isAlive(pid) {
+  try {
+    return pid !== void 0 && process.kill(pid, 0);
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
 function startingPid(repo) {
   try {
-    return Date.now() - statSync3(lockPath(repo)).mtimeMs < LOCK_GRACE_MS ? Number(readFileSync4(lockPath(repo), "utf8")) : null;
+    const pid = Date.now() - statSync3(lockPath(repo)).mtimeMs < LOCK_GRACE_MS ? Number(readFileSync4(lockPath(repo), "utf8")) : null;
+    return pid !== null && isAlive(pid) ? pid : null;
   } catch {
     return null;
   }
@@ -6104,13 +6112,6 @@ function readBody(req) {
   });
 }
 var isSystemPrompt = (prompt) => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
-function isAlive(pid) {
-  try {
-    return pid !== void 0 && process.kill(pid, 0);
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
 async function runDaemon(repo, origin) {
   makeStateDir(repo);
   const unlock = () => {
@@ -6300,12 +6301,10 @@ async function runDaemon(repo, origin) {
   };
   const currentWhat = () => {
     if (!config?.sharePrompt) return "";
-    let latest = null;
-    for (const s of sessions.values()) {
-      if (!s.prompt || Date.now() - s.lastSeen > IDLE_EXIT_MS) continue;
-      if (!latest || s.promptAt > latest.promptAt) latest = s;
-    }
-    return latest?.prompt ?? "";
+    const inUse = [...sessions.values()].filter((s) => s.prompt && Date.now() - s.lastSeen <= IDLE_EXIT_MS);
+    const [first, ...others] = inUse.sort((a, b) => Number(!!b.edited) - Number(!!a.edited) || b.promptAt - a.promptAt);
+    const rest = others.slice(0, 2).map((s) => `; in another session: ${s.prompt.slice(0, 50)}`).join("");
+    return first ? first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest : "";
   };
   const ownBuiltOn = () => {
     const taken2 = stack.told(own.branch);
@@ -7464,6 +7463,7 @@ ${state2}`;
     for (const edit of edits) {
       written.add(edit.path);
       if (input.hook_event_name !== "PostToolUse" || hasFailed(input)) continue;
+      session(sessionId).edited = true;
       if (existsSync6(join10(repo.root, edit.path))) edited.add(edit.path);
       else edited.delete(edit.path);
     }
