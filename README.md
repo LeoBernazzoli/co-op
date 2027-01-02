@@ -95,7 +95,7 @@ With co-op the job was between 17% cheaper and 6% dearer, and between 57 seconds
 
 With five agents at once, in three runs, each with a newer build, 4, 4 and all 5 branches merged without a conflict.
 
-This was in December 2026, before version 1.5: 2.0 has not been measured. [Numbers and raw reports](bench/README.md#results-so-far).
+This was in December 2026, before version 1.5: 2.x has not been measured. [Numbers and raw reports](bench/README.md#results-so-far).
 
 ## Try it alone
 
@@ -228,6 +228,6 @@ claude plugin marketplace remove coop
 
 [Removing the relay, older versions, what stays on your disk](docs/guide.md#updating-going-back-and-removing).
 
-This is co-op 2.0, under the [MIT license](LICENSE). Tell us [what breaks](https://github.com/LeoBernazzoli/co-op/issues), or [send a change](CONTRIBUTING.md).
+This is co-op 2.1, under the [MIT license](LICENSE). Tell us [what breaks](https://github.com/LeoBernazzoli/co-op/issues), or [send a change](CONTRIBUTING.md).
 
 If co-op saved you a merge conflict, a star helps other teams find it.

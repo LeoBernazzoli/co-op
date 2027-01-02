@@ -5045,7 +5045,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         if (!guess) stack.saw(item, at === item ? '' : at.baseHash);
         // Seen as main has it, it is as one never taken, whatever is written there next: a line of theirs that is changed then is a change to main's. So it is as it was before this was taken, when nothing was there of what was taken earlier (#911). Not on the way of a rebase.
-        if (text !== null && (text === start || (item.anew && is === item.was)) && item.baseHash !== GONE_HASH && !item.left && !rebasing) stack.leave(item, known?.text ?? stack.snapshot(item.baseHash));
+        if (text !== null && (text === start || (item.anew && is === item.was)) && item.baseHash !== GONE_HASH && !item.left && !rebasing) {
+          const last = known?.text ?? stack.snapshot(item.baseHash);
+          // Without what this checkout had written itself, which is here still: counted as theirs, it would say that theirs is back (#1233).
+          stack.leave(item, last === null || text === start ? last : (await mergeFile(last, text, start ?? '', ['--ours'])).merged);
+        }
         const away = item.left !== '' && ![item.left, item.baseHash, at.baseHash].some((hash) => carries(start, stack.snapshot(hash), text));
         if (item.left && !away) stack.leave(item, null);
         if (away) guess = false;
