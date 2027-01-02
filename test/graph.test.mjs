@@ -4597,3 +4597,35 @@ test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an anno
   for (const type of ['tuple[Order, str]', 'tuple[str, Order]', 'dict[str, Order]', 'Annotated[Order, 1]', 'list[tuple[Order, ...]]']) assert.deepEqual(await many(type), [], `${type}: its elements`);
   assert.deepEqual(await use('def pay(order: Annotated[Order, 1]):\n    return order.note'), [], 'another field');
 });
+
+test('Python: a field read on self.order is told, where the class body gives order its type', async (t) => {
+  const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
+  const files = { 'shop/__init__.py': '', 'shop/order.py': order, 'shop/other.py': 'class Other:\n    total: int\n' };
+  const use = (text) => told(t, files, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/mail.py', `from .order import Order\nfrom .other import Other\n\n\n${text}\n`);
+  const mail = (body, line) => `class Mail:\n    ${body}\n\n    def text(self):\n        ${line}`;
+  // As today.
+  assert.deepEqual(await use('def text(order: Order):\n    return order.total'), ['Order.total']);
+  for (const text of [
+    mail('order: Order', 'return self.order.total'),
+    mail('order: Order | None = None', 'return self.order.total'),
+    mail('order: Order', 'return [self.order.total + n for n in range(3)]'),
+    mail('orders: list[Order]', 'return sum(one.total for one in self.orders)'),
+    mail('orders: list[Order]', 'for one in self.orders:\n            print(one.total)'),
+    `@dataclass\n${mail('order: Order', 'return self.order.total')}`,
+  ]) assert.deepEqual(await use(text), ['Order.total'], text);
+  // Another type, or one that the text does not tell.
+  for (const text of [
+    mail('order: Other', 'return self.order.total'),
+    mail('order = None', 'return self.order.total'),
+    mail('order = Order()', 'return self.order.total'),
+    mail('order: Order', 'return [self.order.total for self in others]'),
+    mail('order: Order', 'self = other\n        return self.order.total'),
+    mail('order: Order', 'return self.order.note'),
+    mail('order: Order', 'return self.order.parent.total'),
+    mail('orders: list[Order]', 'return self.orders.total'),
+    mail('order: Order', 'return self.order.total if hasattr(self.order, "total") else 0'),
+    mail('order: Order\n\n    @property\n    def order(self): ...', 'return self.order.total'),
+    mail('order: Order', 'class Line:\n            def text(self):\n                return self.order.total'),
+    `order: Order = load()\n\n\n${mail('size: int', 'return self.order.total')}`,
+  ]) assert.deepEqual(await use(text), [], text);
+});
