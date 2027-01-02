@@ -7,6 +7,9 @@ import { carries } from '../packages/daemon/src/stack.ts';
 import { developer, git, makeWorld, run, waitFor } from './helpers.mjs';
 import { ALICE, BOB, CAROL, FILES, FLOW, HELP, LIST, NOTE, TOKEN, chain, said, setup } from './three.mjs';
 
+/** When a file of theirs was last changed, as the board of `dev` has it. To compare with an earlier one, not with the clock here: a welcome that came late shifts it. */
+const touched = async (dev, user, path) => (await dev.who()).peers.find((p) => p.user === user)?.lights.find((l) => l.path === path)?.touchedAt;
+
 test('a deletion in the middle of a chain is not undone by the branch on top', async (t) => {
   const w = await setup(t);
   const { alice, bob, carol } = w;
@@ -37,10 +40,10 @@ test('of a file with a git filter that an earlier co-op took, the branch on top 
   await w.write(bob, HELP, 'export const masked = true\n');
   await w.adopt(alice, '--all', '--from', 'bob');
   writeFileSync(join(alice.clone, '.git/info/attributes'), `${HELP} filter=mask\n`);
-  const before = Date.now();
+  const before = await touched(carol, 'alice', HELP);
   rmSync(join(alice.clone, HELP));
   await w.write(alice, NOTE, 'export const note = 2\n');
-  await waitFor(async () => (await carol.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === HELP && l.touchedAt >= before)), { what: "alice's deletion" });
+  await waitFor(async () => (await touched(carol, 'alice', HELP)) > before, { what: "alice's deletion" });
   await w.adopt(carol, '--all', '--from', 'alice');
   assert.deepEqual((await w.stack(carol)).alice.sort(), [HELP, NOTE]);
   assert.equal(existsSync(join(carol.clone, HELP)), false);
@@ -246,11 +249,11 @@ test('an edit of lines that a newer main changed is stopped as that, and not as 
   assert.equal(await edit('four', 'load(tax)', 'load(7)'), '', 'as the stop said: it merges with main and with hers');
 
   // Once she has rewritten main's line herself it is her work that collides, with main merged or not.
-  const before = Date.now();
+  const before = await touched(bob, 'alice', FLOW);
   await w.write(alice, FLOW, taxed.replace('load(tax)', 'load(tax, rate)'));
   await git(carol.clone, 'fetch', '-q', 'origin');
   for (const [dev, from] of [[bob, 'load(tax)'], [carol, 'load()']]) {
-    await waitFor(async () => (await dev.who()).peers.some((p) => p.lights.some((l) => l.path === FLOW && l.touchedAt >= before)), { what: `${dev.name} to see her new version` });
+    await waitFor(async () => (await touched(dev, 'alice', FLOW)) > before, { what: `${dev.name} to see her new version` });
     assert.match(await edit('five', from, 'load(8)', dev), /^coop: stop before .*alice.*coop adopt --all --from alice/s, dev.name);
   }
 });
