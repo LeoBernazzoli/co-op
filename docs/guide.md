@@ -952,6 +952,7 @@ What is not told:
 - What a language allows to be there twice: overloads, interfaces, namespaces and enums, which merge, and a type and a value of one name.
 - In Go: `init`, `_`, and files for different platforms or with different build tags. Also a `_test` package beside the one it tests, and files of a folder that each have a `main`.
 - A declaration that moved from one file to another.
+- A name that one of you imports and the other declares.
 
 #### What co-op compares
 
@@ -1085,7 +1086,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
   - His version of the class still uses it on `self`, or something else in that file sets it (`loan.due = None`).
   - Your code asks first (`hasattr()`, `getattr()`, `isinstance()`, `type() is` / `type() ==`, or `match` with a class pattern in the same function), or catches the `AttributeError`.
   - Its name starts with `_`.
-- A name that is assigned twice.
+- A name that is assigned twice, unless it is gone altogether.
 - In a file with an `import *` or a `__getattr__` of the module: a class above the `import *`, every class when the file writes names by code (`globals()[name] = ...`, `setattr(sys.modules[__name__], ...)`), and a parameter that a function no longer has.
 - A field that a dataclass now requires, in a call that makes one without it.
 - A name or a file that is gone, when its import is in a `try` whose `except` catches `ImportError`.
