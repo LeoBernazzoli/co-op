@@ -5461,6 +5461,10 @@ function rustModule(from, specifier, candidates, crates = []) {
 }
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+function builtFrom(path) {
+  const [, dir = "", format = "", source] = /^(|.*?\/)dist\/((?:esm|cjs)\/)?(.+?)(?:(?:\.d)?\.[cm]?[jt]sx?)?$/.exec(path) ?? [];
+  return source ? [`${dir}src/`, dir].flatMap((root) => [.../* @__PURE__ */ new Set([root + format + source, root + source])]) : [];
+}
 var PYTHON_PACKAGES = new Set(
   "asyncio collections concurrent ctypes curses dbm email encodings ensurepip html http importlib json logging multiprocessing os pathlib pydoc_data re sqlite3 string sysconfig tkinter tomllib turtledemo unittest urllib venv wsgiref xml xmlrpc zipfile zoneinfo".split(" ")
 );
@@ -5535,6 +5539,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     const own = specifier.startsWith("#") ? aliases.imports?.find(([dir]) => dir === "." || from.startsWith(`${dir}/`))?.[1].find(fits) : void 0;
     if (own) follow([own]);
   }
+  if (!python && !sure) bases.push(...bases.flatMap(builtFrom));
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
     if (!clean || clean === "." || clean.startsWith("../")) continue;
