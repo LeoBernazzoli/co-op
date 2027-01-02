@@ -10,9 +10,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, posix } from 'node:path';
-import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
-import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, isTestName, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt, testsAt } from '@coop/graph/model';
-import { byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
+import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Kin, Signature, SymbolInfo } from '@coop/graph';
+import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, isRead, isTestName, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt, testsAt } from '@coop/graph/model';
+import { COMPONENT, byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { BUILD } from './config.ts';
 import { fileAt, knownFiles, statOf, type FileHunks } from './git.ts';
@@ -498,6 +498,23 @@ const OUTSIDE_GO = /(^|\/)(testdata\/|[._])/;
 const goPlatform = (path: string): string =>
   /((_(aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|plan9|solaris|wasip1|windows))?(_(386|amd64|arm|arm64|loong64|mips|mipsle|mips64|mips64le|ppc64|ppc64le|riscv64|s390x|wasm))?)(_test)?\.go$/.exec(path)?.[1] ?? '';
 
+/** TypeScript: the one type that a field, an argument or a result of `symbol` is declared with, and where it is from. */
+const typeOf = (info: FileInfo | null, symbol: string, step: string): { name: string; array?: string; from?: ImportInfo; result: string } => {
+  const text = info?.signatures?.get(symbol)?.shape?.types?.get(step) ?? '';
+  const [, name = '', array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(text.replace(/^Promise<(.*)>$/s, '$1').replace(/\s*\|\s*(null|undefined)\b/g, '')) ?? [];
+  const from = info?.imports.find((item) => item.local === name);
+  return { name, array, from, result: `${text} ${from?.imported} ${from?.from}` };
+};
+
+/** What the file itself says of a type of it. */
+const kinOf = (info: FileInfo | null, name: string): Kin | undefined => {
+  const fields = info?.namedExports?.get(name);
+  return fields ? { fields, of: [] } : info?.kin?.get(name);
+};
+
+/** The fields read on values of an import, or given by those written out. */
+const fieldsOf = ({ fields = [], literals = [] }: ImportInfo): string[] => [...fields, ...literals.flatMap(({ at, gives }) => (at.length || typeof gives === 'number' ? [] : gives))];
+
 export class LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   private known: string[] = [];
@@ -613,10 +630,13 @@ export class LocalGraph {
     };
     const others = new Set(also);
     const objects = new Set<string>();
+    const types = new Map<string, ReturnType<LocalGraph['typeAt']>>();
+    // A component is JavaScript unless its script says otherwise.
+    const language = !COMPONENT.test(path) ? path : /^<script\b[^>]*\slang=["']?(ts|typescript)\b/im.test(text) ? '.ts' : '.js';
     const items = [...(this.inspect(path, text, 'imports')?.imports ?? [])];
     for (const item of items) {
       // Of a default import only what its signature asks is compared: nobody is asked about one that is not called or drawn.
-      if (item.imported === '*' || (item.imported === 'default' && !item.jsx && !item.calls) || (!item.local && !passed)) continue;
+      if (item.imported === '*' || (item.imported === 'default' && !item.jsx && !item.calls && !item.literals) || (!item.local && !passed)) continue;
       const source = item.index ? this.graph.origin(item.index.path, rootSymbol(item.index.name)).path : this.graph.resolveImport(path, item);
       // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
       const module = `${item.from}/${item.imported}`;
@@ -639,12 +659,59 @@ export class LocalGraph {
       for (const { path: at, symbol } of behind) {
         if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...(stars[0] && { index: item.index ?? { path: source, name: item.imported } }) });
       }
-      for (const { at, gives } of item.literals ?? []) {
-        const type = at.length ? this.typeAt(origin, at) : null;
-        if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
+      // JavaScript is free to give what nobody asks for.
+      for (const { at, gives, part } of /\.[cm]?jsx?$/.test(language) ? [] : (item.literals ?? [])) {
+        const key = `${origin.path}#${origin.symbol} ${at.join(' ')}`;
+        if (at.length && !types.has(key)) types.set(key, this.typeAt(origin, at));
+        const type = at.length ? types.get(key) : null;
+        if (!type?.symbol || type.path === path) continue;
+        add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, via: type.via, ...(part ? { fields: gives as string[] } : { literals: [{ at: [], gives }] }) });
+      }
+    }
+    for (const [source, uses] of /\.[cm]?tsx?$/.test(language) ? [...result] : []) {
+      for (const [i, item] of [...uses].entries()) {
+        const fields = item.kin ? [] : fieldsOf(item);
+        const kin = fields.length ? this.family({ path: source, symbol: item.imported }) : [];
+        if (kin.length < 2) continue;
+        uses[i] = { ...item, kin };
+        for (const at of kin.slice(1)) if (at.path !== path) add(at.path, { local: item.local, imported: at.symbol, from: item.from, indirect: true, via: item.via, fields, kin });
       }
     }
     return result;
+  }
+
+  /** TypeScript: a type and those of other files that it is made on, as they are here. Empty when one of them is not known. */
+  private family(at: { path: string; symbol: string }, depth = 0): NonNullable<ImportInfo['kin']> {
+    const file = join(this.repo.root, at.path);
+    if (depth > 9 || !at.symbol || !/\.[cm]?tsx?$/.test(file) || !existsSync(file)) return [];
+    const text = readFileSync(file, 'utf8');
+    // Reading a large file takes a while: only one whose text may make the type on another.
+    if (!depth && !new RegExp(`\\b(?:interface|class)\\s+${at.symbol}\\b[^{]*\\bextends\\b|\\btype\\s+${at.symbol}\\b[^=]*=(?!\\s*\\{)|\\}\\s*&`).test(text)) return [];
+    const info = this.inspect(at.path, text, 'exports');
+    const own = kinOf(info, at.symbol);
+    const parents = (own?.of ?? []).map((parent) => {
+      const [name = '', from = ''] = parent.split(/ (.*)/s);
+      const source = this.graph.resolve(at.path, from);
+      return source ? this.family(this.graph.origin(source, name), depth + 1) : [];
+    });
+    return own && parents.every((list) => list.length) ? [{ ...at, of: own.of.join() }, ...parents.flat()] : [];
+  }
+
+  /** TypeScript: whether what was read on a type may still be in one that it is made on, in any of `versions`; also when one is made on others now. */
+  async inheritsField(source: string, name: string, uses: ImportInfo[], versions: (path: string) => Promise<string[] | null>): Promise<boolean> {
+    const [symbol = '', field = ''] = name.split('.');
+    const items = /\.[cm]?tsx?$/.test(source) ? uses.filter((item) => item.imported === symbol && fieldsOf(item).includes(field)) : [];
+    for (const { kin = [{ path: source, symbol, of: '' }] } of items) {
+      const gone = await Promise.all(kin.map(async (at) => {
+        const texts = await versions(at.path);
+        return !!texts?.length && texts.every((text) => {
+          const own = kinOf(this.inspect(at.path, text, 'exports'), at.symbol);
+          return own?.of.join() === at.of && !own.fields.has(field) && !own.fields.has(`${field}()`);
+        });
+      }));
+      if (!gone.includes(false)) return false;
+    }
+    return items.length > 0;
   }
 
   /** The names a file that is not in this checkout uses of the files here, by the file that declares them: as `imports`, with what a default import stands for. */
@@ -659,8 +726,9 @@ export class LocalGraph {
   }
 
   /** TypeScript: the type of what is inside a value of the type `at`, by what the types on the way are declared with here. */
-  private typeAt(at: { path: string; symbol: string }, steps: string[]): { path: string; symbol: string } | null {
+  private typeAt(at: { path: string; symbol: string }, steps: string[]): { path: string; symbol: string; via: NonNullable<ImportInfo['via']> } | null {
     let many = false;
+    const via: NonNullable<ImportInfo['via']> = [];
     for (const step of steps) {
       if (step === '[]') {
         if (!many) return null;
@@ -669,14 +737,24 @@ export class LocalGraph {
       }
       if (many || !at.symbol || !existsSync(join(this.repo.root, at.path))) return null;
       const info = this.inspect(at.path, readFileSync(join(this.repo.root, at.path), 'utf8'), 'exports');
-      const [, name = '', array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? '') ?? [];
-      const from = info?.imports.find((item) => item.local === name);
+      const { name, array, from, result } = typeOf(info, at.symbol, step);
+      via.push({ path: at.path, name: `${at.symbol} ${step}`, result });
       const file = from ? this.graph.resolve(at.path, from.from) : at.path;
       if (!name || !file || (!from && !info?.symbols.some((symbol) => symbol.name === name))) return null;
       at = from ? this.graph.origin(file, from.imported) : { path: file, symbol: name };
       many = array !== undefined;
     }
-    return many ? null : at;
+    return many ? null : { ...at, via };
+  }
+
+  /** TypeScript: whether the types on the way to a value are written in every one of `versions` as they are here. */
+  async leads({ via = [] }: ImportInfo, versions: (path: string) => Promise<string[] | null>): Promise<boolean> {
+    for (const { path, name, result } of via) {
+      const [symbol = '', step = ''] = name.split(' ');
+      const texts = await versions(path);
+      if (!texts?.length || texts.some((text) => typeOf(this.inspect(path, text, 'exports'), symbol, step).result !== result)) return false;
+    }
+    return true;
   }
 
   /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
@@ -1109,7 +1187,7 @@ export class LocalGraph {
     };
     const isInterface = (one: FileInfo, type: string): boolean => one.symbols.some((symbol) => symbol.name === type && symbol.kind === 'interface');
     /** Whether `type` may have the member from a type it extends; any of that name will do. In C# a class does not lend those of its interfaces. */
-    const inherits = (one: FileInfo, type: string, lent = java || isInterface(one, type), depth = 0): boolean => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
+    const inheritsMember = (one: FileInfo, type: string, lent = java || isInterface(one, type), depth = 0): boolean => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
     const lends = (base: string, member: string, lent: boolean, depth = 0): boolean => {
       // One that this file declares is not among the versions, but another type of its name may be.
       const from = depth < 8 && !declares(info, base) ? versions(base) : [];
@@ -1139,7 +1217,7 @@ export class LocalGraph {
     // And a struct can always be made with nothing: `new Level()`.
     const bare = uses.some((item) => item.calls?.includes(0));
     if (maker) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === '?' || (bare && base === 'System.Nullable')));
-    return !owners.some((one) => inherits(one, owner));
+    return !owners.some((one) => inheritsMember(one, owner));
   }
 
   /** What `merged` has twice and neither of the `sides` it was made from (#202). */
@@ -1250,7 +1328,7 @@ export class LocalGraph {
     if (!gone.size && was === path) return found;
     const before = was === path ? gone : new Set([...this.known, ...changed]);
     // `./data` may lead to data.json, data.vue or data.ios.tsx, as a bundler is set, and `.data` to what data.pyx builds.
-    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix.extname(path))])) : undefined;
+    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, COMPONENT.test(path) ? '.ts' : posix.extname(path))])) : undefined;
     /** Where a path that is not relative starts may be set anew, or have moved with the file: what the path says of it is then at the end of another. */
     const elsewhere = (file: string, from: string) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|[^/]*configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || (other !== file && other.endsWith(`/${file}`.slice(Math.max(0, `/${file}`.lastIndexOf(`/${from}`))))));
     const isPackage = (file: string) => file.endsWith('/__init__.py') && [...(among ?? [])].some((other) => other.startsWith(file.slice(0, -'__init__.py'.length)));
@@ -1378,7 +1456,7 @@ export class LocalGraph {
         // Its `export *` may give it now: `gives` is asked before it is told.
         if ((!isOpen || /\.[cm]?[jt]sx?$/.test(path)) && (!indirect || index)) missing.add(imported);
         // In JavaScript a class also has what its code gives it: `this.total = 0`.
-      } else if (!/\.[cm]?jsx?$/.test(path)) {
+      } else if (!/\.([cm]?jsx?|vue|svelte)$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
         const [own, owns] = [was?.enums?.get(imported), now?.enums?.get(imported)];
@@ -1391,10 +1469,10 @@ export class LocalGraph {
           const quotes = (text: string): number => text.split(new RegExp(`(?:'${name}'|"${name}")`)).length;
           if (!beside.test(there) && quotes(there) <= quotes(here)) missing.add(`${imported}.${name}`);
         }
-        const oldFields = before.get(imported);
-        const newFields = after.get(imported);
+        const oldFields = kinOf(was, imported)?.fields;
+        const newFields = kinOf(now, imported)?.fields;
         if (!oldFields || !newFields) continue;
-        for (const key of [...fields, ...literals.flatMap(({ at, gives }) => (at.length || typeof gives === 'number' ? [] : gives))]) if (oldFields.has(key) && !newFields.has(key) && !newFields.has(`${key}()`)) missing.add(`${imported}.${key}`);
+        for (const key of fieldsOf({ fields, literals } as ImportInfo)) if (oldFields.has(key) && !newFields.has(key) && !newFields.has(`${key}()`)) missing.add(`${imported}.${key}`);
       }
     }
     return [...missing];
@@ -1620,7 +1698,7 @@ export class LocalGraph {
       // New and untracked: everything it declares.
       if (!current) return undefined;
       for (const name of outermost(current)) names.add(name);
-      if (names.size === 0) names.add(TOP_LEVEL);
+      if (names.size === 0 && current.scripts?.length !== 0) names.add(TOP_LEVEL);
     } else {
       if (current) for (const name of testsAt(current, hunks.newRanges)) names.add(name);
       if (current && hunks.added.some(([first, last]) => betweenDeclarations(current, first - 1, last + 1))) names.add(TOP_LEVEL);
@@ -1642,7 +1720,7 @@ export class LocalGraph {
   /**
    * Which declarations an edit is about to touch: where the text an Edit replaces is in the
    * file as it is now, or what a Write leaves different in it. Null when that cannot be told
-   * (a notebook, a text that is not there or not known): the whole file is then assumed.
+   * (a notebook, a text that is not there or not known): the whole file is then assumed. None when it is all in a part that is not read.
    * `tests`: name these too, to compare with a light that does.
    */
   editTargets(tool: string, input: Record<string, unknown>, path: string, tests = false): string[] | null {
@@ -1727,6 +1805,7 @@ export class LocalGraph {
     // one below. No declaration is on line 0.
     const touched = ranges.map(([first, last]): [number, number] => (last < first ? [last, first] : [first, last]));
     const names = tests ? testsAt(info, touched) : symbolsAt(info, touched, Infinity);
+    if (!touched.every(([first, last]) => isRead(info, first, last))) return names.length ? null : [];
     if (!names.includes(TOP_LEVEL) && (top || ranges.some(([first, last]) => last < first && betweenDeclarations(info, last, first)))) names.push(TOP_LEVEL);
     // All of them: one left out would let through an edit of what a teammate is changing.
     return names;

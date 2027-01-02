@@ -127,6 +127,52 @@ test('the daemon has stopped too: bob is told she is offline, and the next sessi
   assert.match(atPrompt + ((await stop(alice, 'alice-2')).json?.reason ?? ''), CONFLICT);
 });
 
+const memory = () => readFileSync(join(bob.clone, '.git', 'coop', 'memory.json'), 'utf8');
+/** Bob's daemon is another one, and his session goes on. `between`: while there is none. */
+async function bobsNextDaemon(between = () => {}) {
+  await bob.stop();
+  between();
+  await bob.hook('SessionStart', { session: 'bob-1', extra: { source: 'resume' } });
+  await waitFor(() => lit(bob, 'alice'), { what: "alice's change to reach bob again" });
+}
+
+test('a session goes on with the next daemon: the edit it was stopped for goes through, and what it was told is not said again', async () => {
+  await bob.hook('UserPromptSubmit', { session: 'bob-1', prompt: 'Label the save button' });
+  const edit = { session: 'bob-1', tool: 'Edit', file: TOOLBAR, toolInput: { old_string: line('Save'), new_string: BOBS } };
+  assert.match(denied(await bob.hook('PreToolUse', edit)), /would not merge/);
+  await bobsNextDaemon(() => assert.doesNotMatch(memory(), /Rename the save button|Save all/, "neither alice's prompt nor her code is kept"));
+  assert.equal(denied(await bob.hook('PreToolUse', edit)), '');
+  const path = join(bob.clone, TOOLBAR);
+  writeFileSync(path, readFileSync(path, 'utf8').replace(line('Save'), BOBS));
+  const hears = async () => [await bob.hook('PostToolUse', { ...edit, tool: 'Bash' }), await bob.hook('UserPromptSubmit', { session: 'bob-1', prompt: 'Go on' })].map(context).join('\n');
+  assert.match([context(await bob.hook('PostToolUse', edit)), await hears()].join('\n'), /would not merge/);
+  await bobsNextDaemon();
+  assert.doesNotMatch(await hears(), /would not merge|other developers' agents/);
+  // Damaged, it is no more than not there.
+  await bobsNextDaemon(() => writeFileSync(join(bob.clone, '.git', 'coop', 'memory.json'), JSON.stringify({ ...JSON.parse(memory()), sessions: [{ id: 'bob-1', prompt: '', told: 7, heard: [3], left: 'x', pendingAck: {} }] })));
+});
+
+test('what Cursor has not passed on to its agent yet is told by the next daemon', async () => {
+  const cursor = (event, fields) => bob.hook(event, { session: 'cursor-1', extra: { cursor_version: '3.13.25', workspace_roots: [bob.clone], ...fields } });
+  await cursor('sessionStart');
+  assert.doesNotMatch((await cursor('beforeSubmitPrompt', { prompt: 'Label the save button' })).stdout, /alice/);
+  // Saved in between for another session.
+  assert.match(context(await bob.hook('UserPromptSubmit', { session: 'bob-1', prompt: 'Label the save button' })), /alice/);
+  await bobsNextDaemon();
+  assert.match((await cursor('postToolUse', { tool_name: 'Shell', tool_input: { command: 'ls' }, tool_output: '{}', duration: 5 })).stdout, /alice/);
+});
+
+test('who goes on where a stop was given by the daemon before is told of to the teammate, as the stop said', async () => {
+  await bob.stop();
+  bob = developer('bob', world.clones.bob, relay, TOKEN, { COOP_SHARE_CODE: 'false' });
+  await bobsNextDaemon();
+  const edit = { session: 'bob-1', tool: 'Edit', file: TOOLBAR, toolInput: { old_string: line('Save'), new_string: BOBS } };
+  assert.match(denied(await bob.hook('PreToolUse', edit)), /stop before editing/);
+  await bobsNextDaemon();
+  assert.equal(denied(await bob.hook('PreToolUse', edit)), '');
+  await waitFor(async () => /bob's agent was told you are changing src\/Toolbar\.tsx and is editing it anyway/.test(context(await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Bash' }))), { what: 'alice to be told' });
+});
+
 test('both have gone by the time the next session starts: it is told which file both branches change', async () => {
   await bobEdits();
   await waitFor(() => lit(alice, 'bob'), { what: "bob's change to reach alice" });

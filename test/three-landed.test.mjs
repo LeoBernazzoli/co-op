@@ -423,6 +423,24 @@ test('in a shallow clone, which no fetch brings the start of an older branch, a 
   assert.equal(code, 0, stderr);
 });
 
+test('a fetch that does not bring the commit a teammate\'s branch starts from, as the merge commit that CI makes of a pull request, is asked for once (#1144)', async (t) => {
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob']);
+  await git(alice.clone, 'commit', '-q', '--allow-empty', '-m', 'only here');
+  await git(alice.clone, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  await w.write(alice, LIST, FILES[LIST].replace('third', 'hers'));
+  await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(rate)'));
+  const edit = async (session) => (await bob.hook('PreToolUse', { session, tool: 'Edit', file: LIST, toolInput: { old_string: 'third', new_string: 'his' } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+  assert.match(await edit('one'), /^coop: first run `git fetch`, then `git merge origin\/main`/);
+  await w.write(bob, FLOW, FILES[FLOW].replace('load()', 'load(tax)'));
+  await w.commit(bob);
+  const check = async () => (await bob.coop('merge-check', FLOW)).stdout;
+  await waitFor(async () => (await check()).includes(FIRST), { what: 'the advice to fetch' });
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  assert.match(await check(), /1 conflict\n/);
+  assert.ok(!(await check()).includes(FIRST), await check());
+  assert.match(await edit('two'), /^coop: stop before editing[^]*alice/);
+});
+
 test('work of which most lines are on their main, but not in that place, not all of it or no longer, still conflicts with what they made of it (#409)', async (t) => {
   const guard = (find, remove) => `export function find(id) {\n  const user = users.get(id)\n${find}  log(id)\n  return user.name\n}\n\nexport function remove(id) {\n  const user = users.get(id)\n${remove}  audit(id)\n  users.delete(user.id)\n}\n`;
   const [GUARD, NONE, THROW] = ['  if (!user) return null\n', '', '  if (!user) throw new Error(id)\n'];
