@@ -9,10 +9,11 @@
  */
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import {
   LIMITS,
@@ -751,6 +752,13 @@ export const isSystemPrompt = (prompt: string): boolean => /^\s*<[a-z]+(-[a-z]+)
 
 export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   makeStateDir(repo);
+  // The temporary folder can be another user's or computer's (sudo, a container given the host's TMPDIR): without one no edit would be tried.
+  try {
+    mkdirSync(tmpdir(), { recursive: true });
+    accessSync(tmpdir(), constants.W_OK);
+  } catch {
+    process.env[process.platform === 'win32' ? 'TEMP' : 'TMPDIR'] = stateDir(repo);
+  }
   // One that ends before it serves leaves no lock behind: the next would take it for a daemon that is starting.
   const unlock = (): void => {
     if (startingPid(repo) === process.pid) rmSync(lockPath(repo), { force: true });
@@ -846,6 +854,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** On a file more teammates share than are tried at once: whose turn it is, since when, and when each last had one. */
   const turns = new Map<string, { at: number; ids: string[]; had: Map<string, number> }>();
   const ownTouched = new Map<string, number>();
+  /** Of a changed file whose times are whole seconds: when it was written, the hash of what was in it then, and how many versions it had since with the same one. */
+  const coarse = new Map<string, { modified: number; hash: string; more: number }>();
   /** The last trial asked for of each file. */
   const trialQueues = new Map<string, Promise<void>>();
   let limitSaidAt = 0;
@@ -1309,8 +1319,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const { refs, ref, tip: main, branches } = pushed;
     const taken = stack.adopted(own.branch);
     const key = `pushed|${path}`;
-    // One that a teammate is on is told from the board, and so is one that this branch took files of.
-    const live = ({ name, tip }: PushedBranch) => taken.some((item) => item.branch === name) || [...peers.values()].some((peer) => peer.branch === name || peer.commits?.some((commit) => tip.startsWith(commit)));
+    // One that a teammate is on is told from the board while they are online, and so is one that this branch took files of.
+    const live = ({ name, tip }: PushedBranch) => taken.some((item) => item.branch === name) || [...peers.values()].some((peer) => peer.online && (peer.branch === name || peer.commits?.some((commit) => tip.startsWith(commit))));
     // shortcut: of the branches that changed this file only the first are tried, take turns as `onTurn` does if that is ever too few.
     const beside = s.seen.has(key) ? [] : branches.filter((branch) => branch.files.includes(path) && !live(branch)).slice(0, MAX_TRIAL_PEERS);
     const mine = beside.length ? readOwn(path) : { text: null };
@@ -1488,8 +1498,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         let modified: number;
         try {
           if (gone.has(path)) throw new Error('deleted');
-          modified = statSync(join(repo.root, path)).mtimeMs;
+          const stat = statSync(join(repo.root, path));
+          modified = stat.mtimeMs;
           deletedAt.delete(path);
+          // Teammates ask for a file again when its time changes. A disk that keeps whole seconds (FAT, HFS+, sshfs) gives two versions within one the same.
+          if (modified % 1000 === 0 && stat.ctimeMs % 1000 === 0) {
+            const [last, hash] = [coarse.get(path), textOf(readOwn(path))];
+            const more = last?.modified === modified ? last.more + Number(last.hash !== hash) : 0;
+            coarse.set(path, { modified, hash, more });
+            modified += more;
+          }
         } catch {
           const committed = hidden.has(path) ? ownCommits.last.get(path)?.at : undefined;
           modified = committed ?? deletedAt.get(path) ?? now;
@@ -1518,6 +1536,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const path of ownTouched.keys()) {
         if (files.includes(path)) continue;
         ownTouched.delete(path);
+        coarse.delete(path);
         // Nothing of this checkout is left there to go over. A rebase takes a file off the board for a moment only.
         if (!rebasing) notices = notices.filter((n) => !n.id.startsWith(`overlap|${path}|`));
       }
@@ -3500,13 +3519,23 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, made.commits.get(commit) as string, path) : undefined;
   };
 
+  /** By the commit that a teammate's branch starts from: when a conflict first asked for it. */
+  const metAt = new Map<string, number>();
+  /** The command that brings `base`, which is not here; undefined once a fetch did not: none does, as for the merge commit that CI makes of a pull request. In a shallow clone a plain one proves nothing. */
+  const bringing = async (base: string): Promise<string | undefined> => {
+    if (!metAt.has(base)) metAt.set(base, Date.now());
+    const command = await fetchStart(repo.root);
+    const fetched = statSync(join(repo.gitDir, 'FETCH_HEAD'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    return fetched > (metAt.get(base) as number) && !command.includes('--unshallow') ? undefined : command;
+  };
   /** Said before the advice on a conflict with one of `those`: their branch starts from a commit of main that is not here, and what this branch did to `path` may be on it (#409). */
   const fetchFirst = async (path: string, those: Presence[]): Promise<string | undefined> => {
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own.branch).some((one) => one.path === path))) return;
     for (const peer of those) {
       const base = theirVersions.get(`${peer.clientId}|${path}`)?.reply.base;
       // One that is here was found by the trial, and kept.
-      if (base && sharedSnapshot(path, peer) === undefined && !(await commonBase(repo.root, ownFork, base))) return `coop: first run \`${await fetchStart(repo.root)}\`: a teammate's branch starts from a commit of ${mainName} that this clone does not have, and your change may be on it already.`;
+      const fetch = base && sharedSnapshot(path, peer) === undefined && !(await commonBase(repo.root, ownFork, base)) && (await bringing(base));
+      if (fetch) return `coop: first run \`${fetch}\`: a teammate's branch starts from a commit of ${mainName} that this clone does not have, and your change may be on it already.`;
     }
   };
 
@@ -3523,7 +3552,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const reply = theirVersions.get(`${peer.clientId}|${path}`)?.reply;
       if (!fork || !reply?.base || typeof reply.text !== 'string' || sharedSnapshot(path, peer) !== undefined) return;
       const met = await commonBase(repo.root, fork, reply.base);
-      if (!met) return { text: `coop: first run \`${await fetchStart(repo.root)}\`, then \`${mergeMain()}\` (commit first if git asks for it), and make this edit on what that gives: a teammate's branch starts from a commit of ${mainName} that this clone does not have, and the lines it collides with may be ${mainName}'s.` };
+      const fetch = met ? '' : await bringing(reply.base);
+      if (!met) return fetch ? { text: `coop: first run \`${fetch}\`, then \`${mergeMain()}\` (commit first if git asks for it), and make this edit on what that gives: a teammate's branch starts from a commit of ${mainName} that this clone does not have, and the lines it collides with may be ${mainName}'s.` } : undefined;
       if (met !== fork || reply.base === fork || (await commonBase(repo.root, reply.base, trunk)) !== reply.base) return;
       const [was, now, driver] = await Promise.all([checkedOutAt(repo.root, fork, path), checkedOutAt(repo.root, reply.base, path), mergeAttribute(repo.root, path)]);
       if (was === null || now === null) return;

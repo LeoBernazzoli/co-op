@@ -3,7 +3,9 @@
 // `coop status` says why the relay link is down.
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
+import os from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
@@ -247,6 +249,24 @@ async function resolved(clone, { env = {}, file, shared, home = mkdtempSync(join
     Object.assign(process.env, before);
   }
 }
+
+test('a user id without a name and a home folder, as in a container started with --user, is someone', async (t) => {
+  const clone = join(world.dir, 'container');
+  await git(world.dir, 'init', '-q', clone);
+  for (const ask of ['userInfo', 'homedir']) {
+    t.mock.method(os, ask, () => {
+      throw new Error('ENOENT');
+    });
+  }
+  syncBuiltinESMExports();
+  try {
+    const { user, serverProblem, token } = await resolved(clone, { env: { COOP_TOKEN: INVITE, GIT_CONFIG_GLOBAL: join(clone, 'none'), GIT_CONFIG_NOSYSTEM: '1' } });
+    assert.deepEqual([user, serverProblem, Boolean(token)], ['someone', null, true]);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
 
 test('what is switched off stays off, from each place it can be set', async () => {
   const clone = world.clones.erin;
