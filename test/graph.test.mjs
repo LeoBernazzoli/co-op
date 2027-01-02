@@ -5228,3 +5228,17 @@ test('an import of a built file by its path leads to what it is built from (#103
   assert.equal(resolve('test/a.test.ts', '../dist/esm/a.js', ['src/a.ts', 'src/esm/a.ts']), 'src/esm/a.ts', 'a folder of the sources with that name');
   assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
 });
+
+test('Python: a member of an enum that is named in a case is a use of it', async (t) => {
+  const files = { 'shop/order.py': 'from enum import Enum\n\nLIMIT = 3\n\n\nclass Status(Enum):\n    OPEN = 1\n    DONE = 2\n' };
+  const renamed = { 'shop/order.py': files['shop/order.py'].replace('DONE', 'CLOSED').replace('LIMIT', 'MOST') };
+  const py = (line, before = '') => told(t, files, renamed, 'shop/mail.py', `from . import order\nfrom .order import Status\n\n\ndef subject(status):\n${before}    match status:\n        ${line}\n            return 1\n`);
+  // As today.
+  assert.deepEqual(await told(t, files, renamed, 'shop/mail.py', 'from .order import Status\n\n\ndef subject(status):\n    return status == Status.DONE\n'), ['Status.DONE']);
+
+  for (const line of ['case Status.DONE:', 'case Status.OPEN | Status.DONE:', 'case [Status.DONE, _]:', 'case {"status": Status.DONE}:', 'case Order(status=Status.DONE):', 'case Status.DONE as done:', 'case Status.DONE if status:']) assert.deepEqual(await py(line), ['Status.DONE'], line);
+  assert.deepEqual(await py('case order.LIMIT:'), ['LIMIT']);
+
+  for (const line of ['case Status.OPEN:', 'case Status():', 'case done:', 'case _:']) assert.deepEqual(await py(line), [], line);
+  assert.deepEqual(await py('case Status.DONE:', '    Status = other()\n'), [], 'a name of its own');
+});

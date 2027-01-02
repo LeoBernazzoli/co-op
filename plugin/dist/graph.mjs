@@ -4972,10 +4972,11 @@ function importedPythonFields(root, imports) {
       for (const item of cursor.currentNode.childrenForFieldName("name")) bind(item?.childForFieldName("alias")?.text ?? item?.text.split(".", 1)[0]);
     } else if (kind === "global_statement" || kind === "nonlocal_statement") {
       for (const id of children(cursor.currentNode)) for (let at = scope; at; at = at.parent) at.names.set(id.text, null);
-    } else if (kind === "attribute") {
+    } else if (kind === "attribute" || kind === "dotted_name" && /_pattern$/.test(cursor.currentNode.parent?.type ?? "")) {
       const node = cursor.currentNode;
-      const object = node.childForFieldName("object");
-      const field2 = node.childForFieldName("attribute")?.text;
+      const parts2 = kind === "dotted_name" ? children(node) : [];
+      const object = kind === "attribute" ? node.childForFieldName("object") : parts2.length === 2 ? parts2[0] : null;
+      const field2 = (kind === "attribute" ? node.childForFieldName("attribute") : parts2[1])?.text;
       if ((object?.type === "identifier" || object?.type === "attribute") && field2) {
         const isNeeded2 = node.startIndex >= caught && !field2.startsWith("_");
         later.push(() => {

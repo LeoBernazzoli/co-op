@@ -1147,10 +1147,12 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
       for (const item of cursor.currentNode.childrenForFieldName('name')) bind(item?.childForFieldName('alias')?.text ?? item?.text.split('.', 1)[0]);
     } else if (kind === 'global_statement' || kind === 'nonlocal_statement') {
       for (const id of children(cursor.currentNode)) for (let at: Scope | null = scope; at; at = at.parent) at.names.set(id.text, null);
-    } else if (kind === 'attribute') {
+    } else if (kind === 'attribute' || (kind === 'dotted_name' && /_pattern$/.test(cursor.currentNode.parent?.type ?? ''))) {
       const node = cursor.currentNode;
-      const object = node.childForFieldName('object');
-      const field = node.childForFieldName('attribute')?.text;
+      // In a `case`, `Status.DONE` is a `dotted_name` of two names. Three, `order.Status.DONE`, are not followed.
+      const parts = kind === 'dotted_name' ? children(node) : [];
+      const object = kind === 'attribute' ? node.childForFieldName('object') : parts.length === 2 ? parts[0] : null;
+      const field = (kind === 'attribute' ? node.childForFieldName('attribute') : parts[1])?.text;
       if ((object?.type === 'identifier' || object?.type === 'attribute') && field) {
         const isNeeded = node.startIndex >= caught && !field.startsWith('_');
         later.push(() => {
