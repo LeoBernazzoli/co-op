@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { branchName, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { findRepo, repoRelative } from '../packages/daemon/src/repo.ts';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { COOP, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const posix = { skip: process.platform === 'win32' };
@@ -194,6 +194,31 @@ test('a daemon killed right after its start is replaced at once: nobody waits fo
   utimesSync(join(own, 'coop', 'daemon.lock'), new Date(), new Date(Date.now() + 3_600_000));
   await alice.hook('SessionStart', { session: 'next' });
   assert.ok(alive(stateIn(own).pid));
+});
+
+test("the daemon starts with node's own compiled code, which an option of V8's rules out, and its space for young objects stays small", async (t) => {
+  const { world, dev } = await start(t, ['alice']);
+  const [note, said] = ['note.mjs', 'said.json'].map((name) => join(world.dir, name));
+  writeFileSync(
+    note,
+    `import { writeFileSync } from 'node:fs';
+    import { cachedDataVersionTag, getHeapSpaceStatistics } from 'node:v8';
+    if (process.argv[2] === 'daemon') {
+      const tag = cachedDataVersionTag();
+      process.on('exit', () => {
+        const kept = [];
+        for (let i = 0; i < 2e6; i++) kept[i % 1e5] = { i };
+        writeFileSync(${JSON.stringify(said)}, JSON.stringify({ tag, young: getHeapSpaceStatistics().find((space) => space.space_name === 'new_space').space_size }));
+      });
+    }`,
+  );
+  const alice = dev('alice', undefined, undefined, { NODE_OPTIONS: `--import=${pathToFileURL(note)}` });
+  await alice.hook('SessionStart');
+  await alice.who();
+  await alice.stop();
+  const { tag, young } = JSON.parse(readFileSync(said, 'utf8'));
+  assert.equal(tag, Number((await run(process.execPath, ['-p', 'v8.cachedDataVersionTag()'])).stdout));
+  assert.ok(young < 16 * 1024 * 1024, `${young} bytes`);
 });
 
 test('a command that starts the daemon has the board, over a slow link too; without a relay it does not wait', async (t) => {
