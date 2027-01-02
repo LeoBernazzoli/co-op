@@ -63,9 +63,10 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop show <file|file#Symbol> [--from <user>] [--diff] [--all]
                                     Their version, as it is on their disk right now, of a file they are
                                     changing or of one declaration in it. --diff: what they changed in it
-  coop merge-check [file] [--from <user>]
+  coop merge-check [file] [--from <user>] [--exit-code]
                                     A trial merge of your changed files with theirs: where the two
                                     would conflict today, with both sides of each conflict
+                                    --exit-code: ends with 0 (merges), 1 (conflict) or 2 (not known)
   --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
@@ -840,9 +841,16 @@ async function show(args: string[]): Promise<void> {
   if (r.truncated) console.log('coop: cut, too large to send whole');
 }
 
+/** For `--exit-code`: 1 when a change of yours conflicts, 2 when that is not known. Of an error on the way the last lines of this file say it. */
+function mergeCheckExitCode({ files, error }: MergeCheckReport): 0 | 1 | 2 {
+  if (files.some((file) => !file.error && (file.split || file.whole || file.conflicts.some((one) => !one.main && !one.taken)))) return 1;
+  return error || files.some((file) => file.error) ? 2 : 0;
+}
+
 async function mergeCheck(args: string[]): Promise<void> {
-  const { flags, rest } = parseArgs(args, ['--from'], ['--json'], 1);
+  const { flags, rest } = parseArgs(args, ['--from'], ['--json', '--exit-code'], 1);
   const json = flags.has('--json');
+  const asked = flags.has('--exit-code');
   const target = rest[0] ? await changedHere(rest[0], 'file') : '';
   if (target) {
     if (!isFileHere(target)) {
@@ -852,7 +860,7 @@ async function mergeCheck(args: string[]): Promise<void> {
         const message = `${target} is not a file of this checkout or a changed file (merge-check takes a file, not a declaration or folder)`;
         if (json) {
           console.log(JSON.stringify({ files: [], error: message }));
-          process.exitCode = 1;
+          process.exitCode = asked ? 2 : 1;
           return;
         }
         throw new Error(message);
@@ -862,7 +870,8 @@ async function mergeCheck(args: string[]): Promise<void> {
   const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: target, from: flags.get('--from') ?? '' }, 90_000);
   if (json) {
     console.log(JSON.stringify(r));
-    if (r.error) process.exitCode = 1;
+    if (asked) process.exitCode = mergeCheckExitCode(r);
+    else if (r.error) process.exitCode = 1;
     return;
   }
   if (r.error) throw new Error(r.error);
@@ -919,6 +928,7 @@ async function mergeCheck(args: string[]): Promise<void> {
   if (mains) lines.push('', `Where it says ${mainName}'s, the conflict is not with your change: it is between ${mainName} and their version, and theirs to solve when they merge ${mainName}. Leave ${mainName}'s lines as they are, since copying theirs would undo that work.`);
   if (taken) lines.push('', 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
   console.log(lines.join('\n'));
+  if (asked) process.exitCode = mergeCheckExitCode(r);
 }
 
 const ADOPT_STATE: Record<AdoptResult['files'][number]['state'], string> = {
@@ -1366,5 +1376,5 @@ async function main(): Promise<void> {
 main().catch((error: unknown) => {
   const said = error instanceof Error ? error.message : String(error);
   console.error(`coop: ${said.replace('not connected to the relay', '$& (coop status says why)')}`);
-  process.exitCode = 1;
+  process.exitCode = process.argv.includes('--exit-code') ? 2 : 1;
 });

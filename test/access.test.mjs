@@ -922,7 +922,6 @@ test('a message with fields of the wrong type ends its own connection at most', 
       { t: 'overlap', path: 'a.ts', peerClientId: odd },
       { t: 'code-request', to: odd, ...code },
       { t: 'code-reply', to: odd, ...code },
-      { t: 'code-reply', to: 'client-000001', ...code, under: [odd] },
     ]) {
       const client = await join1x(t, relay, { token });
       client.send(message);
@@ -930,7 +929,7 @@ test('a message with fields of the wrong type ends its own connection at most', 
       await stillUp(relay);
     }
     const client = await join1x(t, relay, { token });
-    for (const message of [presence({ lights: [odd, 1, null, { path: odd, symbols: [odd] }], branch: odd, builtOn: odd, taking: odd }), { t: 'plan', title: odd, tasks: [odd], nodes: [odd] }, { t: 'note', id: odd, to: odd }, { t: 'decide', id: odd }, { t: 'undecide', id: odd }, { t: 'ack', ids: [odd] }]) client.send(message);
+    for (const message of [presence({ lights: [odd, 1, null, { path: odd, symbols: [odd] }], branch: odd, builtOn: odd, taking: odd }), { t: 'plan', title: odd, tasks: [odd], nodes: [odd] }, { t: 'note', id: odd, to: odd }, { t: 'decide', id: odd }, { t: 'undecide', id: odd }, { t: 'ack', ids: [odd] }, { t: 'code-reply', to: 'client-000001', ...code, under: [odd] }]) client.send(message);
     await client.settled();
     await relay.stop();
   }
@@ -1353,4 +1352,20 @@ test('move-repo: an error after the checkouts and notes rolls back the entire mo
   assert.deepEqual(back.first.notes, [], 'an acknowledged note stays acknowledged after the move');
   assert.equal(back.first.decisions[0].text, 'Keep this.');
   assert.equal((await join1x(t, reopened, { token: ada, repo: STORE, clientId: reader.clientId })).first.code, 'client');
+});
+
+test('#1131: the relay names an IPv6 address in its log as one can write it in an invite', async (t) => {
+  const { networkInterfaces } = await import('node:os');
+  if (!Object.values(networkInterfaces()).flat().some((one) => one.address === '::1')) return t.skip('this machine has no IPv6');
+  const { dir, running } = folder(t);
+  const child = spawn(process.execPath, [SERVER, '--host', '::1', '--port', '0', '--db', join(dir, 'six.db')], { env: { ...process.env, ...env } });
+  running.push({ stop: () => endProcess(child) });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  const address = await waitFor(() => /listening on (\S+)/.exec(output)?.[1], { what: 'the relay to start' });
+  assert.ok(URL.canParse(address), `${address} is no address`);
+  assert.match(address, /^ws:\/\/\[::1\]:\d+$/);
+  assert.equal(new URL(address).hostname, '[::1]');
+  // What follows the address is as for 127.0.0.1.
+  assert.match(output, /listening on ws:\/\/\[::1\]:\d+ \(this machine only: for teammates on your network, start it with --host 0\.0\.0\.0\)\n/);
 });
