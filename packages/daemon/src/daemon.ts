@@ -749,6 +749,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   if (!acquireLock(repo)) return;
   // Left by a git that was killed: only this daemon writes these, and with a lock beside them never again.
   for (const name of ['base.index', 'restack.index', 'scan.index.new']) rmSync(join(stateDir(repo), `${name}.lock`), { force: true });
+  // Left by a daemon that was killed while it wrote: as large as the code it had read.
+  rmSync(join(stateDir(repo), 'graph.jsonl.new'), { force: true });
 
   const log = (line: string) => {
     try {

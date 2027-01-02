@@ -8,18 +8,24 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
 import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
+import { BUILD } from './config.ts';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
 import { inMerge, lineEnds, type Together } from './merge.ts';
-import type { Repo } from './repo.ts';
+import { stateDir, type Repo } from './repo.ts';
 
 const MAX_FILES = 8000;
 const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_BASE_VERSIONS = 400;
+/** So many files parsed anew are worth writing down what all of them say for the next daemon. */
+const MIN_ANEW = 100;
+/** Of a sha1 in base64url. */
+const HASH_LENGTH = 27;
 /** `coop adopt --all` looks at up to 200 files again and again, each as it uses others and as it is used. */
 const MAX_CHECKED = 512;
 /** How long one slice of background indexing may keep the daemon busy. */
@@ -483,6 +489,11 @@ export class LocalGraph {
   private pumping = false;
   /** By path, what was read of its text as it is now and as it was before, by their hashes: after a switch of branch often comes the one back. */
   private versions = new Map<string, { hash: string; info: FileInfo | null }[]>();
+  /**
+   * Until every file was read once: `known`, what the last daemon that read them all, maybe of another worktree, had of each text, by the hash of its
+   * path and the text; `lines`, the same of this one; `anew`, how many it had to parse. To parse 3,000 files takes three seconds of processor time.
+   */
+  private start: { known: Map<string, string>; lines: string[]; anew: number } | null = { known: new Map(), lines: [], anew: 0 };
   private total = 0;
   private leftOut = 0;
   private baseVersions = new Map<string, FileInfo | null>();
@@ -1359,6 +1370,13 @@ export class LocalGraph {
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
+    try {
+      const lines = this.start && !this.start.known.size ? (await readFile(this.shared, 'utf8')).split('\n') : [];
+      // Another build may read a file in another way, and without its last line the file is not whole.
+      if (lines.shift() === BUILD && lines.pop() === BUILD) for (const line of lines) this.start?.known.set(line.slice(0, HASH_LENGTH), line.slice(HASH_LENGTH));
+    } catch {
+      // None yet.
+    }
     this.graph.setUniverse(files);
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
@@ -1378,8 +1396,32 @@ export class LocalGraph {
       if (this.queue.length > 0) return void setImmediate(slice);
       this.pumping = false;
       this.complete = true;
+      if (this.start && this.start.anew >= MIN_ANEW) void this.share(this.start.lines);
+      this.start = null;
     };
     setImmediate(slice);
+  }
+
+  /** In the git folder of the main clone, which all its worktrees have. */
+  private get shared(): string {
+    const { gitDir } = this.repo;
+    return join(basename(dirname(gitDir)) === 'worktrees' ? dirname(dirname(gitDir)) : gitDir, 'coop', 'graph.jsonl');
+  }
+
+  private async share(lines: string[]): Promise<void> {
+    // Another daemon may be reading the last one, or writing its own. The next one of this checkout removes what a killed one leaves.
+    const own = join(stateDir(this.repo), 'graph.jsonl.new');
+    try {
+      // In a clone of another user, as for root in a container, co-op could not start for that user once the folder is there.
+      if (process.getuid && statSync(dirname(dirname(this.shared))).uid !== process.getuid()) return;
+      // That folder alone: a clone that is being removed is not made again.
+      await mkdir(dirname(this.shared), { mode: 0o700 }).catch(() => {});
+      await writeFile(own, [BUILD, ...lines, BUILD].join('\n'), { mode: 0o600 });
+      await rename(own, this.shared);
+    } catch (error) {
+      this.log(`what the code says is not kept for the next daemon: ${String(error)}`);
+      await rm(own, { force: true }).catch(() => {});
+    }
   }
 
   /** Reads what an edit of `paths` is told about before the rest, until `until`: these files, those they import, then `others`. */
@@ -1417,10 +1459,9 @@ export class LocalGraph {
     let info: FileInfo | null = null;
     try {
       const text = readFileSync(join(this.repo.root, path), 'utf8');
-      const hash = createHash('sha1').update(text).digest('base64url');
+      const hash = createHash('sha1').update(`${path}\0${text}`).digest('base64url');
       const before = this.versions.get(path) ?? [];
-      // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
-      const now = before.find((one) => one.hash === hash) ?? { hash, info: JSON.parse(JSON.stringify(this.extract(path, text))) as FileInfo | null };
+      const now = before.find((one) => one.hash === hash) ?? { hash, info: this.read(path, text, hash) };
       this.versions.set(path, [now, ...before.filter((one) => one !== now)].slice(0, 2));
       info = now.info;
     } catch (error) {
@@ -1428,6 +1469,16 @@ export class LocalGraph {
     }
     if (info) this.graph.set(path, info);
     else this.graph.delete(path);
+  }
+
+  private read(path: string, text: string, hash: string): FileInfo | null {
+    const known = this.start?.known.get(hash);
+    const said = known ?? JSON.stringify(this.extract(path, text));
+    if (this.start && !known) this.start.anew++;
+    // Null: it could not be read, and another time it may.
+    if (said !== 'null') this.start?.lines.push(hash + said);
+    // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
+    return JSON.parse(said) as FileInfo | null;
   }
 
   private async baseVersion(base: string, path: string): Promise<FileInfo | null> {

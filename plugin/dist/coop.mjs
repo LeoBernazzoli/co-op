@@ -1460,7 +1460,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+fb0596afdd" : "dev";
+var BUILD = true ? "2.0.9+2f039cb099" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1661,7 +1661,7 @@ function spawnDaemon(repo, script, origin) {
   makeStateDir(repo);
   rmSync2(stoppedPath(repo), { force: true });
   const out = openSync(logPath(repo), "a", 384);
-  const child = spawn(process.execPath, [script, "daemon", "--root", repo.root, "--origin", origin], {
+  const child = spawn(process.execPath, ["--max-semi-space-size=2", script, "daemon", "--root", repo.root, "--origin", origin], {
     // Windows does not remove or rename a folder that a process works in.
     cwd: process.platform === "win32" ? homedir2() : repo.root,
     detached: true,
@@ -1770,7 +1770,7 @@ function betweenDeclarations(info, before, after) {
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash6, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync as existsSync6, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
-import { basename as basename2, dirname as dirname3, extname, join as join10 } from "node:path";
+import { basename as basename3, dirname as dirname4, extname, join as join10 } from "node:path";
 
 // packages/graph/src/resolve.ts
 import { posix } from "node:path";
@@ -1924,7 +1924,8 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
 // packages/daemon/src/codegraph.ts
 import { createHash as createHash4 } from "node:crypto";
 import { existsSync as existsSync4, readFileSync as readFileSync6, readdirSync, statSync as statSync4 } from "node:fs";
-import { join as join5, posix as posix2 } from "node:path";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename as basename2, dirname as dirname2, join as join5, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
 import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
@@ -2345,6 +2346,8 @@ ${text2}
 var MAX_FILES = 8e3;
 var MAX_SOURCE_BYTES = 512 * 1024;
 var MAX_BASE_VERSIONS = 400;
+var MIN_ANEW = 100;
+var HASH_LENGTH = 27;
 var MAX_CHECKED = 512;
 var SLICE_MS = 25;
 var MAX_RELATED_SYMBOLS = 30;
@@ -2681,6 +2684,11 @@ var LocalGraph = class _LocalGraph {
   pumping = false;
   /** By path, what was read of its text as it is now and as it was before, by their hashes: after a switch of branch often comes the one back. */
   versions = /* @__PURE__ */ new Map();
+  /**
+   * Until every file was read once: `known`, what the last daemon that read them all, maybe of another worktree, had of each text, by the hash of its
+   * path and the text; `lines`, the same of this one; `anew`, how many it had to parse. To parse 3,000 files takes three seconds of processor time.
+   */
+  start = { known: /* @__PURE__ */ new Map(), lines: [], anew: 0 };
   total = 0;
   leftOut = 0;
   baseVersions = /* @__PURE__ */ new Map();
@@ -3454,6 +3462,11 @@ var LocalGraph = class _LocalGraph {
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
+    try {
+      const lines = this.start && !this.start.known.size ? (await readFile(this.shared, "utf8")).split("\n") : [];
+      if (lines.shift() === BUILD && lines.pop() === BUILD) for (const line of lines) this.start?.known.set(line.slice(0, HASH_LENGTH), line.slice(HASH_LENGTH));
+    } catch {
+    }
     this.graph.setUniverse(files);
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
@@ -3472,8 +3485,29 @@ var LocalGraph = class _LocalGraph {
       if (this.queue.length > 0) return void setImmediate(slice);
       this.pumping = false;
       this.complete = true;
+      if (this.start && this.start.anew >= MIN_ANEW) void this.share(this.start.lines);
+      this.start = null;
     };
     setImmediate(slice);
+  }
+  /** In the git folder of the main clone, which all its worktrees have. */
+  get shared() {
+    const { gitDir } = this.repo;
+    return join5(basename2(dirname2(gitDir)) === "worktrees" ? dirname2(dirname2(gitDir)) : gitDir, "coop", "graph.jsonl");
+  }
+  async share(lines) {
+    const own = join5(stateDir(this.repo), "graph.jsonl.new");
+    try {
+      if (process.getuid && statSync4(dirname2(dirname2(this.shared))).uid !== process.getuid()) return;
+      await mkdir(dirname2(this.shared), { mode: 448 }).catch(() => {
+      });
+      await writeFile(own, [BUILD, ...lines, BUILD].join("\n"), { mode: 384 });
+      await rename(own, this.shared);
+    } catch (error) {
+      this.log(`what the code says is not kept for the next daemon: ${String(error)}`);
+      await rm(own, { force: true }).catch(() => {
+      });
+    }
   }
   /** Reads what an edit of `paths` is told about before the rest, until `until`: these files, those they import, then `others`. */
   async readFirst(paths, others, until) {
@@ -3509,9 +3543,9 @@ var LocalGraph = class _LocalGraph {
     let info = null;
     try {
       const text2 = readFileSync6(join5(this.repo.root, path), "utf8");
-      const hash = createHash4("sha1").update(text2).digest("base64url");
+      const hash = createHash4("sha1").update(`${path}\0${text2}`).digest("base64url");
       const before = this.versions.get(path) ?? [];
-      const now = before.find((one) => one.hash === hash) ?? { hash, info: JSON.parse(JSON.stringify(this.extract(path, text2))) };
+      const now = before.find((one) => one.hash === hash) ?? { hash, info: this.read(path, text2, hash) };
       this.versions.set(path, [now, ...before.filter((one) => one !== now)].slice(0, 2));
       info = now.info;
     } catch (error) {
@@ -3519,6 +3553,13 @@ var LocalGraph = class _LocalGraph {
     }
     if (info) this.graph.set(path, info);
     else this.graph.delete(path);
+  }
+  read(path, text2, hash) {
+    const known = this.start?.known.get(hash);
+    const said = known ?? JSON.stringify(this.extract(path, text2));
+    if (this.start && !known) this.start.anew++;
+    if (said !== "null") this.start?.lines.push(hash + said);
+    return JSON.parse(said);
   }
   async baseVersion(base, path) {
     const key2 = `${base}:${path}`;
@@ -3720,7 +3761,7 @@ import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
 import { accessSync, chmodSync as chmodSync2, constants, copyFileSync as copyFileSync2, linkSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync as renameSync2, rmdirSync, rmSync as rmSync5, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname2, join as join7, relative as relative2 } from "node:path";
+import { dirname as dirname3, join as join7, relative as relative2 } from "node:path";
 function linked(from, to) {
   try {
     linkSync(from, to);
@@ -3734,14 +3775,14 @@ function writeBatch(root, files, log) {
   const cleanup = [];
   const ensureDirectory = (dir, mode) => {
     if (lstatSync2(dir, { throwIfNoEntry: false })) return;
-    ensureDirectory(dirname2(dir), mode);
+    ensureDirectory(dirname3(dir), mode);
     mkdirSync4(dir, { mode });
     cleanup.push((rollback) => {
       if (rollback) rmdirSync(dir);
     });
   };
   const write = ({ file, text: text2, mode }) => {
-    const parent = dirname2(file);
+    const parent = dirname3(file);
     if (text2 === null && !lstatSync2(parent, { throwIfNoEntry: false })) return;
     ensureDirectory(parent, mode === void 0 ? 511 : 448);
     const original = lstatSync2(file, { throwIfNoEntry: false });
@@ -6181,6 +6222,7 @@ async function runDaemon(repo, origin) {
   }
   if (!acquireLock(repo)) return;
   for (const name of ["base.index", "restack.index", "scan.index.new"]) rmSync6(join10(stateDir(repo), `${name}.lock`), { force: true });
+  rmSync6(join10(stateDir(repo), "graph.jsonl.new"), { force: true });
   const log = (line) => {
     try {
       appendFileSync(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
@@ -6543,8 +6585,8 @@ async function runDaemon(repo, origin) {
   };
   const isOurs = () => readState(repo)?.pid === process.pid;
   const leave = () => {
-    const gone = !existsSync6(repo.root) || (existsSync6(repo.gitDir) ? idFile() !== idAtStart : dirname3(repo.gitDir) !== repo.root && basename2(dirname3(repo.gitDir)) === "worktrees" && existsSync6(dirname3(dirname3(repo.gitDir))));
-    if (existsSync6(dirname3(repo.root)) && gone) {
+    const gone = !existsSync6(repo.root) || (existsSync6(repo.gitDir) ? idFile() !== idAtStart : dirname4(repo.gitDir) !== repo.root && basename3(dirname4(repo.gitDir)) === "worktrees" && existsSync6(dirname4(dirname4(repo.gitDir))));
+    if (existsSync6(dirname4(repo.root)) && gone) {
       own = { ...own, lights: [] };
       ownPlan = null;
       publish();
@@ -6601,8 +6643,8 @@ ${state2}`;
       const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files, ...untracked, ...taken2.map((item) => item.path)]);
       const [left, there] = [tracked?.gone.filter((path) => mine && !mine.has(path)) ?? [], tracked?.added.filter((path) => mine?.has(path)) ?? []];
       if (base && left.length && there.length) for (const path of (await movedBetween(repo.root, base, null, [...left, ...there])).keys()) mine?.add(path);
-      const names = new Set(left.length ? untracked.map((path) => basename2(path)) : []);
-      for (const path of left) if (names.has(basename2(path))) mine?.add(path);
+      const names = new Set(left.length ? untracked.map((path) => basename3(path)) : []);
+      for (const path of left) if (names.has(basename3(path))) mine?.add(path);
       let files = known?.files ?? [.../* @__PURE__ */ new Set([...tracked?.files ?? [], ...untracked.sort()])].filter((path) => !mine || mine.has(path));
       const gone = known?.gone ?? new Set(tracked?.gone);
       for (const path of untracked) gone.delete(path);
@@ -7259,7 +7301,7 @@ ${state2}`;
   };
   const onDiskSince = (path) => {
     try {
-      return statSync5(join10(repo.root, path), { throwIfNoEntry: false })?.ctimeMs ?? (path === "." ? 0 : onDiskSince(dirname3(path)));
+      return statSync5(join10(repo.root, path), { throwIfNoEntry: false })?.ctimeMs ?? (path === "." ? 0 : onDiskSince(dirname4(path)));
     } catch {
       return 0;
     }
@@ -7797,7 +7839,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (unmerged3) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? "";
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request2.path) : null;
-    if (emptied && (before !== null || basename2(request2.path) !== "__init__.py")) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
+    if (emptied && (before !== null || basename3(request2.path) !== "__init__.py")) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
     const converted = disk.text !== null && lineEnds(disk.text) === "crlf" && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ["config", "core.autocrlf"])).stdout.trim()) : lineEnds(before) !== "crlf");
     const sent = converted ? toLf(disk.text) : disk.text;
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";
@@ -8257,7 +8299,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const together = (peer, deadline, edit, trial) => {
     peer = peers.get(peer.clientId) ?? peer;
     const [mine, all] = [own.lights, peer.lights].map((lights2) => lights2.filter((light) => light.kind === "edit" && !secretFile(light.path)));
-    const named3 = (light) => Number(basename2(light.path) === basename2(edit?.path ?? ""));
+    const named3 = (light) => Number(basename3(light.path) === basename3(edit?.path ?? ""));
     const lights = all.length > MAX_TOGETHER ? [...all].sort((a, b) => named3(b) - named3(a)).slice(0, MAX_TOGETHER) : all;
     const look2 = async () => {
       if (!trial && (lights !== all || own.lights.length >= LIMITS.maxLights)) return void 0;
@@ -8811,7 +8853,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const candidate = (old) => old !== path && isTest(old) && extname(old) === extname(path);
     const taken2 = stack.adopted(own.branch).filter((item) => item.from === peer.clientId && candidate(item.path) && !peer.lights.some((light) => light.kind === "edit" && light.path === item.path));
     if (taken2.some((item) => mostlySame(stack.snapshot(item.hash) ?? "", text2))) return true;
-    const named3 = (light) => Number(basename2(light.path) === basename2(path));
+    const named3 = (light) => Number(basename3(light.path) === basename3(path));
     const lights = peer.lights.filter((light) => light.kind === "edit" && candidate(light.path)).sort((a, b) => named3(b) - named3(a));
     for (const light of lights.slice(0, MAX_STOP_TRIALS)) {
       const gone = await Promise.race([theirVersion(peer, light), deadline]);
@@ -9306,12 +9348,12 @@ ${toLf(theirs.text)}
       const spelled = /* @__PURE__ */ new Map();
       for (const path of /* @__PURE__ */ new Set([...known, ...theirs])) spelled.set(path.toLowerCase(), [...spelled.get(path.toLowerCase()) ?? [], path]);
       const folders2 = /* @__PURE__ */ new Set();
-      for (const path of known) for (let folder = dirname3(path); folder !== "." && !folders2.has(folder); folder = dirname3(folder)) folders2.add(folder);
+      for (const path of known) for (let folder = dirname4(path); folder !== "." && !folders2.has(folder); folder = dirname4(folder)) folders2.add(folder);
       const sameFile = (path) => {
         const at = (name) => statSync5(join10(repo.root, name), { throwIfNoEntry: false })?.ino;
         const other = spelled.get(path.toLowerCase())?.find((name) => name !== path && (at(path) === void 0 ? foldsCase && known.includes(name) : at(name) === at(path)));
         if (other) return other;
-        for (let folder = dirname3(path); folder !== dirname3(folder); folder = dirname3(folder)) {
+        for (let folder = dirname4(path); folder !== dirname4(folder); folder = dirname4(folder)) {
           if (folders2.has(folder)) return void 0;
           const same = [...folders2].find((name) => name.toLowerCase() === folder.toLowerCase() && at(folder) !== void 0 && at(name) === at(folder));
           if (same) return same + path.slice(folder.length);
@@ -9889,7 +9931,7 @@ ${toLf(theirs.text)}
     const known = focus.flatMap((id) => code?.code.find(id, 2).length === 1 ? code.code.find(id, 2) : []).slice(0, 8);
     return {
       build: BUILD,
-      repo: basename2(repo.root),
+      repo: basename3(repo.root),
       user: b.user,
       branch: b.branch,
       server: b.server,

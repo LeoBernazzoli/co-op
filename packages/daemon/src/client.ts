@@ -146,7 +146,8 @@ function spawnDaemon(repo: Repo, script: string, origin: Origin): ChildProcess {
   makeStateDir(repo);
   rmSync(stoppedPath(repo), { force: true });
   const out = openSync(logPath(repo), 'a', 0o600);
-  const child = spawn(process.execPath, [script, 'daemon', '--root', repo.root, '--origin', origin], {
+  // node keeps 30 MB for what is soon thrown away, in each of ten worktrees' daemons too: a tenth of it is no slower here.
+  const child = spawn(process.execPath, ['--max-semi-space-size=2', script, 'daemon', '--root', repo.root, '--origin', origin], {
     // Windows does not remove or rename a folder that a process works in.
     cwd: process.platform === 'win32' ? homedir() : repo.root,
     detached: true,
