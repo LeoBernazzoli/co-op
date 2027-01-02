@@ -5,7 +5,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ImportInfo } from '@coop/graph/model';
-import { movesFreely, packageFolder } from '@coop/graph/resolve';
+import { COMPONENT, movesFreely, packageFolder } from '@coop/graph/resolve';
 import { LIMITS, type Presence } from '@coop/protocol';
 import type { LocalGraph } from './codegraph.ts';
 import {
@@ -78,8 +78,9 @@ export interface RestackResult {
   /** The ref that was merged in, and the merge commit when one was made. */
   onto: string;
   commit?: string;
-  /** `absent`: a new file taken from a teammate, and still here, that the target does not have. `back`: one that is gone here as it was in what was taken, and there again: this branch deletes it on the target (#589). */
-  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean; absent?: true; back?: true }[];
+  /** `absent`: a new file taken from a teammate, and still here, that the target does not have. `back`: one that is gone here as it was in what was taken, and there again: this branch deletes it on the target (#589).
+   * `gone`: the target lacks it, and that teammate's branch, still the one it was taken from, no longer changes it. */
+  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean; absent?: true; back?: true; gone?: true }[];
   /** `deleted`: a conflict about the whole file, which this branch (`here`) or the target (`there`) deleted. `count` 0: git finds none, and has lines twice. */
   conflicts: { path: string; count: number; deleted?: 'here' | 'there' }[];
   /**
@@ -289,6 +290,8 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
   // Of what waits: how many of the versions below it are on the target.
   const lower = new Map<string, number>();
   const waits = new Map<string, { user: string; version: string }>();
+  /** Whether their board shows the file as changed, or not all that they changed. */
+  const mayChange = (owner: Presence, path: string): boolean => isDetached(owner.branch) || owner.lights.length >= LIMITS.maxLights || owner.lights.some((light) => light.kind === 'edit' && light.path === path);
   /** Deletions taken from a teammate, of files that the target has. */
   const deletions: { item: (typeof known)[number]; file: RestackResult['files'][number] }[] = [];
   /** How much of a version is on the target. Of one that git put back here, also how much of the newer one it replaced again: that one landing brings it. */
@@ -481,12 +484,14 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
       if (count > 0) await put(versions[count - 1] as string);
       const file = files.at(-1);
       if (file && text === GONE && atTarget !== null && atHead === null) deletions.push({ item, file });
+      const owner = checkout.peers.get(item.from);
+      if (file && text !== GONE && item.branch !== '' && owner?.branch === item.branch && !mayChange(owner, item.path)) file.gone = true;
     }
   }
-  // Not to come any more: their branch has the file again, or the rest of it landed. While their board shows the file as changed, or not all they changed, it may be.
+  // Not to come any more: their branch has the file again, or the rest of it landed.
   const back = deletions.filter(({ item }) => {
     const owner = checkout.peers.get(item.from);
-    if (owner && (isDetached(owner.branch) || owner.lights.length >= LIMITS.maxLights || owner.lights.some((light) => light.kind === 'edit' && light.path === item.path))) return false;
+    if (owner && mayChange(owner, item.path)) return false;
     return landed.some((one) => one.from === item.from) || (item.branch !== '' && owner?.branch === item.branch);
   });
   for (const { file } of back) file.back = true;
@@ -518,8 +523,8 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     const joined: RestackResult['joined'] = [];
     for (const [path, sides] of sidesIn(stdout)) {
       const modes = sides.map((side) => side.split(' ')[0]);
-      // Only code, which a build and tests read: in a lock file, JSON or YAML an entry is several lines, and one put together wrong shows nowhere.
-      if (modes.length !== 3 || new Set(modes).size > 1 || !checkout.code?.isSupported(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
+      // Only code, which a build and tests read: in a lock file, JSON or YAML an entry is several lines, and one put together wrong shows nowhere. Nor in the style of a component.
+      if (modes.length !== 3 || new Set(modes).size > 1 || !checkout.code?.isSupported(path) || COMPONENT.test(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
       const [mine, under, main] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, base, path), await fileAt(repo.root, theirs, path)];
       const file = mine === null || under === null || main === null ? null : await joinTouching(mine, under, main).catch(() => null);
       if (!file) return null;

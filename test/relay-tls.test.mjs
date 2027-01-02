@@ -3,8 +3,9 @@
 // in fixed words why a checkout cannot reach a relay over TLS.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect as connectTcp, createServer as createTcpServer } from 'node:net';
+import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { connect } from 'node:tls';
@@ -450,4 +451,27 @@ test('#1096: on SIGHUP the relay says it of the renewed certificate', { skip: (!
   } finally {
     await renewing.stop();
   }
+});
+
+test('a certificate that the relay may not read: it says as whom it runs, and where the way out is', { skip: !hasOpenssl ? 'needs openssl' : (process.platform === 'win32' || process.getuid() === 0) && 'everything can be read here' }, async () => {
+  // As certbot leaves /etc/letsencrypt/live: a folder for the administrator alone.
+  const dir = join(world.dir, 'live');
+  mkdirSync(dir);
+  const pair = certificate(dir, 'relay', 'relay', 'DNS:localhost');
+  const start = () => run(process.execPath, [SERVER, '--port', '0', '--db', ':memory:', '--tls-cert', pair.cert, '--tls-key', pair.key]);
+  chmodSync(dir, 0o000);
+  try {
+    const tried = await start();
+    assert.equal(tried.code, 1);
+    assert.match(tried.stderr, /cannot read the TLS certificate /);
+    assert.ok(tried.stderr.replaceAll(pair.cert, '').includes(userInfo().username), `as whom it runs: ${tried.stderr}`);
+    assert.match(tried.stderr, /in the guide/);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  // The key alone may be closed too. A file that is not there is another matter.
+  chmodSync(pair.key, 0o000);
+  assert.match((await start()).stderr, /cannot read the TLS key .*in the guide/);
+  rmSync(pair.key);
+  assert.doesNotMatch((await start()).stderr, /in the guide/);
 });

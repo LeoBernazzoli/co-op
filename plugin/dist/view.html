@@ -56,7 +56,7 @@
   .search { margin-left: auto; position: relative; }
   .search input { width: 260px; padding: 7px 10px; border: var(--edge); border-radius: 0; background: var(--surface); color: var(--text); font: inherit; }
   .search input::placeholder { color: var(--text-2); opacity: 1; }
-  #search-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #search-status, #overlap-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .results { position: absolute; right: 0; top: calc(100% - 2px); width: min(380px, 100vw - 32px); max-height: 320px; overflow: auto; background: var(--surface); border: var(--edge); z-index: 20; }
   .results button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; cursor: pointer; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
   .results button + button { border-top: var(--rule); }
@@ -194,7 +194,7 @@
 <header class="top">
   <div class="brand">co-op</div>
   <div class="repo"><b id="repo"></b> <span id="branch" class="mono muted"></span></div>
-  <div id="status" class="status" role="status"></div>
+  <div class="status"><div id="status" class="status" role="status"></div><span id="files"></span></div>
   <div class="search">
     <input id="search" type="search" placeholder="Find a file or a declaration" aria-label="Find a file or a declaration in the code graph" autocomplete="off" spellcheck="false">
     <div id="search-status" role="status"></div>
@@ -202,6 +202,7 @@
   </div>
 </header>
 <div id="banner" role="alert"></div>
+<div id="overlap-status" role="status"></div>
 <main>
   <aside id="people" aria-label="People"></aside>
   <div id="center">
@@ -340,8 +341,9 @@ function renderHeader() {
   else if (state.connected) items.push(['good', '●', 'Connected to the relay']);
   else items.push(['bad', '✕', state.relayProblem ? `Not connected to the relay, and nothing current is known about the others: ${state.relayProblem}` : 'Relay unreachable: nothing current is known about the others']);
   const g = state.graph;
-  if (g.available) items.push(['', '', g.indexing ? `Reading the code: ${g.indexed} of ${g.total} ${g.total === 1 ? 'file' : 'files'}` : `${g.indexed} ${g.indexed === 1 ? 'file' : 'files'} in the code graph`]);
-  else items.push(['', '', g.loading ? 'Reading the code…' : 'Code graph off: shown per file']);
+  // Outside the live region, which is read out whole at every change: while the code is read, this changes at every look.
+  if (g.available) $('files').textContent = g.indexing ? `Reading the code: ${g.indexed} of ${g.total} ${g.total === 1 ? 'file' : 'files'}` : `${g.indexed} ${g.indexed === 1 ? 'file' : 'files'} in the code graph`;
+  else $('files').textContent = g.loading ? 'Reading the code…' : 'Code graph off: shown per file';
   patch($('status'), items.map(([cls, mark, text]) => h('span', { class: cls }, mark && h('span', { class: 'mark', 'aria-hidden': 'true' }, mark), text)));
 }
 
@@ -645,15 +647,43 @@ function renderLegend() {
 
 // ---- side panel -----------------------------------------------------------------------------
 
+const nameIn = (id) => label({ symbol: cut(id)[1] });
+const someNames = (ids) => `${ids.slice(0, 4).map(nameIn).join(', ')}${ids.length > 4 ? ` and ${ids.length - 4} more` : ''}`;
+
 function overlapItem({ uses, ids, lights }) {
   const { now, people } = state;
-  const names = ids.map((id) => label({ symbol: cut(id)[1] }));
   const paths = ids.map((id) => cut(id)[0]);
   const target = uses ? ids[1] : ids[0];
   return h('button', { class: `item${uses ? '' : ' clash'}`, 'data-key': `overlap|${uses}|${ids[0]}|${target}`, onclick: () => select(target) },
-    h('div', { class: 't' }, uses ? names.join(' uses ') : `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}`),
+    h('div', { class: 't' }, uses ? ids.map(nameIn).join(' uses ') : someNames(ids)),
     h('div', { class: 'meta mono' }, uses ? paths.join(' → ') : paths[0]),
     lights.map((light) => people[light.person] && whoLine('who', people[light.person], light, now)));
+}
+
+const MAX_SAID = 3;
+let told = null;            // who is where, in the overlaps that were there at the first look or were called out since
+/** Calls out, for who does not see the panel, the overlaps that somebody has come to since the last look. */
+function announceOverlaps() {
+  const { branch, server, connected, graph, people, overlaps, moreOverlaps } = state;
+  // Without the relay, or before the daemon has its code graph and has looked at the files here once (it names no branch until then), the board is empty and all of it comes back at once: nothing is gone, nor new then.
+  if (!branch || graph.loading || (server && !connected)) return;
+  // A tab in the background is not read out: what comes meanwhile is said when it is looked at again.
+  if (told && document.hidden) return;
+  const whoWhere = ({ uses, ids, lights }) => lights.map((light) => `${people[light.person]?.id}|${uses ? ids.join(' uses ') : ids[0]}`);
+  const now = new Set(overlaps.flatMap(whoWhere));
+  // The daemon sends the first hundred, those being edited first: one that is not among them may still be there.
+  if (told && moreOverlaps) for (const one of told) now.add(one);
+  const fresh = told ? overlaps.filter((overlap) => whoWhere(overlap).some((one) => !told.has(one))) : [];
+  const gone = told && [...told].some((one) => !now.has(one));
+  told = now;
+  if (!fresh.length && !gone) return;
+  const said = fresh.slice(0, MAX_SAID).map(({ uses, ids, lights }) => {
+    const who = lights.filter((light) => people[light.person]).map((light) => nameOf(people[light.person])).join(' and ');
+    return who + (uses ? `, where ${ids.map((id) => `${nameIn(id)} in ${cut(id)[0]}`).join(' uses ')}` : ` on ${someNames(ids)} in ${cut(ids[0])[0]}`);
+  });
+  if (fresh.length > MAX_SAID) said.push(`and ${fresh.length - MAX_SAID} more`);
+  // Emptied when one is gone, so that it does not stay there as news, and is read out again if it comes back.
+  $('overlap-status').replaceChildren(fresh.length ? `${fresh.length === 1 ? 'New overlap' : `${fresh.length} new overlaps`}: ${said.join('; ')}.` : '');
 }
 
 function nodeLink(id) {
@@ -865,6 +895,7 @@ async function poll() {
     shape = nextShape;
     // Times are shown as "N min ago": redraw now and then even when nothing changed.
     if (changed || Date.now() - lastRender > 30000) { lastRender = Date.now(); render(); }
+    announceOverlaps();
     if (changed) readDetail(selected);
     if (pendingSelect && state.nodes.some((n) => n.id === pendingSelect)) {
       const row = rowEls[state.nodes.findIndex((n) => n.id === pendingSelect)];

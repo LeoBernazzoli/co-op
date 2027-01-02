@@ -12,7 +12,7 @@ const BUTTON = 'src/Button.tsx';
 const TOOLBAR = 'src/Toolbar.tsx';
 const APP = 'src/App.tsx';
 const UTIL = 'src/util.ts';
-const CARD = 'src/Card.vue';
+const CARD = 'src/Card.astro';
 const MANY = 'src/many.ts';
 const LONG = 'src/long.ts';
 const CONSTS = 'src/consts.ts';
@@ -337,7 +337,7 @@ test('coop graph on a file that co-op does not read says so, and who is on it', 
   await edit(alice, CARD, 'line 280<', 'line 280, changed<');
   await lightOf(bob, 'alice', CARD, () => true);
   const shown = (await bob.coop('graph', CARD)).stdout;
-  assert.match(shown, /^src\/Card\.vue {2}a kind of file that co-op does not read: what it declares and uses is not known$/m);
+  assert.match(shown, /^src\/Card\.astro {2}a kind of file that co-op does not read: what it declares and uses is not known$/m);
   assert.match(shown, /changing: +alice \(feat\/alice, edited /);
   assert.doesNotMatch(shown, /used by:|nothing called/);
 });

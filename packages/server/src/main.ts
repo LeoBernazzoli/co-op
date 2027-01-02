@@ -2,7 +2,7 @@ import './node.ts';
 import { X509Certificate } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createSecureContext, rootCertificates } from 'node:tls';
 import { parseArgs } from 'node:util';
@@ -44,13 +44,25 @@ the relay (env: COOP_ADDRESS); after install it is known. A relay started with a
   --help, -h
 `;
 
+/** Who this relay runs as. In a container the user may have a number and no name. */
+function runsAs(): string {
+  try {
+    return userInfo().username;
+  } catch {
+    return `user ${process.getuid?.()}`;
+  }
+}
+
 /** Both files, read now, and known to load: a renewed pair is read again on SIGHUP. */
 function readTls(certPath: string, keyPath: string): TlsFiles {
   const read = (path: string, what: string) => {
     try {
       return readFileSync(path);
     } catch (error) {
-      throw new Error(`cannot read the TLS ${what} ${path}: ${error instanceof Error ? error.message : String(error)}`);
+      const detail = `cannot read the TLS ${what} ${path}: ${error instanceof Error ? error.message : String(error)}`;
+      // As certbot leaves them: for the administrator alone (#996).
+      if ((error as NodeJS.ErrnoException).code === 'EACCES') throw new Error(`${detail}. The relay runs as ${runsAs()}, who may not read it: see "A certificate from Let's Encrypt" in the guide.`);
+      throw new Error(detail);
     }
   };
   const pair = { cert: read(certPath, 'certificate'), key: read(keyPath, 'key') };
