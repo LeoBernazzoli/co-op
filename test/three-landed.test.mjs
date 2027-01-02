@@ -220,6 +220,41 @@ for (const how of ['--no-ff', '--ff-only']) {
   });
 }
 
+test('an edit of lines that a newer main changed is stopped as that, and not as the unmerged work of the teammate who has that main', async (t) => {
+  const { alice, bob, carol, ...w } = await setup(t);
+  const taxed = FILES[FLOW].replace('load()', 'load(tax)');
+  writeFileSync(join(w.seed, FLOW), taxed);
+  await push(w.seed, ['commit', '-qam', "somebody else's, by now on main"]);
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  await w.write(alice, FLOW, taxed.replace('save()', 'save(1)'));
+  await waitFor(async () => (await bob.who()).peers.some((p) => p.lights.some((l) => l.path === FLOW)), { what: "alice's change" });
+  const edit = async (session, from, to, dev = bob) => (await dev.hook('PreToolUse', { session, tool: 'Edit', file: FLOW, toolInput: { old_string: from, new_string: to } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+
+  assert.match(await edit('one', 'load()', 'load(7)'), /^coop: first run `git fetch`, then `git merge origin\/main`.* may be main's/);
+
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'git fetch' } });
+  const stop = await edit('two', 'load()', 'load(7)');
+  assert.match(stop, /main has changed the same lines.*`git merge origin\/main`/s);
+  assert.doesNotMatch(stop, /coop adopt|alice/);
+  // Her own line is hers, whatever main has elsewhere in the file.
+  const hers = await edit('three', 'save()', 'save(7)');
+  assert.match(hers, /^coop: stop before .*alice.*coop adopt --all --from alice/s);
+
+  await git(bob.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  assert.equal(await edit('four', 'load(tax)', 'load(7)'), '', 'as the stop said: it merges with main and with hers');
+
+  // Once she has rewritten main's line herself it is her work that collides, with main merged or not.
+  const before = Date.now();
+  await w.write(alice, FLOW, taxed.replace('load(tax)', 'load(tax, rate)'));
+  await git(carol.clone, 'fetch', '-q', 'origin');
+  for (const [dev, from] of [[bob, 'load(tax)'], [carol, 'load()']]) {
+    await waitFor(async () => (await dev.who()).peers.some((p) => p.lights.some((l) => l.path === FLOW && l.touchedAt >= before)), { what: `${dev.name} to see her new version` });
+    assert.match(await edit('five', from, 'load(8)', dev), /^coop: stop before .*alice.*coop adopt --all --from alice/s, dev.name);
+  }
+});
+
 for (const [how, land] of [
   ['a squash', [['merge', '-q', '--squash', 'origin/feat/bob'], ['commit', '-qm', 'squashed']]],
   ['a rebase', [['cherry-pick', 'origin/main..origin/feat/bob']]],
