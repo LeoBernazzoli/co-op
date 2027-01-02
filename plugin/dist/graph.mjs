@@ -5916,6 +5916,7 @@ var MEMBERS = {
   enum_member_declaration: "field"
 };
 var AROUND = /* @__PURE__ */ new Set(["enum_body_declarations", "preproc_if", "preproc_elif", "preproc_else", "declaration_list", "ERROR"]);
+var FOR_HEIRS = /^(clone|finalize)$/;
 var plain = (text) => text.replace(/\s+/g, "").replace(/^global::/, "");
 var splitType = (path) => {
   const parts2 = path.split(".");
@@ -6143,12 +6144,13 @@ function usesOf2(root, java, info2) {
   }
   let scopes = [];
   let locals = /* @__PURE__ */ new Map();
-  let anonymous = 0;
-  const use = (path, calls, bare) => {
+  let untold = 0;
+  const starred = java ? named(root).flatMap((child) => child.type === "import_declaration" && /\bstatic\b.*\*/s.test(child.text) ? splitType(plain(named(child)[0]?.text ?? ""))[1] : []) : [];
+  const use = (path, calls, bare, beside = []) => {
     const [name2 = "", ...steps] = path.split(" ");
     if (own.has(name2.split(".", 1)[0])) return;
-    const key = `${path}${bare ?? ""}`;
-    if (!uses.has(key)) uses.set(key, { of: "", name: name2, ...bare && { bare }, ...steps.length && { steps } });
+    const key = `${path}${bare ?? ""}${beside}`;
+    if (!uses.has(key)) uses.set(key, { of: "", name: name2, ...bare && { bare }, ...steps.length && { steps }, ...beside.length && { beside } });
     if (calls !== void 0) (uses.get(key).calls ??= []).push(calls);
   };
   const typeName = (node) => {
@@ -6273,12 +6275,13 @@ function usesOf2(root, java, info2) {
   };
   const isType = (node, parent) => java ? node.type === "type_identifier" || node.type === "scoped_type_identifier" : (node.type === "identifier" || node.type === "qualified_name" || node.type === "generic_name") && (/^(base_list|type_argument_list|nullable_type|array_type|type_parameter_constraint|union_case_list)$/.test(parent.type) || [...field(parent, "type"), ...field(parent, "returns")].some((type) => type.id === node.id));
   const fromAbove = (name2, aside, calls) => {
-    if (anonymous) return;
+    if (untold || FOR_HEIRS.test(name2)) return;
     const open = scopes.filter((scope) => scope.open);
     const above = open.length === 1 ? open[0]?.above : void 0;
     if (!above || aside === "super" && open[0] !== scopes[0] || own.has(rootSymbol(above))) return;
-    if (aside !== "super" && (info2.imports.some((item) => item.local === name2) || info2.symbols.some((symbol) => symbol.name.endsWith(`.${name2}`)))) return;
-    use(`${above}.${name2}`, calls);
+    if (!aside && info2.imports.some((item) => item.local === name2)) return;
+    if (aside !== "super" && scopes.some(({ fields }) => fields.has(`${name2}()`) || fields.has(name2))) return;
+    use(`${above}.${name2}`, calls, void 0, aside ? [] : starred);
   };
   const visit = (node, parent) => {
     if (TYPES[node.type] && node.type !== "delegate_declaration") return declare2(node);
@@ -6329,9 +6332,9 @@ function usesOf2(root, java, info2) {
     }
     for (const child of named(node)) {
       const body2 = node.type === "object_creation_expression" && child.type === "class_body";
-      if (body2) anonymous++;
+      if (body2) untold++;
       visit(child, node);
-      if (body2) anonymous--;
+      if (body2) untold--;
     }
   };
   const inherit = (node, bases, given) => {
@@ -6343,6 +6346,7 @@ function usesOf2(root, java, info2) {
       const heir = { members: members2.map(({ label }) => shapeOf(label)), bases: [...bases.filter((other) => other !== base), ...given] };
       if (whole) heirs.push({ of: "", name: base, heir });
       for (const { node: member2, label } of members2) {
+        if (java && FOR_HEIRS.test(label.replace(/\(.*/s, ""))) continue;
         const only = named(member2).find((child) => child.type === "explicit_interface_specifier");
         if (only ? plain(only.text).replace(/<.*|\.$/s, "") === base : (java ? /@Override\b/ : /\boverride\b/).test(modifiersOf(member2))) heirs.push({ of: "", name: `${base}.${label.replace(/\(.*/s, "")}`, heir, ...label.endsWith(")") && { calls: [Number(shapeOf(label).split("/")[1])] } });
       }
@@ -6352,7 +6356,8 @@ function usesOf2(root, java, info2) {
   };
   const declare2 = (node) => {
     if (scopes.length > MAX_NESTED) return;
-    const before = { scopes, locals };
+    const before = { scopes, locals, untold };
+    if (node.type === "enum_declaration") untold++;
     inherit(node, basesOf(node, java), givenBy(node, java));
     const fields = /* @__PURE__ */ new Map();
     const body2 = node.childForFieldName("body");
@@ -6373,7 +6378,7 @@ function usesOf2(root, java, info2) {
       else if (!TYPES[item.type]) for (const child of named(item)) for (const inner of named(child)) collect(inner, locals);
       visit(item, body2);
     }
-    ({ scopes, locals } = before);
+    ({ scopes, locals, untold } = before);
   };
   const collectOwn = (node, names) => {
     const type = node.childForFieldName("type");

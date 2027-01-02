@@ -1753,6 +1753,38 @@ test('Java and C#: a type that a class has from its base is nearer than one of t
   assert.deepEqual(await cs('class Report { Line line; }'), ['Line'], 'C#, no base');
 });
 
+test('Java: a method is not one of the base class when the place, the language or a static import gives it', async (t) => {
+  const files = {
+    'shop/Base.java': 'package shop;\npublic class Base { void check(int a) { } int size() { return 1; } String name() { return ""; } protected Object clone() { return null; } }\n',
+    'shop/Tools.java': 'package shop;\npublic class Tools { public static void check(int a) { } }\n',
+  };
+  const use = (body, name = 'check', imports = '', head = 'class Report extends Base') => told(t, files, { 'shop/Base.java': files['shop/Base.java'].replace(name, 'gone') }, 'shop/Report.java', `package shop;\n${imports}${head} { ${body} }\n`);
+  const own = '{ void check(int a) { } void g() { check(1); } }';
+  for (const [body, ...more] of [
+    [`void f() { class In ${own} }`],
+    [`void f() { class In extends Base ${own} }`, 'check', '', 'class Report'],
+    ['void f() { record In(int size) { int g() { return size(); } } }', 'size'],
+    [`enum In { A ${own}; }`],
+    ['enum In { A; String g() { return name(); } }', 'name'],
+    ['Object f() { return super.clone(); }', 'clone'],
+    ['@Override protected Object clone() { return null; }', 'clone'],
+    ['void f() { check(1); }', 'check', 'import static shop.Tools.*;\n'],
+    ['int f() { return size(); }', 'size', 'import static org.junit.Assert.*;\n'],
+  ]) assert.deepEqual(await use(body, ...more), [], body);
+
+  assert.deepEqual(await use('void f() { check(1); } class In { void check(int a) { } }'), ['Base.check'], 'a class beside the place has one');
+  assert.deepEqual(await use('void f() { this.check(1); }', 'check', 'import static shop.Tools.*;\n'), ['Base.check'], 'a static import is not of this');
+  assert.deepEqual(await use('int f() { return size(); }', 'size', 'import static shop.Tools.*;\n'), ['Base.size'], 'the class of the static import has none');
+  assert.deepEqual(await use('Object f(Base base) { return base.clone(); }', 'clone'), ['Base.clone'], 'what Object has is not for a value');
+
+  // The base of the base has it: also where the class writes over it, and when that one is the file itself and another has its name.
+  const heirs = { 'shop/Base.java': 'package shop;\npublic class Base extends Root { void check(int a) { } }\n', 'other/Root.java': 'package other;\npublic class Root { }\n' };
+  const root = 'package shop;\npublic class Root { void check(int a) { } void f(Base base) { base.check(1); } }\n';
+  const change = (to) => ({ 'shop/Base.java': heirs['shop/Base.java'].replace('check(int a)', to) });
+  assert.deepEqual(await told(t, { ...heirs, 'shop/Root.java': root }, change('check(int a, int b)'), 'shop/Report.java', 'package shop;\nclass Report extends Base { @Override void check(int a) { super.check(a); } }\n'), []);
+  assert.deepEqual(await told(t, heirs, change('gone(int a)'), 'shop/Root.java', root), []);
+});
+
 test('C#: the statements of a file without a class are read as a method, apart from the types below them (#897)', async (t) => {
   const files = { 'Ledger.cs': 'namespace Shop;\n\npublic class Ledger\n{\n    public int Count() => 1;\n}\n', 'Other.cs': 'namespace Shop;\n\npublic class Other\n{\n    public int Count() => 1;\n}\n' };
   const his = { 'Ledger.cs': files['Ledger.cs'].replace('Count', 'Total') };
