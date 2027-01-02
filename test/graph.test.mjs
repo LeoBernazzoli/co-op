@@ -3995,6 +3995,57 @@ test('Go: the elements of a slice or map type with a name of its own are followe
   }
 });
 
+test('Go: a part of a list, and what append gives, have elements of the same type (#1129)', async (t) => {
+  const level = 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc (l Level) Free() int { return 0 }\n\ntype Other struct{ OnHand int }\n\ntype Levels []Level\n\nfunc Load() []Level { return nil }\nfunc Bins() map[string]Level { return nil }\n';
+  const sort = 'package app\n\nimport "shop/stock"\n\ntype shelf struct{ levels []stock.Level; bins map[string]stock.Level }\n';
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': level, 'app/sort.go': sort };
+  const use = (code, [from, to] = ['OnHand int', 'Count int'], extra = {}) =>
+    told(t, { ...files, ...extra }, { 'stock/level.go': level.replace(from, to) }, 'app/sort.go', `${sort}\n${code}\n`);
+  for (const code of [
+    // As today.
+    'func f(ls []stock.Level) { for _, l := range ls { _ = l.OnHand } }',
+    'func f(m map[string]stock.Level) { _ = m["a"].OnHand }',
+
+    'func f(ls []stock.Level) { for _, l := range ls[1:] { _ = l.OnHand } }',
+    'func f(ls []stock.Level) { _ = ls[1:][0].OnHand }',
+    'func f(ls []stock.Level) { rest := ls[:2]; _ = rest[0].OnHand }',
+    'func f(ls [3]stock.Level) { _ = ls[1:2:3][0].OnHand }',
+    'func f(ls stock.Levels) { _ = ls[1:][0].OnHand }',
+    'func (s shelf) f() { for _, l := range s.levels[1:] { _ = l.OnHand } }',
+    'func f() { for _, l := range stock.Load()[1:] { _ = l.OnHand } }',
+    'func f(ls []stock.Level) { all := append(ls, ls...); _ = all[0].OnHand }',
+    'func f(ls []stock.Level) { for _, l := range append(ls, ls...) { _ = l.OnHand } }',
+    'func f(ls stock.Levels) { _ = append(ls, ls...)[0].OnHand }',
+    'func f(ls []stock.Level) { _ = append(ls[1:], ls...)[0].OnHand }',
+    'func (s shelf) f() { all := append(s.levels, s.levels...); _ = all[0].OnHand }',
+    'func f() { _ = append(stock.Load(), stock.Load()...)[0].OnHand }',
+    'func f(ls []stock.Level) { _ = ls[0].OnHand; _ = append(ls, ls...)[0].OnHand }',
+    'func f(ls []stock.Level) { _ = append(ls, ls...)[0].OnHand }; func g(append int) {}',
+  ]) assert.deepEqual(await use(code), ['Level.OnHand'], code);
+  assert.deepEqual(await use('func f(ls []stock.Level) { append(ls, ls...)[1:][0].Free() }', ['Free()', 'Left()']), ['Level.Free']);
+
+  for (const code of [
+    'func f(ls []stock.Level) { _ = ls[1:].OnHand }',
+    'func f(ls []stock.Level) { _ = append(ls, ls...).OnHand }',
+    'func f(ls []stock.Level) { for l := range ls[1:] { _ = l.OnHand } }',
+    'func f(ls []stock.Other) { _ = ls[1:][0].OnHand }',
+    'func f(ls []stock.Other) { _ = append(ls, ls...)[0].OnHand }',
+    'func f(ls []stock.Level, append func(a, b []stock.Level) []stock.Other) { _ = append(ls, ls)[0].OnHand }',
+    'func f(ls []stock.Level) { _ = append(ls, ls...)[0].OnHand }; func append(a []stock.Level, b ...stock.Level) []stock.Other { return nil }',
+    // Invalid or unknown operands do not establish a slice: leave them to the compiler.
+    'func f(m map[string]stock.Level) { _ = m[1:][0].OnHand }',
+    'func (s shelf) f() { _ = s.bins[1:][0].OnHand }',
+    'func f() { _ = stock.Bins()[1:][0].OnHand }',
+    'func f(ls [3]stock.Level) { _ = append(ls, ls[1])[0].OnHand }',
+    'func f(m map[string]stock.Level) { _ = append(m, m...)[0].OnHand }',
+    'func f(ch chan stock.Level) { _ = ch[1:][0].OnHand }',
+    'func f() { _ = unknown()[1:][0].OnHand }',
+  ]) assert.deepEqual(await use(code), [], code);
+  const shadow = { 'app/append.go': 'package app\n\nimport "shop/stock"\n\nfunc append(a []stock.Level, b ...stock.Level) []stock.Other { return nil }\n' };
+  assert.deepEqual(await use('func f(ls []stock.Level) { _ = append(ls, ls...)[0].OnHand }', undefined, shadow), [], 'append from another file of the package');
+  assert.deepEqual(await use('func f(ls []stock.Level) { _ = ls[0].OnHand; _ = append(ls, ls...)[0].OnHand }', undefined, shadow), ['Level.OnHand'], 'the ordinary use is still told');
+});
+
 test('Java: Level::new is a use of the class Level (#968)', async (t) => {
   const level = 'package shop;\npublic record Level(String sku) { public static Level of(String sku) { return null; } }\n';
   const files = { 'shop/Level.java': level, 'shop/Shelf.java': 'package shop;\npublic class Shelf { public static class Level { } }\n' };
