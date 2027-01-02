@@ -5521,6 +5521,8 @@ function rustModule(from, specifier, candidates, crates = []) {
 }
 var COMPONENT = /\.(vue|svelte)$/i;
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
+var PLATFORMS = [".ios", ".android", ".native", ".web"];
+var hasPlatformSuffix = (path) => /\.(?:ios|android|native|web)\.(?:[cm]?[jt]s|[jt]sx|d\.ts)$/.test(path);
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
 function builtFrom(path) {
   const [, dir = "", format = "", source] = /^(|.*?\/)dist\/((?:esm|cjs)\/)?(.+?)(?:(?:\.d)?\.[cm]?[jt]sx?)?$/.exec(path) ?? [];
@@ -5543,25 +5545,44 @@ function besideScript(from, specifier, has, declares) {
   const [file, init2] = [`${module2}.py`, "__init__.py"].map((name2) => posix.join(posix.dirname(from), name2));
   return file !== from && declares(file, specifier.slice(cut + 1)) && !has(init2) ? file : null;
 }
-function resolveAmong(from, specifier, candidates, aliases, known = candidates, sure = false) {
-  if (from.endsWith(".go")) return goPackage(from, specifier, aliases.modules);
-  if (from.endsWith(".rs")) return rustModule(from, specifier, candidates, aliases.crates);
-  if (byNamespace(from)) return null;
+function resolveAmong(from, specifier, candidates, aliases, known = candidates, sure = false, platforms = true) {
+  return resolveAllAmong(from, specifier, candidates, aliases, known, sure, platforms)[0] ?? null;
+}
+function resolveAllAmong(from, specifier, candidates, aliases, known = candidates, sure = false, platforms = true) {
+  if (from.endsWith(".go")) {
+    const folder = goPackage(from, specifier, aliases.modules);
+    return folder ? [folder] : [];
+  }
+  if (from.endsWith(".rs")) {
+    const mod = rustModule(from, specifier, candidates, aliases.crates);
+    return mod ? [mod] : [];
+  }
+  if (byNamespace(from)) return [];
+  const first = (path) => {
+    const extension = EXTENSIONS.find((extension2) => candidates.has(path + extension2));
+    return extension && path + extension;
+  };
   const bases = [];
   const python = from.endsWith(".py");
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     const base = posix.join(posix.dirname(from), specifier);
     if ((EXTENSIONS.includes(posix.extname(from)) || COMPONENT.test(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
-      if (base === ".." || base.startsWith("../")) return null;
-      for (const extension of EXTENSIONS) {
-        const index = posix.join(base, `index${extension}`);
-        if (candidates.has(index)) return index;
+      if (base === ".." || base.startsWith("../")) return [];
+      const found = [];
+      const add2 = (file) => {
+        if (file && !found.includes(file)) found.push(file);
+      };
+      add2(first(posix.join(base, "index")));
+      if (platforms) {
+        for (const platform of PLATFORMS) {
+          add2(first(posix.join(base, `index${platform}`)));
+        }
       }
-      return null;
+      return found;
     }
     bases.push(base);
   } else if (python) {
-    if (PYTHON_MODULES.has(specifier) || PYTHON_PACKAGES.has(specifier.split("/", 1)[0])) return null;
+    if (PYTHON_MODULES.has(specifier) || PYTHON_PACKAGES.has(specifier.split("/", 1)[0])) return [];
     const own = posix.dirname(from);
     const dirs = ["."];
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
@@ -5606,19 +5627,41 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     if (!clean || clean === "." || clean.startsWith("../")) continue;
     if (python) {
       const file = [`${clean}/__init__.py`, `${clean}.py`].find((path) => candidates.has(path));
-      if (file) return file;
+      if (file) return [file];
       continue;
     }
-    if (candidates.has(clean)) return clean;
-    for (const extension2 of EXTENSIONS) if (candidates.has(clean + extension2)) return clean + extension2;
+    const found = [];
+    const add2 = (file) => {
+      if (file && !found.includes(file)) found.push(file);
+    };
     const extension = posix.extname(clean);
-    for (const source of COMPILED_FROM[extension] ?? []) {
-      const candidate = clean.slice(0, -extension.length) + source;
-      if (candidates.has(candidate)) return candidate;
+    const compiledFrom = COMPILED_FROM[extension] ?? [];
+    if (candidates.has(clean)) add2(clean);
+    else {
+      const direct = first(clean);
+      if (direct) add2(direct);
+      else {
+        const compiled = compiledFrom.map((source) => clean.slice(0, -extension.length) + source).find((file) => candidates.has(file));
+        add2(compiled ?? first(`${clean}/index`));
+      }
     }
-    for (const index of EXTENSIONS) if (candidates.has(`${clean}/index${index}`)) return `${clean}/index${index}`;
+    if (platforms) {
+      if (!PLATFORMS.some((p) => clean.endsWith(p)) && !EXTENSIONS.some((ext) => clean.endsWith(ext))) {
+        for (const platform of PLATFORMS) {
+          add2(first(clean + platform) ?? first(`${clean}/index${platform}`));
+        }
+      } else if (compiledFrom.length) {
+        const stem = clean.slice(0, -extension.length);
+        if (!PLATFORMS.some((p) => stem.endsWith(p))) {
+          for (const platform of PLATFORMS) {
+            add2(compiledFrom.map((source) => stem + platform + source).find((file) => candidates.has(file)));
+          }
+        }
+      }
+    }
+    if (found.length) return found;
   }
-  return null;
+  return [];
 }
 
 // packages/graph/src/model.ts
@@ -7552,11 +7595,14 @@ var CodeGraph = class {
   globalUsings = /* @__PURE__ */ new Map();
   /** What import paths resolve to has changed: every file's edges are recomputed at the next question. */
   stale = false;
+  /** Whether any file in `this.universe` has a React Native platform suffix. */
+  hasPlatforms = false;
   /** Every source file of the repository, parsed yet or not: what an import path can resolve to. */
   setUniverse(paths) {
     const next = new Set(paths);
     if (next.size === this.universe.size && [...next].every((path) => this.universe.has(path))) return;
     this.universe = next;
+    this.hasPlatforms = [...next].some(hasPlatformSuffix);
     for (const path of [...this.entries.keys()]) if (!next.has(path)) this.forget(path);
     this.stale = true;
   }
@@ -7594,6 +7640,7 @@ var CodeGraph = class {
     }
     if (!this.universe.has(path)) {
       this.universe.add(path);
+      if (hasPlatformSuffix(path)) this.hasPlatforms = true;
       this.stale = true;
     }
     if (!this.stale) this.link(path);
@@ -7636,9 +7683,10 @@ var CodeGraph = class {
         for (const file of this.declarers(path, target.name)) if (symbol || file !== path) found.add(nodeId(file, target.name));
         continue;
       }
-      const resolved = this.canonical(target.file, target.name, 0);
-      if (resolved.endsWith("/") || target.maybe && !splitNodeId(resolved).symbol) continue;
-      if (resolved !== id && splitNodeId(resolved).path !== (symbol ? "" : path)) found.add(resolved);
+      for (const resolved of this.canonicalAll(target.file, target.name, 0)) {
+        if (resolved.endsWith("/") || target.maybe && !splitNodeId(resolved).symbol) continue;
+        if (resolved !== id && splitNodeId(resolved).path !== (symbol ? "" : path)) found.add(resolved);
+      }
     }
     return [...found].sort();
   }
@@ -7745,20 +7793,24 @@ var CodeGraph = class {
     }
     for (const item of info2.imports) {
       if (info2.sees) {
-        const target2 = { file: language, name: rootSymbol(item.imported) };
-        imports.set(item.local, target2);
-        entry.fileOut.push(target2);
-        fileUses.push(target2);
+        const target = { file: language, name: rootSymbol(item.imported) };
+        imports.set(item.local, [target]);
+        entry.fileOut.push(target);
+        fileUses.push(target);
         continue;
       }
       const module2 = /\.(py|rs)$/.test(path) && item.imported !== "*" ? this.resolve(path, `${item.from}${path.endsWith(".py") ? "/" : "::"}${item.imported}`) : null;
-      const file = module2 ?? this.resolveImport(path, item);
-      if (!file || file === path) continue;
-      if (item.local === "*" && path.endsWith(".rs")) everything.push(file);
-      const target = { file, name: module2 || item.imported === "*" ? "" : item.imported };
-      imports.set(item.local || this.packageName(item, file), target);
-      entry.fileOut.push(target);
-      if (!path.endsWith(".rs") || !info2.reexports.some((re) => re.from === item.from && re.imported === item.imported && re.exported === item.local)) fileUses.push(target);
+      const files = module2 ? [module2] : this.resolveImports(path, item);
+      const targets = [];
+      for (const file of files) {
+        if (!file || file === path) continue;
+        if (item.local === "*" && path.endsWith(".rs")) everything.push(file);
+        const target = { file, name: module2 || item.imported === "*" ? "" : item.imported };
+        targets.push(target);
+        imports.set(item.local || this.packageName(item, file), targets);
+        entry.fileOut.push(target);
+        if (!path.endsWith(".rs") || !info2.reexports.some((re) => re.from === item.from && re.imported === item.imported && re.exported === item.local)) fileUses.push(target);
+      }
     }
     for (const target of fileUses) this.use(target.file, target.name, path);
     entry.out = /* @__PURE__ */ new Map();
@@ -7780,26 +7832,30 @@ ${name2}`;
         if (ref === root && entry.top.has(root)) continue;
         if (entry.top.has(ref)) add2(path, ref);
         else {
-          const imported = imports.get(ref);
-          if (imported && (imported.name !== "" || !symbol.memberRefs.some((member) => member.startsWith(`${ref}.`)))) add2(imported.file, imported.name);
-          else if (folder && !imported) add2(folder, ref);
-          else if (info2.sees && !imported) inner.has(ref) ? add2(path, inner.get(ref)) : add2(language, ref);
-          else if (!imported) for (const file of everything) add2(file, ref, true);
+          const importedList = imports.get(ref);
+          if (importedList?.length) {
+            for (const imported of importedList) {
+              if (imported.name !== "" || !symbol.memberRefs.some((member) => member.startsWith(`${ref}.`))) add2(imported.file, imported.name);
+            }
+          } else if (folder) add2(folder, ref);
+          else if (info2.sees) inner.has(ref) ? add2(path, inner.get(ref)) : add2(language, ref);
+          else for (const file of everything) add2(file, ref, true);
         }
       }
       for (const member of symbol.memberRefs) {
         const dot = member.indexOf(".");
-        const namespace = imports.get(member.slice(0, dot));
-        if (namespace && namespace.name === "") add2(namespace.file, member.slice(dot + 1));
+        const namespaces = imports.get(member.slice(0, dot));
+        for (const namespace of namespaces ?? []) if (namespace.name === "") add2(namespace.file, member.slice(dot + 1));
       }
       entry.out.set(symbol.name, targets);
     }
-    entry.reexportFrom = info2.reexports.map((item) => this.resolveImport(path, item));
-    for (const file of entry.reexportFrom) {
-      if (!file) continue;
-      let set = this.reexporters.get(file);
-      if (!set) this.reexporters.set(file, set = /* @__PURE__ */ new Set());
-      set.add(path);
+    entry.reexportFrom = info2.reexports.map((item) => this.resolveImports(path, item));
+    for (const files of entry.reexportFrom) {
+      for (const file of files) {
+        let set = this.reexporters.get(file);
+        if (!set) this.reexporters.set(file, set = /* @__PURE__ */ new Set());
+        set.add(path);
+      }
     }
   }
   unlink(path) {
@@ -7810,12 +7866,13 @@ ${name2}`;
       for (const target of targets) this.incoming.get(target.file)?.get(target.name)?.delete(user);
     }
     for (const target of entry.fileOut) this.incoming.get(target.file)?.get(target.name)?.delete(path);
-    for (const file of entry.reexportFrom) if (file) this.reexporters.get(file)?.delete(path);
+    for (const files of entry.reexportFrom) for (const file of files) this.reexporters.get(file)?.delete(path);
   }
   // ---- names to nodes ------------------------------------------------------------------------
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from, specifier, among = this.universe, sure = false) {
-    const found = resolveAmong(from, specifier, among, this.aliases, this.universe, sure);
+    const platforms = among === this.universe ? this.hasPlatforms : true;
+    const found = resolveAmong(from, specifier, among, this.aliases, this.universe, sure, platforms);
     if (!found || specifier.includes("/") || !this.wraps(found)) return found;
     return this.resolve(from, specifier, new Set([...among].filter((path) => path !== found)), sure);
   }
@@ -7824,9 +7881,23 @@ ${name2}`;
     const name2 = posix2.basename(path, ".py");
     return path.endsWith(".py") && this.entries.get(path)?.info.imports.some(({ from }) => from === name2 || from.startsWith(`${name2}/`)) === true;
   }
+  /** Every file an import names (multiple for React Native platform files). */
+  resolveAll(from, specifier, among = this.universe, sure = false) {
+    const platforms = among === this.universe ? this.hasPlatforms : true;
+    const found = resolveAllAmong(from, specifier, among, this.aliases, this.universe, sure, platforms);
+    if (!found.length || specifier.includes("/") || !this.wraps(found[0])) return found;
+    return this.resolveAll(from, specifier, new Set([...among].filter((path) => path !== found[0])), sure);
+  }
   /** The same for an import of which the name is known too. */
   resolveImport(from, item) {
     return this.resolve(from, item.from) ?? besideScript(from, `${item.from}/${item.imported}`, (path) => this.universe.has(path), (path, name2) => this.entries.get(path)?.top.has(name2) === true);
+  }
+  /** Every file an import of which the name is known names (multiple for React Native platform files). */
+  resolveImports(from, item) {
+    const found = this.resolveAll(from, item.from);
+    if (found.length) return found;
+    const beside = besideScript(from, `${item.from}/${item.imported}`, (path) => this.universe.has(path), (path, name2) => this.entries.get(path)?.top.has(name2) === true);
+    return beside ? [beside] : [];
   }
   /** C#: what the `global using`s of its project add to a file. shortcut: those of the files in the folders above it, read the project file when that misses some. */
   globals(path) {
@@ -7879,7 +7950,7 @@ ${name2}`;
       const spaces = /* @__PURE__ */ new Set([...info2.sees, ...this.globals(path), ...info2.imports.map((item) => item.from)]);
       return [...sources].some((source) => languageOf(source) === languageOf(path) && (this.file(source)?.symbols.some((symbol) => spaces.has(symbol.namespace ?? "")) ?? true));
     }
-    const targets = new Set([...info2.imports, ...info2.reexports].map((item) => this.resolveImport(path, item)));
+    const targets = new Set([...info2.imports, ...info2.reexports].flatMap((item) => this.resolveImports(path, item)));
     if (info2.package) targets.add(packageFolder(path));
     return [...sources].some((source) => targets.has(source) || source.endsWith(".go") && targets.has(packageFolder(source)));
   }
@@ -7888,32 +7959,55 @@ ${name2}`;
     this.refresh();
     return splitNodeId(this.canonical(file, name2, 0));
   }
+  /** Every file where `name`, imported from `file`, is declared (multiple for React Native platform re-exports). */
+  origins(file, name2) {
+    this.refresh();
+    const out2 = this.canonicalAll(file, name2, 0).map(splitNodeId);
+    const seen = /* @__PURE__ */ new Set();
+    return out2.filter((item) => {
+      const key = `${item.path}\0${item.symbol}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
   /** The node that `name`, as exported by `file`, really is: follows default exports, aliases and re-exports. */
   canonical(file, name2, depth) {
+    return this.canonicalAll(file, name2, depth)[0] ?? file;
+  }
+  canonicalAll(file, name2, depth) {
     const entry = this.entries.get(file);
     if (name2 && file.endsWith("/")) {
       const files = [...this.folders.get(file)?.files ?? []].filter((path) => this.entries.get(path)?.top.has(name2)).sort();
-      const found = files.find((path) => !path.endsWith("_test.go")) ?? files[0];
-      return found ? nodeId(found, name2) : file;
+      const found2 = files.find((path) => !path.endsWith("_test.go")) ?? files[0];
+      return found2 ? [nodeId(found2, name2)] : [file];
     }
-    if (!name2 || !entry || depth > MAX_REEXPORT_DEPTH) return file;
+    if (!name2 || !entry || depth > MAX_REEXPORT_DEPTH) return [file];
     const { info: info2 } = entry;
-    if (name2 === "default" && info2.defaultExport && entry.top.has(info2.defaultExport)) return nodeId(file, info2.defaultExport);
-    if (name2 !== "default" && entry.top.has(name2)) return nodeId(file, name2);
+    if (name2 === "default" && info2.defaultExport && entry.top.has(info2.defaultExport)) return [nodeId(file, info2.defaultExport)];
+    if (name2 !== "default" && entry.top.has(name2)) return [nodeId(file, name2)];
     const alias = info2.exportAliases[name2];
-    if (alias && entry.top.has(alias)) return nodeId(file, alias);
+    if (alias && entry.top.has(alias)) return [nodeId(file, alias)];
     for (const [index, item] of info2.reexports.entries()) {
-      const source = entry.reexportFrom[index];
-      if (!source || item.exported !== name2) continue;
-      return item.imported === "*" ? source : this.canonical(source, item.imported, depth + 1);
+      const sources = entry.reexportFrom[index] ?? [];
+      if (!sources.length || item.exported !== name2) continue;
+      if (item.imported === "*") return sources;
+      const all = sources.flatMap((source) => this.canonicalAll(source, item.imported, depth + 1));
+      const declared = all.filter((id) => splitNodeId(id).symbol);
+      return declared.length ? declared : all;
     }
+    const found = [];
     for (const [index, item] of info2.reexports.entries()) {
-      const source = entry.reexportFrom[index];
-      if (!source || item.exported !== "*" || name2 === "default") continue;
-      const resolved = this.canonical(source, name2, depth + 1);
-      if (splitNodeId(resolved).symbol) return resolved;
+      const sources = entry.reexportFrom[index] ?? [];
+      if (!sources.length || item.exported !== "*" || name2 === "default") continue;
+      for (const source of sources) {
+        for (const resolved of this.canonicalAll(source, name2, depth + 1)) {
+          if (splitNodeId(resolved).symbol) found.push(resolved);
+        }
+      }
+      if (found.length) return found;
     }
-    return file;
+    return [file];
   }
   /** Every `(file, name)` an importer can write to reach this symbol: itself, its aliases, and re-exports of it. */
   knownAs(path, symbol) {
@@ -7936,7 +8030,7 @@ ${pair[1]}`;
           const via = this.entries.get(barrel);
           if (!via) continue;
           for (const [index, item] of via.info.reexports.entries()) {
-            if (via.reexportFrom[index] !== file) continue;
+            if (!via.reexportFrom[index]?.includes(file)) continue;
             if (item.exported === "*" && name2 !== "default") next.push([barrel, name2]);
             else if (item.imported === name2) next.push([barrel, item.exported]);
           }

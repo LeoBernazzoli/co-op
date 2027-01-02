@@ -988,6 +988,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **TypeScript and JavaScript**
 
 - The names that the file itself declares outside every function, class and block: functions, classes, types, constants, also those of a pattern (`const { load, save } = store`). co-op looks for them in the file as git merges it, when both of you changed it.
+- In React Native apps, an import without a platform suffix (`./Button`) follows every platform file present (`.ios`, `.android`, `.native`, `.web`, including `index.ios.tsx` inside a folder) alongside the plain file.
 
 **TypeScript**
 

@@ -4867,6 +4867,25 @@ test("TypeScript, JavaScript: a name read straight on import('./api') is told wh
   ]) assert.deepEqual(await use(code), [], code);
 });
 
+test('React Native: a name of a file that there is once for each platform is told, whichever of them lost it', async (t) => {
+  const button = 'export function Button() { return null; }\n';
+  const both = { 'src/Button.ios.tsx': button, 'src/Button.android.tsx': button };
+  const use = (files, his, from = './Button') => told(t, { 'package.json': '{ "name": "app" }\n', ...files }, his, 'src/App.tsx', `import { Button } from '${from}';\nexport const App = () => <Button />;\n`);
+  const without = (...files) => Object.fromEntries(files.map((file) => [file, button.replace('Button', 'Press')]));
+  // As today.
+  assert.deepEqual(await use({ 'src/Button.tsx': button }, without('src/Button.tsx')), ['Button']);
+  assert.deepEqual(await use(both, without('src/Button.ios.tsx'), './Button.ios'), ['Button'], 'one platform by its name');
+  assert.deepEqual(await use(both, without('src/Button.android.tsx'), './Button.ios'), [], 'the other one');
+
+  assert.deepEqual([...new Set(await use(both, without('src/Button.ios.tsx', 'src/Button.android.tsx')))], ['Button'], 'both');
+  assert.deepEqual(await use(both, without('src/Button.ios.tsx')), ['Button'], 'only on iOS');
+  assert.deepEqual(await use(both, without('src/Button.android.tsx')), ['Button'], 'only on Android');
+  assert.deepEqual(await use({ 'src/Button.tsx': button, 'src/Button.web.tsx': button }, without('src/Button.web.tsx')), ['Button'], 'one for the web beside the one for the rest');
+  assert.deepEqual(await use({ 'src/Button/index.ios.tsx': button, 'src/Button/index.android.tsx': button }, without('src/Button/index.android.tsx')), ['Button'], 'in a folder');
+
+  assert.deepEqual(await use({ ...both, 'src/Button.test.tsx': button, 'src/ButtonGroup.ios.tsx': button }, without('src/Button.test.tsx', 'src/ButtonGroup.ios.tsx')), [], 'files of another name');
+});
+
 test('Java: a member used on a constant of an enum is told', async (t) => {
   const status = 'package shop;\npublic enum Status implements Named {\n  OPEN, PAID { @Override public int rank() { return 2; } };\n  public int code;\n  public int rank() { return 1; }\n  public String label() { return ""; }\n  public Status next() { return PAID; }\n}\n';
   const files = { 'shop/Status.java': status, 'shop/Named.java': 'package shop;\npublic interface Named { default String title() { return ""; } }\n', 'shop/Order.java': 'package shop;\npublic class Order { public enum Kind { NEW; public int rank() { return 1; } } }\n' };

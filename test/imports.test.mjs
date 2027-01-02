@@ -966,3 +966,46 @@ test('Vue, Svelte: a renamed name is told of a component whose script imports it
   assert.match(reason, /src\/Gone\.vue uses src\/Old\.vue, which bob's unmerged version no longer has/);
   assert.doesNotMatch(reason, /NoImport|efault|Field|Each/);
 });
+
+test('React Native: splitting Button.tsx into platform files or recreating Button.tsx stays silent (#1133)', async (t) => {
+  const button = 'export function Button() { return null; }\n';
+  const app = "import { Button } from './Button';\nexport const App = () => <Button />;\n";
+  const { alice, bob, put, sees } = await goSetup(t, {}, { 'package.json': '{ "name": "app" }\n', 'src/Button.tsx': button, 'src/App.tsx': app });
+  const editApp = async () => (await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/App.tsx', session: 'src/App.tsx', toolInput: { old_string: '<Button />', new_string: '<div><Button /></div>' } })).json?.hookSpecificOutput?.additionalContext ?? '';
+
+  // Teammate splits Button.tsx into Button.ios.tsx + Button.android.tsx with the same export: no missing-import warning.
+  const split = { 'src/Button.tsx': null, 'src/Button.ios.tsx': button, 'src/Button.android.tsx': button };
+  await put(bob, split);
+  await sees(alice, split);
+  assert.doesNotMatch(await editApp(), /no longer has|leads nowhere|src\/App\.tsx uses/);
+
+  // Recreating Button.tsx with the same export while the platform files are removed is also silent on missing imports.
+  const back = { 'src/Button.ios.tsx': null, 'src/Button.android.tsx': null, 'src/Button.tsx': button };
+  await put(bob, back);
+  await sees(alice, back);
+  assert.doesNotMatch(await editApp(), /no longer has|leads nowhere|src\/App\.tsx uses/);
+});
+
+test('React Native: replacing a platform file with Button.tsx stays silent, and renaming Button after an edit is told before Stop (#1133)', async (t) => {
+  const button = 'export function Button() { return null; }\n';
+  const app = "import { Button } from './Button';\nexport const App = () => <Button />;\n";
+  {
+    const { alice, bob, put, sees } = await goSetup(t, {}, { 'package.json': '{ "name": "app" }\n', 'src/Button.ios.tsx': button, 'src/Button.android.tsx': button, 'src/App.tsx': app });
+    const merged = { 'src/Button.android.tsx': null, 'src/Button.tsx': button };
+    await put(bob, merged);
+    await sees(alice, merged);
+    const editOut = (await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/App.tsx', session: 'src/App.tsx', toolInput: { old_string: '<Button />', new_string: '<div><Button /></div>' } })).json?.hookSpecificOutput?.additionalContext ?? '';
+    assert.doesNotMatch(editOut, /no longer has|leads nowhere|src\/App\.tsx uses/);
+  }
+  {
+    const { alice, bob, put, sees } = await goSetup(t, {}, { 'package.json': '{ "name": "app" }\n', 'src/Button.ios.tsx': button, 'src/Button.android.tsx': button, 'src/App.tsx': app });
+    await put(alice, { 'src/App.tsx': app.replace('<Button />', '<div><Button /></div>') });
+    const renamed = { 'src/Button.android.tsx': button.replace('Button', 'Press') };
+    await put(bob, renamed);
+    await sees(alice, renamed);
+    const stop = (await alice.hook('Stop')).json?.reason ?? '';
+    assert.match(stop, /Button/);
+    assert.match(stop, /Button\.android\.tsx/);
+    assert.match(stop, /no longer has/);
+  }
+});
