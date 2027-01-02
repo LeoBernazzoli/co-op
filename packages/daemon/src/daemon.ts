@@ -145,6 +145,7 @@ import {
   notePlan,
   notePushed,
   noteRead,
+  noteStanding,
   noteTeam,
   aloneOf,
   noteTrial,
@@ -2414,6 +2415,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return note;
   };
 
+  /** What `s` has yet to hear comes in full at its next call, and what it was told to leave to a teammate at the end of its turn. What is only between main and them is theirs. */
+  const stillStands = (s: LocalSession): string | undefined => {
+    const later = new Set([...unheardBy(s).map(trialKey), ...(s.left ?? [])]);
+    const sides = [...peers.values()].map((peer) => ({
+      user: fromName(peer),
+      clash: [...toldTrial].flatMap(([key, { ours }]) => (key.startsWith(`${peer.clientId}|`) && ours !== 0 && !later.has(key) && isCurrent({ id: `trial|${key}|`, text: '', at: 0, hold: true }) ? key.slice(peer.clientId.length + 1) : [])),
+      blind: peer.code ? [] : peer.lights.flatMap(({ kind, path }) => (kind === 'edit' && s.seen.has(`gate|${path}|${peer.clientId}`) && !s.pendingAck.has(`${path}|${peer.clientId}`) && own.lights.some((light) => light.kind === 'edit' && light.path === path) ? path : [])),
+    }));
+    return noteStanding(sides, [...new Set(stack.adopted(own.branch).map((item) => fromName(peers.get(item.from) ?? item)))]);
+  };
+
   /** Why the relay link is down, when one is configured and the reason is known. */
   const relayProblem = (): string | null => {
     if (!config?.server || relay?.connected) return null;
@@ -2464,7 +2476,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return said.length ? { ...output, systemMessage: said.join('\n') } : output;
   };
 
-  const context = (event: 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit', lines: (string | undefined)[]): object | null => {
+  const context = (event: 'SessionStart' | 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit', lines: (string | undefined)[]): object | null => {
     const text = lines.filter(Boolean).join('\n');
     return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null;
   };
@@ -2669,7 +2681,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // A compaction may have taken it out of the agent's context.
         s.seen.delete('trial-rule');
         if (input.source === 'clear') s.cleared = true;
-        return null;
+        if (input.source !== 'compact') return null;
+        await scanBeforeNews(s, relay?.connected);
+        await isThere();
+        return context('SessionStart', [stillStands(s)]);
       case 'UserPromptSubmit': {
         if (typeof input.prompt === 'string' && !isSystemPrompt(input.prompt)) {
           goOnWithPlan(sessionId, input.prompt, []);

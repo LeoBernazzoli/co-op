@@ -152,6 +152,22 @@ test('a session goes on with the next daemon: the edit it was stopped for goes t
   await bobsNextDaemon(() => writeFileSync(join(bob.clone, '.git', 'coop', 'memory.json'), JSON.stringify({ ...JSON.parse(memory()), sessions: [{ id: 'bob-1', prompt: '', told: 7, heard: [3], left: 'x', pendingAck: {} }] })));
 });
 
+test('after a compaction an agent is told once more, in one short text, what still stands, and is not stopped again', async () => {
+  const compacted = async () => context(await bob.hook('SessionStart', { session: 'bob-1', extra: { source: 'compact' } }));
+  await bob.hook('UserPromptSubmit', { session: 'bob-1', prompt: 'Label the save button' });
+  assert.equal(await compacted(), '', 'who is there was only news');
+  await bobEdits();
+  const said = await compacted();
+  assert.equal(said, `coop: from before the compaction, this still stands:\n- not merging with alice's unmerged version: ${TOOLBAR} (coop merge-check --from alice)\nWhat is still so when you finish goes in your final answer.`);
+  assert.equal((await bob.hook('PreToolUse', { session: 'bob-1', tool: 'Edit', file: TOOLBAR, toolInput: { old_string: line('Save'), new_string: BOBS } })).stdout, '');
+  assert.equal((await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' })).stdout, '');
+
+  writeFileSync(join(alice.clone, TOOLBAR), FILES[TOOLBAR]);
+  await waitFor(async () => (await alice.who()) && !(await lit(bob, 'alice')), { what: 'alice to take it back' });
+  assert.equal(await compacted(), '', 'it ended');
+  assert.match(context(await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' })), /That conflict is gone/);
+});
+
 test('a copy of a session, which has its conversation, hears that a conflict ended', async () => {
   await bobEdits();
   await bob.hook('SessionEnd', { session: 'bob-1' });
