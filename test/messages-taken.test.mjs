@@ -135,8 +135,9 @@ test('no turn ends on a version that does not merge, or on a file that moved awa
   await save('src/cart.ts', true);
   assert.match(await alice.said('Stop', {}), /your src\/cart\.ts does not merge with bob's unmerged version/);
 
-  await alice.hook('UserPromptSubmit', { prompt: 'go on' });
-  await until(await save('src/cart.ts', true), /src\/cart\.ts after you built on it\. It no longer merges|file you built on moved/);
+  // The version before it may have been compared only now: then the prompt's own answer has it.
+  const asked = await alice.said('UserPromptSubmit', { prompt: 'go on' });
+  await until(asked + (await save('src/cart.ts', true)), /src\/cart\.ts after you built on it\. It no longer merges|file you built on moved/);
   rmSync(join(bob.clone, 'src/pay.ts'));
   await bob.put({ 'src/pays.ts': CART });
   await alice.heard(/bob deleted src\/pay\.ts|file you built on moved/);
