@@ -1423,7 +1423,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+c129080c72" : "dev";
+var BUILD = true ? "2.0.9+f1eee53b40" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7210,11 +7210,12 @@ ${state2}`;
     return hits;
   };
   const decisionsReport = async (query) => {
-    const report = { ...link(), now: serverNow(), node: null, decisions: [] };
+    const report = { ...link(), now: serverNow(), node: null, decisions: [], more: 0 };
     head = await headCommit(repo.root);
     let chosen = [...decisions.values()];
     if (query.trim()) {
-      const { node, error } = await resolveNode(query);
+      const { node: here, error } = await resolveNode(query);
+      const node = here ?? chosen.flatMap((d) => [d.node, splitNodeId(d.node).path]).find((known) => known === query.trim());
       if (!node) return { ...report, error };
       report.node = node;
       const { path, symbol } = splitNodeId(node);
@@ -7223,8 +7224,9 @@ ${state2}`;
         return at.path === path && (!symbol || !at.symbol || symbolsOverlap(symbol, at.symbol));
       });
     }
-    chosen.sort((a, b) => a.node.localeCompare(b.node) || b.at - a.at);
-    for (const decision of chosen.slice(0, 200)) report.decisions.push(await listed(decision));
+    chosen.sort((a, b) => b.at - a.at);
+    for (const decision of chosen.splice(0, 200)) report.decisions.push(await listed(decision));
+    report.more = chosen.length;
     return report;
   };
   const sendNote = (to, text2, about) => {
@@ -11074,7 +11076,7 @@ async function listDecisions(args) {
   if (query.trim() && !await decisionGraphReady(daemon, query)) {
     if (!json) throw new Error(GRAPH_NOT_READY);
     const { server, connected, key: key2, relayProblem, now } = await request(daemon, "GET", "/board", void 0, 1e3);
-    console.log(JSON.stringify({ server, connected, key: key2, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    console.log(JSON.stringify({ server, connected, key: key2, relayProblem, now, node: null, decisions: [], more: 0, error: GRAPH_NOT_READY }));
     process.exitCode = 1;
     return;
   }
@@ -11092,10 +11094,13 @@ async function listDecisions(args) {
   }
   const lines = [];
   let node = "";
-  for (const decision of r.decisions) {
+  const shown = r.decisions.slice(0, r.node ? void 0 : MAX_FILES_SHOWN);
+  const more2 = r.decisions.length - shown.length + r.more;
+  for (const decision of shown.sort((a, b) => a.node.localeCompare(b.node) || b.at - a.at)) {
     if (decision.node !== node) lines.push(safeName(node = decision.node));
     lines.push(`  ${decisionLine(decision, r.now)}`);
   }
+  if (more2) lines.push(`... and ${more2} older. All about one file or declaration: coop decisions <file|file#Symbol>`);
   console.log(lines.join("\n"));
 }
 async function view(args) {

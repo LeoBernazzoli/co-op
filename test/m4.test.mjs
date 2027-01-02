@@ -241,6 +241,28 @@ test('decisions are few and lasting: the hourly limit is enforced', async () => 
   assert.match(refused.stderr, /limit reached: 30 decisions per hour/);
 });
 
+test('the list of all decisions ends after the 20 newest with how many are left, and that of one file is whole', async () => {
+  const all = JSON.parse((await alice.coop('decisions', '--json')).stdout).decisions;
+  const README_ONES = all.filter((d) => d.node === README).length;
+  assert.ok(README_ONES > 20 && all.length > README_ONES, 'enough of them, and some older');
+  const list = (await alice.coop('decisions')).stdout.trim().split('\n');
+  assert.equal(list.filter((line) => line.startsWith('  ')).length, 20);
+  assert.ok(list.some((line) => line.includes(`"${all[0].text}"`)), 'the newest is there');
+  assert.equal(list.at(-1), `... and ${all.length - 20} older. All about one file or declaration: coop decisions <file|file#Symbol>`);
+  const one = (await alice.coop('decisions', README)).stdout;
+  assert.equal(one.match(/^ {2}"/gm).length, README_ONES);
+  assert.doesNotMatch(one, /older/);
+});
+
+test('decisions are found by the file they were recorded for, also where only a teammate has it', async () => {
+  const mine = 'src/only-alice.ts';
+  writeFileSync(join(alice.clone, mine), 'export const only = 1;\n');
+  await waitFor(async () => (await alice.coop('decisions', `${mine}#only`)).code === 0, { what: 'her file to be read' });
+  assert.equal((await alice.coop('decide', `${mine}#only`, 'One of a kind.')).code, 0);
+  for (const query of [mine, `${mine}#only`]) assert.match(await listed(bob, query, /kind/), /One of a kind\." \(alice, moments ago; the file is not in this checkout\)/);
+  assert.match((await bob.coop('decisions', 'src/nobody.ts')).stderr, /no file or declaration called/);
+});
+
 test('#831: a decision can name a declaration on the first command after a stop', async () => {
   for (const query of [`${TOOLBAR}#Toolbar`, 'Toolbar']) {
     await alice.stop();

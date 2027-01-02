@@ -664,7 +664,7 @@ async function listDecisions(args: string[]): Promise<void> {
   if (query.trim() && !(await decisionGraphReady(daemon, query))) {
     if (!json) throw new Error(GRAPH_NOT_READY);
     const { server, connected, key, relayProblem, now } = await request<BoardReport>(daemon, 'GET', '/board', undefined, 1_000);
-    console.log(JSON.stringify({ server, connected, key, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    console.log(JSON.stringify({ server, connected, key, relayProblem, now, node: null, decisions: [], more: 0, error: GRAPH_NOT_READY }));
     process.exitCode = 1;
     return;
   }
@@ -682,10 +682,14 @@ async function listDecisions(args: string[]): Promise<void> {
   }
   const lines: string[] = [];
   let node = '';
-  for (const decision of r.decisions) {
+  // Of one file, all: the line at the end leads there.
+  const shown = r.decisions.slice(0, r.node ? undefined : MAX_FILES_SHOWN);
+  const more = r.decisions.length - shown.length + r.more;
+  for (const decision of shown.sort((a, b) => a.node.localeCompare(b.node) || b.at - a.at)) {
     if (decision.node !== node) lines.push(safeName((node = decision.node)));
     lines.push(`  ${decisionLine(decision, r.now)}`);
   }
+  if (more) lines.push(`... and ${more} older. All about one file or declaration: coop decisions <file|file#Symbol>`);
   console.log(lines.join('\n'));
 }
 

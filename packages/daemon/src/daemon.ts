@@ -454,7 +454,10 @@ export interface DecisionsReport extends Link {
   /** The node the question was narrowed to, when one was given. */
   node: string | null;
   error?: string;
+  /** The newest first. */
   decisions: ListedDecision[];
+  /** How many older ones are left out. */
+  more: number;
 }
 
 export interface DecideResult {
@@ -2068,11 +2071,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const decisionsReport = async (query: string): Promise<DecisionsReport> => {
-    const report: DecisionsReport = { ...link(), now: serverNow(), node: null, decisions: [] };
+    const report: DecisionsReport = { ...link(), now: serverNow(), node: null, decisions: [], more: 0 };
     head = await headCommit(repo.root);
     let chosen = [...decisions.values()];
     if (query.trim()) {
-      const { node, error } = await resolveNode(query);
+      const { node: here, error } = await resolveNode(query);
+      // It may be about a file that only a teammate has, or that is here no more.
+      const node = here ?? chosen.flatMap((d) => [d.node, splitNodeId(d.node).path]).find((known) => known === query.trim());
       if (!node) return { ...report, error };
       report.node = node;
       const { path, symbol } = splitNodeId(node);
@@ -2081,8 +2086,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return at.path === path && (!symbol || !at.symbol || symbolsOverlap(symbol, at.symbol));
       });
     }
-    chosen.sort((a, b) => a.node.localeCompare(b.node) || b.at - a.at);
-    for (const decision of chosen.slice(0, 200)) report.decisions.push(await listed(decision));
+    chosen.sort((a, b) => b.at - a.at);
+    for (const decision of chosen.splice(0, 200)) report.decisions.push(await listed(decision));
+    report.more = chosen.length;
     return report;
   };
 
