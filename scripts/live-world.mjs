@@ -3,12 +3,21 @@
 // keeps the relay running until interrupted.
 //
 //   node scripts/live-world.mjs
+import './check-node.mjs';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { COOP, makeWorld, run, startRelay } from '../test/helpers.mjs';
+import { COOP, makeWorld, removeTree, run, SERVER, startRelay } from '../test/helpers.mjs';
 
 const TOKEN = 'live-token';
 
-const world = await makeWorld(
+if (!existsSync(SERVER)) {
+  console.error('The relay has not been built. Run npm run build first.');
+  process.exit(1);
+}
+
+const makePlayground = () => makeWorld(
   {
     'README.md': '# Notes app\n\nA tiny notes app used to try co-op.\n',
     'src/Toolbar.tsx':
@@ -37,12 +46,53 @@ const world = await makeWorld(
   },
   ['alice', 'bob'],
 );
-const relay = await startRelay(world.dir, TOKEN);
 
-const claude = (name) =>
-  `cd "${world.clones[name]}" && COOP_SERVER=${relay.url} COOP_TOKEN=${TOKEN} COOP_USER=${name} COOP_SHARE_CODE=true ` +
-  `claude --plugin-dir "${join(import.meta.dirname, '..', 'plugin')}" --allowedTools "Bash(coop:*)" "Bash(git add:*)" "Bash(git commit:*)" "Bash(git fetch:*)"`;
-console.log(`
+// Wait for any git or relay that is starting before removing the folder it is working in.
+const stopped = new AbortController();
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => stopped.abort());
+process.stdout.on('error', () => stopped.abort()); // the terminal or pipe closed
+
+// Even if makeWorld fails halfway through, we know where to clean up.
+const temp = mkdtempSync(join(realpathSync(tmpdir()), 'coop-playground-'));
+Object.assign(process.env, { TMPDIR: temp, TEMP: temp, TMP: temp });
+let world;
+let relay;
+try {
+  world = await makePlayground();
+  if (!stopped.signal.aborted) relay = await startRelay(world.dir, TOKEN);
+  if (!stopped.signal.aborted) {
+    // startRelay checks for 'close'. The process may already have exited with its output still open.
+    if (relay.child.exitCode !== null || relay.child.signalCode) throw new Error('the relay ended as it started');
+    ready(world, relay);
+    await Promise.race([once(stopped.signal, 'abort'), once(relay.child, 'close')]);
+  }
+} catch (error) {
+  if (!stopped.signal.aborted) {
+    console.error(`The playground could not start: ${error.message}`);
+    process.exitCode = 1;
+  }
+} finally {
+  try {
+    if (relay) {
+      for (const clone of Object.values(world.clones)) await run(process.execPath, [COOP, 'stop'], { cwd: clone });
+    }
+  } finally {
+    await relay?.stop();
+    removeTree(temp);
+  }
+}
+
+function ready(world, relay) {
+  // The rules are for both shells on Windows: Claude Code runs commands in PowerShell there, and a `Bash(...)` rule does not count for those (#679).
+  const allowed = ['coop:*', 'git add:*', 'git commit:*', 'git fetch:*'];
+  const plugin = join(import.meta.dirname, '..', 'plugin');
+  const claude = (name) =>
+    process.platform === 'win32'
+      ? `cd "${world.clones[name]}"; $env:COOP_SERVER='${relay.url}'; $env:COOP_TOKEN='${TOKEN}'; $env:COOP_USER='${name}'; $env:COOP_SHARE_CODE='true'; ` +
+        `claude --plugin-dir "${plugin}" --allowedTools ${allowed.flatMap((rule) => [`"Bash(${rule})"`, `"PowerShell(${rule})"`]).join(' ')}`
+      : `cd "${world.clones[name]}" && COOP_SERVER=${relay.url} COOP_TOKEN=${TOKEN} COOP_USER=${name} COOP_SHARE_CODE=true ` +
+        `claude --plugin-dir "${plugin}" --allowedTools ${allowed.map((rule) => `"Bash(${rule})"`).join(' ')}`;
+  console.log(`
 The playground is ready. Leave this running; Ctrl-C deletes it.
 
 1. In a second terminal, be Alice:
@@ -75,15 +125,4 @@ git -C "${world.clones.bob}" push origin feat/bob:main
 
    The second branch now merges without a conflict, with both features in it.
 `);
-
-const stop = async () => {
-  // The daemons of the clones, the relay, then the repository and its clones in the temporary folder.
-  for (const clone of Object.values(world.clones)) await run(process.execPath, [COOP, 'stop'], { cwd: clone });
-  await relay.stop();
-  world.cleanup();
-  process.exit(0);
-};
-process.on('SIGINT', stop);
-process.on('SIGTERM', stop);
-process.on('SIGHUP', stop); // its terminal window was closed
-setInterval(() => {}, 60_000);
+}

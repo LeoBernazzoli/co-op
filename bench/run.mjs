@@ -601,7 +601,8 @@ const COOP_COMMAND = /(?:^|[\s;&|(`])coop\s+[a-z]/;
 /**
  * What co-op did in one session, from the plugin's hook trace. Each line is
  * `{ at, input, output, env }`: the hook input Claude Code sent, and what
- * co-op answered (null when it had nothing to say).
+ * co-op answered (null when it had nothing to say). One with `unanswered`, the
+ * reason why co-op could not answer, is left out.
  */
 export function summarizeCoopTrace(text, user, clone = '') {
   const block = emptyCoopBlock(user);
@@ -615,6 +616,7 @@ export function summarizeCoopTrace(text, user, clone = '') {
     } catch {
       continue;
     }
+    if (entry?.unanswered) continue;
     const input = entry?.input ?? {};
     const event = input.hook_event_name ?? 'unknown';
     const where = { at: entry.at ?? null, event, tool: input.tool_name ?? null, file: relative(input.tool_input?.file_path ?? input.tool_input?.notebook_path) };

@@ -95,7 +95,7 @@ With co-op the job was between 17% cheaper and 6% dearer, and between 57 seconds
 
 With five agents at once, in three runs, each with a newer build, 4, 4 and all 5 branches merged without a conflict.
 
-This was in December 2026, before version 1.5: 2.0 has not been measured. [Numbers and raw reports](bench/README.md#results-so-far).
+This was in December 2026, before version 1.5: 2.x has not been measured. [Numbers and raw reports](bench/README.md#results-so-far).
 
 ## Try it alone
 
@@ -105,6 +105,8 @@ This was in December 2026, before version 1.5: 2.0 has not been measured. [Numbe
 git clone --depth 1 https://github.com/LeoBernazzoli/co-op.git && cd co-op && npm install && node scripts/demo.mjs
 ```
 
+On Windows, use Git Bash or Command Prompt: the PowerShell that comes with Windows does not know `&&`.
+
 Two people change the same line, first with git alone, then with co-op: the stop, `coop adopt`, `coop restack` and the merge. The two edits are scripted, the rest is real. After the download it takes about 15 seconds, in a temporary folder that it deletes.
 
 **Then play both people**, with Claude Code, in the same folder:
@@ -113,7 +115,7 @@ Two people change the same line, first with git alone, then with co-op: the stop
 npm run build && node scripts/live-world.mjs
 ```
 
-It makes a tiny repository and prints what to paste into two more terminals (on Windows, Git Bash). You play both people, on your own Claude account. Nothing is installed in your Claude Code, and Ctrl-C deletes the playground.
+It makes a tiny repository and prints what to paste into two more terminals (on Windows, PowerShell). You play both people, on your own Claude account. Nothing is installed in your Claude Code, and Ctrl-C deletes the playground.
 
 ## Set it up
 
@@ -176,7 +178,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
    exec env COOP_AGENT=Codex "$(ls -td "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
-5. In this repository, create .codex/rules/coop.rules with this line:
+5. Run `git fetch`. If .codex/rules/coop.rules is on origin/main but not here, skip this step and tell me to run `git pull`. If it is in neither, create it with this line, and tell me to commit it and push it to main, so that my teammates get the rule too:
    prefix_rule(pattern=["coop"], decision="allow")
 6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to quit and start Codex again here, to trust this repository if asked, to open `/hooks` and trust co-op's hooks, and then to ask you for `coop status`: it should say "relay: connected".
 ```
@@ -192,7 +194,7 @@ co-op sends this to your team's relay. There is no co-op cloud.
 ![Your machine, your team's relay and a teammate. Always, and your plan, tasks and prompt unless you switch it off: lines run from your machine through the relay to the teammate. When a teammate's agent asks: the files you have changed go the same way, and the relay stores none. Never: files you have not changed, or named like secrets, such as .env. Those lines end inside your machine.](docs/images/privacy.svg)
 
 - **Always:** your name, branch names, commit ids, whose work you build on, the names of the files and functions you changed, and your agent's notes and [decisions](docs/guide.md#decisions) for the team.
-- **Unless you [switch it off](docs/guide.md#settings):** your plan, tasks and up to 200 characters of your current prompt.
+- **Unless you [switch it off](docs/guide.md#settings):** your plan, tasks and up to 200 characters of your current prompt (after a short one like "go on", also of the one it goes on with).
 - **When a teammate's agent asks:** the files you have changed. The relay stores none. The prompts above turn this on (`share_code`): without it, no edit is tried against your files.
 - **Never:** files you have not changed, and those [whose names say they hold secrets](docs/guide.md#files-whose-name-says-they-hold-secrets), such as `.env`. A password inside another changed file does go along.
 
@@ -207,6 +209,10 @@ The relay first, on its machine:
 ```bash
 cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install
 ```
+
+If the relay runs in a container, use the commands in [The relay in a container](docs/guide.md#the-relay-in-a-container) instead of the service command above.
+
+On Windows, run this in Git Bash without the last command, `install`, and then [update the relay's task](docs/guide.md#on-each-system).
 
 Then each person runs these and starts Claude Code again ([other agents](docs/guide.md#updating-going-back-and-removing)):
 
@@ -224,4 +230,6 @@ claude plugin marketplace remove coop
 
 [Removing the relay, older versions, what stays on your disk](docs/guide.md#updating-going-back-and-removing).
 
-This is co-op 2.0, under the [MIT license](LICENSE). Tell us [what breaks](https://github.com/LeoBernazzoli/co-op/issues), or [send a change](CONTRIBUTING.md).
+This is co-op 2.1, under the [MIT license](LICENSE). Tell us [what breaks](https://github.com/LeoBernazzoli/co-op/issues), or [send a change](CONTRIBUTING.md).
+
+If co-op saved you a merge conflict, a star helps other teams find it.

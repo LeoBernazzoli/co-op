@@ -62,12 +62,13 @@ export interface RunningServer {
 }
 
 declare const __COOP_BUILD__: string | undefined;
-const BUILD = typeof __COOP_BUILD__ === 'string' ? __COOP_BUILD__ : 'dev';
+export const BUILD = typeof __COOP_BUILD__ === 'string' ? __COOP_BUILD__ : 'dev';
 
 const HELLO_TIMEOUT_MS = 5_000;
 const LIVENESS_MS = 30_000;
 /** How often a running relay looks for people removed by a command. */
 const REMOVED_MS = 1_000;
+const MOVED = 'this repository has moved: update the remote in this clone';
 const SWEEP_MS = 5 * 60_000;
 const HOUR_MS = 3_600_000;
 /** A checkout the relay does not know gets the notes to everyone of this long; the ones to its user, all that are kept. */
@@ -485,7 +486,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     let name: string | undefined;
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
-    let second = 0;
+    let second = -Infinity;
     let said = 0;
     /** Its requests for code that wait for an answer: the id, and the checkout that was asked. */
     const asked = new Map<string, string>();
@@ -531,6 +532,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       if (options.token && !sameSecret(token, options.token)) return fail('auth', 'wrong team token');
       const refused = access && refusal(person, msg.room);
       if (refused) return fail(...refused);
+      if (people.moved(msg.room)) return fail('repository', MOVED);
       const user = person?.name ?? sanitizeUser(msg.user);
       if (typeof msg.clientId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(msg.clientId)) return fail('client', 'bad client id');
       if (!user) return fail('user', 'missing user name');
@@ -593,12 +595,17 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         });
       }
 
+      const everyone = fields.to === '@all';
+      // The same answer for a name that is invited to another repository only: one board does not learn who is on another.
+      if (me.access && !everyone && !people.invitedTo(fields.to, me.room)) {
+        return send(ws, { t: 'sent', id: fields.id, online: 0, error: `nobody called "${fields.to}" was invited to this repository` });
+      }
+
       const note: Note = { ...fields, from: me.user, fromClientId: me.clientId, at: now };
       if (!store.addNote(me.room, note)) return send(ws, { t: 'sent', id: fields.id, online: 0, error: 'duplicate note id' });
       noteTimes.set(limitKey, [...recent, now]);
 
       let online = 0;
-      const everyone = note.to === '@all';
       for (const [clientId, peer] of rooms.get(me.room) ?? []) {
         if (clientId === me.clientId) continue;
         if (!everyone && nameKey(peer.user) !== nameKey(note.to)) continue;
@@ -777,14 +784,17 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   // Kept until a check ends well: one that failed is made again, or a removed person would stay connected.
   let unchecked = false;
   const removed = setInterval(guarded('the check for removed people', () => {
-    if (options.token) return;
     unchecked = people.changed() || unchecked;
-    if (!unchecked || !closed()) return;
+    if (!unchecked) return;
+    const checkInvites = !options.token && closed();
     for (const [room, peers] of rooms) {
+      const moved = people.moved(room);
+      if (!moved && !checkInvites) continue;
       for (const { ws, access } of peers.values()) {
-        const refused = refusal(access ? people.find(access) : null, room);
-        if (!refused) continue;
-        send(ws, { t: 'error', code: refused[0], message: refused[1], reason: refused[2] });
+        const refused = checkInvites ? refusal(access ? people.find(access) : null, room) : null;
+        if (!refused && !moved) continue;
+        if (refused) send(ws, { t: 'error', code: refused[0], message: refused[1], reason: refused[2] });
+        else send(ws, { t: 'error', code: 'repository', message: MOVED });
         ws.close(4003, 'access removed');
         // One that does not answer the close is not left on the board as connected.
         setTimeout(() => ws.terminate(), 1_000).unref();

@@ -9,13 +9,15 @@ import { createRequire } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { fromOpenCode } from '../packages/daemon/src/translate.ts';
+import { fromOpenCode, translate } from '../packages/daemon/src/translate.ts';
 import { COOP, developer, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'opencode-token';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const lines = (name) => Array.from({ length: 12 }, (_, i) => `export const ${name}${i} = ${i};\n`).join('');
 const FILES = Object.fromEntries(['one', 'two', 'three', 'four', 'five', 'six'].map((name) => [`src/${name}.ts`, lines(name)]));
+// With a space at the end of two lines, which an agent leaves out.
+FILES['src/seven.ts'] = lines('seven').replace(/(seven[49] = \d;)/g, '$1 ');
 
 let world;
 let relay;
@@ -125,6 +127,7 @@ test('every way OpenCode has to write a file is checked, in Code Mode too', asyn
   const patchText = ['*** Begin Patch', '*** Update File: src/two.ts', '@@', '-export const two5 = 5;', '+export const two5 = 55;', '*** End Patch'].join('\n');
   assert.match(await host.call('patch', { patchText }), /two5 = 500;/);
   assert.equal(await host.call('patch', { patchText }), null, 'once');
+  assert.match(await host.call('patch', { patchText: `cat <<'EOF'\n${patchText.replace('= 55;', '= 56;')}\nEOF` }), /two5 = 500;/, 'in a heredoc');
   assert.match(await host.call('write', { path: at('src/three.ts'), content: lines('three').replace('three5 = 5;', 'three5 = 55;') }), /three5 = 500;/);
   await host.step('main');
   assert.match(await host.call('edit', change('four', 5, 55), { codemode: true }), /four5 = 500;/);
@@ -173,6 +176,57 @@ test("OpenCode's arguments become Claude Code's", () => {
   assert.doesNotMatch(as('read', { path: '~/a.ts' })[1].file_path, /~/);
   const claudes = { hook_event_name: 'PreToolUse', tool_name: 'Edit' };
   assert.equal(fromOpenCode(claudes), claudes);
+});
+
+test('an edit whose old text differs in quotes, dashes, spaces or line ends is judged by the lines it changes (#861)', async () => {
+  const folder = mkdtempSync(join(world.dir, 'loose-'));
+  const old = (text, oldString, { event = 'PreToolUse', replaceAll } = {}) => {
+    writeFileSync(join(folder, 'a.ts'), text);
+    return fromOpenCode({ agent: 'opencode', hook_event_name: event, cwd: folder, tool_name: 'edit', tool_input: { path: 'a.ts', oldString, newString: 'x', replaceAll } }).tool_input.old_string;
+  };
+  const text = 'const a = 1; \nconst b = \u20182\u2019;\nconst c = "3\u20134";\nconst\u00a0d = 5;\n';
+  for (const [asked, found] of [
+    ['const a = 1; \n', 'const a = 1; \n'],
+    ["b = '2';", 'b = \u20182\u2019;'],
+    ['c = "3-4";\nconst d', 'c = "3\u20134";\nconst\u00a0d'],
+    ['const a = 1;\nconst b', 'const a = 1;\nconst b'],
+    ["const a = 1;\nconst b = '2';", 'const a = 1; \nconst b = \u20182\u2019;'],
+    ["const a = 1;\nconst b = '2';\n", 'const a = 1; \nconst b = \u20182\u2019;\n'],
+    ['const d = 5;  ', 'const\u00a0d = 5;'],
+    [' const a = 1;\nconst b', ' const a = 1;\nconst b'],
+  ]) {
+    assert.equal(old(text, asked), found, asked);
+    assert.equal(old(text.replaceAll('\n', '\r\n'), asked), found, `${asked}, in a file with CRLF`);
+  }
+  assert.equal(old("b = \u20182\u2019;\nb = '2';\n", "b = '2';"), "b = '2';", 'the exact text, also after a looser match');
+  assert.equal(old('a = 1;', 'a = 1; \n'), 'a = 1; \n', 'no line end to replace');
+  assert.equal(old('b = \u20182\u2019;\n', "  b = '2';"), "  b = '2';", 'other spaces at the start: OpenCode does not find it');
+  // What is found has to be the only such place, or the wrong lines would be judged.
+  assert.equal(old('b = \u20182\u2019;\nb = \u20182\u2019;\n', "b = '2';"), "b = '2';", 'twice, which OpenCode refuses');
+  assert.equal(old('b = \u20182\u2019;\nb = \u20182\u2019;\n', "b = '2';", { replaceAll: true }), 'b = \u20182\u2019;');
+  assert.equal(old('b = \u20182\u2019;\nb = \u201b2\u2019;\n', "b = '2';", { replaceAll: true }), "b = '2';", 'two spellings');
+  assert.equal(old('max = 1;\nx = 1;\n', 'x = 1;  '), 'x = 1;  ', 'also within another line');
+  assert.equal(old(text, "b = '2';", { event: 'PostToolUse' }), "b = '2';");
+
+  await edit('seven');
+  const pair = (n, to) => ({ path: 'src/seven.ts', oldString: `seven${n} = ${n};\nexport const seven${n + 1} = ${n + 1};`, newString: `seven${n} = ${n};\nexport const seven${n + 1} = ${to};` });
+  const whole = (input) => ({ ...input, oldString: `export const ${input.oldString}`, newString: `export const ${input.newString}` });
+  assert.equal(await host.call('edit', whole(pair(9, 99))), null, 'away from their change it goes through');
+  assert.match(await host.call('edit', whole(pair(4, 55))), /stop before editing src\/seven\.ts[\s\S]*seven5 = 500;/);
+});
+
+test('a patch in a heredoc is read as the patch without it (#786)', () => {
+  const read = (patchText) => translate(fromOpenCode({ agent: 'opencode', hook_event_name: 'PreToolUse', cwd: world.dir, tool_name: 'patch', tool_input: { patchText } }), world.dir);
+  const patch = ['*** Begin Patch', '*** Add File: a.ts', '+export const a = 1;', '+EOF', '*** End Patch'].join('\n');
+  const plain = read(patch);
+  assert.equal(plain.length, 1);
+  for (const [first, last] of [['<<EOF', 'EOF'], ["<<'EOF'", 'EOF'], ["cat <<'EOF'", 'EOF'], ['cat <<EOF', 'EOF'], ['<<PATCH', 'PATCH'], ['<<"END"', 'END']]) {
+    assert.deepEqual(read(`${first}\n${patch}\n${last}\n`), plain, first);
+    assert.deepEqual(read(`${first}\n${patch}\n${last}`.replaceAll('\n', '\r\n')), plain, `${first}, with CRLF`);
+  }
+  for (const [first, last] of [["cat <<'EOF'", 'END'], ['<<PATCH', 'EOF'], ['<<PATCH', 'A PATCH'], ['<<"END\'', 'END'], ['tee <<EOF', 'EOF'], ['cat <<EOF', '']]) {
+    assert.deepEqual(read(`${first}\n${patch}\n${last}`), [], `${first} ... ${last}`);
+  }
 });
 
 test('without Node.js, or with a program that says nonsense, every call goes through', async () => {

@@ -337,7 +337,70 @@ test('two who both undid their change and made it again at the same moment are t
   await refused(alice, 'bob', "'s checkout is offline");
   await w.relay.stop();
   await waitFor(async () => !(await alice.who()).connected, { what: 'alice to be offline' });
-  assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).stderr.trim(), `coop: not connected to the relay. ${again}`);
+  assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).stderr.trim(), `coop: not connected to the relay (coop status says why). ${again}`);
+});
+
+test('a conflict that ended while the change was undone here too is told again when both make theirs again, and one that did not end is not', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const make = ({ name }) => FILES[LIST].replace('third', `thirdOf${name}`);
+  /** Undone by a command: no hook tries the file. The other one's co-op looks at its own files before that, and not again once it is gone. */
+  const undo = async (dev, other) => {
+    let undone = false;
+    await waitFor(async () => {
+      const { peers } = await other.who();
+      if (undone) return peers.every((peer) => !peer.lights.length);
+      undone = true;
+      writeFileSync(join(dev.clone, LIST), FILES[LIST]);
+      await dev.who();
+    }, { what: `${dev.name}'s change off the board` });
+  };
+  // His is back on the board before hers, and his agent makes no call until both are: nothing has told it what happened in between.
+  const again = async () => {
+    writeFileSync(join(bob.clone, LIST), make(bob));
+    await bob.who();
+    await w.write(alice, LIST, make(alice));
+    await waitFor(async () => /src\/list\.ts as you have it now would not merge with alice's/.test(await said(bob)), { what: 'bob to hear of it' });
+  };
+  await again();
+  // When he undid his last, word that hers went still waited for him, and the new conflict takes its place. When he undid his first, there was no such word.
+  for (const [first, second] of [[alice, bob], [bob, alice]]) {
+    await undo(first, second);
+    await undo(second, first);
+    await again();
+  }
+
+  // His is not undone while another branch is checked out, or in the middle of a rebase: what he heard of it holds.
+  const g = (...args) => git(bob.clone, ...args);
+  const silent = async () => {
+    assert.equal((await bob.hook('Stop')).json, null);
+    assert.match((await bob.coop('merge-check', LIST)).stdout, /src\/list\.ts with alice's unmerged version: 1 conflict/);
+  };
+  await g('commit', '-q', '--allow-empty', '-m', 'empty');
+  await w.commit(bob);
+  for (const [leave, back] of [
+    [() => g('checkout', '-q', 'main'), () => g('checkout', '-q', 'feat/bob')],
+    [() => assert.rejects(g('rebase', '-q', '--force-rebase', '--keep-empty', '--exec', 'false', 'main')), () => g('rebase', '--abort')],
+  ]) {
+    await leave();
+    assert.equal(w.read(bob, LIST), FILES[LIST]);
+    await bob.who();
+    await undo(alice, bob);
+    await w.write(alice, LIST, make(alice));
+    await back();
+    await silent();
+  }
+  // Nor while it is in a stash and hers stands, whatever he hears of on another branch.
+  await g('reset', '-q', 'HEAD~1');
+  await g('stash', '-q');
+  await bob.who();
+  await g('checkout', '-q', '-b', 'feat/other');
+  await w.write(bob, LIST, FILES[LIST].replace('third', 'thirdOfBoth'));
+  await said(bob);
+  await w.commit(bob);
+  await g('checkout', '-q', 'feat/bob');
+  await g('stash', 'pop', '-q');
+  await silent();
 });
 
 test('an edit made again after a coop adopt that found nothing to take is a first try: stopped where it conflicts, and at most three times (#639)', async (t) => {
@@ -385,6 +448,7 @@ test('a deletion that was taken, and that she took back: restack says that this 
   const { alice, bob, carol } = w;
   await w.write(alice, HELP, 'export const help = 2\n');
   rmSync(join(alice.clone, NOTE));
+  await alice.who(); // no hook told her co-op: by itself it looks every 20 seconds
   for (const dev of [bob, carol]) await waitFor(async () => (await dev.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === NOTE)), { what: "alice's deletion" });
   for (const dev of [bob, carol]) {
     await w.adopt(dev, '--all', '--from', 'alice');
@@ -398,6 +462,7 @@ test('a deletion that was taken, and that she took back: restack says that this 
   assert.match(early, /1 file still waits for the other branch\./);
   assert.doesNotMatch(early, /Landing your branch deletes/);
   await git(alice.clone, 'checkout', '-q', '--', NOTE);
+  await alice.who();
   await waitFor(async () => !(await carol.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === NOTE)), { what: 'alice to have the file again' });
   const { stdout } = await carol.coop('restack');
   assert.doesNotMatch(stdout, /still wait/);
@@ -408,4 +473,79 @@ test('a deletion that was taken, and that she took back: restack says that this 
   await git(carol.clone, ...keep[1].split(' '));
   await git(carol.clone, 'commit', '-qm', 'keep');
   assert.equal(await git(carol.clone, 'diff', 'origin/main', 'HEAD'), '');
+});
+
+for (const again of ['a newer version', 'the same version']) test(`${again} taken after a revert, and undone by git reset --hard: coop diff shows the same as before it, and no line of hers as deleted here (#911)`, async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  const HERS = FILES[LIST].replace('  third,\n', '  third,\n  hers,\n  alsoHers,\n');
+  await w.write(alice, LIST, HERS);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  const taken = (await g('rev-parse', 'HEAD')).trim();
+  await g('revert', '--no-edit', 'HEAD');
+  assert.deepEqual(await w.stack(bob), {}, 'reverted');
+  const his = FILES[LIST].replace('  fifth,\n', '');
+  await w.write(bob, LIST, his);
+  await w.commit(bob);
+  assert.deepEqual(await w.own(bob), ['-  fifth,']);
+
+  if (again === 'a newer version') await w.write(alice, LIST, HERS.replace('  first,\n', '  first,\n  newer,\n'));
+  await w.adopt(bob, LIST, '--from', 'alice');
+  assert.deepEqual(await w.own(bob), ['-  fifth,'], 'taken');
+  await g('reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), ['-  fifth,'], 'undone');
+  assert.deepEqual(await w.stack(bob), {});
+  // Also once he goes on from there, and with a new daemon.
+  await w.write(bob, LIST, his.replace('  first,\n', ''));
+  await bob.stop();
+  assert.deepEqual(await w.own(bob), ['-  first,', '-  fifth,']);
+
+  // Her first version comes back, and this time he takes her lines out himself.
+  await g('checkout', '-q', taken, '--', LIST);
+  assert.deepEqual(await w.stack(bob), { alice: [LIST] }, 'back');
+  await w.write(bob, LIST, FILES[LIST].replace('  second,\n', ''));
+  assert.deepEqual(await w.own(bob), ['-  second,', '-  hers,', '-  alsoHers,']);
+});
+
+test('more lines of his own than of hers, written after hers were undone, then a newer version taken and undone by git reset --hard: coop diff shows only his, and the restack keeps hers (#1233)', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  const WITHOUT = FILES[LIST].replace('  fifth,\n', '');
+  const his = (text) => text.replace('  first,\n', '  first,\n  his,\n  alsoHis,\n  hisToo,\n');
+  const hers = WITHOUT.replace('  second,\n', '  second,\n  hers,\n');
+  await w.write(alice, LIST, hers);
+  await w.commit(alice);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  await g('checkout', '-q', 'origin/main', '--', LIST);
+  assert.deepEqual(await w.stack(bob), {}, 'put back as main has it');
+  // Both take the same line out: with her version as the base of the merge, only her own line would go.
+  await w.write(bob, LIST, his(WITHOUT));
+  await w.commit(bob);
+  const OWN = ['+  his,', '+  alsoHis,', '+  hisToo,', '-  fifth,'];
+  assert.deepEqual(await w.own(bob), OWN);
+
+  await w.write(alice, LIST, hers.replace('  hers,\n', '  hers,\n  newer,\n'));
+  await w.adopt(bob, LIST, '--from', 'alice');
+  // With only a part of hers left, a stash brings it back as hers all the same.
+  await w.write(bob, LIST, his(WITHOUT.replace('  second,\n', '  second,\n  newer,\n')));
+  assert.deepEqual(await w.own(bob), [...OWN.slice(0, 3), '-  hers,'], 'taken');
+  await g('stash', '-q');
+  assert.deepEqual(await w.own(bob), OWN, 'stashed');
+  await g('stash', 'pop', '-q');
+  assert.deepEqual(await w.own(bob), [...OWN.slice(0, 3), '-  hers,'], 'popped');
+  await g('reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), OWN, 'undone');
+  // Also with a new daemon.
+  await bob.stop();
+  assert.deepEqual(await w.own(bob), OWN);
+  assert.deepEqual(await w.stack(bob), {});
+
+  await w.land(alice);
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(bob, LIST), his(hers), 'as git merges it');
 });

@@ -4,13 +4,26 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync, spawn } from 'node:child_process';
 import fs, { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const COOP = join(ROOT, 'plugin', 'dist', 'coop.mjs');
 export const SERVER = join(ROOT, 'packages', 'server', 'dist', 'coop-server.cjs');
+
+// Whoever runs the tests can be an agent that co-op knows by a variable, or use co-op themselves: neither must reach what a test starts (#742).
+// What one sets for the tests on purpose stays: a seed, a wait, a trace.
+for (const name of Object.keys(process.env)) {
+  if (/^(CLAUDE|CODEX|CURSOR|COPILOT|OPENCODE|ANTIGRAVITY|DROID|DEVIN|GROK|COOP_(?!\w+_MS$|RANDOM_SEED$|TRACE$|DEBUG$))/i.test(name)) delete process.env[name];
+}
+const { HOME, USERPROFILE, GIT_CONFIG_GLOBAL } = process.env;
+process.env.GIT_CONFIG_GLOBAL ??= join(HOME ?? homedir(), '.gitconfig');
+// A home folder without a .coop. Not a new one: on Windows a daemon works in it, and nobody could delete it until that has ended.
+const NO_COOP = join(ROOT, 'test', 'fixtures');
+process.env.HOME = process.env.USERPROFILE = NO_COOP;
+/** What never starts co-op keeps its settings and its caches, unless a test has set a home folder itself. */
+const homeOf = (command) => (process.env.HOME === NO_COOP && /^(git|go|np[mx]|python3)$/.test(command) ? { HOME, USERPROFILE, GIT_CONFIG_GLOBAL } : {});
 
 // Apple's /usr/bin/git looks up the real git at every call, which takes three times as long as the call: the tests start the real one.
 if (process.platform === 'darwin') process.env.PATH = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim() + delimiter + process.env.PATH;
@@ -37,7 +50,7 @@ if (process.platform === 'win32') {
 
 export function run(command, args, { cwd, env, input } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd, env: { ...process.env, ...homeOf(command), ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => (stdout += chunk));
@@ -71,6 +84,14 @@ export async function waitFor(check, { timeoutMs = 20_000, what = 'condition' } 
   }
 }
 
+/** End `child` and wait until it is gone. One that a signal ended already has no exit code. */
+export const endProcess = (child) =>
+  new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode) return resolve();
+    child.once('exit', () => resolve());
+    child.kill('SIGTERM');
+  });
+
 /** Start the relay on a free port, or on `port`, with `env` added to its environment; with `tls: { cert, key }` (two PEM files) it speaks wss:// on `localhost`. */
 export async function startRelay(dir, token, { tls, port: wanted = 0, env } = {}) {
   const extra = tls ? ['--tls-cert', tls.cert, '--tls-key', tls.key] : [];
@@ -98,12 +119,7 @@ export async function startRelay(dir, token, { tls, port: wanted = 0, env } = {}
     port,
     output: () => output,
     child,
-    stop: () =>
-      new Promise((resolve) => {
-        if (child.exitCode !== null || child.signalCode) return resolve();
-        child.once('exit', () => resolve());
-        child.kill('SIGTERM');
-      }),
+    stop: () => endProcess(child),
   };
 }
 
@@ -114,7 +130,7 @@ export async function startRelay(dir, token, { tls, port: wanted = 0, env } = {}
  * that git otherwise starts after every commit, merge and fetch, and without
  * signatures: nobody has a key of these people.
  */
-export const CLONE = ['clone', '--quiet', '-c', 'core.autocrlf=false', '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false'];
+export const CLONE = ['clone', '--quiet', '-c', 'core.autocrlf=false', '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false', '-c', 'core.excludesFile='];
 
 /**
  * An origin with one commit on main, and one clone per name, each on its own
@@ -131,7 +147,7 @@ export async function makeWorld(files, names) {
     mkdirSync(dirname(join(seed, path)), { recursive: true });
     writeFileSync(join(seed, path), content);
   }
-  const inOrigin = ['--git-dir', origin, '--work-tree', seed, '-c', 'core.autocrlf=false', '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false'];
+  const inOrigin = ['--git-dir', origin, '--work-tree', seed, '-c', 'core.autocrlf=false', '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false', '-c', 'core.excludesFile='];
   await git(seed, ...inOrigin, 'add', '-A');
   await git(seed, ...inOrigin, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid', 'commit', '--quiet', '-m', 'initial');
   removeTree(seed);
@@ -146,6 +162,12 @@ export async function makeWorld(files, names) {
     clones[name] = clone;
   }
   return { dir, clones, cleanup: () => removeTree(dir) };
+}
+
+/** Gives a checkout its id before co-op makes one at random: of two who wrote the same lines, the one with the lower id is told to build on the other (#910). */
+export function giveId(clone, id) {
+  mkdirSync(join(clone, '.git', 'coop'), { recursive: true });
+  writeFileSync(join(clone, '.git', 'coop', 'client-id'), id);
 }
 
 /**

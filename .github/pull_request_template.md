@@ -12,6 +12,6 @@ Closes #
 
 ## Checklist
 
-- [ ] `npm run typecheck` and `npm test` pass
+- [ ] `npm run typecheck` and the tests that concern this change pass (the checks run all of them)
 - [ ] `plugin/dist/` rebuilt with `npm run build` and committed
 - [ ] README.md and docs/guide.md still describe what co-op does (known problems go in issues, not in the docs)

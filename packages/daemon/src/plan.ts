@@ -4,8 +4,17 @@ import { LIMITS, type PlanTask } from '@coop/protocol';
 
 const status = (value: unknown): PlanTask['status'] => (value === 'completed' || value === 'in_progress' ? value : 'pending');
 
-/** An invite in what an agent or its user writes goes on without its secret: to the team, and into the files co-op keeps. Also with `_` or `-` right after it, as in Markdown's `_italics_`. */
-export const withoutSecret = (text: string): string => text.replace(/#[\w-]{43}(?=[_-]*(?![\w-]))/g, '#…');
+/** What an invite's secret follows: the # of its line, also as an address encodes it, or the name of its setting. With a few breaks in it, which the settings leave out too (#688), only after the line's: after a space # is a heading. Also with `_` or `-` right after it, as in Markdown's `_italics_`. */
+const INVITE = /(#|%23|(?:COOP_TOKEN|team_token)["'`]?[\s:=]+["'`]?)(?:[\w-]{43}|(?<=[^\s#]#|%23)(?:\s*[\w-]){43})(?=[_-]*(?![\w-]))/g;
+/** The secrets of this checkout's own settings, wherever they stand, and with any breaks in them. */
+let own: RegExp[] = [];
+/** A team token is what a team made up: a shorter one can be an ordinary word. */
+export const keepOut = (secrets: string[]): void => {
+  own = secrets.map((secret) => [...secret.replace(/\s/g, '')]).filter((signs) => signs.length >= 16).map((signs) => new RegExp(signs.map((sign) => sign.replace(/\W/, '\\$&')).join('\\s*'), 'g'));
+};
+/** What an agent or its user writes, without the secret of an invite in it or of the own settings: for the team, and for the files co-op keeps. What follows a # in more than a few words is other text. */
+export const withoutSecret = (text: string): string =>
+  own.reduce((rest, secret) => rest.replace(secret, '…'), text.replace(INVITE, (found, sign: string) => (found.slice(sign.length).split(/\s+/).length > 4 ? found : `${sign}…`)));
 
 /** A whole task list in one call, as the TodoWrite tool sends it. */
 export function tasksFromTodos(todos: unknown): PlanTask[] | null {
@@ -73,11 +82,32 @@ export function isPlanFile(absolutePath: string): boolean {
   return path.split(sep).join('/').includes('/.claude/plans/');
 }
 
+/** Strip inline Markdown formatting while keeping underscores and asterisks inside identifiers and globs. */
+function stripInlineMarkdown(text: string): string {
+  let sep = '\0';
+  while (text.includes(sep)) sep += '\0';
+  const code: string[] = [];
+  const masked = text.replace(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, (_, _ticks, inner: string) => {
+    const trimmed = inner.length >= 2 && inner.startsWith(' ') && inner.endsWith(' ') && inner.trim() ? inner.slice(1, -1) : inner;
+    return `${sep}${code.push(trimmed) - 1}${sep}`;
+  });
+  const emphasis = /(^|[\s(\[{"'—–])(\*{1,3}|_{1,3})(?!\s)(.+?)(?<!\s)\2(?=$|\s|[)\]}"'.,:;!?—–](?![\p{L}\p{N}_]))/gu;
+  let plain = masked;
+  for (;;) {
+    const next = plain.replace(emphasis, (match, pre: string, _delim: string, inner: string) =>
+      /^[*_]+$/.test(inner) ? match : `${pre}${inner}`,
+    );
+    if (next === plain) break;
+    plain = next;
+  }
+  return plain.replace(new RegExp(`${sep}(\\d+)${sep}`, 'g'), (_, index: string) => code[Number(index)] ?? '');
+}
+
 /** The first Markdown heading, else the first line with text. */
 export function planTitle(text: string): string {
   const lines = text.split('\n').map((line) => line.trim());
   const heading = lines.find((line) => /^#{1,6}\s+\S/.test(line));
-  const title = (heading ?? lines.find(Boolean) ?? '').replace(/^#{1,6}\s+/, '').replace(/[*_`]/g, '');
+  const title = stripInlineMarkdown((heading ?? lines.find(Boolean) ?? '').replace(/^#{1,6}\s+/, '').slice(0, 4 * LIMITS.maxPlanTitle));
   return title.slice(0, LIMITS.maxPlanTitle);
 }
 
@@ -101,21 +131,51 @@ export function mentionedFiles(text: string, files: string[]): string[] {
   }
 
   const found = new Set<string>();
-  // The text and the target of a Markdown link are two tokens.
-  for (const raw of text.replaceAll('](', ' ').match(/[A-Za-z0-9_@.+\-/[\]()]+/g) ?? []) {
-    // Shed what prose and Markdown wrap around a path: `./x.ts`, `(x.ts)`, `x.ts:42`, `x.ts.`
-    const token = raw
-      .replace(/^[([]+/, '')
-      .replace(/^\.\//, '')
-      .replace(/:\d+(?::\d+)?$/, '')
-      .replace(/[.,:;)\]]+$/, '');
-    if (!token.includes('.') && !token.includes('/')) continue;
-    if (exact.has(token)) found.add(token);
-    else {
-      const candidates = bySuffix.get(token);
-      if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
+  const match = (candidate: string): boolean => {
+    if (!candidate.includes('.') && !candidate.includes('/')) return false;
+    if (exact.has(candidate)) {
+      found.add(candidate);
+      return true;
     }
+    const candidates = bySuffix.get(candidate);
+    if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
+    return candidates !== undefined;
+  };
+  const stripLineSuffix = (value: string): string =>
+    value.replace(/^\.\//, '').replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?|\(\d+(?:,\d+)?\))$/, '');
+  const matchCandidate = (candidate: string): boolean =>
+    match(candidate) || (candidate.startsWith('@') && match(candidate.slice(1)));
+  /** Whether the repository has that name, also when two files share it. */
+  const tryToken = (raw: string): boolean => {
+    const norm = raw.replaceAll('\\', '/');
+    if (!norm.includes('.') && !norm.includes('/')) return false;
+    const plain = stripLineSuffix(norm);
+    if (matchCandidate(plain)) return true;
+    // Shed outer Markdown emphasis, quotes and sentence punctuation before brackets, so `(shop)/cart.ts` and `[id]/page.tsx` stay intact.
+    const trimmed = norm.replace(/^[*<"']+/, '').replace(/[*>"'.,:;!?]+$/, '');
+    if (matchCandidate(stripLineSuffix(trimmed))) return true;
+    const inner = trimmed.replace(/^\((.*)\)$/, '$1').replace(/^\[(.*)\]$/, '$1');
+    if (inner !== trimmed && matchCandidate(stripLineSuffix(inner))) return true;
+    const unwrapped = stripLineSuffix(
+      stripLineSuffix(trimmed)
+        .replace(/^[([]+/, '')
+        .replace(/[.,:;!?)\]]+$/, ''),
+    );
+    return matchCandidate(unwrapped);
+  };
+
+  // Backticked spans can name files with spaces, such as `my app/cart.ts`.
+  const rest = text.replace(/`([^`\n]+)`/g, (span, inner: string) => (found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? ' ' : span));
+
+  // The text and the target of a Markdown link are two tokens.
+  for (const raw of rest.replaceAll('](', ' ').match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
+    // More than a name: `src/pay.ts:42-50`, `src/a.ts,src/b.ts`, `("src/pay.ts")`.
+    if (!tryToken(raw)) {
+      for (const part of raw.match(/[\w@.+\-/[\]()$~&\\]+/g) ?? []) {
+        if (!tryToken(part) && part.includes('\\')) for (const piece of part.split('\\')) tryToken(piece);
+      }
+    }
   }
   return [...found].sort();
 }

@@ -317,14 +317,14 @@ test('beside an open conflict, a line that both changed alike is stopped while a
   assert.match(await said('all answer'), /additionalContext.*not known yet whether this edit adds a conflict: once it is made, coop merge-check/);
   await teammate('mute', { [FILE]: START.replace('  row40,', '  mute,') }, { answer: null });
   writeFileSync(busy, '');
-  assert.match(await said('git does not answer'), /"deny".*Another developer's agent is changing the same code right now.*bob/);
+  assert.match(await said('git does not answer'), /"deny".*Another developer's agent is changing this file right now.*bob/);
   assert.match(await said('git answers'), /"deny".*bob[^:]*: 1 conflict added\..*both,/);
 });
 
 test('at the end of a turn that git is too slow for, an agent is told of what may be a conflict, and merge-check waits longer for git (#353)', SHELL, async (t) => {
   const { busy, PATH } = slowGit(t);
   writeFileSync(busy, '');
-  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_CODE_TIMEOUT_MS: '5000', PATH });
+  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_TRIAL_WAIT_MS: '1200', COOP_CODE_TIMEOUT_MS: '5000', PATH });
   await teammate('bob', { 'src/Moved.ts': LINES.replace("'six'", "'6'"), 'src/other.ts': START });
   rmSync(join(alice.clone, 'src/Moved.ts'));
   assert.doesNotMatch(await told(alice, { tool: 'Bash' }), /conflict/);
@@ -342,6 +342,8 @@ test('merge-check has time for a file also when git took all of it for the one b
   for (const path of ['src/a.ts', 'src/b.ts']) rmSync(join(alice.clone, path));
   let said = '';
   await waitFor(async () => /src\/a\.ts.*src\/b\.ts|src\/b\.ts.*src\/a\.ts/s.test((said += await told(alice, { tool: 'Bash' }))), { what: 'both conflicts' });
+  // Else git need not be asked again.
+  writeFileSync(join(alice.clone, 'src/new.ts'), START);
   writeFileSync(busy, '');
   const { files } = JSON.parse((await alice.coop('merge-check', '--json')).stdout);
   assert.deepEqual(files.map((file) => file.whole ?? 'not known').sort(), ['deleted-here', 'not known']);

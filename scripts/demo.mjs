@@ -3,13 +3,15 @@
 // the hook, called as Claude Code calls it before an edit, are the real ones, and every line after a | is theirs.
 //
 //   node scripts/demo.mjs
+import './check-node.mjs';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { styleText } from 'node:util';
 import { developer, git, makeWorld, removeTree, run, SERVER, startRelay, waitFor } from '../test/helpers.mjs';
 
+// A named import would fail on Node.js 18 before the version check could run.
+const { styleText } = await import('node:util');
 const FILE = 'src/total.js';
 const LINE = 'return order.price;';
 const SHIPPING = 'return order.price + order.shipping;';

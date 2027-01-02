@@ -154,6 +154,36 @@ test('a conflict goes with the changes to the branch that is made for them: not 
   await alice.heard(/src\/cart\.ts now merges cleanly with bob's unmerged version/);
 });
 
+test('while git has written the files of another branch and not moved HEAD, the board stays as it was, and no conflict is over (#477)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const inBob = (...args) => git(bob.clone, ...args);
+  const gitDir = join(bob.clone, '.git');
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+  await sees(alice, 'src/cart.ts');
+  await alice.heard(/would not merge with bob's unmerged version/);
+  await inBob('commit', '-qam', 'his');
+  const board = async () => {
+    await bob.put({});
+    const [{ branch, lights }] = (await alice.who()).peers;
+    return [branch, ...lights.map((light) => light.path)];
+  };
+  // As `git switch` does it: the files, under the lock of the index, then the index, then HEAD.
+  const [files, head] = ['index.lock', 'HEAD.lock'].map((name) => join(gitDir, name));
+  writeFileSync(files, '');
+  writeFileSync(join(bob.clone, 'src/cart.ts'), CART);
+  assert.deepEqual(await board(), ['feat/bob', 'src/cart.ts'], 'the files are being written');
+  writeFileSync(head, 'ref: refs/heads/main\n');
+  rmSync(files);
+  await inBob('read-tree', '--reset', '-u', 'main');
+  assert.deepEqual(await board(), ['feat/bob', 'src/cart.ts'], 'HEAD is not moved yet');
+  assert.equal(await alice.said(), '');
+  writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+  rmSync(head);
+  await waitFor(async () => (await board()).join() === 'main', { what: "bob's board on main" });
+  assert.equal(await alice.said(), '', 'his commit is on the other branch');
+});
+
 test('that a conflict ended while no daemon ran here, or was not told before it stopped, is told by the next one to the session that goes on (#477)', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
   const conflict = /would not merge with bob's unmerged version/;
@@ -206,6 +236,74 @@ test('after a stash or a switch of branch by hand, the edit that follows a promp
     await git(alice.clone, 'commit', '-qam', 'built on his');
     await alice.who();
   }
+});
+
+test('how two changes merge is said once for all the files that do not, and again at the end of a turn or after a compaction (#1070)', async (t) => {
+  const { alice, bob, sees } = await team(t, Object.fromEntries(['a', 'b', 'c', 'd'].map((name) => [`src/${name}.ts`, CART])));
+  const clash = async (...names) => {
+    for (const [dev, text] of [[alice, 'return 22'], [bob, 'return 3']]) await dev.put(Object.fromEntries(names.map((name) => [`src/${name}.ts`, CART.replace('return 2', text)])));
+    for (const name of names) await sees(alice, `src/${name}.ts`);
+  };
+  /** Of each answer: the files that do not merge, and how often the rule is in it. */
+  const count = (told) => [told.match(/src\/\w\.ts(?= as you have it now would not merge)/g)?.sort() ?? [], told.split('Two changes to a file merge only when').length - 1];
+  await clash('a', 'b');
+  assert.deepEqual(count(await alice.heard(/(?=[^]*src\/a\.ts as you have it)[^]*src\/b\.ts as you have it/)), [['src/a.ts', 'src/b.ts'], 1]);
+  assert.deepEqual(count(await alice.said('UserPromptSubmit', { session: 'later', prompt: 'go on' })), [['src/a.ts', 'src/b.ts'], 1], 'a session that has not heard it');
+
+  await clash('c');
+  const told = await alice.heard(/src\/c\.ts as you have it now would not merge/);
+  assert.deepEqual(count(told), [['src/c.ts'], 0]);
+  assert.match(told, /src\/c\.ts as you have it now would not merge with bob's unmerged version: 1 conflict, in `b` \(your line 8\)\. Both sides of each conflict: coop merge-check src\/c\.ts/);
+
+  await alice.hook('SessionStart', { extra: { source: 'compact' } });
+  await clash('d');
+  assert.deepEqual(count(await alice.heard(/src\/d\.ts as you have it now would not merge/)), [['src/d.ts'], 1], 'after a compaction');
+  // The first two also, if alice's checkout is the one of the two that goes on.
+  assert.equal(count(await alice.said('Stop', { session: 'later' }))[1], 1, 'the end of a turn, though it was heard');
+});
+
+test('what held a session once does not hold it again when its daemon is another one, and a state file without it is read as before', async (t) => {
+  const name = 'export function money(n) {\n  return n\n}\n';
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART, 'src/old.ts': CART, 'src/fmt.ts': CART });
+  const memory = join(alice.clone, '.git/coop/memory.json');
+  rmSync(join(bob.clone, 'src/old.ts'));
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100'), 'src/fmt.ts': `${name}\n${CART}` });
+  for (const path of ['src/cart.ts', 'src/old.ts', 'src/fmt.ts']) await sees(alice, path);
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7'), 'src/old.ts': CART.replace('sum = 0', 'sum = 7'), 'src/fmt.ts': `${CART}\n${name}` });
+  /** All that holds a session, turn by turn, until it may finish. */
+  const holds = async (session) => {
+    let all = '';
+    for (let one; (one = await alice.said('Stop', { session })); ) all += one;
+    return all;
+  };
+  const ALL = [/src\/cart\.ts as you have it now would not merge with bob's/, /bob deleted or moved src\/old\.ts, which you changed/, /src\/fmt\.ts adds `money`, and bob's/];
+  /** The next daemon knows all of it by now: another session is held for it. */
+  const again = async (session) => {
+    let all = '';
+    await waitFor(async () => (all += await holds(session)) && ALL.every((what) => what.test(all)), { timeoutMs: 20_000, what: `${session} to be held for all` });
+  };
+  await again('first');
+  assert.doesNotMatch(readFileSync(memory, 'utf8'), /sum =|return n/, 'no code');
+
+  // She goes on in them, with no more in conflict: told of, they are the same.
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 8'), 'src/old.ts': CART.replace('sum = 0', 'sum = 8') });
+  assert.equal(await holds('first'), '');
+  await alice.stop();
+  // One more daemon in between, which could try nothing.
+  await offline(bob, alice);
+  await alice.stop();
+  await bob.who();
+  await again('second');
+  assert.equal(await holds('first'), '');
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 8').replace('return 2', 'return 7') });
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100').replace('return 2', 'return 8') });
+  await sees(alice, 'src/cart.ts');
+  assert.match(await holds('first'), /src\/cart\.ts .*2 conflicts/, 'one more is news');
+
+  await alice.stop();
+  const saved = JSON.parse(readFileSync(memory, 'utf8'));
+  writeFileSync(memory, JSON.stringify({ ...saved, sessions: saved.sessions.map(({ id, prompt, promptAt, lastSeen }) => ({ id, prompt, promptAt, lastSeen })) }));
+  await again('first');
 });
 
 test('three holds are the most for one prompt, not for a session', async (t) => {
@@ -362,7 +460,7 @@ test('of a class, only the member that uses what is edited is said to; one not h
   await alice.put({ 'src/shop.ts': shop.replace("'a'", "'b'") });
   assert.equal(await edits('names'), '');
   await alice.put({ 'src/shop.ts': shop.replace('vat(1)', 'vat(3)') });
-  assert.match(await edits('quote'), /`vat`, which you are editing, is used by `Shop\.quote` in src\/shop\.ts/);
+  assert.match(await edits('quote'), /`vat` is used by `Shop\.quote` in src\/shop\.ts/);
   await alice.put({ 'src/shop.ts': shop.replace('  names()', '  total() {\n    return vat(4)\n  }\n  names()') });
   assert.match(await edits('total'), /is used by `Shop\.total` in src\/shop\.ts/);
 });
@@ -552,4 +650,92 @@ test('a new link to the relay does not move the time of a file nobody touched', 
   const first = await at(1);
   assert.equal(await again(300), first);
   assert.ok(Math.abs((await again(60_000)) - first - 60_000) < 1000, 'a clock that is off is still set by the relay');
+});
+
+const DARK = 'Add dark mode: a switch in the header that turns the colours dark and remembers the choice. Until somebody touches it, it follows the system.';
+const taskOf = async (dev, name) => (await dev.who()).peers.find((peer) => peer.user === name).what;
+const gives = (dev, text, more = {}) => dev.said('UserPromptSubmit', { prompt: text, ...more });
+/** Waits until `dev` has `what` as the task of `name`. */
+const hasTask = (dev, name, what) => waitFor(async () => (await taskOf(dev, name)) === what, { timeoutMs: 20_000, what: `${dev.name} to have "${what}"` });
+
+test('a short prompt does not take the place of the task it goes on with', async (t) => {
+  const { alice, bob } = await team(t, { 'src/cart.ts': CART });
+  await gives(alice, DARK);
+  await gives(alice, 'yes, go on');
+  await gives(alice, 'ok, commit it');
+  await hasTask(bob, 'alice', `${DARK}; then: ok, commit it`);
+  // What held a turn and comes back as a prompt is not hers.
+  await gives(alice, 'coop: before you finish, this arrived since your last step:');
+  await gives(alice, `and ${'x'.repeat(90)}`);
+  await hasTask(bob, 'alice', `${DARK.slice(0, 98)}; then: and ${'x'.repeat(90)}`);
+  const next = 'Translate the whole footer into Italian and German, with the dates as they are written in each of the two countries.';
+  await gives(alice, next);
+  await hasTask(bob, 'alice', next);
+});
+
+test('a task ends when nothing of what it changed is unmerged any more, and not before its first change', async (t) => {
+  const { alice, bob } = await team(t, { 'src/cart.ts': CART });
+  await gives(alice, 'Fix the login bug');
+  await git(alice.clone, 'switch', '-qc', 'fix/login');
+  await gives(alice, 'yes, go on');
+  await hasTask(bob, 'alice', 'Fix the login bug; then: yes, go on');
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await alice.said('PostToolUse', { tool: 'Edit', file: 'src/cart.ts' });
+  await git(alice.clone, 'commit', '-qam', 'login');
+  await gives(alice, 'ok, push it');
+  await hasTask(bob, 'alice', 'Fix the login bug; then: ok, push it');
+
+  await git(alice.clone, 'switch', '-qc', 'feat/basket', 'origin/main');
+  await gives(alice, 'Rename cart to basket');
+  await hasTask(bob, 'alice', 'Rename cart to basket');
+  await gives(alice, 'yes, go on');
+  await hasTask(bob, 'alice', 'Rename cart to basket; then: yes, go on');
+});
+
+test('at a later prompt a session is told who was given another task since, once', async (t) => {
+  const { alice, bob } = await team(t, { 'src/cart.ts': CART });
+  await gives(alice, 'Translate the footer');
+  await hasTask(bob, 'alice', 'Translate the footer');
+  assert.match(await gives(bob, 'Fix a typo in the README'), /alice .*"Translate the footer"/);
+  assert.equal(await gives(bob, 'yes'), '', 'she still does that');
+  await gives(alice, DARK);
+  await hasTask(bob, 'alice', DARK);
+  assert.equal(await bob.said(), '', 'no tool call brings it');
+  // Before he has written anything, and before she has.
+  assert.ok((await gives(bob, 'Please add a night theme')).includes(`- alice (branch feat/alice): no unmerged changes on this branch; their task, in their words: "${DARK}"`));
+  assert.equal(await gives(bob, 'yes, go on'), '');
+});
+
+test('a short prompt of hers, or a second session beside it, does not make her task news again', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART, 'src/page.ts': 'export const page = 1\n' });
+  await gives(alice, DARK);
+  await hasTask(bob, 'alice', DARK);
+  assert.match(await gives(bob, 'Please add a night theme'), /Add dark mode/);
+  for (const words of ['yes, go on', 'ok, commit it']) {
+    await gives(alice, words);
+    await hasTask(bob, 'alice', `${DARK}; then: ${words}`);
+    assert.equal(await gives(bob, 'go on'), '');
+  }
+  await alice.put({ 'src/page.ts': 'export const page = 2\n' });
+  await sees(bob, 'src/page.ts');
+  const read = await bob.said('PreToolUse', { tool: 'Read', file: 'src/page.ts' });
+  assert.match(read, /heads-up about src\/page\.ts: alice/);
+  assert.doesNotMatch(read, /their task/, 'told at the prompt');
+  const next = `Show the prices of the cart in the currency of the visitor${', and round them as it does'.repeat(3)}`;
+  await gives(alice, next);
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await sees(bob, 'src/cart.ts');
+  assert.match(await bob.said('PreToolUse', { tool: 'Read', file: 'src/cart.ts' }), /their task, in their words: "Show the prices/);
+  assert.equal(await gives(bob, 'go on'), '', 'told at the read');
+
+  // Told of the one that is new, and by the next daemon of none.
+  await gives(alice, 'Translate the footer', { session: 'second' });
+  await waitFor(async () => /in another session: /.test(await taskOf(bob, 'alice')), { what: 'both tasks' });
+  assert.match(await gives(bob, 'go on'), /Translate the footer/);
+  assert.equal(await gives(bob, 'go on'), '');
+  await bob.stop();
+  assert.doesNotMatch(readFileSync(join(bob.clone, '.git', 'coop', 'memory.json'), 'utf8'), /dark mode|Translate the footer/, 'no words of hers are kept');
+  await bob.said('SessionStart', { extra: { source: 'resume' } });
+  await waitFor(async () => /in another session: /.test(await taskOf(bob, 'alice')), { what: 'her board again' });
+  assert.equal(await gives(bob, 'go on'), '');
 });

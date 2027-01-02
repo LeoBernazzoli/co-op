@@ -4,6 +4,7 @@ import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { sanitizeUser } from '@coop/protocol';
 import { gitUserName, mainRemote, repoKey, settingsOnMain } from './git.ts';
+import { keepOut } from './plan.ts';
 import { FILE_NOT_VALID, INVITE_NOT_WHOLE, RELAY_NOT_CONFIRMED, REPOSITORY_FILE_NOT_VALID, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY } from './relay.ts';
 import type { Repo } from './repo.ts';
 
@@ -82,10 +83,25 @@ function isLocal(address: string): boolean {
   }
 }
 
-/** Empty when there is no such file, null when it cannot be read as settings. Some Windows editors put a byte order mark first. */
+/** '' when the system does not know: in a container started for a user id of its own, that id has no name, and without HOME no home folder. */
+const ofSystem = (ask: () => string): string => {
+  try {
+    return ask();
+  } catch {
+    return '';
+  }
+};
+
+/** Empty when there is no such file, null when it cannot be read as settings. Some Windows editors and PowerShell 5.1 put a byte order mark first, and PowerShell writes UTF-16LE. */
 function readJson(path: string): Record<string, unknown> | null {
   try {
-    return parseSettings(readFileSync(path, 'utf8'));
+    const bytes = readFileSync(path);
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      if (bytes.length % 2 !== 0) return null;
+      return parseSettings(bytes.subarray(2).toString('utf16le'));
+    }
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) return parseSettings(bytes.subarray(2).swap16().toString('utf16le'));
+    return parseSettings(bytes.toString('utf8'));
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
   }
@@ -93,11 +109,12 @@ function readJson(path: string): Record<string, unknown> | null {
 
 /**
  * The two halves of the line `coop-server invite` prints, `<address>#<secret>`; null for a team token, which may hold a #.
- * An address without its ws:// is still one: the secret must not go anywhere else. Quotes around the line are not part of it.
+ * An address without its ws:// is still one: the secret must not go anywhere else. Quotes around the line are not part of it,
+ * nor are the spaces and line breaks that a chat puts in it.
  */
 function inviteOf(token: string | undefined): { address: string; secret: string } | null {
-  const [, address, secret] = /^(.+)#([^#]*)$/s.exec((token ?? '').replace(/^(["'`“‘])(.*)["'`”’]$/s, '$2')) ?? [];
-  return address !== undefined && secret !== undefined && (address.includes('://') || /^[\w-]{43}$/.test(secret)) ? { address: address.trim(), secret: secret.trim() } : null;
+  const [, address, secret] = /^(.+)#([^#]*)$/.exec((token ?? '').replace(/\s/g, '').replace(/^(["'`“‘])(.*)["'`”’]$/, '$2')) ?? [];
+  return address !== undefined && secret !== undefined && (address.includes('://') || /^[\w-]{43}$/.test(secret)) ? { address, secret } : null;
 }
 
 /** An address as it may be shown: without what follows a #, and not at all when it is something else, such as a token. */
@@ -106,13 +123,24 @@ function shownAddress(raw: string): string {
   return !raw || (/[.:/]/.test(address) && !/[\s\p{C}]/u.test(address)) ? address : '(not shown: it does not look like an address)';
 }
 
+const sameAddress = (a: string, b: string): boolean => a.replace(/\/+$/, '').toLowerCase() === b.replace(/\/+$/, '').toLowerCase();
+
+/** The settings of each file under the names that do not count there: those of the other file, and their twins. */
+const NOT_IN_OWN_FILE = { server: 'server_url', serverUrl: 'server_url', teamToken: 'team_token', displayName: 'display_name', sharePrompt: 'share_prompt', sharePlan: 'share_plan', shareCode: 'share_code' };
+const NOT_IN_REPOSITORY_FILE = { server_url: 'server', serverUrl: 'server', share_code: 'shareCode' };
+
+/** What is said of them, in these words only: anyone can write a `.coop.json` in a repository they get others to clone. */
+const misnamed = (file: Record<string, unknown> | null, names: Record<string, string>, where: string): string[] =>
+  Object.entries(names).flatMap(([wrong, right]) => (file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []));
+
 /**
  * `~/.coop/config.json`, which a user of an agent without plugin options (Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie, Kiro) makes: the same
  * keys. It counts for the relay it names, in its invite or else its `server_url`, and no other, so that its token never reaches the address
  * a repository's `.coop.json` gives. A setting switched off in it counts for every relay, and a file that cannot be read may hold one.
  */
-function ownFile(server: string | undefined): { own: (key: string) => string | undefined; ignores: (key: string) => boolean; problem: string | null } {
-  const file = readJson(join(homedir(), '.coop', 'config.json'));
+function ownFile(server: string | undefined): { own: (key: string) => string | undefined; ignores: (key: string) => boolean; named: string | undefined; token: string | undefined; problem: string | null; unknown: string[] } {
+  const home = ofSystem(homedir);
+  const file = home ? readJson(join(home, '.coop', 'config.json')) : {};
   const read = (key: string) => String(file?.[key] ?? '').trim() || undefined;
   const named = inviteOf(read('team_token'))?.address ?? read('server_url');
   const counts = named && (!server || server === named);
@@ -124,7 +152,10 @@ function ownFile(server: string | undefined): { own: (key: string) => string | u
   return {
     own,
     ignores: (key) => read(key) !== undefined && own(key) === undefined,
+    named,
+    token: read('team_token'),
     problem: !file ? FILE_NOT_VALID : read('team_token') && !named ? INVITE_NOT_WHOLE : null,
+    unknown: misnamed(file, NOT_IN_OWN_FILE, '~/.coop/config.json'),
   };
 }
 
@@ -141,8 +172,10 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
   const shared = file ?? {};
   const named = env('COOP_SERVER') ?? option('server_url');
   const given = env('COOP_TOKEN') ?? option('team_token');
-  const { own, ignores, problem } = ownFile(inviteOf(given)?.address ?? named);
+  const { own, ignores, named: filed, token: inFile, problem, unknown } = ownFile(inviteOf(given)?.address ?? named);
   const setting = (key: string) => option(key) ?? own(key);
+  // Also those that are not used here, and before anything is waited for: the daemon answers hooks already.
+  keepOut([env('COOP_TOKEN'), option('team_token'), inFile].map((line) => inviteOf(line)?.secret ?? line ?? ''));
   const token = given ?? own('team_token') ?? '';
   const invite = inviteOf(token);
   const personal = invite?.address ?? named ?? own('server_url');
@@ -152,17 +185,24 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
   const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes('#') ? (personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY) : broken ? INVITE_NOT_WHOLE : token ? (personal ? null : TOKEN_NOT_FOR_REPOSITORY) : (problem ?? (personal ? null : !file ? REPOSITORY_FILE_NOT_VALID : address && !isLocal(address) ? RELAY_NOT_CONFIRMED : null));
   const user =
     sanitizeUser(env('COOP_USER') ?? setting('display_name') ?? (await gitUserName(repo.root)) ?? '') ||
-    sanitizeUser(userInfo().username) ||
+    sanitizeUser(ofSystem(() => userInfo().username)) ||
     'someone';
   const share = env('COOP_SHARE_CODE') ?? setting('share_code');
   const teamAsks = share === undefined && shared.shareCode === true;
   const teamShares = teamAsks && Boolean(personal) && (await sharedOnMain(repo.root));
+  // Two addresses of the person's own: the relay may have moved. Said, and not followed: whoever can change an address would get the secret.
+  const other = named ?? own('server_url');
+  const moved = (to: string) => `. A secret goes only to the relay it is for. If whoever runs the relay says that it is at ${shownAddress(to)} now, put that in place of the old address (in an invite: what is before its #) and start a new session, or ask them for a new invite. If not, take it out of your settings`;
   const notApplied = [
+    invite && !broken && other && !sameAddress(other, invite.address) && `the relay address ${shownAddress(other)} (server_url, or COOP_SERVER): your invite is for ${shownAddress(invite.address)}, and that one is used${moved(other)}`,
+    !given && named && filed && ignores('team_token') && `team_token in ~/.coop/config.json: it is for ${shownAddress(filed)}, and ${shownAddress(named)} (COOP_SERVER, or the plugin's Relay address) is used without it${moved(named)}`,
     problem === FILE_NOT_VALID && serverProblem !== problem && `${FILE_NOT_VALID}. Until it is fixed, prompts, plans and code are not shared and coop adopt is off, unless the environment or a plugin option says otherwise`,
     !file && serverProblem !== REPOSITORY_FILE_NOT_VALID && REPOSITORY_FILE_NOT_VALID,
     teamAsks && !teamShares && '"shareCode": true in .coop.json counts only once it is on the main branch of the remote, and for who has set the relay in their own settings: your code is not shared',
     ((share === undefined && ignores('share_code')) || (!env('COOP_USER') && !option('display_name') && ignores('display_name'))) &&
       'share_code and display_name in ~/.coop/config.json count only for the relay which that file names, and this checkout uses another or none',
+    ...unknown,
+    ...misnamed(file, NOT_IN_REPOSITORY_FILE, '.coop.json'),
   ].filter(Boolean);
   return {
     server: shownAddress(address) || (serverProblem && "your team's relay"),

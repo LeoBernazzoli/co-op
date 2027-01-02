@@ -5,10 +5,11 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstat, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
-import { filesAt, gitResult, runGit } from './git.ts';
+import { filesAt, gitResult, gitVersion, runGit } from './git.ts';
 
 export interface TrialConflict {
   /** The lines of this checkout's file the conflict covers; null when they could not be placed. */
@@ -37,6 +38,8 @@ export interface Trial {
   beside?: (next: string) => Promise<{ conflicts: TrialConflict[]; base: string | null; theirs: string }>;
   /** The same with what both changed alike, which is a change of theirs too (#425). None also where git cannot say. */
   alike?: Trial['beside'];
+  /** Whose version has LF where git has CRLF, when the two would merge but for that (#1056). */
+  ends?: 'mine' | 'theirs' | undefined;
   /** In how many places the two changes meet: git makes one conflict of two within three lines, and here they are two (#425). Always 1 without a base. */
   places?: () => Promise<number>;
   /** A conflict that is not about lines: one side deleted the file the other changed. */
@@ -172,7 +175,7 @@ export async function mergeFile(mine: string, base: string, theirs: string, flag
   return { conflicts, merged: same.back(merged) };
 }
 
-/** Folders of merges under way: they hold teammates' unmerged code, so none outlives the daemon (#177). */
+/** Folders of merges and comparisons under way: they hold teammates' unmerged code, so none outlives the daemon (#177). */
 const underWay = new Map<string, AbortController>();
 process.on('exit', () => {
   // Twice: the write that git was in when it was killed can still end, and leave the folder there (#483).
@@ -191,17 +194,27 @@ process.on('exit', () => {
   }
 });
 
-const workFolder = (): string => {
+export const workFolder = (): string => {
   // The one of the session that started the daemon may have been deleted since.
   mkdirSync(tmpdir(), { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), 'coop-merge-'));
   underWay.set(dir, new AbortController());
   return dir;
 };
-const dropFolder = (dir: string): void => {
+export const dropFolder = (dir: string): void => {
   rmSync(dir, { recursive: true, force: true });
   underWay.delete(dir);
 };
+
+/** Those of a daemon that was killed, which no exit cleared. One of the last hour can be another checkout's, in use. */
+export async function dropLeftFolders(): Promise<void> {
+  for (const name of await readdir(tmpdir()).catch(() => [])) {
+    if (!/^coop-(merge|delta)-\w{6}$/.test(name)) continue;
+    const dir = join(tmpdir(), name);
+    const made = await lstat(dir).catch(() => null);
+    if (made && Date.now() - made.mtimeMs > 3_600_000) await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
 
 /** As `git merge` aligns two texts; its own default is another. git before 2.44 cannot be told, and is asked without from then on. */
 let aligned = ['--diff-algorithm=histogram'];
@@ -228,11 +241,10 @@ function mergeTexts(mine: string, base: string, theirs: string, flags: string[] 
  * common base, deleted here, or deleted there. `driver`: what .gitattributes says of merging the file.
  */
 export async function trialMerge(mine: string | null, base: string | null, theirs: string | null, driver = ''): Promise<Trial> {
-  // Only conflicts are counted here, nothing is written: every CR goes, even from a text that mixes
-  // both line ends, as the file an Edit with `\n` in it is about to make of a CRLF one does.
-  if ([mine, base, theirs].some((text) => text?.includes('\r\n'))) {
-    [mine, base, theirs] = [mine, base, theirs].map((text) => text?.replace(/\r\n/g, '\n') ?? null) as [string | null, string | null, string | null];
-  }
+  // Nothing is written here. Where git stores LF, every CR goes: a checkout may have CRLF for it. Where it stores CRLF, a line that ends with LF is another one (#1056).
+  const plain = (text: string): string => text.replace(/\r\n/g, '\n');
+  const asStored = base?.includes('\r\n') ? (text: string): string => text : plain;
+  [mine, base, theirs] = [mine, base, theirs].map((text) => (text === null ? null : asStored(text))) as [string | null, string | null, string | null];
   // The same on both sides, or changed on one side only: nothing to merge.
   if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
   if (mine === null) return { conflicts: [], whole: 'deleted-here' };
@@ -243,10 +255,10 @@ export async function trialMerge(mine: string | null, base: string | null, their
     return { conflicts: [{ lines: [1, ours.length], ours, theirs: other }] };
   }
   const { conflicts: count, merged } = await mergeTexts(mine, base ?? '', theirs, driver === 'union' ? ['--union'] : []);
-  if (count === 0) return { conflicts: [], merged };
-  const conflicts = parseMerged(merged, mine);
+  if (count === 0) return { conflicts: [], merged: plain(merged) };
+  const conflicts = parseMerged(plain(merged), plain(mine));
   const notMine = async (text: string): Promise<TrialConflict[]> => {
-    const before = text.replace(/\r\n/g, '\n');
+    const before = asStored(text);
     if (before === base) return [];
     const [{ merged: kept }, { conflicts: between }] = await Promise.all([mergeTexts(before, base ?? '', theirs, ['--theirs']), trialMerge(before, base, theirs)]);
     const hers = (await trialMerge(mine, before, kept)).conflicts;
@@ -286,7 +298,9 @@ export async function trialMerge(mine: string | null, base: string | null, their
     return { conflicts: sure ? (await trialMerge(next, below, theirs)).conflicts : [], base: below, theirs };
   };
   const places: Trial['places'] = async () => (await mergeTexts(mine, base ?? '', theirs, ['--diff3'])).conflicts;
-  return { conflicts, notMine, beside, alike, places };
+  const [turned, other] = [mine, theirs].map((text) => lineEnds(text) === 'lf') as [boolean, boolean];
+  const ends = lineEnds(base ?? '') === 'crlf' && turned !== other && !(await mergeTexts(plain(mine), plain(base ?? ''), plain(theirs))).conflicts ? (turned ? 'mine' : 'theirs') : undefined;
+  return { conflicts, notMine, beside, alike, places, ends };
 }
 
 /**
@@ -501,16 +515,17 @@ const MAX_JOINED_BYTES = 24 * 1024 * 1024;
  * Two branches with all they changed, merged by git itself (#297): what it takes for a file moved, and where a change to that file goes,
  * follow from every file of both and from the settings and attributes of this repository, and are not guessed. Nothing is written to the
  * repository: the commits are in a folder that goes with the merge. Undefined when git cannot say, as before 2.38.
+ * `start`: what both are built on, when that is no commit of this repository: their `files` have each of its files too.
  */
-export function mergeBranches(root: string, ours: Branch, theirs: Branch): Promise<Together | undefined> {
+export function mergeBranches(root: string, ours: Branch, theirs: Branch, start?: Branch): Promise<Together | undefined> {
   const hash = createHash('sha1').update(root);
-  for (const { parents, files } of [ours, theirs]) {
+  for (const { parents, files } of [ours, theirs, ...(start ? [start] : [])]) {
     hash.update(JSON.stringify([parents, files.size]));
     for (const [path, text] of files) hash.update(JSON.stringify([path, text?.length])).update(text ?? '');
   }
   const key = hash.digest('base64url');
   const bytes = [...ours.files.values(), ...theirs.files.values()].reduce((sum, text) => sum + (text?.length ?? 0), 0);
-  const asked = joined.get(key)?.asked ?? joinInTurn(bytes, () => joinBranches(root, ours, theirs));
+  const asked = joined.get(key)?.asked ?? joinInTurn(bytes, () => joinBranches(root, ours, theirs, start));
   joined.delete(key);
   let held = bytes;
   for (const [old, one] of [...joined].reverse()) if ((held += one.bytes) > MAX_JOINED_BYTES) joined.delete(old);
@@ -529,12 +544,16 @@ async function gitFolders(root: string): Promise<string[]> {
   return known;
 }
 
-async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise<Together | undefined> {
+/** Whether this is a git that `GIT_ATTR_SOURCE` makes crash in `merge-tree`: 2.41 and 2.42 (#772). Asked once. */
+let crashes: Promise<boolean> | undefined;
+
+async function joinBranches(root: string, ours: Branch, theirs: Branch, start?: Branch): Promise<Together | undefined> {
   const crlf = [...ours.files, ...theirs.files].filter(([, text]) => text?.includes('\r\n')).map(([path]) => `${ours.parents[0]}:${path}`);
   // On Windows a checkout has CRLF where git stores LF, unless it stores CRLF too.
   if (crlf.length && !(await filesAt(root, crlf))?.some((text) => text?.includes('\r\n'))) {
-    [ours, theirs] = [ours, theirs].map((branch) => ({ ...branch, files: new Map([...branch.files].map(([path, text]) => [path, text?.replace(/\r\n/g, '\n') ?? null])) })) as [Branch, Branch];
+    [ours, theirs, start] = [ours, theirs, start].map((branch) => branch && { ...branch, files: new Map([...branch.files].map(([path, text]) => [path, text?.replace(/\r\n/g, '\n') ?? null])) }) as [Branch, Branch, Branch?];
   }
+  if (start) [ours, theirs] = [ours, theirs].map((branch) => ({ ...branch, parents: [...branch.parents, 'refs/heads/start'] })) as [Branch, Branch];
   const dir = workFolder();
   const signal = underWay.get(dir)?.signal;
   try {
@@ -556,15 +575,16 @@ async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise
       // First what is gone: a folder may be where a file was.
       [...files].filter(([, text]) => text === null).map(([path]) => `D ${JSON.stringify(path)}\n`).join('') +
       [...files].map(([path, text]) => (text === null ? '' : `M 100644 inline ${JSON.stringify(path)}\ndata ${Buffer.byteLength(text)}\n${text}\n`)).join('');
-    const commits = { ours, theirs, ...(marked.length ? { oursMarked, theirsMarked } : {}) };
+    const commits = { ...(start ? { start } : {}), ours, theirs, ...(marked.length ? { oursMarked, theirsMarked } : {}) };
     const written = await gitResult(root, ['-c', 'fastimport.unpackLimit=0', '-c', 'core.fsync=none', '-c', `core.hooksPath=${dir}`, 'fast-import', '--quiet'], { signal, env: { GIT_DIR: dir }, input: Object.entries(commits).map(([name, branch]) => commit(name, branch)).join('') });
     if (written.code !== 0) return undefined;
     // As in a trial of one file, no program of the developer's is run: neither a merge driver nor a hook.
     const asText = (await drivers).stdout.split('\n').filter(Boolean).map((name) => `--config-env=${name}=COOP_AS_TEXT`);
     const env = { GIT_OBJECT_DIRECTORY: join(dir, 'objects') };
     const hash = (name: string): string => readFileSync(join(dir, 'refs', 'heads', name), 'utf8').trim();
-    // In that folder, since a driver's files are written to the current one. git has the attributes from the commit then, from 2.41 on.
-    const there = { ...env, GIT_DIR: gitDir, GIT_ATTR_SOURCE: hash('ours'), COOP_AS_TEXT: 'git merge-file --marker-size=%L %A %O %B' };
+    crashes ??= gitVersion(root).then((version) => version?.[0] === 2 && (version[1] === 41 || version[1] === 42));
+    // In that folder, since a driver's files are written to the current one. git has the attributes from the commit then, from 2.43 on.
+    const there = { ...env, GIT_DIR: gitDir, ...((await crashes) ? {} : { GIT_ATTR_SOURCE: hash('ours') }), COOP_AS_TEXT: 'git merge-file --marker-size=%L %A %O %B' };
     const merge = async (...names: string[]): Promise<string[]> =>
       (await gitResult(root, ['-C', dir, '-c', 'merge.conflictStyle=merge', ...asText, 'merge-tree', '--write-tree', '-z', '--name-only', '--messages', ...names.map(hash)], { signal, env: there })).stdout.split('\0');
     const [[tree, ...said] = [], [treeMarked] = []] = await Promise.all([merge('ours', 'theirs'), ...(marked.length ? [merge('oursMarked', 'theirsMarked')] : [])]);

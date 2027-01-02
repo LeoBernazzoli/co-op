@@ -1,6 +1,6 @@
 {
   "name": "coop",
-  "version": "2.0.6",
+  "version": "2.1.0",
   "private": true,
   "description": "Real-time coordination between the coding agents of different developers working on the same repository.",
   "license": "MIT",
@@ -28,7 +28,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test --test-concurrency=4 \"test/*.test.mjs\"",
+    "test": "npm run build && node scripts/test-part.mjs 1/1",
     "server": "node packages/server/dist/coop-server.cjs"
   },
   "devDependencies": {
@@ -43,6 +43,6 @@
     "tree-sitter-typescript": "^0.23.2",
     "typescript": "^5.8.0",
     "web-tree-sitter": "^0.27.3",
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   }
 }

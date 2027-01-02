@@ -145,6 +145,9 @@ const LANGUAGES = {
       'src/store.rs': 'pub mod ledger;\npub mod level;\n',
       'src/store/ledger.rs': 'pub struct Ledger { pub name: String }\n\npub struct Page;\n\nimpl Ledger {\n    pub fn new(name: String) -> Self { Ledger { name } }\n    pub fn title(&self) -> u32 { 1 }\n    pub fn pages(&self) -> u32 { 1 }\n}\n',
       'src/store/level.rs': 'pub struct Level {\n    pub on_hand: u32,\n    pub reserved: u32,\n}\n\npub fn clean(level: &Level) {}\n',
+      // Another crate has types of these names: what they keep is theirs.
+      'till/Cargo.toml': '[package]\nname = "till"\n',
+      'till/src/lib.rs': 'pub struct Level { pub reserved: u32 }\n\npub struct Ledger;\n\nimpl Ledger {\n    pub fn pages(&self) -> u32 { 1 }\n}\n',
     },
     his: {
       // `title` moves to an `impl` in another file, `Page` to another module that lib.rs names, `pages` gets a new name.
@@ -152,6 +155,7 @@ const LANGUAGES = {
       'src/store/ledger.rs': 'pub struct Ledger { pub name: String }\n\nimpl Ledger {\n    pub fn new(size: u32, name: String) -> Self { Ledger { name } }\n    pub fn leaves(&self) -> u32 { 1 }\n}\n',
       'src/text.rs': 'use crate::store::ledger::Ledger;\n\npub struct Page;\n\nimpl Ledger {\n    pub fn title(&self) -> u32 { 1 }\n}\n',
       'src/store/level.rs': 'pub struct Level {\n    pub on_hand: u32,\n    pub held: u32,\n}\n\npub fn tidy(level: &Level) {}\n',
+      'till/src/lib.rs': 'pub struct Level { pub reserved: u32 }\n\npub struct Ledger;\n\nimpl Ledger {\n    pub fn pages(&self) -> u32 { 1 }\n}\n\npub fn shut() {}\n',
     },
     fits: ['src/desk.rs', 'use crate::{Ledger, Page, store::level::Level};\n\nfn ok(ledger: &Ledger, page: Page, level: Level) -> u32 { ledger.title() + level.on_hand }\n'],
     breaks: ['src/desk.rs', 'use crate::{Ledger, store::level::{self, Level}};\n\nfn desk(ledger: &Ledger, level: Level) -> u32 { level::clean(&level); Ledger::new(name).pages(); ledger.pages() + level.reserved }\n'],
@@ -482,3 +486,77 @@ for (const [language, { files, his, fits, breaks, said }] of Object.entries(REAC
     for (const name of said) assert.match(context, name);
   });
 }
+
+test('Rust: a changed glob can pass on a name through a file with no matching declaration (#1007)', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod base;\npub mod extra;\npub mod stock;\npub mod desk;\npub mod other;\n',
+    'src/stock.rs': 'pub use crate::base::*;\npub struct File;\npub struct Count;\n',
+    'src/base.rs': 'pub struct Shelf;\n',
+    'src/extra.rs': 'pub struct File;\n',
+    'src/desk.rs': '',
+    'src/other.rs': '',
+  };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  const his = {
+    'src/stock.rs': 'pub use crate::base::*;\npub struct Node;\npub struct Total;\n',
+    'src/base.rs': 'pub use crate::extra::*;\npub struct Shelf;\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.equal(await propose('src/desk.rs', 'use crate::stock::File;\nfn show(_: &File) {}\n'), '');
+  assert.match(await propose('src/other.rs', 'use crate::stock::Count;\nfn show(_: &Count) {}\n'), /`Count`/);
+});
+
+test('Rust: of two lines with a `*`, the module that now passes the name on is asked for too (#1150)', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod stock;\npub mod other;\npub mod desk;\npub mod last;\n',
+    'src/stock.rs': 'pub struct File;\npub struct Count;\n',
+    'src/other.rs': 'pub struct Shelf;\n',
+    'src/desk.rs': '',
+    'src/last.rs': '',
+  };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  const his = {
+    'src/stock.rs': 'pub struct Node;\npub struct Total;\n',
+    'src/other.rs': 'pub use crate::stock::Node as File;\npub struct Shelf;\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  const both = 'use crate::stock::*;\nuse crate::other::*;\n';
+  assert.equal(await propose('src/desk.rs', `${both}fn show(_: &File) {}\n`), '');
+  assert.match(await propose('src/last.rs', `${both}fn show(_: &Count) {}\n`), /`Count`/);
+});
+
+test('Rust: unrelated top-level edits are not asked for unless a wildcard may still supply the missing name (#1007)', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod base;\npub mod stock;\npub mod plain;\npub mod wide;\npub mod desk;\npub mod other;\npub mod last;\n',
+    'src/stock.rs': 'use crate::base::*;\npub struct File;\n',
+    'src/plain.rs': 'pub struct Count;\n',
+    'src/wide.rs': 'pub use crate::base::*;\npub struct Order;\n',
+    'src/base.rs': 'pub struct Shelf;\n',
+    'src/desk.rs': '',
+    'src/other.rs': '',
+    'src/last.rs': '',
+  };
+  const his = {
+    'src/stock.rs': 'use crate::base::*;\npub struct Node;\n',
+    'src/plain.rs': 'pub struct Total;\n',
+    'src/wide.rs': 'pub use crate::base::*;\npub struct Record;\n',
+  };
+  for (let i = 0; i < 13; i++) {
+    const path = `src/unrelated${i}.rs`;
+    files['src/lib.rs'] += `pub mod unrelated${i};\n`;
+    files[path] = `pub struct Item${i};\n`;
+    his[path] = `use std::fs::*;\n${files[path]}`;
+  }
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  await put(bob, his);
+  await sees(alice, his);
+  assert.match(await propose('src/desk.rs', 'use crate::stock::File;\nfn show(_: &File) {}\n'), /`File`/);
+  assert.match(await propose('src/other.rs', 'use crate::plain::Count;\nfn show(_: &Count) {}\n'), /`Count`/);
+  // More than the existing bound: do not infer that the unread peer files supply nothing.
+  assert.equal(await propose('src/last.rs', 'use crate::wide::Order;\nfn show(_: &Order) {}\n'), '');
+});

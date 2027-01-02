@@ -16,20 +16,61 @@ const SCOPES = new Set(['block', 'if_statement', 'for_statement', 'expression_sw
 const NAME = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
 const ONE = new RegExp(String.raw`^\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, 'su');
 const MANY = new RegExp(String.raw`^(?:\[[^\]]*\]|map\[[^[\]]*\])\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, 'su');
+const CHANNEL = new RegExp(String.raw`^(?:<-\s*)?chan(?=\s|\*)\s*\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, 'su');
 
-/** The type named by the text of a type: `T`, `*T`, `pkg.T`, `T[int]`, or of its elements: `[]T`, `map[string]*T`. */
-export function goType(text: string): { of: string; name: string; many: boolean } | null {
-  const [one, many] = [ONE.exec(text), MANY.exec(text)];
-  const found = one ?? many;
-  return found && { of: found[1] ?? '', name: found[2] as string, many: !one };
+/** The type text of a package variable's initializer when its syntax gives it (`&T{}`, `T{}`, `new(T)`, `make(chan T)`). */
+function initializerType(value: Node | undefined): string | undefined {
+  if (!value) return undefined;
+  const target = value.type === 'unary_expression' && value.childForFieldName('operator')?.text === '&'
+    ? value.childForFieldName('operand')
+    : value;
+  if (target?.type === 'composite_literal') {
+    const text = target.childForFieldName('type')?.text;
+    return text && goType(text) ? text : undefined;
+  }
+  if (target?.type === 'call_expression') {
+    const fn = target.childForFieldName('function')?.text;
+    const args = named(target.childForFieldName('arguments'));
+    const arg = args[0];
+    if (fn === 'make' && arg?.type === 'channel_type') return arg.text;
+    if (fn === 'new' && args.length === 1 && arg?.text && goType(arg.text) && !PREDECLARED.has(arg.text)) return arg.text;
+  }
+  return undefined;
 }
 
-/** What a local name holds, as in `Use`: `many` of a type stand for a list or a map of it. */
+/** The type named by the text of a type: `T`, `*T`, `pkg.T`, `T[int]`, or of its elements: `[]T`, `map[string]*T`, `<-chan T`. */
+export function goType(text: string): { of: string; name: string; many: boolean; channel?: true; sequence?: 'slice' | 'array' } | null {
+  const [one, many, channel] = [ONE.exec(text), MANY.exec(text), CHANNEL.exec(text)];
+  const found = one ?? many ?? channel;
+  const sequence = many && text.startsWith('[') ? (text.startsWith('[]') ? 'slice' : 'array') : undefined;
+  return found && { of: found[1] ?? '', name: found[2] as string, many: !one, ...(channel && { channel: true }), ...(sequence && { sequence }) };
+}
+
+/** Each parameter with its names. Of ten names or more with one type the grammar gives the first as types, and Go has no list with both. */
+function parametersOf(list: Node | null): { parameter: Node; names: string[] }[] {
+  const all = named(list).map((parameter) => ({ parameter, names: field(parameter, 'name').map((name) => name.text) }));
+  if (!all.some(({ names }) => names.length)) return all;
+  let first: string[] = [];
+  return all.flatMap(({ parameter, names }) => {
+    const type = names.length ? null : parameter.childForFieldName('type');
+    if (type?.type === 'type_identifier') return first.push(type.text), [];
+    names.unshift(...first);
+    first = [];
+    return [{ parameter, names }];
+  });
+}
+
+/** What a local name holds, as in `Use`: `many` of a type stand for a list, map or channel of it. */
 interface Value {
   of: string;
   name: string;
   many: boolean;
+  channel?: true;
+  sequence?: 'slice' | 'array';
+  builtinAppend?: true;
   held?: true;
+  /** A struct written without a name, or a list, map or channel of one: each field it has, by its type. */
+  fields?: Map<string, Value | null>;
   steps: string[];
 }
 /** A value is followed this far: `app.store.items()[0].owner`. */
@@ -63,7 +104,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
 
   const use = (item: Use, calls?: number, literal?: Literal): void => {
     if (!info.uses) return;
-    const key = [item.of, item.name, item.held, ...(item.steps ?? [])].join('\n');
+    const key = [item.of, item.name, item.held, item.builtinAppend, ...(item.steps ?? [])].join('\n');
     if (!uses.has(key)) uses.set(key, item), info.uses.push(item);
     if (calls !== undefined) (uses.get(key)!.calls ??= []).push(calls);
     if (literal) (uses.get(key)!.literals ??= []).push(literal);
@@ -79,18 +120,49 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     use({ of, name }, calls);
   };
   const fieldOf = (value: Value | null | undefined, name: string, calls?: number): void => {
-    if (!value || value.many) return;
-    const { of, held, steps } = value;
-    if (held || steps.length) use({ of, name: value.name, steps: [...steps, name], ...(held ? { held } : {}) }, calls);
-    else use({ of, name: `${value.name}.${name}` }, calls);
+    // A field of a struct without a name is nobody else's to rename.
+    if (!value || value.many || value.fields) return;
+    const { of, held, steps, builtinAppend } = value;
+    const builtin = builtinAppend ? { builtinAppend } : {};
+    if (held || steps.length) use({ of, name: value.name, steps: [...steps, name], ...(held ? { held } : {}), ...builtin }, calls);
+    else use({ of, name: `${value.name}.${name}`, ...builtin }, calls);
   };
 
   const typed = (text: string | undefined): Value | null => {
     const type = text && info.uses ? goType(text) : null;
     return type && free(type.of || type.name) ? { ...type, steps: [] } : null;
   };
-  const step = (value: Value | null | undefined, to: string): Value | null => (value && !value.many && value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null);
-  const elementOf = (value: Value | null | undefined): Value | null => (value?.many ? { ...value, many: false } : value?.held || value?.steps.length ? step(value, '[]') : null);
+  /** A struct written without a name, or a slice, array or map of one, with each field's type. */
+  const anonymous = (type: Node | null | undefined): Value | null => {
+    if (!type || !info.uses) return null;
+    const many = /^(slice_type|array_type|implicit_length_array_type|map_type)$/.test(type.type);
+    const bare = (child: Node | undefined): Node | undefined => (child?.type === 'pointer_type' ? named(child)[0] : child);
+    const struct = type.type === 'struct_type' ? type : many ? bare(named(type).find((child) => ['struct_type', 'pointer_type'].includes(child.type))) : undefined;
+    if (struct?.type !== 'struct_type') return null;
+    const fields = new Map<string, Value | null>();
+    for (const member of named(named(struct)[0])) {
+      if (member.type !== 'field_declaration') continue;
+      const text = member.childForFieldName('type')?.text;
+      const value = text ? typed(text) : null;
+      for (const id of field(member, 'name')) fields.set(id.text, value);
+    }
+    const sequence = type.type === 'slice_type' ? 'slice' : many && type.type !== 'map_type' ? 'array' : undefined;
+    return { of: '', name: '', many, ...(sequence && { sequence }), fields, steps: [] };
+  };
+  const step = (value: Value | null | undefined, to: string): Value | null => {
+    if (!value || value.many) return null;
+    if (value.fields) return value.fields.get(to) ?? null;
+    return value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
+  };
+  /** Of a type with a name, its declaration tells (`type Levels []Level`): that is a step. */
+  const elementOf = (value: Value | null | undefined): Value | null => (value?.channel ? null : value?.many ? { ...value, many: false } : step(value, '[]'));
+  const received = (value: Value | null | undefined): Value | null => (value?.channel ? { ...value, many: false, channel: undefined } : value?.held || value?.steps.length ? step(value, '<-') : null);
+  /** A part of a slice or array is a slice; append only accepts slices. Follow a named value's type later. */
+  const sliceOf = (value: Value | null, appending = false): Value | null => {
+    if (!value || (value.many && (!value.sequence || (appending && value.sequence !== 'slice')))) return null;
+    const sliced: Value | null = value.many ? { ...value, sequence: 'slice' } : step(value, appending ? 'append()' : '[:]');
+    return appending && sliced ? { ...sliced, builtinAppend: true } : sliced;
+  };
   /** What an expression gives, where its own text and the declarations it names tell. */
   const valueOf = (node: Node | null | undefined): Value | null => {
     if (!info.uses || !node) return null;
@@ -102,12 +174,15 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       case 'parenthesized_expression':
         return valueOf(named(node)[0]);
       case 'unary_expression':
-        return /^[&*]/.test(node.text) ? valueOf(node.childForFieldName('operand')) : null;
+        return node.childForFieldName('operator')?.text === '<-' ? received(valueOf(node.childForFieldName('operand'))) : /^[&*]/.test(node.text) ? valueOf(node.childForFieldName('operand')) : null;
       case 'composite_literal':
+        return typed(node.childForFieldName('type')?.text) ?? anonymous(node.childForFieldName('type'));
       case 'type_assertion_expression':
         return typed(node.childForFieldName('type')?.text);
       case 'index_expression':
         return elementOf(valueOf(node.childForFieldName('operand')));
+      case 'slice_expression':
+        return sliceOf(valueOf(node.childForFieldName('operand')));
       case 'selector_expression': {
         const operand = node.childForFieldName('operand');
         const name = node.childForFieldName('field')?.text ?? '';
@@ -116,6 +191,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       }
       case 'call_expression': {
         const callee = node.childForFieldName('function');
+        if (callee?.type === 'identifier' && callee.text === 'append' && lookup(callee.text) === undefined) return sliceOf(valueOf(named(node.childForFieldName('arguments'))[0]), true);
         if (callee?.type === 'identifier' && (callee.text === 'new' || callee.text === 'make') && lookup(callee.text) === undefined) return typed(named(node.childForFieldName('arguments'))[0]?.text);
         if (callee?.type !== 'identifier' && callee?.type !== 'selector_expression') return null;
         return callee.type === 'identifier' && lookup(callee.text) !== undefined ? null : step(valueOf(callee), '()');
@@ -140,10 +216,10 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   };
   const bindParameters = (list: Node | null): void => {
     if (list?.type !== 'parameter_list') return;
-    for (const parameter of named(list)) {
+    for (const { parameter, names } of parametersOf(list)) {
       const type = parameter.childForFieldName('type')?.text;
       const value = typed(parameter.type === 'variadic_parameter_declaration' ? `[]${type}` : type);
-      for (const name of field(parameter, 'name')) bind(name.text, value);
+      for (const name of names) bind(name, value);
     }
   };
   const bindTypeParameters = (node: Node): void => {
@@ -155,7 +231,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   /** `{A: 1}` of a type: a bare key is a field of a struct, or a constant of a map or an array. */
   const literal = (body: Node | null, value: Value | null, indexed: boolean): void => {
     const items = named(body);
-    if (value && !value.many && !value.held && !indexed && items.length && items.every((item) => item.type !== 'keyed_element')) use({ of: value.of, name: value.name }, undefined, { at: [], gives: items.length });
+    if (value && !value.many && !value.held && !value.steps.length && !value.fields && !indexed && items.length && items.every((item) => item.type !== 'keyed_element')) use({ of: value.of, name: value.name }, undefined, { at: [], gives: items.length });
     for (const item of items) {
       const key = item.type === 'keyed_element' ? named(item.childForFieldName('key'))[0] : null;
       const element = named(item.type === 'keyed_element' ? item.childForFieldName('value') : item)[0];
@@ -212,7 +288,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       case 'composite_literal': {
         const type = node.childForFieldName('type');
         if (type) visit(type);
-        return literal(node.childForFieldName('body'), typed(type?.text), /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(type?.type ?? ''));
+        return literal(node.childForFieldName('body'), typed(type?.text) ?? anonymous(type), /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(type?.type ?? ''));
       }
       case 'short_var_declaration':
       case 'receive_statement':
@@ -221,9 +297,11 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
         if (right) visit(right);
         if (!node.children.some((child) => child?.type === ':=')) return each(left);
         const list = right?.type === 'expression_list' ? named(right) : right ? [right] : [];
-        if (node.type === 'short_var_declaration') return bindAll(named(left), list);
-        const element = node.type === 'range_clause' ? elementOf(valueOf(list[0])) : null;
-        return named(left).forEach((name, i) => bind(name.text, i === 1 ? element : null));
+        const names = named(left);
+        if (node.type !== 'range_clause') return bindAll(names, list);
+        const value = valueOf(list[0]);
+        const element = names.length === 1 ? received(value) : elementOf(value);
+        return names.forEach((name, i) => bind(name.text, i === (names.length === 1 ? 0 : 1) ? element : null));
       }
       case 'var_spec':
       case 'const_spec': {
@@ -239,6 +317,9 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
           bindTypeParameters(node);
           for (const part of [node.childForFieldName('type_parameters'), node.childForFieldName('type')]) if (part) visit(part);
         });
+      case 'parameter_list':
+        for (const { parameter } of parametersOf(node)) visit(parameter);
+        return;
       case 'parameter_declaration':
       case 'variadic_parameter_declaration':
       case 'type_parameter_declaration': {
@@ -301,7 +382,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     const name = spec.childForFieldName('name')?.text;
     const type = spec.childForFieldName('type');
     if (!name || !type) return;
-    add(name, type.type === 'interface_type' ? 'interface' : 'type', range, used(() => visit(spec)));
+    add(name, type.type === 'interface_type' ? 'interface' : 'type', range, used(() => visit(spec)), goType(type.text)?.channel ? undefined : own(spec, type.text));
     // The fields and methods of another type, which nothing here tells: `type A = B`, `type A B`, an embedded type.
     let open = spec.type === 'type_alias' || (goType(type.text)?.many === false && !PREDECLARED.has(type.text));
     // Once is enough for a check: its text was read with the type.
@@ -338,14 +419,13 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   /** The type of the first value a function returns. */
   const result = (node: Node): string | undefined => {
     const given = node.childForFieldName('result');
-    return own(node, given?.type === 'parameter_list' ? named(given)[0]?.childForFieldName('type')?.text : given?.text);
+    return own(node, given?.type === 'parameter_list' ? parametersOf(given)[0]?.parameter.childForFieldName('type')?.text : given?.text);
   };
   /** The names of the leading parameters a call must give, and how many it can. */
   const asks = (node: Node): Signature => {
     const params: string[] = [];
-    for (const parameter of named(node.childForFieldName('parameters'))) {
+    for (const { parameter, names } of parametersOf(node.childForFieldName('parameters'))) {
       if (parameter.type !== 'parameter_declaration') return { params, props: null, max: Infinity };
-      const names = field(parameter, 'name').map((name) => name.text);
       for (const name of names.length ? names : ['_']) params.push(name === '_' ? `argument ${params.length + 1}` : name);
     }
     return { params, props: null, max: params.length };
@@ -372,7 +452,15 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       for (const spec of direct) {
         const range = direct.length === 1 ? statement : spec;
         if (spec.type.startsWith('type')) declareType(spec, range);
-        else addAll(field(spec, 'name').map((name) => name.text), 'variable', range, () => visit(spec), spec.childForFieldName('type')?.text);
+        else {
+          const names = field(spec, 'name').map((name) => name.text);
+          let type = spec.childForFieldName('type')?.text;
+          if (!type && names.length === 1 && spec.type === 'var_spec') {
+            const values = named(spec.childForFieldName('value'));
+            if (values.length === 1) type = initializerType(values[0]);
+          }
+          addAll(names, 'variable', range, () => visit(spec), type);
+        }
       }
     }
   }

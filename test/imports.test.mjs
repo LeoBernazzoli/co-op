@@ -281,6 +281,33 @@ test('a Python import of a function a teammate no longer has is named', async (t
   assert.match(message, /coop show pkg\/fmt\.py --from bob --diff/);
 });
 
+test('Python: of a module that became a package, a name its __init__.py does not pass on is told, and none that it may give (#1069)', async (t) => {
+  const code = 'class Cart:\n    pass\n\n\ndef total():\n    return 1\n';
+  const told = { cart: 'from .core import Cart\n', empty: '' };
+  const quiet = {
+    passed: 'try:\n    from .fast import Cart, total\nexcept ImportError:\n    from .core import Cart, total\n',
+    star: 'from .core import *\n',
+    lazy: "import lazy_loader\n\n__getattr__, __dir__, __all__ = lazy_loader.attach(__name__, ['core'])\n",
+    byname: "from . import core\n\nfor name in ['Cart', 'total']:\n    globals()[name] = getattr(core, name)\n",
+    handed: 'from .lazy import lazy_import\n\nlazy_import(globals(), {})\n',
+    module: 'from .core import Cart\n',
+  };
+  const all = Object.entries({ ...told, ...quiet });
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, { 'shop/__init__.py': '', ...Object.fromEntries(all.map(([name]) => [`shop/${name}.py`, code])) });
+  const his = { 'shop/module/total.py': 'x = 1\n', ...Object.fromEntries(all.flatMap(([name, init]) => [[`shop/${name}.py`, null], [`shop/${name}/__init__.py`, init], [`shop/${name}/core.py`, code]])) };
+  await put(bob, his);
+  await sees(alice, his);
+  const hers = Object.fromEntries(all.map(([name]) => [`use_${name}.py`, `from shop.${name} import Cart, total\n\nprint(Cart(), total())\n`]));
+  hers['use_core.py'] = 'from shop.cart import Cart, core\nimport shop.empty\n\ntry:\n    from shop.empty import total\nexcept ImportError:\n    total = core.total\n';
+  for (const [name] of Object.entries(quiet)) assert.equal(await propose(`use_${name}.py`, hers[`use_${name}.py`]), '', name);
+  assert.equal(await propose('use_core.py', hers['use_core.py']), '');
+  assert.match(await propose('use_cart.py', hers['use_cart.py']), /use_cart\.py uses `total`, which bob's unmerged shop\/cart\/__init__\.py no longer has\..*coop show shop\/cart\/__init__\.py --from bob --diff/);
+  assert.match(await propose('use_empty.py', hers['use_empty.py']), /use_empty\.py uses `Cart`, `total`, which bob's unmerged shop\/empty\/__init__\.py no longer has/);
+  await put(alice, hers);
+  const { reason } = (await alice.hook('Stop')).json;
+  assert.deepEqual(reason.match(/use_\w+\.py/g).sort(), ['use_cart.py', 'use_empty.py'], 'the newest comes first');
+});
+
 test('a Python call by keyword of a function a teammate changed is told, by the name it lost and the one it needs (#115)', async (t) => {
   const { alice, bob, propose } = await setup(t);
   writeFileSync(join(bob.clone, 'pkg/fmt.py'), 'def kind_label(value, *, lang):\n    return str(value)\n\ndef title(x, short=False):\n    return x\n');
@@ -311,6 +338,22 @@ test('adopting one Python file brings the files of theirs it imports, new ones i
     assert.equal(readFileSync(join(alice.clone, 'pkg/labels.py'), 'utf8'), theirs['pkg/labels.py']);
     assert.equal(existsSync(join(alice.clone, 'pkg/unrelated.py')), false);
   }
+});
+
+test('adopting a Python file brings what it imports from another project of the repository, also from a new one (#701)', async (t) => {
+  const files = { 'a/pyproject.toml': '[project]\nname = "a"\n', 'a/tools/cart.py': 'x = 1\n', 'a/tools/rates.py': 'vat = 1\n', 'b/pyproject.toml': '[project]\nname = "b"\n', 'b/src/rates.py': 'vat = 2\n', 'b/src/core/price.py': 'def total(n): ...\n' };
+  const { alice, bob, put, sees } = await goSetup(t, {}, files);
+  const his = {
+    'a/tools/cart.py': 'from core.price import order_total\nfrom fresh.sizes import size\nfrom rates import vat\n',
+    'b/src/core/price.py': 'def order_total(n): ...\n',
+    'b/src/rates.py': 'vat = 3\n',
+    'c/pyproject.toml': '[project]\nname = "c"\n',
+    'c/src/fresh/sizes.py': 'size = 1\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  const taken = JSON.parse((await alice.coop('adopt', 'a/tools/cart.py', '--from', 'bob', '--json')).stdout);
+  assert.deepEqual(taken.files.map((file) => file.path).sort(), ['a/tools/cart.py', 'b/src/core/price.py', 'c/src/fresh/sizes.py'], "not b's rates.py: the one beside cart.py is meant");
 });
 
 test('imports are followed in the layouts of real repositories: a backend/ folder, workspaces, a tsconfig that references others (#217)', async (t) => {
@@ -364,27 +407,51 @@ test('imports are followed in the layouts of real repositories: a backend/ folde
   assert.deepEqual(work.files.map((file) => file.path).sort(), ['app/calendar.py', 'app/work.py'], 'not typing.py, which has the name from elsewhere');
 });
 
-test('a name that comes through an index with `export *` is told when a teammate removed it, and not while another file behind the index has it', async (t) => {
+test('a name that comes through an index with `export *`, or from that index itself, is told when a teammate removed it, and not while another file behind the index has it', async (t) => {
   const utils = 'packages/utils/src/';
+  const index = "export * from './date';\nexport * from './money';\n";
   const date = 'export const year = 1;\nexport const formatTime = String;\nexport const formatDate = String;\n';
   const { alice, bob, put, sees } = await goSetup(t, {}, {
     'package.json': '{ "workspaces": ["packages/*"] }\n',
     'packages/utils/package.json': '{ "name": "@acme/utils" }\n',
-    [`${utils}index.ts`]: "export * from './date';\nexport * from './money';\n",
+    [`${utils}index.ts`]: `${index}export const unit = 'day';\n`,
     [`${utils}date.ts`]: date,
     [`${utils}money.ts`]: 'export const cents = 1;\n',
   });
-  const mine = { 'apps/web/Row.tsx': "import { formatTime, formatDate } from '@acme/utils';\nexport const Row = () => <b>{formatDate(1)}{formatTime(1)}</b>;\n", 'packages/utils/src/week.ts': "import { formatDate } from './index';\nexport const week = formatDate(7);\n" };
+  const mine = { 'apps/web/Row.tsx': "import { formatTime, formatDate, unit } from '@acme/utils';\nexport const Row = () => <b>{formatDate(1)}{formatTime(1)}{unit}</b>;\n", 'packages/utils/src/week.ts': "import { formatDate } from './index';\nexport const week = formatDate(7);\n" };
   await put(alice, mine, 90);
   const step = async (files) => {
     await put(bob, files, 80);
     await Promise.all([sees(alice, files), sees(bob, mine)]);
     return Promise.all([alice, bob].map(async (dev) => (await dev.hook('Stop')).json?.reason ?? ''));
   };
-  assert.deepEqual(await step({ [`${utils}date.ts`]: 'export const year = 1;\n', [`${utils}money.ts`]: 'export const cents = 1;\nexport const formatTime = String;\nexport const formatDate = String;\n' }), ['', '']);
-  const [hers, his] = await step({ [`${utils}date.ts`]: date.replaceAll('format', 'show'), [`${utils}money.ts`]: 'export const cents = 2;\n', [`${utils}index.ts`]: "export * from './date';\nexport * from './money';\nexport const more = 1;\n" });
+  assert.deepEqual(await step({ [`${utils}index.ts`]: index, [`${utils}date.ts`]: 'export const year = 1;\n', [`${utils}money.ts`]: 'export const cents = 1;\nexport const unit = 1;\nexport const formatTime = String;\nexport const formatDate = String;\n' }), ['', '']);
+  const [hers, his] = await step({ [`${utils}date.ts`]: date.replaceAll('format', 'show'), [`${utils}money.ts`]: 'export const cents = 2;\n', [`${utils}index.ts`]: `${index}export const more = 1;\n` });
   for (const said of [hers, his]) assert.match(said, /apps\/web\/Row\.tsx/);
+  for (const said of [hers, his]) assert.match(said, /`unit`.* packages\/utils\/src\/index\.ts no longer has/, said);
   for (const said of [hers, his]) for (const name of ['formatDate', 'formatTime']) assert.match(said, new RegExp(`\`${name}\`.* packages/utils/src/date\\.ts no longer has`), said);
+});
+
+test('TypeScript: a name used through `import * as api` or `export * as ui` is told when a teammate renamed it, and not when its file became a folder (#939)', async (t) => {
+  const files = {
+    'lib/index.ts': "export * as ui from './ui';\nexport * from './old';\n",
+    'lib/api.ts': 'export const load = () => 1;\nexport const save = () => 2;\n',
+    'lib/ui.ts': 'export const Button = () => 1;\nexport const Card = () => 2;\n',
+    'lib/old.ts': 'export const Old = () => 1;\nexport const older = () => 2;\n',
+  };
+  const { alice, bob, put, sees } = await goSetup(t, {}, files);
+  const mine = { 'use.ts': "import * as api from './lib/api';\nimport { ui, Old } from './lib';\napi.load(ui.Button(), Old);\n" };
+  await put(alice, mine, 90);
+  const step = async (his) => {
+    await put(bob, his, 80);
+    await Promise.all([sees(alice, his), sees(bob, mine)]);
+    return Promise.all([alice, bob].map(async (dev) => (await dev.hook('Stop')).json?.reason ?? ''));
+  };
+  assert.deepEqual(await step({ 'lib/ui.ts': null, 'lib/ui/index.ts': files['lib/ui.ts'], 'lib/old.ts': null, 'lib/old/index.ts': files['lib/old.ts'] }), ['', '']);
+  const [hers, his] = await step({ 'lib/api.ts': files['lib/api.ts'].replace('load', 'read'), 'lib/ui/index.ts': files['lib/ui.ts'].replace('Button', 'Btn') });
+  for (const said of [hers, his]) assert.match(said, /use\.ts uses `load`, which .* lib\/api\.ts no longer has/);
+  assert.match(hers, /use\.ts uses `Button`, which .* lib\/ui\.ts no longer has/);
+  assert.doesNotMatch(hers + his, /`Old`/);
 });
 
 test('CommonJS: whoever finishes last hears of a name that is gone, taken by name or read on the module', async (t) => {
@@ -478,7 +545,7 @@ test('Python: whoever finishes last is held while a renamed field or a new param
 
 test('TypeScript: a field that a type now requires, or no longer has, is told of a value written by hand (#202)', async (t) => {
   const files = {
-    'src/pricing/line.ts': 'export interface Line {\n  sku: string;\n  total: number;\n  note?: string;\n}\n\nexport interface Open extends Line {\n  open: boolean;\n}\n',
+    'src/pricing/line.ts': 'import type { Base } from "base";\n\nexport interface Line {\n  sku: string;\n  total: number;\n  note?: string;\n}\n\nexport interface Open extends Base {\n  open: boolean;\n}\n',
     'src/pricing/index.ts': "export * from './line';\n",
     'src/quote.ts': "import type { Line, Open } from './pricing/index';\n\nexport interface Quote {\n  first: Line;\n  lines: readonly Line[];\n  open: Open;\n}\n",
   };
@@ -504,7 +571,7 @@ test('TypeScript: a field that a type now requires, or no longer has, is told of
   }
   const silent = {
     'a spread or a computed key': `${line}export const a: Line = { ...b, sku: 'a' };\nexport const c: Line = { sku: 'a', [k]: 1 };\n`,
-    'a type that extends another': `${line}export const a: Open = { sku: 'a', open: true };\n`,
+    'a type that extends one of a package': `${line}export const a: Open = { sku: 'a', open: true };\n`,
     'no type of theirs': `${line}type Mine = Partial<Line>;\nexport const a: Mine = { sku: 'a' };\nexport const b: Partial<Line> = { sku: 'a' };\nexport const c = { sku: 'a' };\nexport const d = { sku: 'a' } as Line;\n`,
     'a function inside one that returns it': `${line}export function a(): Line {\n  [1].map(() => ({ sku: 'a' }));\n  return b;\n}\n`,
     'what they ask for': `${line}export const a: Line = { sku: 'a', origin: 'CN', sum: 1 };\n`,
@@ -514,6 +581,50 @@ test('TypeScript: a field that a type now requires, or no longer has, is told of
     const { json } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/a.ts', session: what, toolInput: { content } });
     assert.doesNotMatch(json?.hookSpecificOutput?.additionalContext ?? '', /will not build/, what);
   }
+});
+
+test('TypeScript: what goes to and comes from an imported function is told, unless the teammate gave it another type', async (t) => {
+  const files = {
+    'src/doc.ts': 'export interface Doc {\n  title: string;\n}\n\nexport interface Ask {\n  page: number;\n}\n',
+    'src/load.ts': "import type { Ask, Doc } from './doc';\n\nexport function load(ask: Ask): Doc {\n  return find(ask);\n}\n",
+  };
+  const { bob, alice, put, sees } = await goSetup(t, {}, files);
+  const told = async (session) => {
+    await alice.hook('SessionStart', { session });
+    const { json } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/a.ts', session, toolInput: { content: "import { load } from './load';\n\nexport const title = load({ page: 1 }).title;\n" } });
+    return json?.hookSpecificOutput?.additionalContext ?? '';
+  };
+  const his = { 'src/doc.ts': files['src/doc.ts'].replace('title', 'name').replace('page', 'from') };
+  await put(bob, his);
+  await sees(alice, his);
+  const said = await told('his types');
+  for (const name of [/`Doc\.title`/, /`Ask\.page`/, /`Ask` without `from`/]) assert.match(said, name);
+  // His function takes and gives another type, which still has both.
+  const more = { 'src/doc.ts': `${his['src/doc.ts']}\nexport interface OldDoc {\n  title: string;\n}\n\nexport interface OldAsk {\n  page: number;\n}\n`, 'src/load.ts': files['src/load.ts'].replace('Ask, Doc', 'OldAsk, OldDoc').replace('ask: Ask): Doc', 'ask: OldAsk): OldDoc') };
+  await put(bob, more);
+  await sees(alice, more);
+  assert.doesNotMatch(await told('another type'), /will not build/);
+});
+
+test('TypeScript: a field that a type had from one it extends is told, unless the teammate moved it to that type', async (t) => {
+  const files = {
+    'src/row.ts': 'export interface Row {\n  id: string;\n  due: string;\n}\n',
+    'src/loan.ts': "import type { Row } from './row';\n\nexport interface Loan extends Row {\n  total: number;\n}\n",
+  };
+  const { bob, alice, put, sees } = await goSetup(t, {}, files);
+  const told = async (session) => {
+    await alice.hook('SessionStart', { session });
+    const { json } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/a.ts', session, toolInput: { content: "import type { Loan } from './loan';\n\nexport const due = (loan: Loan) => loan.due;\n" } });
+    return json?.hookSpecificOutput?.additionalContext ?? '';
+  };
+  const his = { 'src/row.ts': files['src/row.ts'].replace('due', 'until') };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.match(await told('renamed'), /uses `Row\.due`, which bob's unmerged src\/row\.ts no longer has/);
+  const moved = { ...his, 'src/loan.ts': files['src/loan.ts'].replace('total', 'due: string;\n  total') };
+  await put(bob, moved);
+  await sees(alice, moved);
+  assert.doesNotMatch(await told('moved down'), /will not build/);
 });
 
 test('Go: a struct whose fields are given without their names has to get them all (#202)', async (t) => {
@@ -598,9 +709,10 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
     'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }\n',
     'packages/ui/package.json': '{ "name": "@acme/ui", "exports": { ".": "./src/index.ts" } }',
     'packages/built/package.json': '{ "name": "@acme/built", "exports": { "./button": "./dist/button.ts" } }',
+    'packages/deep/package.json': '{ "name": "@acme/deep", "exports": { "./button": "./dist/forms/button.js" } }',
     'packages/kit/package.json': '{ "name": "@acme/kit", "exports": { "./*": "./src/*.ts" } }',
     'packages/plain/package.json': '{ "name": "@acme/plain", "main": "dist/index.js" }',
-    ...all(['packages/built/src/button.ts', 'packages/kit/src/button.ts', 'packages/plain/button.ts'], ts),
+    ...all(['packages/built/src/button.ts', 'packages/deep/src/forms/button.ts', 'packages/kit/src/button.ts', 'packages/plain/button.ts'], ts),
     ...all(['src/lib.ts', 'src/folder.ts', 'src/phone.ts', 'src/jsx.ts', 'src/data.js', 'src/both.ts', 'src/both/index.ts', 'src/hers.ts', 'packages/ui/src/index.ts'], ts),
     'src/other/lib.ts': ts,
     'src/barrel.ts': "export { kindLabel } from './lib';\n",
@@ -687,12 +799,12 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
     await waitFor(async () => !(await alice.who()).peers.some((p) => p.lights.some((l) => l.path === settings)));
   }
   // What is built is made from wherever its build says; one that package.json leads to in git is gone (#333).
-  const buttons = { 'packages/built/src/button.ts': null, 'packages/built/src/forms/button.ts': ts, 'packages/kit/src/button.ts': null, 'packages/plain/button.ts': null };
+  const buttons = { 'packages/built/src/button.ts': null, 'packages/built/src/forms/button.ts': ts, 'packages/deep/src/forms/button.ts': null, 'packages/deep/src/fields/button.ts': ts, 'packages/kit/src/button.ts': null, 'packages/plain/button.ts': null };
   await put(bob, buttons);
   await sees(alice, buttons);
   const button = (name) => again(`for ${name}`, `src/${name}.ts`, `import { kindLabel } from '@acme/${name}/button';\nexport const x = kindLabel(1);\n`);
   for (const source of ['packages/kit/src/button.ts', 'packages/plain/button.ts']) assert.match(await button(source.split('/')[1]), new RegExp(`uses ${source}, which bob's unmerged version no longer has`));
-  assert.doesNotMatch(await button('built'), /built\.ts uses/);
+  for (const name of ['built', 'deep']) assert.doesNotMatch(await button(name), new RegExp(`${name}\\.ts uses`));
   const entry = { 'packages/ui/package.json': files['packages/ui/package.json'].replace('src/index', 'lib/main'), 'packages/ui/lib/main.ts': ts, 'packages/ui/src/index.ts': null };
   await put(bob, entry);
   await sees(alice, entry);
@@ -805,4 +917,95 @@ test('an edit of an __init__.py that gives the name of a module the teammate del
   const edit = async (file, old_string, new_string) => (await alice.hook('PreToolUse', { tool: 'Edit', file, session: file, toolInput: { old_string, new_string } })).stdout;
   assert.doesNotMatch(await edit('pkg/__init__.py', 'VERSION = 1\n', 'VERSION = 1\nfrom pkg.helpers import util\n'), /use\.py uses/);
   assert.match(await edit('pkg/other.py', 'return 1', 'return 2'), /use\.py uses pkg\/util\.py, which bob's unmerged version no longer has/);
+});
+
+test('Vue, Svelte: a renamed name is told of a component whose script imports it, and nothing of what only its template says', async (t) => {
+  const page = (script, template = '<p />', attributes = ' setup lang="ts"') => `<script${attributes}>\n${script}\n</script>\n\n<template>\n  ${template}\n</template>\n`;
+  const files = {
+    'src/format.ts': 'export const kindLabel = String;\nexport const keep = 1;\n',
+    'src/props.ts': 'export interface CardProps { kind: string }\nexport interface RowProps { id: string }\n',
+    'src/Old.vue': page('const a = 1;'),
+    'src/Plain.vue': page('const a = 1;'),
+    'src/Card.vue': page('export default { data: () => ({ a: 1 }) };', '<p>{{ a }}</p>', ''),
+    'src/index.ts': "export { default as Card } from './Card.vue';\nexport { default } from './Card.vue';\n",
+    'src/Mod.svelte': '<script module>\n  export const load = () => 1;\n</script>\n<script>\n  export let a;\n</script>\n<p>{a}</p>\n',
+  };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  const his = {
+    'src/format.ts': files['src/format.ts'].replace('kindLabel', 'typeLabel'),
+    'src/props.ts': files['src/props.ts'].replace('kind', 'type').replace('RowProps', 'LineProps'),
+    'src/Old.vue': null,
+    'src/Plain.vue': page('const a = 1;', '<p>token</p>'),
+    'src/Card.vue': page('const b = 1;', '<p>{{ b }}</p>'),
+    'src/Mod.svelte': '<script module>\n  export const fetchAll = () => 1;\n</script>\n<script>\n  let { b } = $props();\n</script>\n<p>{b}</p>\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  // What leaves the machine: names from the script, and of a change of the template alone none.
+  const { lights } = (await alice.who()).peers[0];
+  assert.deepEqual(['src/Card.vue', 'src/Plain.vue'].map((path) => lights.find((one) => one.path === path).symbols), [['b', 'default', '(top level)'], undefined]);
+
+  const silent = {
+    'src/NoImport.vue': page('const labels = [1];\ndefinePageMeta({ a: kindLabel });', '<p v-for="kindLabel in labels">{{ kindLabel }}</p>'),
+    'src/Default.vue': page("import Card from './Card.vue';\nimport Main, { Card as Second } from '.';", '<Card /><Main /><Second />'),
+    'src/default.ts': "import Card from './Card.vue';\nimport Main, { Card as Second } from '.';\nexport const all = [Card, Main, Second];\n",
+    'src/Field.vue': page("import type { CardProps } from './props';\nimport { keep } from './format';\ndefineProps<CardProps>();\nkeep;", '<p>{{ kind }}</p>'),
+    'src/Each.svelte': "<script>\n  import Mod from './Mod.svelte';\n  let { rows } = $props();\n</script>\n{#each rows as load}<Mod a={load} />{/each}\n",
+  };
+  for (const [file, text] of Object.entries(silent)) assert.equal(await propose(file, text), '', file);
+
+  const told = {
+    'src/Shown.vue': [page("import { kindLabel as label } from './format';", '<p>{{ label(1) }}</p>'), /src\/Shown\.vue uses `kindLabel`, which bob's unmerged src\/format\.ts no longer has/],
+    'src/Row.vue': [page("import type { RowProps } from './props';\nwithDefaults(defineProps<RowProps>(), { id: '' });"), /src\/Row\.vue uses `RowProps`/],
+    'src/Page.svelte': ["<script>\n  import Mod, { load } from './Mod.svelte';\n  $: rows = $load;\n</script>\n<Mod />\n", /src\/Page\.svelte uses `load`, which bob's unmerged src\/Mod\.svelte no longer has/],
+  };
+  for (const [file, [text, what]] of Object.entries(told)) assert.match(await propose(file, text), what, file);
+
+  await put(alice, { ...silent, 'src/Gone.vue': page("import Old from './Old.vue';", '<Old />') });
+  const { reason = '' } = (await alice.hook('Stop')).json ?? {};
+  assert.match(reason, /src\/Gone\.vue uses src\/Old\.vue, which bob's unmerged version no longer has/);
+  assert.doesNotMatch(reason, /NoImport|efault|Field|Each/);
+});
+
+test('React Native: splitting Button.tsx into platform files or recreating Button.tsx stays silent (#1133)', async (t) => {
+  const button = 'export function Button() { return null; }\n';
+  const app = "import { Button } from './Button';\nexport const App = () => <Button />;\n";
+  const { alice, bob, put, sees } = await goSetup(t, {}, { 'package.json': '{ "name": "app" }\n', 'src/Button.tsx': button, 'src/App.tsx': app });
+  const editApp = async () => (await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/App.tsx', session: 'src/App.tsx', toolInput: { old_string: '<Button />', new_string: '<div><Button /></div>' } })).json?.hookSpecificOutput?.additionalContext ?? '';
+
+  // Teammate splits Button.tsx into Button.ios.tsx + Button.android.tsx with the same export: no missing-import warning.
+  const split = { 'src/Button.tsx': null, 'src/Button.ios.tsx': button, 'src/Button.android.tsx': button };
+  await put(bob, split);
+  await sees(alice, split);
+  assert.doesNotMatch(await editApp(), /no longer has|leads nowhere|src\/App\.tsx uses/);
+
+  // Recreating Button.tsx with the same export while the platform files are removed is also silent on missing imports.
+  const back = { 'src/Button.ios.tsx': null, 'src/Button.android.tsx': null, 'src/Button.tsx': button };
+  await put(bob, back);
+  await sees(alice, back);
+  assert.doesNotMatch(await editApp(), /no longer has|leads nowhere|src\/App\.tsx uses/);
+});
+
+test('React Native: replacing a platform file with Button.tsx stays silent, and renaming Button after an edit is told before Stop (#1133)', async (t) => {
+  const button = 'export function Button() { return null; }\n';
+  const app = "import { Button } from './Button';\nexport const App = () => <Button />;\n";
+  {
+    const { alice, bob, put, sees } = await goSetup(t, {}, { 'package.json': '{ "name": "app" }\n', 'src/Button.ios.tsx': button, 'src/Button.android.tsx': button, 'src/App.tsx': app });
+    const merged = { 'src/Button.android.tsx': null, 'src/Button.tsx': button };
+    await put(bob, merged);
+    await sees(alice, merged);
+    const editOut = (await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/App.tsx', session: 'src/App.tsx', toolInput: { old_string: '<Button />', new_string: '<div><Button /></div>' } })).json?.hookSpecificOutput?.additionalContext ?? '';
+    assert.doesNotMatch(editOut, /no longer has|leads nowhere|src\/App\.tsx uses/);
+  }
+  {
+    const { alice, bob, put, sees } = await goSetup(t, {}, { 'package.json': '{ "name": "app" }\n', 'src/Button.ios.tsx': button, 'src/Button.android.tsx': button, 'src/App.tsx': app });
+    await put(alice, { 'src/App.tsx': app.replace('<Button />', '<div><Button /></div>') });
+    const renamed = { 'src/Button.android.tsx': button.replace('Button', 'Press') };
+    await put(bob, renamed);
+    await sees(alice, renamed);
+    const stop = (await alice.hook('Stop')).json?.reason ?? '';
+    assert.match(stop, /Button/);
+    assert.match(stop, /Button\.android\.tsx/);
+    assert.match(stop, /no longer has/);
+  }
 });

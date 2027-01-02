@@ -23,11 +23,16 @@ export interface Liveness {
  * and one that does not answer is dropped and opened again: noticed within half a minute.
  */
 const LIVENESS: Liveness = { pingAfterMs: 20_000, pongWithinMs: 10_000, openWithinMs: 15_000, welcomeWithinMs: 60_000 };
+/**
+ * The clock went this much further than the time between two looks at the link, or back: this machine slept, or its clock was set.
+ * The link is then opened again at once: it may be dead, what it said is old, and the welcome says how far the two clocks are apart.
+ */
+const SLEPT_MS = 20_000;
 
 export interface RelayHandlers {
   onMessage(message: ServerMessage): void;
-  /** The connection was up and is now lost: whatever we knew about peers is stale. */
-  onDown(): void;
+  /** The connection was up and is now lost: whatever we knew about peers is stale. Without a `problem` it is being opened again already. `replaced`: another daemon came with this checkout's id. */
+  onDown(replaced: boolean): void;
   log(line: string): void;
 }
 
@@ -43,8 +48,8 @@ const REFUSALS: Record<string, string> = {
   repository: 'your invite does not open this repository',
   version: 'it speaks another protocol version (update the plugin, or the relay)',
   room: 'it did not accept the room id',
-  // In this order: a daemon started between the two would read the old id (#434).
-  client: "this checkout was first used with another person's invite (to use it with yours: delete .git/coop/client-id, then run coop stop, then start a new session)",
+  // In this order: a daemon started between the two would read the old id (#434). git says where the file is: in a worktree or a submodule .git is not a folder (#734).
+  client: `this checkout was first used with another person's invite (to use it with yours: run rm "$(git rev-parse --git-path coop/client-id)", then run coop stop, then start a new session)`,
   user: 'it did not accept the user name',
   message: 'something fails on its side, for example a full disk. Whoever runs it finds in its log what it is',
   checkouts: 'you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)',
@@ -67,6 +72,8 @@ export const RELAY_NOT_CONFIRMED =
 export const REPOSITORY_FILE_NOT_VALID = "this repository's .coop.json is not valid JSON, or cannot be read: nothing in it counts, and coop adopt is off until it is fixed";
 export const INVITE_NOT_WHOLE = "an invite is set but it is not whole: paste the entire line, ws://...#... (a team token needs the relay's address too)";
 export const FILE_NOT_VALID = '~/.coop/config.json is not valid JSON, or cannot be read: it must look like { "team_token": "ws://...#...", "share_code": true }';
+/** Of a note or a decision, when nothing tells whether the relay has it. Run again it goes out with the same id, which every relay takes once. */
+export const NO_ANSWER = 'the relay did not answer in time, and may have done it all the same: run the same command again in a moment, nothing is done twice';
 export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY, RELAY_NOT_CONFIRMED, REPOSITORY_FILE_NOT_VALID, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
 
 /**
@@ -76,10 +83,12 @@ export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET,
  */
 const UNTRUSTED =
   'its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment your agent starts with)';
+const INCOMPLETE_CHAIN =
+  "it sends its TLS certificate without the rest of the chain: whoever runs the relay has to give --tls-cert the file with the whole chain, fullchain.pem and not cert.pem (when an authority of your own signed it, set NODE_EXTRA_CA_CERTS to the authority's certificate in the environment your agent starts with)";
 const TLS_PROBLEMS: Record<string, string> = {
   DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
   SELF_SIGNED_CERT_IN_CHAIN: UNTRUSTED,
-  UNABLE_TO_VERIFY_LEAF_SIGNATURE: UNTRUSTED,
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: INCOMPLETE_CHAIN,
   UNABLE_TO_GET_ISSUER_CERT: UNTRUSTED,
   UNABLE_TO_GET_ISSUER_CERT_LOCALLY: UNTRUSTED,
   ERR_TLS_CERT_ALTNAME_INVALID: 'its TLS certificate is for another host name',
@@ -103,8 +112,9 @@ export function tlsProblem(url: string, timeoutMs = 5000): Promise<string | null
   } catch {
     return Promise.resolve(null);
   }
-  const secure = target.protocol === 'wss:';
-  if (!secure && target.protocol !== 'ws:') return Promise.resolve(null);
+  // A WebSocket takes https:// for wss://, and http:// for ws://.
+  const secure = /^(wss|https):$/.test(target.protocol);
+  if (!secure && !/^(ws|http):$/.test(target.protocol)) return Promise.resolve(null);
   const host = target.hostname.replace(/^\[|\]$/g, '');
   const port = Number(target.port || (secure ? 443 : 80));
   return new Promise((resolve) => {
@@ -124,7 +134,8 @@ export function tlsProblem(url: string, timeoutMs = 5000): Promise<string | null
     };
     const timer = setTimeout(() => done(null), timeoutMs);
     socket.once('secureConnect', () => done(secure ? null : SPEAKS_TLS));
-    socket.once('error', (error: NodeJS.ErrnoException) => done(error.code === 'ENOTFOUND' ? NO_SUCH_HOST : secure ? (TLS_PROBLEMS[error.code ?? ''] ?? null) : null));
+    // EAI_AGAIN is what a restricted network or a resolver that cannot answer gives: no name found either (#1105).
+    socket.once('error', (error: NodeJS.ErrnoException) => done(error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN' ? NO_SUCH_HOST : secure ? (TLS_PROBLEMS[error.code ?? ''] ?? null) : null));
   });
 }
 
@@ -237,9 +248,12 @@ export class Relay {
         this.problem = null;
         this.attempts = 0;
         this.handlers.log(`relay: connected to ${this.url}`);
+        let looked = Date.now();
         this.watch(socket, () => {
           if (this.socket !== socket || !this.connected) return 'gone';
           const now = Date.now();
+          if (Math.abs(now - looked) >= SLEPT_MS) return 'slept';
+          looked = now;
           if (asked !== null && answers && now - asked >= this.liveness.pongWithinMs) return 'dead';
           if (asked === null && now - heard >= this.liveness.pingAfterMs) {
             asked = now;
@@ -256,15 +270,15 @@ export class Relay {
           const token = this.hello.t === 'hello' ? this.hello.token : '';
           this.problem =
             message.code === 'auth' && !token
-              ? 'no invite or team token is set'
-              : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? 'for a reason of its own (in .git/coop/daemon.log)'}`;
+              ? 'no invite or team token is set for it'
+              : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? 'for a reason of its own (in the log: git rev-parse --git-path coop/daemon.log says where it is)'}`;
         }
         this.handlers.log(`relay: refused (${message.code}): ${message.message}`);
       }
       this.handlers.onMessage(message);
     });
 
-    const down = (silent = false) => {
+    const down = (silent = false, replaced = false, slept = false) => {
       clearTimeout(opening);
       if (this.socket !== socket) return;
       this.socket = null;
@@ -272,7 +286,7 @@ export class Relay {
       this.watchdog = null;
       const wasConnected = this.connected;
       this.connected = false;
-      if (!refused) {
+      if (!refused && !slept) {
         if (silent) this.problem = 'it stopped answering: the network may have changed, or this machine slept';
         else if (wasConnected) this.problem = 'the connection was lost';
         else if (opened) this.problem = 'it closed the connection before letting this checkout in';
@@ -284,20 +298,21 @@ export class Relay {
         }
       }
       if (wasConnected) {
-        this.handlers.log(silent ? 'relay: no answer to a ping, dropping the link' : 'relay: connection lost');
-        this.handlers.onDown();
+        this.handlers.log(slept ? 'relay: this machine slept or its clock was set, opening the link again' : silent ? 'relay: no answer to a ping, dropping the link' : 'relay: connection lost');
+        this.handlers.onDown(replaced);
       }
-      this.retryLater(refused);
+      if (slept) this.open();
+      else this.retryLater(refused);
     };
-    this.dropSilent = () => {
-      down(true);
+    this.dropSilent = (slept) => {
+      down(true, false, slept);
       try {
         socket.close();
       } catch {
         // Already closing.
       }
     };
-    socket.addEventListener('close', () => down());
+    socket.addEventListener('close', ({ code }) => down(false, code === 4002));
     let closing = false;
     socket.addEventListener('error', () => {
       // Closing a socket that failed to connect fires 'error' again: close it once.
@@ -314,15 +329,15 @@ export class Relay {
   }
 
   /** Drops the current link as dead; set for each socket by open(). */
-  private dropSilent: () => void = () => {};
+  private dropSilent: (slept?: boolean) => void = () => {};
 
-  /** Checks the link every so often; `check` says whether it is alive, dead, or already gone. */
-  private watch(socket: WebSocket, check: () => 'alive' | 'dead' | 'gone'): void {
+  /** Checks the link every so often; `check` says whether it is alive, dead, to be opened again after a sleep, or already gone. */
+  private watch(socket: WebSocket, check: () => 'alive' | 'dead' | 'slept' | 'gone'): void {
     if (this.watchdog) clearInterval(this.watchdog);
     const every = Math.max(50, Math.min(this.liveness.pingAfterMs, this.liveness.pongWithinMs) / 4);
     this.watchdog = setInterval(() => {
       const state = check();
-      if (state === 'dead' && this.socket === socket) this.dropSilent();
+      if ((state === 'dead' || state === 'slept') && this.socket === socket) this.dropSilent(state === 'slept');
       else if (state === 'gone' && this.watchdog) {
         clearInterval(this.watchdog);
         this.watchdog = null;

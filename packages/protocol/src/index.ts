@@ -74,6 +74,8 @@ export interface Light {
   touchedAt: number;
   /** The commit that made the file what it is there, one of the branch's `commits`. Absent with a change not committed, and from an older checkout or relay. */
   commit?: string;
+  /** When that commit was made, if git wrote the file after it (a switch of branch, a new worktree): `touchedAt` tells versions apart, this how old the change is. */
+  madeAt?: number;
   /** Of an `intent`: a short digest of the id of the session whose plan it is, which can carry it out in another checkout. Absent when a subagent wrote it, and from an older checkout or relay. */
   by?: string;
 }
@@ -83,6 +85,8 @@ export interface PresenceUpdate {
   branch: string;
   /** What the developer asked their agent to do, truncated. Empty when sharing is off. */
   what: string;
+  /** `what` keeps the task when a short prompt goes on with it. Absent from an older checkout or relay: each "yes" is then all of it. */
+  keepsTask?: boolean;
   lights: Light[];
   /**
    * This checkout answers requests for its unmerged version of the files it
@@ -338,6 +342,7 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
       ...(symbols.length ? { symbols } : {}),
       touchedAt: typeof l.touchedAt === 'number' && Number.isFinite(l.touchedAt) ? Math.max(0, l.touchedAt) : 0,
       ...(isCommit(l.commit) ? { commit: l.commit } : {}),
+      ...(Number.isSafeInteger(l.madeAt) ? { madeAt: Math.max(0, l.madeAt as number) } : {}),
       ...(by ? { by } : {}),
     });
   }
@@ -347,6 +352,7 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
   return {
     branch: text(r.branch, LIMITS.maxBranchLength),
     what: text(r.what, LIMITS.maxWhatLength),
+    ...(r.keepsTask === true ? { keepsTask: true } : {}),
     lights,
     ...(r.code === true ? { code: true } : {}),
     ...(builtOn ? { builtOn } : {}),
@@ -434,6 +440,9 @@ export function sanitizeDecisionFields(raw: unknown): { id: string; node: string
 
 const validId = (value: unknown): string => (typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : '');
 
+/** When the change was made, as far as its checkout could tell. */
+export const changedAt = (light: Pick<Light, 'madeAt' | 'touchedAt'>): number => light.madeAt ?? light.touchedAt;
+
 const isCommit = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{7,64}$/.test(value);
 
 export function sanitizeCodeRequest(raw: unknown): CodeRequest | null {
@@ -454,7 +463,7 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
   // Source text is kept byte for byte, only capped: whoever shows it to an agent cleans it for display.
   const body = typeof r.text === 'string' ? r.text : '';
   const delta = typeof r.delta === 'object' && r.delta !== null ? (r.delta as Record<string, unknown>) : {};
-  const under = (Array.isArray(r.under) ? r.under : []).map(String);
+  const under = (Array.isArray(r.under) ? r.under : []).filter((version): version is string => typeof version === 'string');
   const [apart, landed] = [r.apart, r.landed].map((some) => (Array.isArray(some) ? some : []).filter(isSnapshotHash).slice(0, LIMITS.maxAdopted)) as [string[], string[]];
   const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) <= LIMITS.maxUnderBytes;
   return {

@@ -20,6 +20,11 @@ const ITEMS: Record<string, SymbolKind> = {
   mod_item: 'namespace',
   macro_definition: 'function',
 };
+/** What Rust gives to every file: nearer than nothing, and a module that has one of its own is rare. */
+const PRELUDE = new Set(
+  ('Self Option Some None Result Ok Err Vec String Box ToOwned ToString Copy Send Sized Sync Unpin Drop Fn FnMut FnOnce AsyncFn AsyncFnMut AsyncFnOnce AsMut AsRef From Into TryFrom TryInto ' +
+    'Iterator Extend IntoIterator DoubleEndedIterator ExactSizeIterator FromIterator Future IntoFuture Default Clone Eq Ord PartialEq PartialOrd Debug Hash drop size_of size_of_val align_of align_of_val').split(' '),
+);
 const capital = (name: string | undefined): boolean => /^\p{Lu}/u.test(name ?? '');
 
 /** `store::item::{Item as It, *}` -> its paths, each with the name it has here. */
@@ -50,6 +55,10 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
   const locals = new Map<string, string[]>();
   /** Two functions have a `use` of their own for it. */
   const unclear = new Set<string>();
+  let repoGlob = false;
+  /** The modules of which the file brings everything. */
+  const globs = new Map<string, string[]>();
+  const exportedGlobs: { parts: string[]; public: boolean }[] = [];
   const seen = new Set<string>();
   /** What a path names: up to the first type in it, whose variants and functions answer for it. */
   const bring = (path: string[], local: string): string[] => {
@@ -84,6 +93,9 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
     const isPublic = !depth && named(node).some((child) => child.type === 'visibility_modifier');
     for (const { path, local } of usePaths(node.childForFieldName('argument'), [])) {
       const whole = bring(fromFile(path, depth), local);
+      if (!depth && local === '*' && !/^(std|core|alloc)$/.test(whole[0] ?? '')) repoGlob = true;
+      if (!depth && local === '*') globs.set(path.join(), path.slice(0, -1));
+      if (check === 'exports' && local === '*' && node.parent?.type === 'source_file') exportedGlobs.push({ parts: path.slice(0, -1), public: isPublic });
       // What a module inside brings is not for the code around it, which alone is followed.
       if (local !== '*' && (whole.length > 1 || whole[0] !== local) && !(depth && check === 'imports')) {
         if (locals.has(local) && locals.get(local)?.join() !== whole.join()) unclear.add(local);
@@ -179,8 +191,14 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
     }
   };
   items(root, '', 0, false);
-  if (check === 'exports') exportsOf(root, info, locals);
-  if (check === 'imports') usesOf(root, info, locals, unclear);
+  if (check === 'exports') {
+    if (exportedGlobs.length) info.rustGlobs = exportedGlobs.map(({ parts, public: visible }) => ({
+      from: parts.join('::'), public: visible,
+      ...(parts.some(capital) || locals.has(parts[0] ?? '') ? { uncertain: true } : {}),
+    }));
+    exportsOf(root, info, locals);
+  }
+  if (check === 'imports') usesOf(root, info, locals, unclear, repoGlob, [...globs.values()]);
   return info;
 }
 
@@ -210,10 +228,10 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
   const needs: NonNullable<FileInfo['needs']> = (info.needs = new Map());
   const signatures = (info.signatures = new Map());
   const takes: NonNullable<FileInfo['takes']> = (info.takes = new Map());
-  // What a macro declares, or `use other::*` brings, is not written here.
-  if (named(root).some((node) => /^macro_invocation|expression_statement$/.test(node.type)) || info.imports.some((item) => item.local === '*' && item.from !== 'self')) names.set('*', null);
+  // What a macro declares is not written here. Wildcards are checked where a name is used.
+  if (named(root).some((node) => /^macro_invocation|expression_statement$/.test(node.type))) names.set('*', null);
   for (const name of locals.keys()) names.set(name, null);
-  for (const item of info.reexports) names.set(item.exported, null);
+  for (const item of info.reexports) if (item.exported !== '*') names.set(item.exported, null);
   const twice = new Set<string>();
   const callable = (node: Node, name: string): void => {
     names.set(name, null);
@@ -229,6 +247,7 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
     twice.add(name);
   };
   let attributes: Node[] = [];
+  const wordsOf = (attribute: Node): string[] => attribute.text.replace(/\b(doc|serde|error|cfg|repr|allow|expect)\b[^]*/, '$1').match(/\w+/g) ?? [];
   for (const node of named(root)) {
     if (node.type === 'attribute_item') {
       attributes.push(node);
@@ -236,8 +255,13 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
     }
     const name = node.childForFieldName('name')?.text;
     const type = node.type === 'impl_item' ? /^\w+/.exec(node.childForFieldName('type')?.text ?? '')?.[0] : name;
-    const words = attributes.flatMap((attribute) => attribute.text.replace(/\b(doc|serde|error|cfg|repr|allow|expect)\b[^]*/, '$1').match(/\w+/g) ?? []);
-    if (type && (/^(struct|enum|union|impl)_item$/.test(node.type) && words.some((word) => !PLAIN.test(word)))) (info.open ??= []).push(type);
+    const words = attributes.flatMap(wordsOf);
+    const given = /^(struct|enum|union|impl)_item$/.test(node.type) && words.some((word) => !PLAIN.test(word));
+    if (type && given) (info.open ??= []).push(type);
+    // A derive writes functions of a type, and no variant of an enum: only an attribute that is not a derive, whose macro
+    // may write the whole enum anew, leaves the variants unknown.
+    const exact = given && node.type === 'enum_item' && attributes.every((attribute) => /^#\[\s*derive\b/.test(attribute.text) || wordsOf(attribute).every((word) => PLAIN.test(word)));
+    if (name && node.type === 'mod_item' && (node.childForFieldName('body') || attributes.some((attribute) => /\bpath\s*=/.test(attribute.text)))) (info.rustAlternates ??= []).push(name);
     attributes = [];
     if (node.type === 'foreign_mod_item') for (const item of named(node.childForFieldName('body'))) names.set(item.childForFieldName('name')?.text ?? '', null);
     // shortcut: a macro that is gone is never told, since an exported one may be in any file of the crate; look for it there if one is missed.
@@ -251,26 +275,42 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
     }
     if (!type || node.childForFieldName('trait')) continue;
     if (!/^(struct|enum|union|impl)_item$/.test(node.type)) continue;
-    for (const item of named(node.childForFieldName('body'))) {
+    const body = named(node.childForFieldName('body'));
+    const macro = body.some((item) => item.type === 'macro_invocation');
+    if (macro) (info.open ??= []).push(type);
+    for (const item of body) {
       const own = item.childForFieldName('name')?.text;
       if (own) callable(item, `${type}.${own}`);
-      if (item.type === 'macro_invocation') (info.open ??= []).push(type);
+      if (exact && !macro && own) (info.variants ??= []).push(`${type}.${own}`);
     }
   }
 }
 
 /** What the paths of a file name in a type (`Loan::new`, `Kind::Open`), the calls of what it imports, and the members of values whose type is written in the same function, or in the struct of `self`. */
-function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, unclear: Set<string>): void {
+function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, unclear: Set<string>, repoGlob: boolean, globs: string[][]): void {
   const found = new Map<string, ImportInfo>();
   const heirs: ImportInfo[] = [];
-  /** Declared here: no import, whatever its name. Nor is one that `unclear` says is two. */
-  const own = new Set([...unclear, ...info.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf('.') + 1))]);
-  for (const node of root.descendantsOfType('type_parameter')) own.add(node?.childForFieldName('name')?.text ?? '');
+  /** Declared here: no import, whatever its name. Nor is one that `unclear` says is two. A member hides no name, `enum Shape { Circle(Circle) }`, unless a `use Shape::*` brings it. */
+  const starred = globs.some((path) => path.some(capital));
+  const own = new Set([...unclear, ...info.symbols.flatMap(({ name }) => (starred || !name.includes('.') ? [name.slice(name.lastIndexOf('.') + 1)] : []))]);
+  for (const node of root.descendantsOfType(['type_parameter', 'const_parameter'])) own.add(node?.childForFieldName('name')?.text ?? '');
+  /** The module that a name without a path can only come from, by the one `use module::*`; `*` when there are more. With one of the standard library, or the variants of an enum, it may be from there. */
+  const glob = globs.some((path) => /^(std|core|alloc)$/.test(path[0] ?? '') || path.some(capital)) ? undefined : globs.length > 1 ? ['*'] : globs[0];
+  if (glob) {
+    // Declared further in, by a macro, or as a crate: it is nearer than what the `*` brings.
+    for (const node of root.descendantsOfType([...Object.keys(ITEMS), 'extern_crate_declaration'])) own.add((node?.childForFieldName('alias') ?? node?.childForFieldName('name'))?.text ?? '');
+    for (const node of named(root)) {
+      const macro = node.type === 'expression_statement' ? named(node)[0] : node;
+      if (macro?.type === 'macro_invocation') for (const id of macro.descendantsOfType('identifier')) own.add(id?.text ?? '');
+    }
+  }
+  /** The whole path of a name that the file brings, by its name or with a `*`. */
+  const brought = (name: string): string[] | undefined => (own.has(name) ? undefined : (locals.get(name) ?? (glob && name && !PRELUDE.has(name) ? [...glob, name] : undefined)));
   const use = (path: string[], member?: string, calls?: number): void => {
     const far = path.indexOf('>');
     const steps = far < 0 ? undefined : [...path.slice(far + 1), member as string];
     if (steps) path = path.slice(0, far);
-    if (path.length < 2 || /^(std|core|alloc|super|Self)$/.test(path[0] as string)) return;
+    if (path.length < 2 || /^(std|core|alloc|Self)$/.test(path[0] as string)) return;
     const imported = [path.at(-1), ...(member && !steps ? [member] : [])].join('.');
     const from = path.slice(0, -1).join('::');
     const key = `${from}::${imported} ${steps ?? ''}`;
@@ -280,7 +320,8 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
   /** The whole path of what `written` names, as an import of it. */
   const pathOf = (written: string): string[] | null => {
     const [first = '', ...rest] = written.replace(/\s+/g, '').split('::').filter(Boolean);
-    const known = own.has(first) ? undefined : locals.get(first);
+    // `store::open`: a module, which the path itself leads to.
+    const known = rest.length && !capital(first) ? (own.has(first) ? undefined : locals.get(first)) : brought(first);
     return known ? [...known, ...rest] : rest.length && !capital(first) && !own.has(first) ? [first, ...rest] : null;
   };
   /** The path of a type, through the references and the boxes that lend its members. */
@@ -290,63 +331,111 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     const path = /^[\w:\s]+(<.*>)?$/s.test(boxed) ? pathOf(boxed.replace(/<.*/s, '')) : null;
     return path && path.findIndex(capital) === path.length - 1 ? path : null;
   };
+  /** A list value in `names`: `Vec<Level>`, `[Level]`, `[Level; 3]`, each with any `&` or `&mut`. A `Vec` the file declares or brings itself is not a list. */
+  const listPath = (text: string | undefined): string[] | null => {
+    const bare = (text ?? '').replace(/^(&\s*('\w+\s*)?(mut\s+)?)+/, '').trim();
+    const inner = /^Vec<(.*)>$/s.exec(bare)?.[1] ?? /^\[(.*)\]$/s.exec(bare)?.[1];
+    const element = inner?.replace(/;\s*[^;]+$/, '').trim();
+    const path = inner === undefined || own.has('Vec') || locals.has('Vec') || !element || /[<,\[\]]/.test(element) ? null : typePath(element);
+    return path && [...path, '>', '[]'];
+  };
 
   /** The path of the type a name has, and after a `>` the steps that lead from it to the value. */
   type Names = Map<string, string[] | null>;
+  const step = (from: string[] | null, name: string | undefined) => from && name ? [...from, ...(from.includes('>') ? [] : ['>']), name] : null;
   const bind = (names: Names, name: string, type: string[] | null): void => {
     const before = names.get(name);
     names.set(name, before === undefined || before?.join() === type?.join() ? type : null);
   };
+  const unknown = (names: Names, pattern: Node | null | undefined): void => {
+    for (const id of pattern?.descendantsOfType(['identifier', 'shorthand_field_identifier']) ?? []) bind(names, id?.text ?? '', null);
+  };
+  const bindWrapped = (names: Names, pattern: Node | null | undefined, value: Node | null | undefined): boolean => {
+    if (repoGlob || pattern?.type !== 'tuple_struct_pattern') return false;
+    const parts = named(pattern);
+    const variant = parts[0];
+    if (parts.length !== 2 || variant?.type !== 'identifier' || !/^(Some|Ok)$/.test(variant.text) || own.has(variant.text) || locals.has(variant.text)) return false;
+    let variable = parts[1];
+    while (variable && /^(mut_pattern|ref_pattern)$/.test(variable.type)) {
+      const inner = named(variable).filter((child) => child.type !== 'mutable_specifier');
+      if (inner.length !== 1) return false;
+      variable = inner[0];
+    }
+    if (variable?.type !== 'identifier') return false;
+    bind(names, variable.text, step(valueOf(value), '?'));
+    return true;
+  };
   const collect = (node: Node, names: Names): void => {
+    if (node.type === 'mod_item') return;
     if (/^(parameter|let_declaration|const_item|static_item)$/.test(node.type)) {
       const pattern = node.childForFieldName('pattern') ?? node.childForFieldName('name');
       const value = node.childForFieldName('value');
       const type = node.childForFieldName('type');
-      if (pattern?.type === 'identifier') bind(names, pattern.text, type ? typePath(type.text) : valueOf(value));
-      else for (const id of pattern?.descendantsOfType(['identifier', 'shorthand_field_identifier']) ?? []) bind(names, id?.text ?? '', null);
-    } else if (/^(closure_parameters|match_pattern|let_condition|for_expression|function_item)$/.test(node.type)) {
-      const part = node.type === 'function_item' ? node.childForFieldName('name') : (node.childForFieldName('pattern') ?? (/^(closure_parameters|match_pattern)$/.test(node.type) ? node : null));
-      for (const id of part?.descendantsOfType(['identifier', 'shorthand_field_identifier']) ?? []) bind(names, id?.text ?? '', null);
+      if (pattern?.type === 'identifier') bind(names, pattern.text, type ? typePath(type.text) ?? listPath(type.text) : valueOf(value));
+      else if (!bindWrapped(names, pattern, value)) unknown(names, pattern);
+    } else if (node.type === 'let_condition') {
+      const pattern = node.childForFieldName('pattern');
+      if (!bindWrapped(names, pattern, node.childForFieldName('value'))) unknown(names, pattern);
+    } else if (node.type === 'match_pattern') {
+      const match = node.parent?.parent?.parent;
+      if (match?.type !== 'match_expression' || !bindWrapped(names, named(node)[0], match.childForFieldName('value'))) unknown(names, node);
+    } else if (node.type === 'for_expression') {
+      const list = valueOf(node.childForFieldName('value'));
+      const pattern = node.childForFieldName('pattern');
+      if (list?.slice(-2).join() === '>,[]' && pattern?.type === 'identifier') bind(names, pattern.text, list.slice(0, -2));
+      else unknown(names, pattern);
+    } else if (/^(closure_parameters|function_item)$/.test(node.type)) {
+      const part = node.type === 'function_item' ? node.childForFieldName('name') : node;
+      unknown(names, part);
     }
     for (const child of named(node)) collect(child, names);
   };
 
   /** By struct of this file, what its fields hold. */
   const fields = new Map<string, Names>();
-  for (const node of root.descendantsOfType('struct_item')) {
-    const names: Names = new Map();
-    for (const item of named(node?.childForFieldName('body'))) bind(names, item.childForFieldName('name')?.text ?? '', typePath(item.childForFieldName('type')?.text));
-    const name = node?.childForFieldName('name')?.text ?? '';
-    fields.set(name, fields.has(name) ? new Map() : names);
-  }
   /** What the functions of this file give, `Desk.open()` for one of a type. */
   const given: Names = new Map();
   const owners = new Map<number, string>();
-  for (const node of root.descendantsOfType('impl_item')) {
-    const type = /^\w+/.exec(node?.childForFieldName('type')?.text ?? '')?.[0];
-    for (const item of named(node?.childForFieldName('body'))) owners.set(item.id, `${type}.`);
-  }
-  for (const node of root.descendantsOfType('function_item')) {
-    bind(given, `${(node && owners.get(node.id)) ?? ''}${node?.childForFieldName('name')?.text}()`, typePath(node?.childForFieldName('return_type')?.text));
+  // As in visit, skip inline modules: their names and what `super` means belong to them.
+  let skipTo = 0;
+  for (const node of root.descendantsOfType(['mod_item', 'struct_item', 'impl_item', 'function_item'])) {
+    if (!node || node.startIndex < skipTo) continue;
+    if (node.type === 'mod_item') skipTo = node.endIndex;
+    else if (node.type === 'struct_item') {
+      const names: Names = new Map();
+      for (const item of named(node.childForFieldName('body'))) bind(names, item.childForFieldName('name')?.text ?? '', typePath(item.childForFieldName('type')?.text));
+      const name = node.childForFieldName('name')?.text ?? '';
+      fields.set(name, fields.has(name) ? new Map() : names);
+    } else if (node.type === 'impl_item') {
+      const type = /^\w+/.exec(node.childForFieldName('type')?.text ?? '')?.[0];
+      for (const item of named(node.childForFieldName('body'))) owners.set(item.id, `${type}.`);
+    } else {
+      bind(given, `${owners.get(node.id) ?? ''}${node.childForFieldName('name')?.text}()`, typePath(node.childForFieldName('return_type')?.text));
+    }
   }
 
   let names: Names = new Map();
   let self = '';
   const valueOf = (node: Node | null | undefined): string[] | null => {
     if (node?.type === 'identifier') return names.get(node.text) ?? null;
-    const step = (from: string[] | null, name: string | undefined) => from && name ? [...from, ...(from.includes('>') ? [] : ['>']), name] : null;
     switch (node?.type) {
       case 'field_expression': {
         const [value, name] = [node.childForFieldName('value'), node.childForFieldName('field')?.text ?? ''];
-        return value?.type === 'self' ? (fields.get(self)?.get(name) ?? null) : step(valueOf(value), name);
+        if (value?.type === 'self') return fields.get(self)?.get(name) ?? null;
+        const from = valueOf(value);
+        // The list itself is not what a loop gives.
+        return from?.slice(-2).join() === '>,[]' ? null : step(from, name);
       }
       case 'call_expression': {
         const called = node.childForFieldName('function');
         if (called?.type === 'field_expression') {
           const [value, name] = [called.childForFieldName('value'), `${called.childForFieldName('field')?.text}()`];
-          return value?.type === 'self' ? (given.get(`${self}.${name}`) ?? null) : step(valueOf(value), name);
+          if (value?.type === 'self') return given.get(`${self}.${name}`) ?? null;
+          const from = valueOf(value);
+          // A list lends its elements to `iter()`, `iter_mut()` and `into_iter()`.
+          return from?.slice(-2).join() === '>,[]' ? (/^(iter|iter_mut|into_iter)\(\)$/.test(name) && !named(node.childForFieldName('arguments')).length ? from : null) : step(from, name);
         }
-        if (called?.type === 'identifier') return names.has(called.text) ? null : own.has(called.text) ? (given.get(`${called.text}()`) ?? null) : step(locals.get(called.text) ?? null, '()');
+        if (called?.type === 'identifier') return names.has(called.text) ? null : own.has(called.text) ? (given.get(`${called.text}()`) ?? null) : step(brought(called.text) ?? null, '()');
         const path = called?.type === 'scoped_identifier' && /^[\w:\s]+$/.test(called.text) ? pathOf(called.text) : null;
         const type = path ? path.findIndex(capital) : -1;
         return !path || (type >= 0 && type !== path.length - 2) ? null : type < 0 ? step(path, '()') : step(path.slice(0, -1), `${path.at(-1)}()`);
@@ -370,6 +459,8 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     if (node.type === 'use_declaration' || node.type === 'attribute_item' || node.type === 'macro_definition') return;
     // `super` in a module written in this file is another module: only what the file itself says is followed.
     if (node.type === 'mod_item') return;
+    // What a macro is given can be anything.
+    if (glob && /^(token_tree|label|lifetime)$/.test(node.type)) return;
     const outer = { names, self };
     if (node.type === 'impl_item') {
       self = /^\w+/.exec(node.childForFieldName('type')?.text ?? '')?.[0] ?? '';
@@ -380,24 +471,29 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
       if (members) heirs.push({ local: '', imported: name, from, heir });
       for (const { label } of members ?? []) heirs.push({ local: '', imported: `${name}.${label.replace(/\(.*/s, '')}`, from, heir, ...(label.endsWith(')') && { calls: [Number(shapeOf(label).split('/')[1])] }) });
     }
-    if (node.type === 'function_item' && parent.type !== 'block') collect(node, (names = new Map()));
+    if ((node.type === 'function_item' || (glob && /^(const|static)_item$/.test(node.type))) && parent.type !== 'block') collect(node, (names = new Map()));
     const called = parent.type === 'generic_function' ? parent.parent : parent;
     const args = called?.type === 'call_expression' && called.childForFieldName('function')?.startIndex === node.startIndex && called.childForFieldName('function')?.endIndex === (parent.type === 'generic_function' ? parent : node).endIndex ? named(called.childForFieldName('arguments')).filter((arg) => arg.type !== 'attribute_item').length : undefined;
     if (node.type === 'scoped_identifier' || node.type === 'scoped_type_identifier') {
       const path = pathOf(node.text);
-      const type = path && /^[\w:]+$/.test(path.join('::')) ? path.findIndex(capital) : -1;
+      const type = path && /^[\w:*]+$/.test(path.join('::')) ? path.findIndex(capital) : -1;
       if (path && type >= 0) use(path.slice(0, type + 1)), path[type + 1] && use(path.slice(0, type + 1), path[type + 1], path.length === type + 2 ? args : undefined);
-      else if (path && /^[\w:]+$/.test(path.join('::'))) use(path, undefined, args);
+      else if (path && /^[\w:*]+$/.test(path.join('::'))) use(path, undefined, args);
       return;
     }
-    if (node.type === 'identifier' && args !== undefined && !names.has(node.text)) {
-      const path = own.has(node.text) ? undefined : locals.get(node.text);
-      if (path) use(path, undefined, args);
+    if ((node.type === 'identifier' && !names.has(node.text)) || node.type === 'type_identifier') {
+      // The name in `open!()`, the `Item` in `Iterator<Item = u32>`, a parameter and a variant are none of the file's.
+      const other = (parent.type === 'macro_invocation' ? parent.childForFieldName('macro') : parent.type === 'parameter' ? parent.childForFieldName('pattern') : /^(type_binding|enum_variant)$/.test(parent.type) ? parent.childForFieldName('name') : null)?.id === node.id;
+      const path = other ? undefined : brought(node.text);
+      // One that is brought by its name is told of anyway: here only how it is called.
+      if (path && (args !== undefined || !locals.has(node.text))) use(path, undefined, args);
     } else if (node.type === 'field_expression') {
       const type = valueOf(node.childForFieldName('value'));
       const name = node.childForFieldName('field');
+      // A list is not what a loop over it gives; its own members are no use of its elements.
+      const isList = type?.slice(-2).join() === '>,[]';
       // A method takes `self` too.
-      if (type && name?.type === 'field_identifier') use(type, name.text, args === undefined ? undefined : args + 1);
+      if (type && !isList && name?.type === 'field_identifier') use(type, name.text, args === undefined ? undefined : args + 1);
     } else if (node.type === 'struct_expression' || node.type === 'struct_pattern') {
       const type = typePath(node.childForFieldName(node.type === 'struct_expression' ? 'name' : 'type')?.text);
       const parts = node.type === 'struct_expression' ? named(node.childForFieldName('body')) : named(node);
@@ -410,5 +506,5 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     ({ names, self } = outer);
   };
   for (const child of named(root)) visit(child, root);
-  info.imports = [...info.imports.filter((item) => item.local !== '*' && item.imported !== '*' && !item.local.includes('::')), ...found.values(), ...heirs];
+  info.imports = [...info.imports.filter((item) => item.local !== '*' && item.imported !== '*' && !item.local.includes('::')), ...[...found.values(), ...heirs].map((item) => (item.from === '*' ? { ...item, globs: globs.map((path) => path.join('::')) } : item))];
 }

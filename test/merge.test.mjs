@@ -173,11 +173,11 @@ test("a conflict is main's only when it is gone once they have merged main and k
   // One of what was changed here stays, right beside it or elsewhere: git lined the texts up in another way.
   assert.deepEqual(await mains('a b f p p f g h i j', 'a b W V p p f g h O j', 'a b W V p p f g O V O W', 'a W f p p O f O V W V i'), []);
   assert.deepEqual(await mains('q p p q p q r', 'q p p V W p q r', 'W V p p W p q r', 'q p W V O p q W W'), []);
-  // The line ends of each are of no account: git may store others than the file here has.
+  // git may store other line ends than the file here has.
   const [base, main, mine, theirs] = ['a b c d e f g', 'a M c d e f G', 'a M c d e f H', 'a O c d e f g'].map(lines);
   const onWindows = (text) => text.replaceAll('\n', '\r\n');
-  for (const [here, stored] of [[onWindows, String], [onWindows, onWindows], [String, onWindows]]) {
-    const { notMine } = await trialMerge(here(mine), stored(base), theirs);
+  for (const [here, stored] of [[onWindows, String], [onWindows, onWindows]]) {
+    const { notMine } = await trialMerge(here(mine), stored(base), stored(theirs));
     assert.equal((await notMine(stored(main))).length, 1);
   }
   assert.deepEqual(await (await trialMerge(mine, base, theirs)).notMine(base), [], 'nothing of main that they do not have');
@@ -280,14 +280,15 @@ test('a trial is spoken of when a file stops merging, conflicts in more places, 
   const report = (n) => ({ path: 'src/a b.ts', user: 'bob', conflicts: Array.from({ length: n }, (_, i) => ({ lines: [10 * (i + 1), 10 * (i + 1) + i], symbols: i === 0 ? ['Toolbar'] : [] })) });
   assert.equal(noteTrial(report(0), undefined), undefined, 'it merges and nothing was said: nothing to say');
   const first = noteTrial(report(2), undefined);
-  assert.match(first, /^coop: src\/a b\.ts as you have it now would not merge with bob's unmerged version: 2 conflicts, in `Toolbar` \(your line 10\); your lines 20-21\./);
+  assert.match(first, /^coop: "src\/a b\.ts" as you have it now would not merge with bob's unmerged version: 2 conflicts, in `Toolbar` \(your line 10\); your lines 20-21\./);
   assert.match(first, /Both sides of each conflict: coop merge-check (['"])src\/a b\.ts\1$/);
   // The change is on disk already, and `coop adopt` refuses while it conflicts (#218).
   assert.match(noteTrial(report(2), undefined, { adopt: 'first' }), /: undo your change to those lines, run `coop adopt --all --from bob`, then make it again inside theirs; `coop diff` still shows your change alone\.$/);
+  assert.match(noteTrial(report(2), undefined, { adopt: 'theirs' }), /that is for bob to do: leave your change as it is and go on\. Only if it still conflicts when the rest of your task is done, do it yourself: undo your change to those lines, run `coop adopt --all --from bob`/);
   assert.equal(noteTrial(report(2), 2), undefined, 'the same as before');
   assert.equal(noteTrial(report(1), 2), undefined, 'fewer than before');
   assert.match(noteTrial(report(6), 2), /6 conflicts, in .*; your lines 40-43, and 2 more\./);
-  assert.equal(noteTrial(report(0), 2), "coop: src/a b.ts now merges cleanly with bob's unmerged version.");
+  assert.equal(noteTrial(report(0), 2), `coop: "src/a b.ts" now merges cleanly with bob's unmerged version.`);
   assert.match(noteTrial({ path: 'a.ts', user: 'bob', conflicts: [], whole: 'deleted-there' }, undefined), /bob deleted a\.ts, which you are changing/);
   assert.match(noteTrial({ path: 'a.ts', user: 'bob', as: 'bob:feat/x', conflicts: [], whole: 'deleted-there' }, undefined), /bob:feat\/x deleted a\.ts, .* coop msg send bob "/, 'of two checkouts, the one it is about (#462)');
   // Of one that is main's beside one that is not, the place says so (#385).
@@ -339,19 +340,20 @@ test('what travels for a code request is checked on arrival, and source text is 
   assert.equal('code' in sanitizePresenceUpdate({ ...update, code: 'true' }), false, 'only a real yes counts');
 });
 
-test('a process that ends during a trial merge leaves no copy of the code behind (#177)', async () => {
+test('a process that ends during a trial merge or a comparison leaves no copy of the code behind (#177)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'coop-exit-'));
   try {
     const merge = new URL('../packages/daemon/src/merge.ts', import.meta.url).href;
-    const script = `import { readdirSync } from 'node:fs';
-      import { trialMerge } from ${JSON.stringify(merge)};
-      void trialMerge('a', 'b', 'c');
-      process.stdout.write(String(readdirSync(${JSON.stringify(dir)}).length));
-      process.exit(0);`;
-    const { code, stdout, stderr } = await run(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir } });
-    assert.equal(code, 0, stderr);
-    assert.equal(stdout, '1', 'it was under way');
-    assert.deepEqual(readdirSync(dir), []);
+    for (const [from, work] of [[merge, "trialMerge('a', 'b', 'c')"], [DELTA, "diffTexts('a', 'b')"]]) {
+      const script = `import { readdirSync } from 'node:fs';
+        void (await import(${JSON.stringify(from)})).${work};
+        process.stdout.write(String(readdirSync(${JSON.stringify(dir)}).length));
+        process.exit(0);`;
+      const { code, stdout, stderr } = await run(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir } });
+      assert.equal(code, 0, stderr);
+      assert.equal(stdout, '1', `${work} was under way`);
+      assert.deepEqual(readdirSync(dir), [], work);
+    }
 
     // Nor when git is writing there: it would make the folder again (#297).
     const branches = `import { existsSync, readdirSync } from 'node:fs';
@@ -410,6 +412,21 @@ test('a git too old to be told the algorithm is asked again without, once per pr
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('git 2.41 and 2.42, which crash when told where the attributes are, merge two branches too (#772)', { skip: process.platform === 'win32' && 'the stand-in is a shell script' }, async (t) => {
+  const text = ['1', '2', '3', '4', '5', '6'].join('\n');
+  const world = await makeWorld({ 'a.txt': text }, ['alice']);
+  t.after(world.cleanup);
+  writeFileSync(join(world.dir, 'git'), `#!/bin/sh\ncase " $* " in *' version '*) echo git version 2.42.4; exit;; *' merge-tree '*) [ -z "$GIT_ATTR_SOURCE" ] || kill -SEGV $$;; esac\nPATH="$REAL_PATH" exec git "$@"\n`, { mode: 0o755 });
+  const moved = await inProcess(
+    `import { mergeBranches } from ${JSON.stringify(MERGE)};
+    const side = (files) => ({ parents: [${JSON.stringify((await git(world.clones.alice, 'rev-parse', 'HEAD')).trim())}], files: new Map(files) });
+    const all = await mergeBranches(${JSON.stringify(world.clones.alice)}, side([['a.txt', ${JSON.stringify(text.replace('1', 'one'))}]]), side([['a.txt', null], ['b.txt', ${JSON.stringify(text)}]]));
+    console.log(JSON.stringify([...(all?.moved ?? [])]));`,
+    { ...process.env, REAL_PATH: process.env.PATH, PATH: world.dir + delimiter + process.env.PATH },
+  );
+  assert.deepEqual(moved, [['a.txt', 'b.txt']]);
 });
 
 test("a conflict is placed whatever merge.conflictStyle the user's git has (#214)", async () => {
@@ -605,7 +622,9 @@ test('two whole branches: a change goes where git takes it, whichever side moved
   const crlf = (files) => Object.fromEntries(Object.entries(files).map(([path, text]) => [path, text?.replaceAll('\n', '\r\n') ?? null]));
   assert.deepEqual([...(await mergeBranches(root, side(crlf(hers)), side(his))).files], [...all.files]);
   await git(root, 'config', 'merge.renames', 'false');
-  assert.deepEqual([...(await mergeBranches(root, side({ ...hers, 'src/other.ts': '' }), side(his))).moved], []);
+  const followed = [...(await mergeBranches(root, side({ ...hers, 'src/other.ts': '' }), side(his))).moved];
+  // git 2.47 follows a move whatever this setting says, and so does co-op with it.
+  if (followed.length) assert.match(await git(root, '--version'), / 2\.4\d\./, 'a newer git does not follow moves with merge.renames off');
 
   // No program of the developer's is run, and the file is merged as text.
   const ran = join(world.dir, 'ran');

@@ -1,5 +1,6 @@
 // Which daemon speaks for a checkout, and what it does while nobody needs it (#216).
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { branchName, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { findRepo, repoRelative } from '../packages/daemon/src/repo.ts';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { COOP, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const posix = { skip: process.platform === 'win32' };
@@ -123,25 +124,50 @@ test('a daemon that stalls is given time; one that is stuck is replaced, and let
   assert.equal(stateIn(gitDir).pid, next);
 });
 
+test('an older daemon that takes the checkout while a hook starts its own is replaced too', async (t) => {
+  const { dev } = await start(t, ['alice']);
+  const alice = dev('alice');
+  await alice.hook('SessionStart');
+  const { build } = stateIn(join(alice.clone, '.git'));
+  await alice.stop();
+  // Two older ones, one after the other, as the hooks of an older session start them: each goes when it is told to.
+  const older = [process.pid, process.ppid];
+  const serve = () => writeFileSync(join(alice.clone, '.git/coop/daemon.json'), JSON.stringify({ pid: older[0], port: server.address().port, secret: 'x', build: '1.4.1+older' }));
+  const server = createServer((req, res) => {
+    if (req.url === '/stop') {
+      older.shift();
+      if (older.length) serve();
+      else rmSync(join(alice.clone, '.git/coop/daemon.json'));
+    }
+    res.end(JSON.stringify({ ok: true, build: '1.4.1+older', settings: 'any', origin: 'start' }));
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => server.close());
+  rmSync(join(alice.clone, '.git/coop/stopped'), { force: true });
+  serve();
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  assert.deepEqual(older, []);
+  assert.equal(stateIn(join(alice.clone, '.git')).build, build);
+});
+
 test('while one process waits for a silent daemon no other is started, and a daemon that lost the checkout saves nothing', posix, async (t) => {
   const { world, dev } = await start(t, ['alice']);
   const [started, note] = [join(world.dir, 'started'), join(world.dir, 'note.cjs')];
-  writeFileSync(note, `if (process.argv[2] === 'daemon') require('node:fs').appendFileSync(${JSON.stringify(started)}, 'one ');`);
-  const alice = dev('alice', undefined, undefined, { NODE_OPTIONS: `--require=${note}` });
+  writeFileSync(note, `if (process.argv[2] === 'daemon') require('node:fs').appendFileSync(${JSON.stringify(started)}, process.env.STARTED + ' ');`);
+  const [alice, waiting] = ['before', 'meanwhile'].map((STARTED) => dev('alice', undefined, undefined, { NODE_OPTIONS: `--require=${note}`, STARTED }));
   await alice.hook('SessionStart');
   await alice.hook('UserPromptSubmit', { prompt: 'the newer words' });
   const own = join(alice.clone, '.git/coop');
   const state = stateIn(join(alice.clone, '.git'));
   const lock = join(own, 'daemon.lock');
   process.kill(state.pid, 'SIGSTOP');
-  // On a slow machine the second hook may have started one too, before the first answered.
-  const before = readFileSync(started, 'utf8');
   try {
     // This test is the process that waits, and its lock does not grow old, however slow the machine.
     writeFileSync(lock, String(process.pid));
     utimesSync(lock, new Date(), new Date(Date.now() + 3_600_000));
-    await Promise.all([1, 2, 3].map(() => alice.hook('PostToolUse', { tool: 'Bash' })));
-    assert.equal(readFileSync(started, 'utf8'), before);
+    await Promise.all([1, 2, 3].map(() => waiting.hook('PostToolUse', { tool: 'Bash' })));
+    // On a slow machine the hooks above may have started two, and the second may get here only now.
+    assert.match(readFileSync(started, 'utf8'), /^(before )+$/);
   } finally {
     rmSync(lock, { force: true });
     process.kill(state.pid, 'SIGCONT');
@@ -154,6 +180,45 @@ test('while one process waits for a silent daemon no other is started, and a dae
   const saved = JSON.parse(readFileSync(join(own, 'memory.json'), 'utf8'));
   writeFileSync(join(own, 'daemon.json'), JSON.stringify(state));
   assert.deepEqual(saved.sessions.map(({ prompt }) => prompt), ['the newer words']);
+});
+
+test('a daemon killed right after its start is replaced at once: nobody waits for its lock to grow old', async (t) => {
+  const { dev } = await start(t, ['alice']);
+  const alice = dev('alice');
+  await alice.hook('SessionStart');
+  const own = join(alice.clone, '.git');
+  const { pid } = stateIn(own);
+  process.kill(pid, 'SIGKILL');
+  await waitFor(() => !alive(pid), { what: 'the daemon to be gone' });
+  // However slow the machine, the lock is that of one that has just started.
+  utimesSync(join(own, 'coop', 'daemon.lock'), new Date(), new Date(Date.now() + 3_600_000));
+  await alice.hook('SessionStart', { session: 'next' });
+  assert.ok(alive(stateIn(own).pid));
+});
+
+test("the daemon starts with node's own compiled code, which an option of V8's rules out, and its space for young objects stays small", async (t) => {
+  const { world, dev } = await start(t, ['alice']);
+  const [note, said] = ['note.mjs', 'said.json'].map((name) => join(world.dir, name));
+  writeFileSync(
+    note,
+    `import { writeFileSync } from 'node:fs';
+    import { cachedDataVersionTag, getHeapSpaceStatistics } from 'node:v8';
+    if (process.argv[2] === 'daemon') {
+      const tag = cachedDataVersionTag();
+      process.on('exit', () => {
+        const kept = [];
+        for (let i = 0; i < 2e6; i++) kept[i % 1e5] = { i };
+        writeFileSync(${JSON.stringify(said)}, JSON.stringify({ tag, young: getHeapSpaceStatistics().find((space) => space.space_name === 'new_space').space_size }));
+      });
+    }`,
+  );
+  const alice = dev('alice', undefined, undefined, { NODE_OPTIONS: `--import=${pathToFileURL(note)}` });
+  await alice.hook('SessionStart');
+  await alice.who();
+  await alice.stop();
+  const { tag, young } = JSON.parse(readFileSync(said, 'utf8'));
+  assert.equal(tag, Number((await run(process.execPath, ['-p', 'v8.cachedDataVersionTag()'])).stdout));
+  assert.ok(young < 16 * 1024 * 1024, `${young} bytes`);
 });
 
 test('a command that starts the daemon has the board, over a slow link too; without a relay it does not wait', async (t) => {
@@ -311,14 +376,15 @@ test("a session of the program grok, which runs Claude Code's plugins without th
   assert.equal(stateIn(join(alice.clone, '.git')).pid, pid);
 });
 
-test('a lock left beside an index of co-op by a git that was killed goes when the daemon starts', async (t) => {
+test('a lock left beside an index of co-op by a git that was killed goes when the daemon starts, and a file half written by a daemon', async (t) => {
   const { dev } = await start(t, ['alice']);
   const alice = dev('alice');
-  const locks = ['base', 'restack'].map((name) => join(alice.clone, '.git/coop', `${name}.index.lock`));
+  const locks = ['base.index', 'restack.index', 'scan.index.new'].map((name) => join(alice.clone, '.git/coop', `${name}.lock`));
   mkdirSync(join(alice.clone, '.git/coop'));
-  for (const lock of locks) writeFileSync(lock, '');
+  const left = [...locks, join(alice.clone, '.git/coop/graph.jsonl.new')];
+  for (const file of left) writeFileSync(file, '');
   await alice.hook('SessionStart');
-  assert.deepEqual(locks.filter((lock) => existsSync(lock)), []);
+  assert.deepEqual(left.filter((file) => existsSync(file)), []);
 });
 
 // Windows looks for a program in the current folder first; elsewhere this only checks that both ways in work.

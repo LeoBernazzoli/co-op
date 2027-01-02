@@ -69,6 +69,7 @@ test('the line alone connects, from each place a setting comes from, and goes to
     'an old address left in the option': { env: { CLAUDE_PLUGIN_OPTION_SERVER_URL: elsewhere(), CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: line } },
     'an old address left in the file': { file: { server_url: elsewhere(), team_token: line } },
     'the line in quotes': { env: { COOP_TOKEN: `"${line}"` } },
+    'the line as a chat breaks it': { env: { COOP_TOKEN: `${line.slice(0, 9)}\n${line.slice(9, -20)}\r\n  ${line.slice(-20)}` } },
     'a file saved with a byte order mark': { file: `\uFEFF${JSON.stringify({ team_token: line })}` },
     'the line in quotes in the file': { file: { team_token: `“${line}”` } },
     'the address and the line, as before': { env: { COOP_SERVER: relay.url, COOP_TOKEN: line } },
@@ -235,7 +236,7 @@ test('coop status tells what to do about each refusal', async () => {
     const { dev } = await session({ env });
     await waitFor(async () => pattern.test(await relayLine(dev)), { what: `${pattern}` });
   };
-  await says({ COOP_SERVER: relay.url }, /no invite or team token is set \(retrying; set it with \/plugin configure/);
+  await says({ COOP_SERVER: relay.url }, /no invite or team token is set for it \(retrying; set it with \/plugin configure/);
   await says({ COOP_TOKEN: `${line.slice(0, -4)}aaaa` }, /it does not know your invite \(retrying; paste the whole line again: set it .*If it was whole, ask whoever runs the relay for a new invite/);
   const team = await startRelay(mkdtempSync(join(world.dir, 'team-')), 'team-token');
   try {

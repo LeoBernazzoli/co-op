@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
-import { applyTaskCall, mentionedFiles, withoutSecret } from '../packages/daemon/src/plan.ts';
-import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
+import { applyTaskCall, keepOut, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, gateWrote, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteStanding, noteTeam, readable, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -67,6 +67,11 @@ test('every way of writing one repository gives one board, without the credentia
     'git.acme.test/shop/widgets': ['ssh://git@git.acme.test:7999/shop/widgets.git', 'https://dana@git.acme.test/scm/SHOP/widgets.git'],
   };
   for (const [key, forms] of Object.entries(same)) for (const form of forms) assert.equal(normalizeRemote(form), key, form);
+  // A leading `scm/` is the path of a group or an owner on the hosts here, and the prefix of a Bitbucket Server elsewhere.
+  for (const host of ['gitlab.com', 'github.com', 'bitbucket.org', 'codeberg.org'])
+    for (const form of [`https://${host}/scm/team/repo.git`, `git@${host}:scm/team/repo.git`]) assert.equal(normalizeRemote(form), `${host}/scm/team/repo`, form);
+  assert.notEqual(roomFor('gitlab.com/scm/team/repo'), roomFor('gitlab.com/team/repo'));
+  assert.equal(normalizeRemote('https://dev.azure.com/scm/team/_git/repo'), 'dev.azure.com/scm/team/repo');
   assert.equal(normalizeRemote('git@work:Acme/widgets.git', 'ssh.github.com'), 'github.com/acme/widgets', 'an ssh alias');
   // A path on this machine is one spelling already, and its case may matter.
   assert.equal(normalizeRemote('/srv/Git/widgets.git'), '/srv/Git/widgets');
@@ -189,6 +194,39 @@ test('edit gate: deny once, then pass and report the overlap', () => {
   assert.deepEqual(second.overlapWith, ['client-alice']);
   const third = gateEdit(session, 'a.ts', hits, NOW);
   assert.deepEqual(third, { note: undefined, overlapWith: [] });
+});
+
+test('two edits of different tests pass, and with an older version on either side they meet as before', () => {
+  const [mine, hers] = ['test aaaaaa.111111', 'test aaaaaa.222222'];
+  const stopped = (symbols, tests) => Boolean(gateEdit(newSessionState(), 'a.test.ts', hitsOn('a.test.ts', [peer({}, { path: 'a.test.ts', symbols })], NOW), NOW, ['(top level)'], { forecasts: new Map(), editKey: '', tests: tests && { names: tests, said: [] } }).deny);
+  assert.equal(stopped(['(top level)', hers], [mine]), false);
+  assert.equal(stopped(['(top level)', mine], [mine]), true, 'the same test');
+  assert.equal(stopped(['(top level)', 'test aaaaaa'], [mine]), true, 'the describe around it');
+  assert.equal(stopped([hers, '(top level)'], [mine]), false, 'she changed other top-level code too');
+  assert.equal(stopped([hers, '(top level)'], [mine, '(top level)']), true, 'both did');
+  assert.equal(stopped(['(top level)'], [mine]), true, 'from an older version');
+  assert.equal(stopped(['(top level)', hers]), true, 'as an older version reads it');
+});
+
+test('of a change that a command made, different tests are different parts, and the same code is said only where both sides name it', () => {
+  const [mine, hers] = ['test aaaaaa.111111', 'test aaaaaa.222222'];
+  const note = (theirs, ours) => gateWrote(newSessionState(), 'a.test.ts', hitsOn('a.test.ts', [peer({}, { path: 'a.test.ts', symbols: theirs })], NOW), NOW, ours).note;
+  assert.doesNotMatch(note(['(top level)', hers], ['(top level)', mine]), /is now changed here/);
+  assert.match(note(['(top level)', mine], ['(top level)', mine]), /teammates are changing the same code too/);
+  assert.match(note(undefined, ['f']), /teammates are changing it too/);
+});
+
+test('a test is read by its title, and a note is no longer for it than without tests', () => {
+  const here = [{ name: 'test aaaaaa', title: 'list' }, { name: 'test aaaaaa.111111', title: 'sorts "all" of them by name' }];
+  const read = (names, brief) => readable(names, here, brief);
+  assert.deepEqual(read(['(top level)', 'f', 'test aaaaaa', 'test aaaaaa.111111']), ['f', 'test "sorts \'all\' of them by name"'], 'not the describe around it too');
+  assert.deepEqual(read(['test aaaaaa.222222', 'test bbbbbb', '(top level)']), ['(top level)', 'a test']);
+  assert.deepEqual(read(['f', '(top level)']), ['f', '(top level)']);
+  for (const names of [['(top level)', 'test aaaaaa.111111'], ['(top level)', 'test bbbbbb'], ['(top level)', 'test aaaaaa.111111', 'test bbbbbb'], ['test bbbbbb', '(top level)']]) {
+    const [said, ...more] = read(names, true);
+    assert.deepEqual(more, []);
+    assert.ok(`\`${said}\``.length <= 'imports and top-level code'.length && !/aaaaaa|bbbbbb/.test(said), said);
+  }
 });
 
 test('no message names `coop show` for a file whose name says it holds secrets: it is always refused', () => {
@@ -390,6 +428,62 @@ test('the files a plan names are found in prose, in code spans and in Markdown l
   assert.deepEqual(mentionedFiles('Change [the page](app/[id].tsx) and app/[id].tsx', files), ['app/[id].tsx']);
 });
 
+test('the files a plan names may contain spaces in code spans, accents, symbols or leading brackets (#880)', () => {
+  const noSpace = [
+    'app/routes/$postId.tsx',
+    'src/città.ts',
+    'src/日本.py',
+    'C#/Price.cs',
+    'app/[id].tsx',
+    '(shop)/cart.ts',
+    '[id]/page.tsx',
+    '~/cart.ts',
+    'src/a&b.ts',
+    "src/it's.ts",
+  ];
+  for (const file of noSpace) {
+    assert.deepEqual(mentionedFiles(`Change \`${file}\` first.`, [file]), [file], `backticks: ${file}`);
+    assert.deepEqual(mentionedFiles(`Change ${file} first.`, [file]), [file], `prose: ${file}`);
+  }
+  assert.deepEqual(mentionedFiles('Change `my app/cart.ts` first.', ['my app/cart.ts']), ['my app/cart.ts']);
+  assert.deepEqual(
+    mentionedFiles('Change `$postId.tsx` first.', ['app/routes/$postId.tsx', 'app/routes/postId.tsx']),
+    ['app/routes/$postId.tsx'],
+  );
+  assert.deepEqual(mentionedFiles('Change src/pay.ts, src/cart.ts.', ['src/pay.ts', 'src/cart.ts']), ['src/cart.ts', 'src/pay.ts']);
+  assert.deepEqual(mentionedFiles('Change `cart.ts` first.', ['a/cart.ts', 'b/cart.ts']), []);
+  assert.deepEqual(mentionedFiles('Change `$postId.tsx` first.', ['a/$postId.tsx', 'b/$postId.tsx', 'c/postId.tsx']), []);
+  assert.deepEqual(mentionedFiles('Change `my app/cart.ts` first.', ['my app/cart.ts', 'app/cart.ts']), ['my app/cart.ts']);
+});
+
+test('a file is found in a plan also where its name ends at another sign than a space', () => {
+  for (const text of ['src/pay.ts:42-50', '`src/pay.ts:42-50`', 'src/pay.ts::total', 'src/pay.ts#total', '("src/pay.ts")', '(**src/pay.ts**)', '|src/pay.ts|', '{src/pay.ts}', 'src/pay.ts—then', '修改src/pay.ts文件']) {
+    assert.deepEqual(mentionedFiles(`Change ${text} first`, ['src/pay.ts', 'src/cart.ts']), ['src/pay.ts'], text);
+  }
+  assert.deepEqual(mentionedFiles('Change src/pay.ts,src/cart.ts first', ['src/pay.ts', 'src/cart.ts']), ['src/cart.ts', 'src/pay.ts']);
+});
+
+test('a plan that writes its paths as Windows does names the same files (#952)', () => {
+  const files = ['index.ts', 'src/index.ts', 'src/app/page.tsx', 'src/app/login/page.tsx', 'src/pay.ts'];
+  for (const [written, ...named] of [
+    // As today.
+    ['src/app/page.tsx', 'src/app/page.tsx'],
+    ['src\\pay.ts', 'src/pay.ts'],
+    ['C:\\shop\\src\\pay.ts', 'src/pay.ts'],
+    ['page.tsx'],
+    // Today these name nothing.
+    ['src\\app\\page.tsx', 'src/app/page.tsx'],
+    ['`src\\app\\page.tsx`', 'src/app/page.tsx'],
+    ['.\\src\\app\\page.tsx:42', 'src/app/page.tsx'],
+    ['[the page](src\\app\\page.tsx)', 'src/app/page.tsx'],
+    ['login\\page.tsx', 'src/app/login/page.tsx'],
+    ['src\\app\\page.tsx,src\\pay.ts', 'src/app/page.tsx', 'src/pay.ts'],
+    // Today this is index.ts.
+    ['src\\index.ts', 'src/index.ts'],
+  ]) assert.deepEqual(mentionedFiles(`Change ${written} first.`, files), named, written);
+  assert.deepEqual(mentionedFiles('Change C:\\shop\\src\\app\\page.tsx first.', files), []);
+});
+
 test('a task list is rebuilt from calls that change one task at a time', () => {
   const tasks = new Map();
   assert.equal(applyTaskCall(tasks, 'TaskCreate', { subject: 'One' }, { task: { id: '7', subject: 'One' } }), true);
@@ -414,6 +508,15 @@ test('an invite loses its secret also with a sign of Markdown right after it, an
     assert.equal(withoutSecret(`${before}${line}${after}`), `${before}wss://relay.example.com:7667#…${after}`);
   }
   for (const text of ['ws://localhost:7667', '_ws://relay.example.com:7667#_', 'ws://docs.example.com/a#how-it-works_', `ws://docs.example.com/a#${secret}_and-more`, `#${secret.slice(1)}_x`, `${secret}_`]) assert.equal(withoutSecret(text), text);
+});
+
+test('a secret of the own settings is taken out wherever it stands, unless it is as short as a word', () => {
+  keepOut(['acme', 'a+b/c=d(e)f.g*h[i', 'correct horse battery staple']);
+  try {
+    assert.equal(withoutSecret('acme: a+b/c=d(e)\n  f.g*h[i. Twice: correcthorse battery\nstaple, correct horse battery staple'), 'acme: …. Twice: …, …');
+  } finally {
+    keepOut([]);
+  }
 });
 
 test('the task tools, as a live session sent them (Claude Code 2.1.341)', () => {
@@ -477,6 +580,17 @@ test('the team note names who is there once, capped and attributed, and its task
   assert.match(notePlan(newSessionState(), [{ path: 'a.ts', hits: hitsOn('a.ts', [away], NOW) }], NOW).note, /a\.ts: alice had unmerged changes/);
 });
 
+test('what still stands after a compaction stays one short text, however much it is', () => {
+  const side = (user, clash, blind = []) => ({ user, clash, blind });
+  assert.equal(noteStanding([side('alice', [])], []), undefined);
+  const five = noteStanding([side('alice', ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'])], ['alice']);
+  assert.match(five, /\n- not merging with alice's unmerged version: a\.ts, b\.ts, c\.ts, d\.ts and 1 more \(coop merge-check --from alice\)\n- this branch is built on unmerged work of alice, which is merged first \(coop stack\)\n/);
+  const many = noteStanding(['alice', 'bob', 'carol', 'dave', 'erin'].map((user) => side(user, ['src/a.ts'], ['src/b.ts'])), []);
+  assert.match(many, /\n- changed by alice too, where you were stopped once and went on: src\/b\.ts\n/);
+  assert.match(many, /\n- and more with others: coop who\n/);
+  for (const text of [five, many]) assert.ok(text.length < 450, `${text.length} characters`);
+});
+
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
 test('the plugin and the README have the version of package.json', () => {
@@ -516,4 +630,65 @@ test('a path that no quotes make the same word in every shell is not written int
   assert.equal(shellPath('routes/$id.tsx'), "'routes/$id.tsx'");
   assert.equal(shellPath("docs/Don't.md"), `"docs/Don't.md"`);
   assert.match(noteMoved('bob', ['Q&A.md', 'b.ts'].map((path) => ({ path, merges: true }))), /They still merge with yours \(Q&A\.md, b\.ts\)\. .* coop adopt <file> b\.ts --from bob$/);
+});
+
+test('the title of a plan keeps the underscores and asterisks of the names in it', () => {
+  // Marks of Markdown are still removed.
+  for (const line of ['**Cart** totals', '_Cart_ totals', '*Cart* totals', '`Cart` totals', '**Cart totals**', '***Cart*** totals', '**_Cart_** totals']) {
+    assert.equal(planTitle(`# ${line}\n\nText.`), 'Cart totals', line);
+  }
+  for (const [line, title] of [
+    ['Rename user_id to account_id', 'Rename user_id to account_id'],
+    ['Load `__init__.py` once', 'Load __init__.py once'],
+    ['Load __init__.py once', 'Load __init__.py once'],
+    ['Support *.tsx files', 'Support *.tsx files'],
+    ['Support *.tsx and *.jsx files', 'Support *.tsx and *.jsx files'],
+    ['Match src/**/*.ts and dist/**/*.tsx', 'Match src/**/*.ts and dist/**/*.tsx'],
+    ['**Rename** `user_id` in `*_test.go`', 'Rename user_id in *_test.go'],
+    ['Update **`user_id`** and _private_field', 'Update user_id and _private_field'],
+    ['**Cart**: keep 2 * 3 * 4 intact', 'Cart: keep 2 * 3 * 4 intact'],
+  ]) {
+    assert.equal(planTitle(`# ${line}\n\nText.`), title, line);
+  }
+});
+
+test('a file is found in a plan as @path and as path(line,column)', () => {
+  const files = ['src/cart.ts', 'src/price.ts', '@types/cart.d.ts', 'types/cart.d.ts', 'app/(shop)/page.tsx'];
+  const found = (text) => mentionedFiles(`Change ${text} first`, files);
+  // As today.
+  assert.deepEqual(found('@types/cart.d.ts'), ['@types/cart.d.ts']);
+  assert.deepEqual(found('(@types/cart.d.ts)'), ['@types/cart.d.ts']);
+  assert.deepEqual(found('@types/cart.d.ts(12,5)'), ['@types/cart.d.ts']);
+  assert.deepEqual(found('types/cart.d.ts'), ['types/cart.d.ts']);
+  assert.deepEqual(found('app/(shop)/page.tsx'), ['app/(shop)/page.tsx']);
+  assert.deepEqual(found('app/(shop)/page.tsx(12,5)'), ['app/(shop)/page.tsx']);
+  assert.deepEqual(found('ana@cart.ts'), []);
+  assert.deepEqual(found('"ana@cart.ts"'), []);
+
+  for (const text of ['@src/cart.ts', '`@src/cart.ts`', '(@src/cart.ts)', '@src/cart.ts,', '@src/cart.ts#L3-9', '@cart.ts']) {
+    assert.deepEqual(found(text), ['src/cart.ts'], text);
+  }
+  for (const text of ['src/cart.ts(12,5): error TS2345', '`src/cart.ts(12,5)`', '(src/cart.ts(12,5))', '[src/cart.ts(12,5)]', 'src/cart.ts(12)']) {
+    assert.deepEqual(found(text), ['src/cart.ts'], text);
+  }
+  assert.deepEqual(found('@src/cart.ts and src/price.ts(2,10): error TS2345'), ['src/cart.ts', 'src/price.ts']);
+});
+
+test('shell examples avoid trailing comments that interactive zsh treats as arguments', () => {
+  for (const file of ['README.md', 'CONTRIBUTING.md', 'docs/guide.md', 'bench/README.md']) {
+    const text = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+    for (const [, lang, block] of text.matchAll(/^ *```([^\r\n]*)\r?\n(.*?)^ *``` *\r?$/gms)) {
+      if (!['bash', 'sh', 'zsh', ''].includes(lang.trim())) continue;
+      for (const line of block.split(/\r?\n/)) assert.doesNotMatch(line, /\S\s+#/, file + ': ' + line);
+    }
+  }
+});
+
+test('the guide says how to update a relay that runs in a container', async () => {
+  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const section = (text, title) => text.split(`# ${title}\n`)[1].split(/\n#+ /)[0];
+  const guide = read('docs/guide.md');
+  assert.match(section(guide, 'The relay in a container'), /git pull[\s\S]*up -d --build/, 'the commands');
+  assert.match(section(guide, 'Updating, going back and removing'), /\(#the-relay-in-a-container\)/, 'where the guide speaks of updating');
+  assert.match(section(read('README.md'), 'Update or remove it'), /\(docs\/guide\.md#the-relay-in-a-container\)/, 'next to the command in the README');
 });

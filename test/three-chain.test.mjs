@@ -5,8 +5,8 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { LANDED, landedScore } from '../packages/daemon/src/stack.ts';
-import { git, run } from './helpers.mjs';
-import { ALICE, BOB, CAROL, FILES, FLOW, HELP, LIST, chain, setup } from './three.mjs';
+import { git, run, waitFor } from './helpers.mjs';
+import { ALICE, BOB, CAROL, FILES, FLOW, HELP, LIST, chain, said, setup } from './three.mjs';
 
 test('a chain lands bottom to top: each restack takes in what landed and keeps what has not', async (t) => {
   const w = await chain(t);
@@ -145,4 +145,66 @@ test('the giver merges a moved main by hand, and the branch on top lands first',
   assert.equal(result.status, 'done', JSON.stringify(result));
   assert.equal(w.read(bob, LIST), await w.onMain(LIST));
   assert.deepEqual(result.undone, []);
+});
+
+test('an agent held at its end for a file that did not fit, that took their version and made it fit, is held again when theirs moves on once more (#639)', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const third = (text) => FILES[LIST].replace('third,', `${text},`);
+  const touched = async () => (await alice.who()).peers[0].lights.find((light) => light.path === LIST)?.touchedAt;
+  const bobWrites = async (text) => {
+    const before = await touched();
+    await w.write(bob, LIST, third(text));
+    await waitFor(async () => (await touched()) !== before, { what: `alice to see ${text}` });
+  };
+  const ends = async () => (await alice.hook('Stop')).json?.reason ?? '';
+  const HELD = /you are about to finish, and your src\/list\.ts does not merge with bob's unmerged version \(1 conflict\)/;
+  await bobWrites('thirdOfBob');
+  await w.adopt(alice, '--all', '--from', 'bob');
+  await w.write(alice, LIST, third('thirdOfBob_alice'));
+  await bobWrites('thirdOfBob2');
+  assert.match(await ends(), HELD);
+  assert.doesNotMatch(await ends(), HELD, 'once, for who leaves it');
+  // Refused, so nothing of his is here that was not.
+  assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).code, 1);
+  assert.doesNotMatch(await ends(), HELD, 'nor for who could not take it');
+
+  // As she took it: the file leaves the board, so there is nothing for bob to see.
+  writeFileSync(join(alice.clone, LIST), third('thirdOfBob'));
+  await w.adopt(alice, '--all', '--from', 'bob');
+  await w.write(alice, LIST, third('thirdOfBob2_alice'));
+  assert.doesNotMatch(await ends(), HELD, 'it fits');
+  await bobWrites('thirdOfBob3');
+  // Heard at a tool call in between, among other news, and left.
+  await waitFor(async () => (await said(alice)).includes('src/list.ts'), { what: 'alice to hear of it' });
+  assert.match(await ends(), HELD);
+});
+
+test('two on a third one\'s version of a file, one of them built on the other as well: that one is held at its end when their lines meet, and what it is told merges (#639)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  const third = (text) => FILES[LIST].replace('third,', `${text},`);
+  await w.write(carol, LIST, third('thirdOfCarol'));
+  await w.write(alice, HELP, 'export const help = 2\n');
+  await w.adopt(alice, LIST, '--from', 'carol');
+  await w.adopt(bob, HELP, '--from', 'alice');
+  await w.adopt(bob, LIST, '--from', 'carol');
+  const ends = async () => (await bob.hook('Stop')).json?.reason ?? '';
+  assert.doesNotMatch(await ends(), /about to finish/, 'both have it as she wrote it');
+  await w.write(bob, LIST, third('thirdOfCarol_bob'));
+  await w.write(alice, LIST, third('thirdOfCarol_alice'));
+  await waitFor(async () => (await said(bob)).includes("alice's unmerged version"), { what: 'bob to hear of it' });
+  assert.match(await ends(), /about to finish, and your src\/list\.ts does not merge with alice's unmerged version \(1 conflict\)\..* Run `coop adopt --all --from alice`/);
+
+  writeFileSync(join(bob.clone, LIST), third('thirdOfCarol'));
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.write(bob, LIST, third('thirdOfCarol_alice_bob'));
+  assert.equal(await ends(), '');
+  for (const dev of [carol, alice, bob]) await w.commit(dev);
+  await w.land(carol);
+  assert.equal((await w.restack(alice)).code, 0);
+  await w.land(alice);
+  assert.equal((await w.restack(bob)).code, 0);
+  await w.land(bob);
+  assert.equal(await w.onMain(LIST), third('thirdOfCarol_alice_bob'));
 });

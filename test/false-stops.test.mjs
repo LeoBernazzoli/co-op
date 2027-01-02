@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { branchOnDisk, checkedOutAt } from '../packages/daemon/src/git.ts';
-import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, giveId, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const fn = (name) => `export function ${name}() {\n  const a = 1;\n  const b = 2;\n  return 1;\n}\n\n`;
 const A = 'src/a.ts';
@@ -16,10 +16,14 @@ const FILES = { [A]: fn('one') + fn('two') + fn('three'), [B]: fn('b1') + fn('b2
 const LINE = 'one() {\n  const a = 1;';
 const HERS = 'one() {\n  const a = 111;';
 
+/** An edit is asked about once here: on a slow or busy machine a teammate's checkout, a daemon that starts, and a trial merge take longer than their usual limits. */
+const SLOW = { COOP_CODE_TIMEOUT_MS: '20000', COOP_TRIAL_WAIT_MS: '20000', COOP_DAEMON_START_MS: '30000' };
+
 async function start(t, { share = true, files = FILES, env = {} } = {}) {
   const world = await makeWorld(files, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'tok');
-  const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', { ...(name === 'alice' ? env : {}), ...(share ? { COOP_SHARE_CODE: 'true' } : {}) }));
+  for (const name of ['alice', 'bob']) giveId(world.clones[name], `${name}-checkout`);
+  const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', { ...SLOW, ...(name === 'alice' ? env : {}), ...(share ? { COOP_SHARE_CODE: 'true' } : {}) }));
   t.after(async () => {
     for (const dev of devs) await dev.stop();
     await relay.stop();
@@ -28,9 +32,14 @@ async function start(t, { share = true, files = FILES, env = {} } = {}) {
   for (const dev of devs) {
     await dev.hook('SessionStart');
     await waitFor(async () => {
-      const { connected, graph } = await dev.who();
-      return connected && graph.available && !graph.indexing;
-    }, { timeoutMs: 20_000, what: `${dev.name} on the board` });
+      try {
+        const { connected, graph } = await dev.who();
+        return connected && graph.available && !graph.indexing;
+      } catch {
+        // A machine under load can take longer than the wait it gave the daemon: ask again.
+        return false;
+      }
+    }, { timeoutMs: 60_000, what: `${dev.name} on the board` });
   }
   return { world, alice: devs[0], bob: devs[1] };
 }
@@ -171,7 +180,7 @@ for (const share of [true, false]) {
   });
 }
 
-test('in a repository in the reftable format an amend and the branch are seen as in any other (#461)', async (t) => {
+test('in a repository in the reftable format an amend, a reset and the branch are seen as in any other (#461)', async (t) => {
   process.env.GIT_DEFAULT_REF_FORMAT = 'reftable';
   const { alice, bob } = await start(t, { share: false }).finally(() => delete process.env.GIT_DEFAULT_REF_FORMAT);
   if ((await run('git', ['rev-parse', '--show-ref-format'], { cwd: alice.clone })).stdout.trim() !== 'reftable') return t.skip('this git cannot make one');
@@ -179,6 +188,11 @@ test('in a repository in the reftable format an amend and the branch are seen as
   await commit(alice);
   await push(alice);
   await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  await settled(bob, alice);
+  assert.equal(await stopped(bob, A, 'a = 111', 'a = 112'), false, 'he has it');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/main');
+  assert.equal(await stopped(bob, A, LINE, LINE.replace('1;', '7;')), true, 'not any more, before co-op looked again');
   await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
   put(alice, A, 'a = 111', 'a = 112');
   await git(alice.clone, 'commit', '-qa', '--amend', '--no-edit');
@@ -342,6 +356,22 @@ test('a commit of his that she has too and he takes back is a change of his, tho
   await git(bob.clone, 'revert', '--no-edit', 'HEAD');
   await settled(alice, bob);
   assert.equal(await stopped(alice, A, 'a = 5', 'a = 6'), true);
+});
+
+test('work committed days ago is that old, also when git has just written its files again at a switch of branch', async (t) => {
+  const { alice, bob } = await start(t, { share: false });
+  put(alice, A, LINE, HERS);
+  const then = Math.floor(Date.now() / 1000) - 6 * 86_400;
+  await run('git', ['commit', '-qam', 'work'], { cwd: alice.clone, env: { GIT_COMMITTER_DATE: `${then} +0000` } });
+  await git(alice.clone, 'switch', '-q', 'main');
+  await git(alice.clone, 'switch', '-q', 'feat/alice');
+  await settled(bob, alice);
+  assert.match((await bob.coop('who')).stdout, /src\/a\.ts {2}edited 6 days ago {2}one/);
+  assert.equal(await stopped(bob, A, LINE, LINE.replace('1;', '2;')), false);
+  // She goes on in it.
+  put(alice, A, HERS, HERS.replace('111', '112'));
+  await settled(bob, alice);
+  assert.equal(await stopped(bob, A, LINE, LINE.replace('1;', '2;')), true);
 });
 
 test('a change she took back is in nobody\'s way, though he goes on in it (#461)', async (t) => {

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
@@ -11,9 +12,16 @@ const BUTTON = 'src/Button.tsx';
 const TOOLBAR = 'src/Toolbar.tsx';
 const APP = 'src/App.tsx';
 const UTIL = 'src/util.ts';
+const CARD = 'src/Card.astro';
 const MANY = 'src/many.ts';
 const LONG = 'src/long.ts';
 const CONSTS = 'src/consts.ts';
+const READER = 'src/reader.ts';
+const SHARED = 'src/shared.ts';
+const GAPS = ['inside', 'below', 'gone', 'imports', 'documented'].map((name) => `src/gap-${name}.ts`);
+const LIST = 'src/list.test.ts';
+const MANY_COUNT = 41;
+const MANY_NAMES = Array.from({ length: MANY_COUNT }, (_, i) => `f${i}`);
 
 const FILES = {
   [BUTTON]: 'export function Button({ label, onClick }: { label: string; onClick: () => void }) {\n  return <button onClick={onClick}>{label}</button>;\n}\n',
@@ -34,9 +42,19 @@ const FILES = {
     '',
   ].join('\n'),
   [APP]: "import { Toolbar } from './Toolbar';\n\nexport function App() {\n  return <Toolbar onNew={() => {}} />;\n}\n",
-  [MANY]: Array.from({ length: 40 }, (_, i) => `export function f${i}(a: number) {\n  const b = a + ${i};\n  return b;\n}\n`).join(''),
+  [MANY]: Array.from({ length: MANY_COUNT }, (_, i) => `export function f${i}(a: number) {\n  const b = a + ${i};\n  return b;\n}\n`).join(''),
+  [READER]: `import { ${MANY_NAMES.join(', ')} } from './many';\nexport function readAll(): number {\n  return ${MANY_NAMES.map((name) => `${name}(1)`).join(' + ')};\n}\n`,
+  [SHARED]: 'export function shared(n: number): number {\n  return n + 1;\n}\n',
+  ...Object.fromEntries(Array.from({ length: MANY_COUNT }, (_, i) => [
+    `src/use${i}.ts`,
+    `import { shared } from './shared';\nexport const value${i} = shared(${i});\n`,
+  ])),
   [CONSTS]: 'export const A = 1;\nexport const B = 2;\nexport const C = 3;\n\nexport const D = 4;\n\nexport const E = 5;\n',
+  ...Object.fromEntries(GAPS.map((file) => [file, `import './util';\n\nexport function one() {\n  return 1;\n}\n\n${file.includes('documented') ? '/** Two. */\n' : ''}export function two() {\n  return 2;\n}\n`])),
+  [LIST]: "import { expect, it } from 'vitest';\n\ndescribe('list', () => {\n  it('sorts by name', () => {\n    expect(1).toBe(1);\n  });\n\n  it('keeps stars first', () => {\n    expect(2).toBe(2);\n  });\n});\n\nit('is empty at first', () => {\n  expect(0).toBe(0);\n});\n",
   [LONG]: `export function first() {\n  return 1;\n}\n${'// more\n'.repeat(5200)}export function last() {\n  return 2;\n}\n`,
+  // A kind of file that co-op does not read.
+  [CARD]: Array.from({ length: 300 }, (_, i) => `<p>line ${i + 1}</p>\n`).join(''),
   [UTIL]: 'export function formatDate(d: Date): string {\n  return d.toISOString();\n}\n\nexport function other(n: number): number {\n  return n + 1;\n}\n',
 };
 
@@ -100,7 +118,7 @@ test('a change is published by declaration, not only by file', async () => {
 test('editing code that uses a declaration someone is changing earns one line, once', async () => {
   const first = await bob.hook('PreToolUse', about('bob-1', TOOLBAR, '<Button label="New"'));
   assert.equal(deny(first), false);
-  assert.match(context(first), /`Toolbar`, which you are editing, uses `Button` in src\/Button\.tsx, which alice \(branch feat\/alice, edited \S+( min)? ago\) is changing/);
+  assert.match(context(first), /`Toolbar` uses `Button` in src\/Button\.tsx \(alice\), which they are changing/);
   assert.equal((await bob.hook('PreToolUse', about('bob-1', TOOLBAR, '<Button label="New"'))).stdout, '');
 });
 
@@ -116,7 +134,7 @@ test('the other direction: the declaration being edited is used by code someone 
   await lightOf(alice, 'bob', TOOLBAR, (l) => l.symbols?.includes('Toolbar'));
   const result = await alice.hook('PreToolUse', about('alice-1', BUTTON, 'return <button'));
   assert.equal(deny(result), false);
-  assert.match(context(result), /`Button`, which you are editing, is used by `Toolbar` in src\/Toolbar\.tsx, which bob \(branch feat\/bob/);
+  assert.match(context(result), /`Button` is used by `Toolbar` in src\/Toolbar\.tsx \(bob\), which they are changing/);
   assert.match(context(result), /keep how `Button` is used compatible/);
 });
 
@@ -188,6 +206,54 @@ test('a whole new text is judged by what it changes, not by the whole file', asy
   assert.equal(await stopped('w-12', text.replace('return 1;', 'return 10;').replace('return 2;', 'return 21;')), true, 'however far apart its changes are');
 });
 
+test('what an Edit adds below a blank line is next to the declaration under it, not to the one above', async () => {
+  const [inside, below, gone, imports, documented] = GAPS;
+  for (const file of [inside, documented]) await edit(alice, file, 'return 1;', 'return 10;');
+  await edit(alice, below, 'function two()', 'function two(n = 2)');
+  await edit(alice, gone, 'export function one() {\n  return 1;\n}\n\n', '');
+  await edit(alice, imports, "import './util';\n", "import './util';\n\nconst hers = 1;\n");
+  for (const [file, name] of [[inside, 'one'], [documented, 'one'], [below, 'two'], [gone, 'one'], [imports, 'hers']]) await lightOf(bob, 'alice', file, (l) => l.symbols?.includes(name));
+  const his = 'function his() {}\n';
+  const stopped = async (session, file, from, to) => deny(await bob.hook('PreToolUse', { session, tool: 'Edit', file, toolInput: { old_string: from, new_string: to } }));
+  assert.equal(await stopped('g-1', inside, '}\n\nexport function two', `}\n\n${his}\nexport function two`), false, 'git merges it with a change of the one above');
+  assert.equal(await stopped('g-2', inside, '  return 1;\n}', `  return 1;\n}\n\n${his.trim()}`), false, 'also when only the one above is named');
+  assert.equal(await stopped('g-3', documented, '}\n\n/** Two. */\n', `}\n\n${his}\n/** Two. */\n`), false, 'above the comment of the next one');
+  assert.equal(await stopped('g-4', inside, '  return 1;\n}', `  return 1;\n}\n${his.trim()}`), true, 'right under its last line');
+  assert.equal(await stopped('g-5', below, '  return 1;\n}', `  return 1;\n}\n\n${his.trim()}`), true, 'the line under it is changed');
+  // Git conflicts here. The names that a light has do not tell it from the first two.
+  assert.equal(await stopped('g-6', gone, '  return 1;\n}', `  return 1;\n}\n\n${his.trim()}`), false);
+  assert.equal(await stopped('g-7', imports, "import './util';\n", `import './util';\n\n${his}`), false);
+  assert.equal(await stopped('g-8', imports, "import './util';\n\nexport", `import './util';\n\n${his}\nexport`), true, 'the blank line is in the text it replaces');
+});
+
+test('two edits of different tests pass, and a test is read by its title, which is in nothing that is sent', async () => {
+  await edit(alice, LIST, 'toBe(1)', 'toBe(10)');
+  const light = await lightOf(bob, 'alice', LIST, (l) => l.symbols?.length > 0);
+  assert.deepEqual(light.symbols, ['test "sorts by name"']);
+  const other = await bob.hook('PreToolUse', about('t-1', LIST, 'toBe(2)'));
+  assert.equal(deny(other), false);
+  assert.match(context(other), /changing: `test "sorts by name"`.* You are editing `test "keeps stars first"`, a different part/);
+  const same = await bob.hook('PreToolUse', about('t-2', LIST, 'toBe(1)'));
+  assert.equal(deny(same), true);
+  const shown = [other.stdout, same.stdout, (await bob.coop('who')).stdout, (await alice.coop('who')).stdout, (await bob.coop('graph', LIST, '--json')).stdout];
+  for (const text of shown) assert.match(text, /sorts by name/);
+
+  // Both add one at the end of the file: git conflicts there.
+  await edit(alice, LIST, 'toBe(0);\n});\n', "toBe(0);\n});\n\nit('has a footer', () => {});\n");
+  await lightOf(bob, 'alice', LIST, (l) => l.symbols?.includes('a test'));
+  const added = (session, from) => bob.hook('PreToolUse', { session, tool: 'Edit', file: LIST, toolInput: { old_string: from, new_string: `${from}\n\nit('has a header', () => {});` } });
+  const both = await added('t-3', '  expect(0).toBe(0);\n});');
+  assert.equal(deny(both), true);
+  assert.match(reason(both), /changing: `tests and top-level code`/);
+
+  const db = new DatabaseSync(join(world.dir, 'relay.db'), { readOnly: true });
+  const sent = JSON.stringify(db.prepare('SELECT lights FROM presence').all());
+  db.close();
+  assert.match(sent, /test [0-9a-f]{6}\.[0-9a-f]{6}/);
+  assert.doesNotMatch(sent, /sorts by name|has a footer|stars first/);
+  for (const text of [...shown, both.stdout]) assert.doesNotMatch(text, /test [0-9a-f]{6}/);
+});
+
 test('a renamed function is named as it was and as it is', async () => {
   await edit(alice, UTIL, 'function formatDate(', 'function formatDay(');
   const light = await lightOf(bob, 'alice', UTIL, (l) => l.symbols?.length > 0);
@@ -211,7 +277,7 @@ test('a checkout without the parser works at file level, and the others cope wit
 test('coop graph shows a declaration, its neighbours and who is on them', async () => {
   const button = (await bob.coop('graph', 'Button')).stdout;
   assert.match(button, /^src\/Button\.tsx#Button {2}function, lines 1-3, exported$/m);
-  assert.match(button, /uses: +nothing in this repository/);
+  assert.match(button, /uses: +nothing in the files that co-op reads/);
   assert.match(button, /used by: +src\/Toolbar\.tsx#Toolbar/);
   assert.match(button, /changing: +alice \(feat\/alice, edited \S+( min)? ago\)/);
 
@@ -227,8 +293,27 @@ test('coop graph shows a declaration, its neighbours and who is on them', async 
   assert.match(file, /Toolbar +function +lines 3-9 {2}<- you \(feat\/bob/);
   assert.match(file, /exportAll +function +lines 11-13 {2}<- alice \(feat\/alice/);
 
-  assert.match((await bob.coop('graph', 'nothingHere')).stdout, /nothing called "nothingHere" in the code graph/);
+  assert.match((await bob.coop('graph', 'nothingHere')).stdout, /nothing called "nothingHere" in the code graph, and no name or path contains it/);
+  // One match of a part is another name than the one typed: it is listed, its report is not given.
+  assert.equal((await bob.coop('graph', 'exportal')).stdout.trimEnd(), 'coop: nothing called "exportal" in the code graph; names and paths that contain it: 1. Ask for one of:\n  src/Toolbar.tsx#exportAll');
+  assert.match((await bob.coop('graph', 'button')).stdout, /nothing called "button" .* contain it: 2\. Ask for one of:\n {2}src\/Button\.tsx\n {2}src\/Button\.tsx#Button\n/);
   assert.notEqual((await bob.coop('graph')).code, 0);
+});
+
+test('coop graph marks declaration, uses and used-by lists that reached the 40-entry cap', async () => {
+  const file = (await bob.coop('graph', MANY)).stdout;
+  assert.match(file, /^src\/many\.ts {2}file, 40\+ declaration\(s\)$/m);
+
+  const reader = (await bob.coop('graph', `${READER}#readAll`)).stdout;
+  assert.match(reader, /^  uses: +.+ and more \(list capped at 40\)$/m);
+
+  const shared = (await bob.coop('graph', `${SHARED}#shared`)).stdout;
+  assert.match(shared, /^  used by: +.+ and more \(list capped at 40\)$/m);
+
+  const toolbar = (await bob.coop('graph', `${TOOLBAR}#Toolbar`)).stdout;
+  assert.match(toolbar, /^  uses: +src\/Button\.tsx#Button$/m);
+  assert.match(toolbar, /^  used by: +src\/App\.tsx#App$/m);
+  assert.doesNotMatch(toolbar, /capped/);
 });
 
 test('a plan that names a declaration lights its file, with the name', async () => {
@@ -246,4 +331,13 @@ test('a plan that names a declaration lights its file, with the name', async () 
   const light = await lightOf(bob, 'alice', APP, (l) => l.kind === 'intent');
   assert.deepEqual(light.symbols, ['App']);
   assert.match((await bob.coop('plan', 'alice')).stdout, /files named: src\/App\.tsx/);
+});
+
+test('coop graph on a file that co-op does not read says so, and who is on it', async () => {
+  await edit(alice, CARD, 'line 280<', 'line 280, changed<');
+  await lightOf(bob, 'alice', CARD, () => true);
+  const shown = (await bob.coop('graph', CARD)).stdout;
+  assert.match(shown, /^src\/Card\.astro {2}a kind of file that co-op does not read: what it declares and uses is not known$/m);
+  assert.match(shown, /changing: +alice \(feat\/alice, edited /);
+  assert.doesNotMatch(shown, /used by:|nothing called/);
 });

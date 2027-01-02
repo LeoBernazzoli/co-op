@@ -1,10 +1,10 @@
 // Adoption across different points on main. Both clones use the real plugin and a local relay.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
-import { FLOW, NEW, NOTE, setup as three } from './three.mjs';
+import { FLOW, NEW, NOTE, said, setup as three } from './three.mjs';
 
 const FILE = 'flow.ts';
 const ORIGINAL = 'prepare()\nvalidate()\nload()\nsort()\nprocessData()\nfinish()\n';
@@ -229,6 +229,8 @@ test('adopt --all leaves out a call with an argument more than the function here
     'mass/fmt.go': day(GO, 3).replace('v int', 'v int, unit string'),
     'show.ts': call,
     'mass/show.go': 'package mass\n\nvar show = Fmt(1, "kg")\n',
+    // Not Go: it says nothing of the package.
+    'mass/notes.txt': 'kg\n',
     // No error in JavaScript, nor of what `require` gives.
     'show.js': call,
     'old.ts': "const { fmt } = require('./fmt')\n\nfmt(1, 'kg')\n",
@@ -241,13 +243,39 @@ test('adopt --all leaves out a call with an argument more than the function here
   const some = await alice.coop('adopt', '--all', '--from', 'bob');
   assert.equal(some.code, 0, some.stderr);
   for (const [path, source] of [['show.ts', 'fmt.ts'], ['mass/show.go', 'mass/fmt.go']]) assert(some.stdout.includes(`\n  not taken: ${path} (waits for ${source}: without that one the build here would fail; taken all the same when named)\n`), some.stdout);
-  assert.deepEqual((await stack(alice)).builtOn.files.map((file) => file.path), ['old.ts', 'show.js']);
+  assert.deepEqual((await stack(alice)).builtOn.files.map((file) => file.path), ['mass/notes.txt', 'old.ts', 'show.js']);
   // Of the two that wait, the one she was stopped on.
   assert.match(some.stdout, /\nIf you were stopped on a file that waits, take it now, by name: coop adopt show\.ts --from bob\. The build here can then fail until fmt\.ts comes\.\n$/);
   const named = await alice.coop('adopt', 'show.ts', '--from', 'bob');
   assert.equal(named.code, 0, named.stderr);
   assert.doesNotMatch(named.stdout, /a file that waits/);
   assert.equal(readFileSync(join(alice.clone, 'show.ts'), 'utf8'), call);
+});
+
+test('adopt --all: a package that they moved to another folder is there for a file left out that imports it by name', async (t) => {
+  const asset = (day) => `import { log } from '@acme/log'\nimport { upload } from '@acme/sdk'\n\nconst day = ${day}\nlog(upload('a'))\n`;
+  const named = (name) => `{ "name": "@acme/${name}", "main": "src/index.ts" }\n`;
+  const sdk = { 'package.json': named('sdk'), 'src/index.ts': "export * from './client'\n", 'src/client.ts': 'export const upload = (name: string) => name\n' };
+  const log = { 'package.json': named('log'), 'src/index.ts': "export * from './write'\n", 'src/write.ts': 'export const log = (text: string) => text\n' };
+  const inside = (dir, files) => Object.fromEntries(Object.entries(files).map(([path, text]) => [`${dir}/${path}`, text]));
+  const { alice, bob, seed } = await setup(t, 'alice', { ...inside('open-api/sdk', sdk), ...inside('tools/log', log), 'cli/asset.ts': asset(1) });
+  writeFileSync(join(seed, 'cli/asset.ts'), asset(2));
+  await git(seed, 'commit', '-qam', 'the same line on main');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'merge', '--ff-only', 'origin/main');
+  // In the move `log` got another name: without it the file left out does not build.
+  const his = { ...inside('packages/sdk', sdk), ...inside('packages/log', { ...log, 'src/write.ts': log['src/write.ts'].replace('const log', 'const write') }), 'cli/asset.ts': asset(3).replace('{ log }', '{ write as log }') };
+  for (const dir of ['open-api', 'tools']) rmSync(join(bob.clone, dir), { recursive: true });
+  for (const dir of ['sdk', 'log']) mkdirSync(join(bob.clone, 'packages', dir, 'src'), { recursive: true });
+  for (const [path, text] of Object.entries(his)) writeFileSync(join(bob.clone, path), text);
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === Object.keys(his).length + 6, { what: 'their files' });
+  const some = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(some.code, 0, some.stderr);
+  assert.match(some.stdout, /\n {2}not taken: cli\/asset\.ts \(does not fit main yet: [^\n]+\n {2}not taken: [^\n]*tools\/log\/src\/write\.ts \(waits for cli\/asset\.ts: /);
+  assert.doesNotMatch(some.stdout, /not taken: [^\n]*open-api/);
+  assert(!existsSync(join(alice.clone, 'open-api/sdk/src/client.ts')) && existsSync(join(alice.clone, 'packages/sdk/src/client.ts')), 'the package is in one place');
 });
 
 test('adopt --all: a file that waits for one left out and conflicts with what was changed here does not stop the others (#371)', async (t) => {
@@ -491,6 +519,62 @@ test('what was taken out again of a commit that both branches have is a change m
   writeFileSync(join(alice.clone, FILE), UPDATED.replace('sort()', 'sortFast()'));
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /your flow\.ts does not merge with bob's unmerged version \(1 conflict\)/);
 });
+
+/** Bob's branch starts from alice's. She goes on, is squashed, and he merges that main; `then` is what she writes after it. */
+async function landedBelow(t, first, second, then = {}) {
+  const w = await three(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const writes = async (files) => {
+    for (const [path, text] of Object.entries(files)) await w.write(alice, path, text);
+    await w.commit(alice);
+  };
+  await writes(first);
+  await git(bob.clone, 'fetch', '-q', alice.clone, 'feat/alice');
+  await git(bob.clone, 'reset', '-q', '--keep', 'FETCH_HEAD');
+  await writes(second);
+  // She has not fetched: her board still shows all of it as unmerged.
+  await w.land(alice, [bob]);
+  await git(bob.clone, 'merge', '-q', '--no-edit', '-X', 'theirs', 'origin/main');
+  if (Object.keys(then).length) await writes(then);
+  const head = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  await said(alice);
+  await waitFor(async () => head.startsWith((await bob.who()).peers[0]?.commits?.[0] ?? '-'), { what: "alice's last commit on bob's board" });
+  return w;
+}
+const LINES = (sort) => `export function flow() {\n  load()\n  ${sort}\n  save()\n}\n`;
+
+test("adopt takes nothing of what a branch that started from a teammate's has from main already, and waits for none of it (#1073)", async (t) => {
+  const w = await landedBelow(t, { [FLOW]: LINES('sort()') }, { [NOTE]: 'export const note = 2\n' });
+  const { code, stderr } = await w.bob.coop('adopt', '--all', '--from', 'alice');
+  assert.equal(code, 1);
+  assert.match(stderr, /^coop: alice has no unmerged change that can be taken: your branch has that work from main already\. [^\n]*\n$/);
+  assert.deepEqual(await w.stack(w.bob), {});
+});
+
+test('adopt takes what she wrote since, names what landed, and restack waits for the new file alone (#1073)', async (t) => {
+  const w = await landedBelow(t, { [FLOW]: LINES('sort()') }, { [NOTE]: 'export const note = 2\n' }, { [NEW]: 'export const fresh = 1\n' });
+  const answer = await w.adopt(w.bob, '--all', '--from', 'alice');
+  assert.match(answer, /unmerged version of 1 file .*\n  src\/new\.ts .*\n  not taken: (src\/flow\.ts, src\/note\.ts|src\/note\.ts, src\/flow\.ts) \(your branch has it from main already\)\n/);
+  assert.deepEqual(await w.stack(w.bob), { alice: [NEW] });
+  await w.commit(w.bob);
+  await w.land(w.alice);
+  const { status, files } = await w.restack(w.bob);
+  assert.deepEqual([status, files.map(({ path, landed }) => [path, landed])], ['done', [[NEW, true]]]);
+});
+
+for (const [what, then, stack] of [
+  ['with nothing to take', {}, {}],
+  ['and her next change beside it is taken', { [FLOW]: `// Flow\n${LINES('sort(byDate)')}` }, { alice: [FLOW] }],
+]) {
+  test(`what he made on main of a line that she wrote twice before it landed is no conflict with hers, ${what} (#1073)`, async (t) => {
+    const w = await landedBelow(t, { [FLOW]: LINES('sort()') }, { [FLOW]: LINES('sort(byDate)') }, then);
+    await w.write(w.bob, FLOW, LINES('sort(byName)'));
+    const { stderr } = await w.bob.coop('adopt', '--all', '--from', 'alice');
+    assert.doesNotMatch(stderr, /conflict/);
+    assert.deepEqual(await w.stack(w.bob), stack);
+    assert.equal(w.read(w.bob), `${then[FLOW] ? '// Flow\n' : ''}${LINES('sort(byName)')}`);
+  });
+}
 
 test('adopt refuses an unknown peer base before writing and succeeds after fetch', async (t) => {
   const { alice, bob, publish } = await setup(t, 'bob');

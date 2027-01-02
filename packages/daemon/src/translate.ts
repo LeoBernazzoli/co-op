@@ -1,10 +1,11 @@
 /**
- * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
+ * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's. And those of its own that do not say what comes of them.
  * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
+import { LIMITS } from '@coop/protocol';
 import type { HookInput, HookOutput } from './daemon.ts';
 
 /** A `Write` here can also have `content: null`, for a file that goes, and `lines`, the ranges it changes in the file as it is now. */
@@ -26,6 +27,9 @@ type Hunk = { path: string; to?: string } & ({ kind: 'add'; content: string } | 
  */
 function parsePatch(patch: string): Hunk[] | null {
   let lines = patch.trim().split(/\r?\n/);
+  // `cat <<'EOF'` and on the last line `EOF`, with any word: OpenCode takes that off (packages/util/src/patch.ts, 2.6.7).
+  const word = /^(?:cat\s+)?<<(['"]?)(\w+)\1\s*$/.exec(lines[0] as string)?.[2];
+  if (word && lines.at(-1) === word) lines = lines.slice(1, -1);
   if (lines.length >= 4 && /^<<(['"]?)EOF\1$/.test(lines[0] as string) && lines.at(-1)?.endsWith('EOF')) lines = lines.slice(1, -1);
   if (lines.length < 2 || lines[0]?.trim() !== '*** Begin Patch' || lines.at(-1)?.trim() !== '*** End Patch') return null;
   lines = lines.slice(lines[1]?.trim().startsWith('*** Environment ID:') ? 2 : 1, -1);
@@ -54,13 +58,15 @@ function parsePatch(patch: string): Hunk[] | null {
   return hunks.some((hunk) => hunk.kind === 'update' && (!hunk.chunks.length || hunk.chunks.some((chunk) => !chunk.lines.length))) ? null : hunks;
 }
 
-const plain = (text: string): string =>
+/** `text` with its curly quotes, long dashes and special spaces taken for plain ones: as long as before. */
+const typed = (text: string): string =>
   text
-    .trim()
     .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/[\u2018-\u201b]/g, "'")
     .replace(/[\u201c-\u201f]/g, '"')
     .replace(/[\u00a0\u2002-\u200a\u202f\u205f\u3000]/g, ' ');
+
+const plain = (text: string): string => typed(text.trim());
 
 /** Where `wanted` is in `lines` from `start` on, exactly or, failing that, by looser and looser comparisons, as Codex looks for it; -1 when it is not. */
 function seek(lines: string[], wanted: string[], start: number, atEnd = false): number {
@@ -137,11 +143,53 @@ function applyChunks(text: string, chunks: Chunk[]): { content: string; lines: [
 }
 
 /**
+ * Claude Code's own edits whose outcome the call does not say (tried in 2.1.341): a cell of a notebook, and a text that the file has with
+ * curly quotes or that goes with the end of its line. Undefined where that cannot be told: the call is then judged as it came.
+ */
+function asMade({ tool_name: tool, tool_input: call = {} }: HookInput, cwd: string): ToolCall[] | undefined {
+  const path = resolve(cwd, String(call.file_path ?? call.notebook_path));
+  try {
+    const text = readFileSync(path, 'utf8');
+    if (tool === 'Edit') {
+      const { old_string: wanted, new_string: next } = call;
+      if (!wanted || typeof wanted !== 'string' || typeof next !== 'string') return undefined;
+      const old = asInFile(path, wanted, call.replace_all === true);
+      let now = next;
+      if (old !== wanted && /[\u201c\u201d]/.test(old)) now = now.replace(/(?<=^|[ \t\r\n([{\u2013\u2014])"/g, '\u201c').replace(/"/g, '\u201d');
+      if (old !== wanted && /[\u2018\u2019]/.test(old)) now = now.replace(/(?<=^|[ \t\r\n([{\u2013\u2014])'/g, '\u2018').replace(/'/g, '\u2019');
+      const line = !now && !old.endsWith('\n') && text.replace(/\r\n/g, '\n').includes(`${old}\n`);
+      return [{ tool_name: tool, tool_input: { ...call, file_path: path, old_string: line ? `${old}\n` : old, new_string: now } }];
+    }
+    // No larger one is compared.
+    if (text.length > LIMITS.maxEditedBytes) return undefined;
+    const notebook = JSON.parse(text) as { cells: Record<string, unknown>[] };
+    const { cells } = notebook;
+    const { cell_id: id, new_source: source, cell_type: type, edit_mode: mode } = call;
+    // A cell without an id goes by its place.
+    const at = id ? cells.findIndex((cell, i) => cell.id === id || (cell.id === undefined && id === `cell-${i}`)) : -1;
+    const cell = cells[at];
+    if (!cell && (id || mode !== 'insert')) return undefined;
+    const empty = { execution_count: null, outputs: [] };
+    if (mode === 'insert') cells.splice(at + 1, 0, { cell_type: type, id: 'new', source, metadata: {}, ...(type === 'code' ? empty : {}) });
+    else if (mode === 'delete') cells.splice(at, 1);
+    else if (cell) Object.assign(cell, { source }, cell.cell_type === 'code' ? empty : {}, type ? { cell_type: type } : {});
+    const end = text.includes('\r\n') ? '\r\n' : '\n';
+    return [{ tool_name: 'Write', tool_input: { file_path: path, content: JSON.stringify(notebook, null, 1).replace(/\n/g, end) + (text.endsWith('\n') ? end : '') } }];
+  } catch {
+    // No such file, or no notebook.
+    return undefined;
+  }
+}
+
+/**
  * The calls `input` amounts to: one `Write` per file for a patch, none when the patch would fail.
  * With `loose` (Cline), a patch that cannot be followed is one `Write` of unknown content per file it names.
  * Undefined for a call that needs no translation.
  */
 export function translate(input: HookInput, cwd: string): ToolCall[] | undefined {
+  // Codex runs its hooks here for a file it changes on another machine: it is not in this checkout.
+  if (input.tool_target_is_remote === true) return undefined;
+  if (!input.agent && input.hook_event_name === 'PreToolUse' && /^(Notebook)?Edit$/.test(input.tool_name ?? '')) return asMade(input, cwd);
   if (input.tool_name !== 'apply_patch') return undefined;
   const patch = input.tool_input?.command;
   const hunks = typeof patch === 'string' ? parsePatch(patch) : null;
@@ -259,6 +307,43 @@ export function fromCopilot(input: HookInput): HookInput {
 }
 
 /**
+ * The text OpenCode's `edit` replaces when the file does not have `old` letter by letter (packages/core/src/tool/plugin/edit.ts, 2.6.7):
+ * it looks again with the quotes, dashes and spaces of both taken for plain ones, then line by line, without the spaces at the end of each.
+ * `old` itself when OpenCode would not find it either.
+ */
+function asInFile(path: string, old: string, all: boolean): string {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+  } catch {
+    return old;
+  }
+  const wanted = old.replace(/\r\n/g, '\n');
+  if (!wanted || text.includes(wanted)) return old;
+  const found: string[] = [];
+  const view = typed(text);
+  const goal = typed(wanted);
+  for (let at = view.indexOf(goal); at >= 0; at = view.indexOf(goal, at + goal.length)) found.push(text.slice(at, at + goal.length));
+  if (!found.length) {
+    const bare = (line: string): string => typed(line.trimEnd());
+    const end = wanted.endsWith('\n') ? '\n' : '';
+    const rows = (end ? wanted.slice(0, -1) : wanted).split('\n').map(bare);
+    const lines = text.split('\n');
+    const same = lines.map(bare);
+    // What follows the last line end is no line, and a last line without one does not match a text that has it.
+    const last = lines.length - rows.length - (end || text.endsWith('\n') ? 1 : 0);
+    for (let at = 0; at <= last; at++) {
+      if (!rows.every((row, i) => same[at + i] === row)) continue;
+      found.push(lines.slice(at, at + rows.length).join('\n') + end);
+      at += rows.length - 1;
+    }
+  }
+  const [first] = found;
+  // shortcut: a text that is elsewhere too, or spelled in two ways, stays as it came, and the whole file counts as changed. An Edit cannot say which place it means.
+  return first && (all || found.length === 1) && found.every((one) => one === first) && text.split(first).length - 1 === found.length ? first : old;
+}
+
+/**
  * What plugin/opencode.js sends: OpenCode's own tool names and arguments (2.6.7, packages/core/src/tool/plugin).
  * Its agent can be told what Copilot's can, so from here on it is answered as Copilot is.
  */
@@ -274,7 +359,11 @@ export function fromOpenCode(input: HookInput): HookInput {
   const file = { file_path: resolve(String(input.cwd ?? ''), call.path.replace(/^~(?=[/\\])/, homedir())) };
   if (input.tool_name === 'read') return as('Read', file);
   if (input.tool_name === 'write') return as('Write', { ...file, content: call.content });
-  if (input.tool_name === 'edit') return as('Edit', { ...file, old_string: call.oldString, new_string: call.newString, replace_all: call.replaceAll });
+  if (input.tool_name === 'edit') {
+    // After the call the old text is gone: only which file matters.
+    const old = input.hook_event_name === 'PreToolUse' && typeof call.oldString === 'string' ? asInFile(file.file_path, call.oldString, call.replaceAll === true) : call.oldString;
+    return as('Edit', { ...file, old_string: old, new_string: call.newString, replace_all: call.replaceAll });
+  }
   return from;
 }
 
