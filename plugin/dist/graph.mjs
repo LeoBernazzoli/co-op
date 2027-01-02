@@ -4923,11 +4923,25 @@ function importedPythonFields(root, imports) {
     return null;
   };
   const later = [];
+  const noteMember = (object, objectName, field2, startIndex, from) => {
+    const isNeeded2 = startIndex >= caught && !field2.startsWith("_");
+    later.push(() => {
+      const value = object ? selfField(object, from) : lookup(objectName, from);
+      if (isNeeded2 && value && value.is !== "many" && !lookup(`${objectName}?`, from) && !lookup(`${value.item.local}?`, from)) (value.item.reads ??= []).push(field2);
+      if (value?.is === "one") (value.item.fields ??= []).push(field2);
+      else if (value?.is === "name") {
+        (value.item.members ??= []).push(field2);
+        imported(`${objectName}.${field2}`, from);
+      }
+    });
+  };
   let caught = 0;
+  let patterns = 0;
   const cursor = root.walk();
   let depth = 0;
   walk: for (; ; ) {
     const kind = cursor.nodeType;
+    if (kind === "case_pattern") patterns++;
     if (kind === "function_definition" || kind === "class_definition") bind(cursor.currentNode.childForFieldName("name")?.text);
     if (PYTHON_SCOPES.has(kind)) scope = { names: /* @__PURE__ */ new Map(), parent: scope, isClass: kind === "class_definition" };
     const here = scope;
@@ -4977,16 +4991,13 @@ function importedPythonFields(root, imports) {
       const object = node.childForFieldName("object");
       const field2 = node.childForFieldName("attribute")?.text;
       if ((object?.type === "identifier" || object?.type === "attribute") && field2) {
-        const isNeeded2 = node.startIndex >= caught && !field2.startsWith("_");
-        later.push(() => {
-          const value = object.type === "identifier" ? lookup(object.text, here) : selfField(object, here);
-          if (isNeeded2 && value && value.is !== "many" && !lookup(`${object.text}?`, here) && !lookup(`${value.item.local}?`, here)) (value.item.reads ??= []).push(field2);
-          if (value?.is === "one") (value.item.fields ??= []).push(field2);
-          else if (value?.is === "name") {
-            (value.item.members ??= []).push(field2);
-            imported(`${object.text}.${field2}`, here);
-          }
-        });
+        noteMember(object.type === "attribute" ? object : null, object.text, field2, node.startIndex, here);
+      }
+    } else if (kind === "dotted_name" && patterns) {
+      const node = cursor.currentNode;
+      const parts2 = children(node);
+      if (parts2.length === 2 && parts2[0].type === "identifier" && parts2[1].type === "identifier" && node.parent?.type !== "class_pattern") {
+        noteMember(null, parts2[0].text, parts2[1].text, node.startIndex, here);
       }
     } else if (kind === "try_statement" || kind === "with_statement") {
       const parts2 = children(cursor.currentNode);
@@ -5002,8 +5013,8 @@ function importedPythonFields(root, imports) {
       };
       const clauses = children(node.childForFieldName("body")).filter((part) => part.type === "case_clause");
       const onePattern = (clause) => {
-        const patterns = children(clause).filter((part) => part.type === "case_pattern");
-        return patterns.length === 1 && children(patterns[0]).some(hasClass);
+        const patterns2 = children(clause).filter((part) => part.type === "case_pattern");
+        return patterns2.length === 1 && children(patterns2[0]).some(hasClass);
       };
       if (subjects.length === 1 && subjects[0] && clauses.some(onePattern)) {
         here.names.set(`${subjects[0].text}?`, () => ({ item: imports[0], is: "name" }));
@@ -5042,6 +5053,7 @@ function importedPythonFields(root, imports) {
       continue;
     }
     for (; ; ) {
+      if (cursor.nodeType === "case_pattern") patterns--;
       if (PYTHON_SCOPES.has(cursor.nodeType)) scope = scope.parent ?? top;
       if (depth === 0) break walk;
       if (cursor.gotoNextSibling()) break;

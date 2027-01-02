@@ -1095,12 +1095,29 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     return null;
   };
   const later: (() => void)[] = [];
+  /** Record a `name.field` lookup (from an `attribute` or a match/case `dotted_name`). */
+  const noteMember = (object: Node | null, objectName: string, field: string, startIndex: number, from: Scope) => {
+    const isNeeded = startIndex >= caught && !field.startsWith('_');
+    later.push(() => {
+      const value = object ? selfField(object, from) : lookup(objectName, from);
+      if (isNeeded && value && value.is !== 'many' && !lookup(`${objectName}?`, from) && !lookup(`${value.item.local}?`, from)) (value.item.reads ??= []).push(field);
+      if (value?.is === 'one') (value.item.fields ??= []).push(field);
+      else if (value?.is === 'name') {
+        (value.item.members ??= []).push(field);
+        // `views.index`, where `views` may be a module: it is asked of the file only when there is one.
+        imported(`${objectName}.${field}`, from);
+      }
+    });
+  };
   /** Up to where an `AttributeError` is caught. */
   let caught = 0;
+  /** How many `case_pattern` nodes we are inside. */
+  let patterns = 0;
   const cursor = root.walk();
   let depth = 0;
   walk: for (;;) {
     const kind = cursor.nodeType;
+    if (kind === 'case_pattern') patterns++;
     if (kind === 'function_definition' || kind === 'class_definition') bind(cursor.currentNode.childForFieldName('name')?.text);
     if (PYTHON_SCOPES.has(kind)) scope = { names: new Map(), parent: scope, isClass: kind === 'class_definition' };
     const here = scope;
@@ -1152,17 +1169,13 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
       const object = node.childForFieldName('object');
       const field = node.childForFieldName('attribute')?.text;
       if ((object?.type === 'identifier' || object?.type === 'attribute') && field) {
-        const isNeeded = node.startIndex >= caught && !field.startsWith('_');
-        later.push(() => {
-          const value = object.type === 'identifier' ? lookup(object.text, here) : selfField(object, here);
-          if (isNeeded && value && value.is !== 'many' && !lookup(`${object.text}?`, here) && !lookup(`${value.item.local}?`, here)) (value.item.reads ??= []).push(field);
-          if (value?.is === 'one') (value.item.fields ??= []).push(field);
-          else if (value?.is === 'name') {
-            (value.item.members ??= []).push(field);
-            // `views.index`, where `views` may be a module: it is asked of the file only when there is one.
-            imported(`${object.text}.${field}`, here);
-          }
-        });
+        noteMember(object.type === 'attribute' ? object : null, object.text, field, node.startIndex, here);
+      }
+    } else if (kind === 'dotted_name' && patterns) {
+      const node = cursor.currentNode;
+      const parts = children(node);
+      if (parts.length === 2 && parts[0]!.type === 'identifier' && parts[1]!.type === 'identifier' && node.parent?.type !== 'class_pattern') {
+        noteMember(null, parts[0]!.text, parts[1]!.text, node.startIndex, here);
       }
     } else if (kind === 'try_statement' || kind === 'with_statement') {
       const parts = children(cursor.currentNode);
@@ -1220,6 +1233,7 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
       continue;
     }
     for (;;) {
+      if (cursor.nodeType === 'case_pattern') patterns--;
       if (PYTHON_SCOPES.has(cursor.nodeType)) scope = scope.parent ?? top;
       if (depth === 0) break walk;
       if (cursor.gotoNextSibling()) break;
