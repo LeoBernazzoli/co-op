@@ -1026,6 +1026,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - A method, constant or enum constant that a file has from all of a class (`import static shop.Money.*`, `using static Shop.Money`), unless something of the file or a possible base member is nearer. It says nothing for a member read on a value (`other.round(2)`), a named argument or an initializer.
 - A member used on the element of a list or array in `for (var line : order.lines())` or `foreach (var line in order.Lines)`, when the declaration gives its element type.
 - In C#, also what an initializer sets: `new Ledger { Name = "a" }`.
+- In C#, a constant or nested type named directly after `is` (`order.Status is Status.Done`, `item is Order.Line`), when nothing here shadows the type name.
 - An `@Override` or `override` of a method that is gone.
 - In Java, a method that a class here has from the class it is made on, when it is called as `check(order)`, `this.check(order)` or `super.check(order)`, in the class that is made on it or in one made on that. co-op says nothing when an interface that the class writes beside that one has a method of that name, or may because it is not in the repository, when a class around the place has a method of that name, when a static import brings one, or may because the class of its `*` is not in the repository, when two of the classes around the place have a base, or in `new Other() { ... }` and in an enum.
 

@@ -1365,7 +1365,16 @@ function mentionedFiles(text2, files) {
     );
     return matchCandidate(unwrapped);
   };
-  const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? " " : span);
+  const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => {
+    if (found.size >= LIMITS.maxPlanNodes) return span;
+    const token = inner.trim();
+    const root = token.replaceAll("\\", "/").replace(/^\.\//, "");
+    if (!root.includes(".") && !root.includes("/") && exact.has(root)) {
+      found.add(root);
+      return " ";
+    }
+    return tryToken(token) ? " " : span;
+  });
   for (const raw of rest.replaceAll("](", " ").match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
     if (!tryToken(raw)) {
@@ -1656,7 +1665,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.1.0+537e057f8a" : "dev";
+var BUILD = true ? "2.1.0+d2f88bc24d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3380,11 +3389,13 @@ var LocalGraph = class _LocalGraph {
       wanted.get(key2).items.push({ local: own2 ? "" : folder, from: folder, ...item });
     };
     const dots = info.imports.filter((item) => item.local === ".").flatMap((item) => this.graph.resolve(path, item.from) ?? []);
-    const appendShadowed = info.uses.some((item) => item.builtinAppend) && (declared.has("append") || info.imports.some((item) => item.local === "append") || this.graph.filesOf(here).some((file) => file !== path && this.visible(path, info, file, this.graph.file(file), true) && this.graph.symbol(nodeId(file, "append"))));
+    const beside = (name) => this.graph.filesOf(here).some((file) => file !== path && this.visible(path, info, file, this.graph.file(file), true) && this.graph.symbol(nodeId(file, name)));
+    const appendShadowed = info.uses.some((item) => item.builtinAppend) && (declared.has("append") || info.imports.some((item) => item.local === "append") || beside("append"));
+    const brought = (name) => name.split(".").every((part) => new RegExp("^\\p{Lu}", "u").test(part)) && !declared.has(rootSymbol(name)) && !beside(rootSymbol(name));
     for (const { of, name, calls, literals, held, steps = [], builtinAppend } of info.uses) {
       if (builtinAppend && appendShadowed) continue;
       const folder = folderOf(of);
-      if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
+      if (dots.length && !of && !held && !steps.length && brought(name)) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
       if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
       else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {
