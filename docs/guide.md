@@ -1585,7 +1585,7 @@ This is for whoever runs it, but for two sections that concern developers too: [
 
 #### Inviting and removing people
 
-Four commands say who may use the relay. In this guide `coop-server` is short for `node ~/.coop/coop-server.cjs`, or for the path of your copy when you did not run `install`. There is no command of that name, except in the container.
+These commands manage the relay’s boards and who may use them. In this guide `coop-server` is short for `node ~/.coop/coop-server.cjs`, or for the path of your copy when you did not run `install`. There is no command of that name, except in the container.
 
 Run them on the relay's machine, as the user it runs as. They work on its database, whether it runs or not. If you start the relay by hand with `--db`, give them the same one.
 
@@ -1603,6 +1603,7 @@ After `--repo` goes the repository's address, as `git remote get-url origin` pri
 
 Later:
 
+- **A repository changes its address.** Run `coop-server move-repo github.com/acme/shop github.com/acme/store` on the relay. Use the old address first, in any form that `--repo` accepts. This moves decisions, notes, plans, checkouts and invitations, including when the relay is running. Anyone invited to either board will have access to the combined board. If a checkout is on both, its entries on the new board win. The old address closes within seconds, even with one team token. Each person runs `coop stop` in each clone, updates the remote (for example, `git remote set-url origin https://github.com/acme/store.git`) and starts a new session with the same invite or team token. Use the project remote instead of `origin` when working from a fork.
 - **Someone lost their secret, or you want to take a repository away.** `remove` and `invite` again under the same name. The person's checkouts and the notes waiting for them stay theirs.
 - **A new person comes.** Give them a name of their own, not the one of somebody you removed: the notes that wait under a name go to whoever has it. Upper and lower case do not tell two names apart.
 - **You removed someone.** What they left stays as for anyone who disconnects. Their plan and their lights (what they were changing) stay for 12 hours (`--offline-ttl-hours`), their notes for 7 days, their decisions for 180.

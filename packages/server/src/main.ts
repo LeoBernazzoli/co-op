@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { createSecureContext, rootCertificates } from 'node:tls';
 import { parseArgs } from 'node:util';
 import { DEFAULT_PORT } from '@coop/protocol';
-import { openDatabase, People } from './access.ts';
+import { moveRepo, openDatabase, People } from './access.ts';
 import { BUILD, isLoopback, startServer, type TlsFiles } from './server.ts';
 import { addressOf, answers, install, installedSettings, uninstall } from './service.ts';
 
@@ -22,10 +22,12 @@ Usage: coop-server [options]                            start the relay
                                                         line, a secret to hand to them
        coop-server allow <name> --repo <url> [--repo <url> ...]
                                                         open more repositories to a person: their secret stays
+       coop-server move-repo <old-address> <new-address>
+                                                        move the board and its invitations to a new address
        coop-server people                               who has an access
        coop-server remove <name>                        take it back: they are disconnected within seconds
 
-invite, allow, people and remove work on the relay's database (--db), while it runs or not. --address is where teammates reach
+invite, allow, move-repo, people and remove work on the relay's database (--db), while it runs or not. --address is where teammates reach
 the relay (env: COOP_ADDRESS); after install it is known. A relay started with a team token does not use these accesses.
 
   --port <n>               Port to listen on (default ${DEFAULT_PORT}, 0 = any free port). Env: COOP_PORT
@@ -180,10 +182,12 @@ function isPersonalInvite(raw: string): boolean {
   return hash > 0 && hash < trimmed.length - 1 && /^wss?:\/\//i.test(trimmed) && URL.canParse(trimmed.slice(0, hash));
 }
 
-/** invite, allow, people and remove. What is not the answer itself goes to stderr. */
+/** Commands that manage invitations and boards. What is not the answer itself goes to stderr. */
 function manage(command: string, names: string[], dbPath: string, repos: string[], address: string): void {
-  if (!['invite', 'allow', 'people', 'remove'].includes(command)) throw new Error(`unknown command ${command}: see --help`);
-  if (names.length !== (command === 'people' ? 0 : 1)) {
+  if (!['invite', 'allow', 'move-repo', 'people', 'remove'].includes(command)) throw new Error(`unknown command ${command}: see --help`);
+  if (command === 'move-repo') {
+    if (names.length !== 2) throw new Error('move-repo takes the old repository address and the new one');
+  } else if (names.length !== (command === 'people' ? 0 : 1)) {
     throw new Error(command === 'people' ? 'people takes no name' : `${command} takes one name, in quotes when it has spaces`);
   }
   const name = names[0] ?? '';
@@ -194,6 +198,13 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
   }
   const db = openDatabase(dbPath);
   try {
+    if (command === 'move-repo') {
+      const { from, to } = moveRepo(db, name, names[1] ?? '');
+      console.log(`Moved the board and invites from ${from} to ${to}.`);
+      console.log('In each clone, run coop stop, then git remote set-url origin NEW_URL with the new clone URL. For a fork, update the project remote instead.');
+      console.log('Start a new session with the same invite or team token.');
+      return;
+    }
     const people = new People(db);
     if (command === 'invite') {
       const made = people.invite(name, repos);
@@ -228,7 +239,7 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
 const timed = (line: string): string => `${new Date().toISOString()} ${line}`;
 const log = (line: string): void => console.log(timed(line));
 
-const COMMANDS = ['install', 'uninstall', 'invite', 'allow', 'people', 'remove'];
+const COMMANDS = ['install', 'uninstall', 'invite', 'allow', 'move-repo', 'people', 'remove'];
 /** Whether this is the relay, whose errors go to a log, or a command, whose errors a person reads at once. A guess until the options are read, which a mistyped one prevents. */
 let isRelay = !process.argv.slice(2).some((arg) => COMMANDS.includes(arg));
 
