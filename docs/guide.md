@@ -988,6 +988,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - Keys of an object that such a file declares as a constant, with or without `as const` or `satisfies`: `ROUTES.cart` of `export const ROUTES = { home: '/', cart: '/cart' } as const`.
 - Members of a class imported from such a file: its fields, methods and getters on a value typed with it (`cart.total()` where `cart: Cart`) or made by it (`const cart = new Cart()`), and its static ones on the class itself (`Cart.of()`).
 - Fields given or left out by an object written by hand, when the file names its type and imports it from such a file. The type is on the variable (`const line: Line = { sku, total }`), on the parameter that the object is the default of, or is what the function returns.
+- Both of these through a function that the file imports, when its declaration names the type: what it gives (`const doc = load()`, `await load()`, where `load(): Promise<DocumentItem>`), and an object written by hand that it takes (`save({ sku, total })`), also by the constructor of an imported class.
 - The same for an object in an array or inside another object (`quote: { lines: [{ ... }] }`), as far as the declarations name the types.
 - Components used without a prop that has become required. co-op reads a typed function's required parameters and the required fields of its props, against each `<Name ... />` and call.
 
@@ -1047,7 +1048,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **TypeScript, JavaScript and Python**
 
-- A name that reaches the code through an inferred type (`const doc = load()`).
+- A name that reaches the code through an inferred type: `const doc = load()` where `load` does not say what it returns, and `const doc = store.load()`.
 - A name that an index passes on by name (`export { size } from './format'`), when he removed it from `format.ts` and left that line: his own branch does not build then.
 - A member of a class, except those of TypeScript and Python above.
 - A name that is gone from a teammate's Python file that has an `import *` itself, or a `__getattr__` of the module: it may come from there. What is in a class, an enum or a type that the file itself declares is compared all the same.
@@ -1077,10 +1078,10 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 - A function whose parameters are given by the type of its constant or by overloads.
 - A call that gives more arguments than a function takes in the other version. Only `coop adopt` looks for it, when it leaves a file out or what it takes needs a newer `main`.
-- An object with a spread or a computed key, or one that is only passed to a function or cast with `as`.
-- A type that extends another, or is not a plain list of fields and methods. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type.
+- An object with a spread or a computed key, or one that is only passed to a method or cast with `as`.
+- A type that is not a plain list of fields and methods. It may be made on others of this repository that are, by their names: `extends Row`, `Row & { ... }`, `Omit<Row, 'id'>`, not `Pick`. Of one made on a type of a package, or on anything else, co-op cannot tell what it still has. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type. Of a type made on one of another file co-op tells what is gone, not what has become required.
 - A member of a class whose text does not tell everything it has:
-  - It has a base class, an index signature, a computed name (`[key]() {}`, except one of `Symbol`), or a method that returns `this is ...`.
+  - It has a base class that is not in this repository or not named (`extends mixin(Base)`), an index signature, a computed name (`[key]() {}`, except one of `Symbol`), or a method that returns `this is ...`.
   - It is only declared (`declare class`), shares its name with an interface or a namespace, or its file gives it more from outside (`Object.assign(Cart.prototype, more)`).
 - A member of a class that became `private` or `protected`, and a parameter that a method now requires.
 - A member read on a field that the class has from its base class (`this.cart.total()`), on a value typed with type arguments (`box: Box<Item>`), or after a check that may say more of the value than its type (`cart instanceof Order`, `isOrder(cart)`).

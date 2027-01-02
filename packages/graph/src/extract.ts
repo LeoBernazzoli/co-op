@@ -14,7 +14,7 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
 import { Language, Parser, type Node, type Tree } from 'web-tree-sitter';
-import { classMembers, commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, objectKeys, pythonConstructor, pythonEnum, pythonFields, pythonMembers, pythonSignature, repeated, signatures } from './fields.ts';
+import { classMembers, commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, objectKeys, pythonConstructor, pythonEnum, pythonFields, pythonMembers, pythonSignature, repeated, signatures, withParents } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
 import { COMPONENT, pythonModule } from './resolve.ts';
@@ -909,18 +909,23 @@ function extract(root: Node, check?: Check): FileInfo {
   }
   if (check === 'names') Object.assign(info, freeNames(root));
   if (info.namedExports) {
-    const shapes = declaredFields(root);
-    const asked = signatures(root, shapes);
+    const classes = classMembers(root);
+    const kin = withParents(new Map([...declaredFields(root), ...classes]));
+    const asked = signatures(root, kin);
     const enums = enumMembers(root);
     const objects = objectKeys(root);
-    const classes = classMembers(root);
+    info.kin = new Map();
     info.signatures = new Map();
     info.enums = new Map();
     for (const name of info.namedExports.keys()) {
       const local = Object.hasOwn(info.exportAliases, name) ? info.exportAliases[name]! : name;
-      const members = enums.get(local) ?? classes.get(local)?.statics ?? objects.get(local);
+      const own = classes.get(local);
+      const members = enums.get(local) ?? (own?.of.length ? null : own?.statics) ?? objects.get(local);
       if (members) info.enums.set(name, members);
-      info.namedExports.set(name, (classes.has(local) ? classes.get(local)?.fields : shapes.get(local)) ?? null);
+      const type = kin.get(local);
+      info.namedExports.set(name, type?.of.length === 0 ? type.fields : null);
+      const from = (parent: string) => info.imports.find((item) => item.local === parent);
+      if (type?.of.length) info.kin.set(name, { fields: type.fields, of: type.of.map((parent) => `${from(parent)?.imported} ${from(parent)?.from}`) });
       const signature = asked.get(local);
       if (signature) info.signatures.set(name, signature);
     }

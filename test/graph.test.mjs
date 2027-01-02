@@ -521,9 +521,11 @@ test('what a function requires of its callers, and what each use of an import gi
     export const Loose = (props: Props & { x: number }) => null;
     export const Wrapped = memo((props: Props) => null);
   `, 'exports').signatures;
-  assert.deepEqual(api.get('Toolbar'), { params: ['argument 1'], max: 1, props: new Set(['title', 'onExport']) });
-  assert.deepEqual(api.get('Row'), { params: ['argument 1', 'key'], max: Infinity, props: new Set(['title']) });
-  assert.deepEqual(api.get('Loose'), { params: ['props'], max: 1, props: null });
+  const asks = ({ shape, ...rest }) => rest;
+  assert.deepEqual(api.get('Toolbar').shape.types, new Map([['(0)', 'Props'], ['()', '']]));
+  assert.deepEqual(asks(api.get('Toolbar')), { params: ['argument 1'], max: 1, props: new Set(['title', 'onExport']) });
+  assert.deepEqual(asks(api.get('Row')), { params: ['argument 1', 'key'], max: Infinity, props: new Set(['title']) });
+  assert.deepEqual(asks(api.get('Loose')), { params: ['props'], max: 1, props: null });
   assert(!api.has('hidden') && !api.has('Wrapped') && api.get('Props').shape && !api.get('Props').props);
   // The type of the constant, or the overloads, say what a call has to give (#217).
   const typed = extract('parse.ts', `type Parse = (source: string, name?: string) => string[];
@@ -545,7 +547,7 @@ test('what a function requires of its callers, and what each use of an import gi
     export const Parse: Parse = (source) => [];
   `, 'exports').signatures;
   for (const name of ['Card', 'Typed', 'Short', 'Long', 'Qualified', 'Inline']) {
-    assert.deepEqual(components.get(name), { params: ['argument 1'], max: 1, props: new Set(['title']) }, name);
+    assert.deepEqual(asks(components.get(name)), { params: ['argument 1'], max: 1, props: new Set(['title']) }, name);
   }
   assert(!components.has('Parse'), 'another type on a constant is still skipped');
   const uses = extract('use.tsx', `import { Toolbar, format, Other } from './Toolbar';
@@ -572,7 +574,8 @@ test('export checks respect aliases, re-exports, default-only declarations and i
   const api = extract('types.ts', text, 'exports').namedExports;
   assert.deepEqual(api.get('Item'), new Set(['title', 'kind']));
   assert(!api.has('Row') && !api.has('oldName'));
-  for (const name of ['kindLabel', 'Child', 'Indexed']) assert.equal(api.get(name), null);
+  assert.deepEqual(api.get('Child'), new Set(['title', 'kind']));
+  for (const name of ['kindLabel', 'Indexed']) assert.equal(api.get(name), null);
   assert(extract('types.ts', "export * from './next';", 'exports').namedExports.has('*'));
   assert.equal(extract('types.ts', 'export interface Item {', 'exports'), null);
 });
@@ -2387,7 +2390,8 @@ async function told(t, files, his, path, text, most) {
     const versions = async (file) => [his[file] ?? files[file]].filter((text) => text !== undefined);
     const isGiven = async (name) => graph.isOpen(source, now) && uses.some((item) => item.imported === name) && (await graph.gives({ path: source, name }, versions, Object.keys(his)));
     const given = await Promise.all(gone.map(isGiven));
-    const removed = gone.filter((_, i) => !given[i]);
+    const inherited = await Promise.all(gone.map((name) => graph.inheritsField(source, name, uses, versions)));
+    const removed = gone.filter((_, i) => !given[i] && !inherited[i]);
     const settled = (names, asks) => (/\.(java|cs|rs)$/.test(source) ? graph.settled(path, text, source, names, uses, new Map(Object.entries(his)), new Set(), asks) : names);
     said.push(...settled(removed), ...settled([...gained.keys()], gained).map((name) => `${name} without ${gained.get(name)}`));
   }
@@ -2654,7 +2658,8 @@ test('TypeScript: a member of a class that a teammate renamed is told, and never
     `${sum}Object.defineProperty(Cart.prototype, 'total', { get });\n`,
   ]) {
     assert.deepEqual(await use(both, his, { before: old }), [], his);
-    assert.deepEqual(await use(both, sum, { before: his.replaceAll('sum', 'total') }), [], `before: ${his}`);
+    // The new one tells all that it has, whatever base it had.
+    assert.deepEqual(await use(both, sum, { before: his.replaceAll('sum', 'total') }), /extends Base/.test(his) ? ['Cart.total'] : [], `before: ${his}`);
   }
   assert.deepEqual(await use('const f = (cart: Cart) => cart.owner;', was.replace('readonly owner: string, ', '').replace('size', 'owner')), []);
   assert.deepEqual(await use('const f = (cart: Cart) => cart.size;', was.replace('get size', 'get count').replace('readonly owner', 'public size: number, readonly owner')), []);
@@ -2742,6 +2747,115 @@ test('TypeScript: a method of an interface or an object type is a member like it
   // A type with a method leads to those inside it.
   const lines = { 'quote.ts': "import type { Line } from './line';\nexport interface Quote { lines: Line[]; total(): number }\n", 'line.ts': 'export interface Line { sku: string; count: number }\n' };
   assert.deepEqual(await told(t, lines, { 'line.ts': lines['line.ts'].replace('count', 'quantity') }, 'use.ts', "import type { Quote } from './quote';\nconst quote: Quote = { lines: [{ sku: 'a', count: 1 }], total: () => 1 };\n"), ['Line.count', 'Line without quantity']);
+});
+
+test('TypeScript: what an imported function takes and gives is followed by the types it is declared with, and never where the text does not name them', async (t) => {
+  const files = {
+    'doc.ts': 'export interface Doc { title: string; size: number }\nexport interface Ask { page: number; sort?: string }\nexport interface Query { title: string; filter(by: string): Page }\n',
+    'load.ts': [
+      "import type { Ask, Doc, Query } from './doc';",
+      'export function query(): Query { return find(); }',
+      'export function load(id: string, ask?: Ask): Doc { return find(id); }',
+      'export const later = async (ask: Ask): Promise<Doc | null> => null;',
+      'export function all(this: Doc, asks: Ask[]): Doc[] { return []; }',
+      'export class Store { constructor(private readonly ask: Ask) {} }',
+      'export function guess(ask) { return find(ask); }',
+      'export function pick<T>(ask: T): T { return ask; }',
+      'export function either(ask: Ask | string): Doc | string { return ask; }',
+      'export function twice(ask: Ask): Doc;',
+      'export function twice(ask: string): string;',
+      'export function twice(ask: any): any { return ask; }',
+      'export class Many { constructor(ask: Ask); constructor(ask: string); constructor(ask: any) {} }',
+      '',
+    ].join('\n'),
+  };
+  const his = { 'doc.ts': files['doc.ts'].replaceAll('title', 'name').replace('page', 'from') };
+  const use = (code, path = 'use.ts') => told(t, files, his, path, `import { Many, Store, all, either, guess, later, load, pick, query, twice } from './load';\n${code}\n`);
+  const given = ['Ask.page', 'Ask without from'];
+  for (const code of ["load('a', { page: 1 });", 'new Store({ page: 1 });', 'later({ page: 1 });', 'all([{ page: 1 }]);', 'all([{ page: 1, sort }]);']) assert.deepEqual(await use(code), given, code);
+  for (const code of [
+    "const doc = load('a');\ndoc.title;",
+    "load('a').title;",
+    "const { title } = load('a');",
+    'const f = async () => { const doc = await later(ask); return doc?.title; };',
+    'for (const doc of all(asks)) doc.title;',
+    'all(asks).filter((doc) => doc.size).map((doc) => doc.title);',
+  ]) assert.deepEqual(await use(code), ['Doc.title'], code);
+  for (const code of [
+    "const doc = load('a');\ndoc.size;",
+    "load('a', { ...ask, sort });",
+    "load('a', { from: 1 });",
+    "load({ page: 1 }, 'a');",
+    "load(...['a'], { page: 1 });",
+    'guess({ page: 1 }).title;',
+    'pick({ page: 1 }).title;',
+    'either({ page: 1 }).title;',
+    'twice({ page: 1 }).title;',
+    'new Many({ page: 1 });',
+    'all(asks).title;',
+    "query().filter('a').title;",
+    "const f = (load: any) => load('a', { page: 1 }).title;",
+    "const doc = load('a');\nconst f = (doc: any) => doc.title;",
+    "const doc = load('a');\nif (isOld(doc)) doc.title;",
+  ]) assert.deepEqual(await use(code), [], code);
+  // In a component as in a file of its language.
+  const component = (lang) => told(t, files, his, 'Use.vue', `<script setup${lang}>\nimport { load } from './load';\nload('a', { page: 1 });\n</script>\n`);
+  assert.deepEqual([await component(' lang="ts"'), await component('')], [given, []]);
+  assert.deepEqual(await use('query().title;'), ['Query.title']);
+  assert.deepEqual(await use("load('a', { page: 1 }).title;", 'use.js'), [], 'JavaScript may give and read anything');
+});
+
+test('TypeScript: a field that a type has from the one it is made on is told, and never while either may still have it', async (t) => {
+  const files = {
+    'row.ts': 'export interface Row { id: string; due: string }\nexport interface Box<T> { inner: T }\nexport class Model { label = 1; save() {} }\n',
+    'loan.ts': [
+      "import { Model, type Box, type Row } from './row';",
+      'export interface Loan extends Row { total: number }',
+      'export type Both = Row & { note: string };',
+      'export type Short = Omit<Row, "id">;',
+      'export interface Listed extends Pick<Row, "due"> { total: number }',
+      'export interface Crate extends Box<string> { size: number }',
+      'export class Order extends Model { ship() {} }',
+      'export interface Strict extends Row { due: "now" }',
+      'interface Near { near: string }',
+      'export interface Close extends Near { total: number }',
+      'export interface Tag extends HTMLElement { total: number }',
+      'export interface Plain { total: number }',
+      '',
+    ].join('\n'),
+    'late.ts': "import type { Loan } from './loan';\nexport interface Late extends Loan { days: number }\n",
+    'other.ts': 'export interface Row { id: string; due: string }\nexport interface Extra { total: number }\n',
+  };
+  const use = (his, code) => told(t, files, his, 'use.ts', `import { Order, type Both, type Close, type Crate, type Listed, type Loan, type Plain, type Short, type Strict, type Tag } from './loan';\nimport type { Late } from './late';\n${code}\n`);
+  const read = (type, field) => `export const f = (one: ${type}) => one.${field};`;
+  const row = { 'row.ts': files['row.ts'].replace('due', 'until').replace('inner', 'content').replace('label', 'title') };
+  const loan = (from, to) => ({ 'loan.ts': files['loan.ts'].replaceAll(from, to) });
+  for (const [his, code, ...names] of [
+    [row, read('Loan', 'due'), 'Row.due'],
+    [row, read('Late', 'due'), 'Row.due'],
+    [row, read('Both', 'due'), 'Row.due'],
+    [row, read('Short', 'due'), 'Row.due'],
+    [row, read('Crate', 'inner'), 'Box.inner'],
+    [row, 'new Order().label;', 'Model.label'],
+    [row, "const one: Loan = { id: 'a', due: 'b', total: 1 };", 'Row.due'],
+    [loan('total', 'sum'), read('Loan', 'total'), 'Loan.total'],
+    [loan('total', 'sum'), read('Late', 'total'), 'Loan.total'],
+    [loan('near:', 'far:'), read('Close', 'near'), 'Close.near'],
+    [loan('ship', 'send'), 'new Order().ship();', 'Order.ship'],
+    [loan('total', 'sum'), "const one: Close = { near: 'a', total: 1 };", 'Close.total', 'Close without sum'],
+  ]) assert.deepEqual(await use(his, code), names, code);
+  for (const [what, his, code] of [
+    ['its own', row, read('Strict', 'due')],
+    ['what its `Pick` lists', row, read('Listed', 'due')],
+    ['a base that is not here', loan('total', 'sum'), read('Tag', 'total')],
+    ['moved up', { 'row.ts': files['row.ts'].replace('due:', 'total: number; due:'), ...loan('total: number', '') }, read('Loan', 'total')],
+    ['moved up by one that had no base', { 'row.ts': files['row.ts'].replace('due:', 'total: number; due:'), ...loan('Plain { total: number', 'Plain extends Row { ') }, read('Plain', 'total')],
+    ['moved down', { ...row, ...loan('Loan extends Row {', 'Loan extends Row { due: string;') }, read('Loan', 'due')],
+    ['moved down, read further below', { ...row, ...loan('Loan extends Row {', 'Loan extends Row { due: string;') }, read('Late', 'due')],
+    ['another base beside it', { ...loan('Loan extends Row { total: number', 'Loan extends Row, Extra { ') }, read('Loan', 'total')],
+    ['another base in its place', { ...row, ...loan('Loan extends Row', 'Loan extends Base') }, read('Loan', 'due')],
+    ['a base of that name in another file', { ...row, 'loan.ts': `import type { Row } from './other';\n${files['loan.ts'].replace(', type Row }', ' }')}` }, read('Loan', 'due')],
+  ]) assert.deepEqual(await use(his, code), [], what);
 });
 
 test('TypeScript: a member read on a field of the class that the code is in is told, and never where `this` or the field may be another (#946)', async (t) => {
