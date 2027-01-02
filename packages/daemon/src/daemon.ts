@@ -1155,17 +1155,24 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * Whether git may be writing the files: those on disk can be of two branches then. Its lock is empty until they are written:
    * one with the index in it is of a commit that waits for its message or its hooks. A git that a hook runs has a lock of its own, `index.lock.lock`.
+   * A switch of branch moves HEAD last, and locks that too.
    * shortcut: an empty lock older than a minute counts as left behind by a git that ended, raise it if a checkout that takes longer is met.
    */
   const gitWrites = (): boolean =>
     readdirSync(repo.gitDir).some((name) => {
-      const lock = /index.*\.lock$/.test(name) && statSync(join(repo.gitDir, name), { throwIfNoEntry: false });
-      return lock && lock.size === 0 && Date.now() - lock.mtimeMs < 60_000;
+      const lock = /index.*\.lock$|^HEAD\.lock$/.test(name) && statSync(join(repo.gitDir, name), { throwIfNoEntry: false });
+      return lock && (lock.size === 0 || name === 'HEAD.lock') && Date.now() - lock.mtimeMs < 60_000;
     });
   /** While this stays, so does what git says of a filter on these files; null while git may be writing them. A sparse checkout can have the rules in the index alone. */
   const rulesOf = (paths: string[]): string | null =>
     gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync(join(repo.gitDir, 'info', 'sparse-checkout')) ? indexStamp(repo.gitDir) : ''}`;
   let lookAgain: NodeJS.Timeout | null = null;
+  const lookSoon = (): void => {
+    lookAgain ??= setTimeout(() => {
+      lookAgain = null;
+      void rescan();
+    }, 1_000);
+  };
   /** Asked at every scan: git's other signs that nothing changed are the same after `git sparse-checkout set`, which writes the index. */
   const findHidden = async (paths: string[]): Promise<void> => {
     const missing = [...new Set(paths)].filter((path) => !existsSync(join(repo.root, path))).sort();
@@ -1300,12 +1307,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     shutdown(true);
   };
 
-  const scanOnce = async (): Promise<void> => {
+  /** `again`: how often more when git writes the files meanwhile. */
+  const scanOnce = async (again = 3): Promise<void> => {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
       const index = indexStamp(repo.gitDir);
       const look = lookAtHead();
+      // A switch of branch writes the files before it moves HEAD. What is read meanwhile is of two branches, and a teammate would hear that a conflict is gone (#477).
+      const between = (): boolean => gitWrites() || headStamp() !== look.on;
+      const later = (): Promise<void> | void => (again > 0 ? sleep(100).then(() => scanOnce(again - 1)) : lookSoon());
       const asked = treeStatus(repo.root);
       const refs = branchRefs(repo.root);
       const [{ branch, rebasing, head: at, untracked: listed, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head), refs)]);
@@ -1320,7 +1331,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
       const recorded = stack.recorded(branch).map((item) => item.path);
       await findHidden([...recorded, ...(diffed?.files ?? [])]);
-      if (fork) stack.setUndone(branch, ...(await undoneFiles(branch, fork, rebasing !== null)));
+      const undone = fork ? await undoneFiles(branch, fork, rebasing !== null) : null;
+      if (between()) return later();
+      if (undone) stack.setUndone(branch, ...undone);
       // What the branch builds on is not this checkout's change: it is measured from there.
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
@@ -1431,6 +1444,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         for (let i = 0; i < files.length; i += MAX_GIT_AT_ONCE) await Promise.all(files.slice(i, i + MAX_GIT_AT_ONCE).map(name));
       }
       await reading;
+      if (between()) return later();
       const now = Date.now();
       const lights: Light[] = files.map((path) => {
         // The file's own mtime says when it was last worked on, whoever did it:
@@ -1487,12 +1501,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const unsettled = fresh.filter(({ path }) => changing || (!existsSync(join(repo.root, path)) && untracked.includes(path)));
       // Not known either when git failed: asked again at the next look.
       for (const light of filtered ? unsettled : fresh) delete light.symbols;
-      if (unsettled.length) {
-        lookAgain ??= setTimeout(() => {
-          lookAgain = null;
-          void rescan();
-        }, 1_000);
-      }
+      if (unsettled.length) lookSoon();
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       asTaken = unchanged;
@@ -3764,7 +3773,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const runTrials = async (path: string, afterOwnEdit: LocalSession | false = false, atOnce = afterOwnEdit !== false): Promise<void> => {
     // Gone since the last look: when it was moved here, only a new one says where to (#627).
     if (!existsSync(join(repo.root, path)) && !ownGone.has(path) && !hidden.has(path)) await rescan();
-    const on = branchOnDisk(repo.gitDir);
+    const [on, index] = [branchOnDisk(repo.gitDir), indexStamp()];
     const mine = readOwn(path);
     // One that stays empty is tried a little later, or at once when a hook waits for it: its agent has written it.
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
@@ -3795,8 +3804,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (shared === null && theirs.status === 'deleted' && toldTrial.get(key)?.text === text) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       await markTaken(path, peer, trial);
-      // Another branch was checked out meanwhile: this is about the one that was left (#338).
-      if (branchOnDisk(repo.gitDir) !== on) return queueTrial(path);
+      // Another branch was checked out meanwhile: this is about the one that was left (#338), or half of that: git writes the files first (#343).
+      if (branchOnDisk(repo.gitDir) !== on || gitWrites() || indexStamp() !== index) return queueTrial(path);
       // As this branch started from it: undone, or another branch was checked out since the last scan. That does not end the conflict (#322).
       if (toldTrial.has(key) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === undefined) moving.delete(key);
@@ -5101,6 +5110,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
       let writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[]; beside?: boolean; had: string | null; own?: string; without?: string })[] = [];
       let conflicts: AdoptResult['conflicts'] = [];
+      const landed: string[] = [];
       // In this repository once they have pushed it and a fetch brought it. Without it, one that was handed in can be missing too.
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
       const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
@@ -5144,8 +5154,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // What they share left the file as it was: what is new in it on main is no change of this checkout.
         if (shared && atShared === ancestor) base = atFork;
         else if (shared && atFork !== ancestor && atFork !== null && ancestor !== null && atShared !== null) {
-          const aligned = await mergeFile(atFork, ancestor, atShared);
-          if (!aligned.conflicts) base = aligned.merged;
+          // Where main has other lines than what they share, this checkout has main's, and so has theirs, or it is refused below.
+          base = (await mergeFile(atFork, ancestor, atShared, ['--ours'])).merged;
         }
         if (!before && base === null && mine.text !== null && reply.status !== 'deleted') base = await oldText(path, mine.text, reply.text, flags);
         // What theirs was made from, when that is not this fork: main as it is there, and the teammates they build on.
@@ -5209,9 +5219,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           onFork = aligned.merged;
         }
 
-        // As it is on this checkout's main, which is newer than theirs: nothing of theirs to take, and it would be waited for without end.
-        if (!before && onFork === atFork && atShared === atFork) continue;
-
         // Now replay only this checkout's edits. Keep the original text for the peer.
         const also = alsoOwn(had, base, mine.text ?? '', onFork);
         // Their version with the change made here taken out of it again.
@@ -5231,8 +5238,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           else if (merged.conflicts > 0) conflicts.push({ path, count: merged.conflicts });
           else writes.push({ ...entry, text: merged.merged, state: 'merged' });
         }
+        // As it is on this checkout's main, with nothing to write: it is no work of theirs any more, and it would be waited for without end.
+        const write = writes.at(-1);
+        if (!before && onFork === atFork && write?.path === path && (write.text ?? mine.text) === mine.text) {
+          writes.pop();
+          landed.push(path);
+        }
       }
-      if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who, skipped });
+      if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken${landed.length ? ': your branch has that work from main already' : ''}`, { ...who, skipped });
+      for (const path of landed) skipped.push({ path, why: 'your branch has it from main already' });
       // As above: left out when it was not named (#311). It waits for them to merge main, and the others do not have to.
       const late = conflicts.filter((conflict) => conflict.upstream && !paths.includes(conflict.path));
       // Nor do those that would not build here without it (#363).
