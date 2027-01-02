@@ -5172,7 +5172,7 @@ function extractGo(root, check) {
     use({ of, name: name2 }, calls);
   };
   const fieldOf = (value, name2, calls) => {
-    if (!value || value.many) return;
+    if (!value || value.many || value.fields) return;
     const { of, held, steps, builtinAppend } = value;
     const builtin = builtinAppend ? { builtinAppend } : {};
     if (held || steps.length) use({ of, name: value.name, steps: [...steps, name2], ...held ? { held } : {}, ...builtin }, calls);
@@ -5182,7 +5182,34 @@ function extractGo(root, check) {
     const type = text && info2.uses ? goType(text) : null;
     return type && free(type.of || type.name) ? { ...type, steps: [] } : null;
   };
-  const step = (value, to) => value && !value.many && value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
+  const typeOf = (node) => {
+    if (!node || !info2.uses) return null;
+    if (node.type === "pointer_type" && named(node)[0]?.type === "struct_type") return typeOf(named(node)[0]);
+    if (node.type === "struct_type") {
+      const fields = /* @__PURE__ */ new Map();
+      for (const member of named(named(node)[0])) {
+        const memberType = member.childForFieldName("type");
+        if (!memberType) continue;
+        const value = typed(memberType.text);
+        for (const id of field(member, "name")) fields.set(id.text, value);
+      }
+      return { of: "", name: "", many: false, fields, steps: [] };
+    }
+    if (node.type === "slice_type" || node.type === "array_type" || node.type === "implicit_length_array_type") {
+      const element = typeOf(node.childForFieldName("element"));
+      if (element?.fields && !element.many) return { ...element, many: true, sequence: node.type === "slice_type" ? "slice" : "array" };
+    }
+    if (node.type === "map_type") {
+      const element = typeOf(node.childForFieldName("value"));
+      if (element?.fields && !element.many) return { ...element, many: true };
+    }
+    return typed(node.text);
+  };
+  const step = (value, to) => {
+    if (!value || value.many) return null;
+    if (value.fields) return value.fields.get(to) ?? null;
+    return value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
+  };
   const elementOf = (value) => value?.channel ? null : value?.many ? { ...value, many: false } : step(value, "[]");
   const received = (value) => value?.channel ? { ...value, many: false, channel: void 0 } : value?.held || value?.steps.length ? step(value, "<-") : null;
   const sliceOf = (value, appending = false) => {
@@ -5203,7 +5230,7 @@ function extractGo(root, check) {
         return node.childForFieldName("operator")?.text === "<-" ? received(valueOf(node.childForFieldName("operand"))) : /^[&*]/.test(node.text) ? valueOf(node.childForFieldName("operand")) : null;
       case "composite_literal":
       case "type_assertion_expression":
-        return typed(node.childForFieldName("type")?.text);
+        return typeOf(node.childForFieldName("type"));
       case "index_expression":
         return elementOf(valueOf(node.childForFieldName("operand")));
       case "slice_expression":
@@ -5217,7 +5244,7 @@ function extractGo(root, check) {
       case "call_expression": {
         const callee = node.childForFieldName("function");
         if (callee?.type === "identifier" && callee.text === "append" && lookup(callee.text) === void 0) return sliceOf(valueOf(named(node.childForFieldName("arguments"))[0]), true);
-        if (callee?.type === "identifier" && (callee.text === "new" || callee.text === "make") && lookup(callee.text) === void 0) return typed(named(node.childForFieldName("arguments"))[0]?.text);
+        if (callee?.type === "identifier" && (callee.text === "new" || callee.text === "make") && lookup(callee.text) === void 0) return typeOf(named(node.childForFieldName("arguments"))[0]);
         if (callee?.type !== "identifier" && callee?.type !== "selector_expression") return null;
         return callee.type === "identifier" && lookup(callee.text) !== void 0 ? null : step(valueOf(callee), "()");
       }
@@ -5234,14 +5261,15 @@ function extractGo(root, check) {
     for (const child of named(node)) visit(child);
   };
   const bindAll = (names, values, type) => {
-    const known = names.map((_, i2) => type ? typed(type) : values.length === names.length || i2 === 0 ? valueOf(values[i2]) : null);
+    const known = names.map((_, i2) => type ? typeOf(type) : values.length === names.length || i2 === 0 ? valueOf(values[i2]) : null);
     names.forEach((name2, i2) => bind(name2.type === "identifier" ? name2.text : void 0, known[i2]));
   };
   const bindParameters = (list) => {
     if (list?.type !== "parameter_list") return;
     for (const { parameter, names } of parametersOf(list)) {
-      const type = parameter.childForFieldName("type")?.text;
-      const value = typed(parameter.type === "variadic_parameter_declaration" ? `[]${type}` : type);
+      const type = parameter.childForFieldName("type");
+      const base = typeOf(type);
+      const value = parameter.type === "variadic_parameter_declaration" ? base?.fields ? { ...base, many: true, sequence: "slice" } : typed(`[]${type?.text}`) : base;
       for (const name2 of names) bind(name2, value);
     }
   };
@@ -5252,7 +5280,7 @@ function extractGo(root, check) {
   };
   const literal = (body2, value, indexed) => {
     const items = named(body2);
-    if (value && !value.many && !value.held && !value.steps.length && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
+    if (value && !value.many && !value.held && !value.steps.length && !value.fields && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
     for (const item of items) {
       const key = item.type === "keyed_element" ? named(item.childForFieldName("key"))[0] : null;
       const element = named(item.type === "keyed_element" ? item.childForFieldName("value") : item)[0];
@@ -5306,7 +5334,7 @@ function extractGo(root, check) {
       case "composite_literal": {
         const type = node.childForFieldName("type");
         if (type) visit(type);
-        return literal(node.childForFieldName("body"), typed(type?.text), /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(type?.type ?? ""));
+        return literal(node.childForFieldName("body"), typeOf(type), /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(type?.type ?? ""));
       }
       case "short_var_declaration":
       case "receive_statement":
@@ -5326,7 +5354,7 @@ function extractGo(root, check) {
         const [type, value] = [node.childForFieldName("type"), node.childForFieldName("value")];
         if (type) visit(type);
         if (value) visit(value);
-        return bindAll(field(node, "name"), node.type === "var_spec" ? named(value) : [], type?.text);
+        return bindAll(field(node, "name"), node.type === "var_spec" ? named(value) : [], type);
       }
       case "type_spec":
       case "type_alias":
@@ -6000,6 +6028,13 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
     const path = /^[\w:\s]+(<.*>)?$/s.test(boxed) ? pathOf(boxed.replace(/<.*/s, "")) : null;
     return path && path.findIndex(capital) === path.length - 1 ? path : null;
   };
+  const listPath = (text) => {
+    const bare = (text ?? "").replace(/^(&\s*('\w+\s*)?(mut\s+)?)+/, "").trim();
+    const inner = /^Vec<(.*)>$/s.exec(bare)?.[1] ?? /^\[(.*)\]$/s.exec(bare)?.[1];
+    const element = inner?.replace(/;\s*[^;]+$/, "").trim();
+    const path = inner === void 0 || own.has("Vec") || locals.has("Vec") || !element || /[<,\[\]]/.test(element) ? null : typePath(element);
+    return path && [...path, ">", "[]"];
+  };
   const step = (from, name2) => from && name2 ? [...from, ...from.includes(">") ? [] : [">"], name2] : null;
   const bind = (names2, name2, type) => {
     const before = names2.get(name2);
@@ -6029,7 +6064,7 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
       const pattern = node.childForFieldName("pattern") ?? node.childForFieldName("name");
       const value = node.childForFieldName("value");
       const type = node.childForFieldName("type");
-      if (pattern?.type === "identifier") bind(names2, pattern.text, type ? typePath(type.text) : valueOf(value));
+      if (pattern?.type === "identifier") bind(names2, pattern.text, type ? typePath(type.text) ?? listPath(type.text) : valueOf(value));
       else if (!bindWrapped(names2, pattern, value)) unknown(names2, pattern);
     } else if (node.type === "let_condition") {
       const pattern = node.childForFieldName("pattern");
@@ -6037,8 +6072,13 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
     } else if (node.type === "match_pattern") {
       const match = node.parent?.parent?.parent;
       if (match?.type !== "match_expression" || !bindWrapped(names2, named(node)[0], match.childForFieldName("value"))) unknown(names2, node);
-    } else if (/^(closure_parameters|for_expression|function_item)$/.test(node.type)) {
-      const part = node.type === "function_item" ? node.childForFieldName("name") : node.childForFieldName("pattern") ?? (node.type === "closure_parameters" ? node : null);
+    } else if (node.type === "for_expression") {
+      const list = valueOf(node.childForFieldName("value"));
+      const pattern = node.childForFieldName("pattern");
+      if (list?.slice(-2).join() === ">,[]" && pattern?.type === "identifier") bind(names2, pattern.text, list.slice(0, -2));
+      else unknown(names2, pattern);
+    } else if (/^(closure_parameters|function_item)$/.test(node.type)) {
+      const part = node.type === "function_item" ? node.childForFieldName("name") : node;
       unknown(names2, part);
     }
     for (const child of named(node)) collect(child, names2);
@@ -6069,13 +6109,17 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
     switch (node?.type) {
       case "field_expression": {
         const [value, name2] = [node.childForFieldName("value"), node.childForFieldName("field")?.text ?? ""];
-        return value?.type === "self" ? fields.get(self)?.get(name2) ?? null : step(valueOf(value), name2);
+        if (value?.type === "self") return fields.get(self)?.get(name2) ?? null;
+        const from = valueOf(value);
+        return from?.slice(-2).join() === ">,[]" ? null : step(from, name2);
       }
       case "call_expression": {
         const called = node.childForFieldName("function");
         if (called?.type === "field_expression") {
           const [value, name2] = [called.childForFieldName("value"), `${called.childForFieldName("field")?.text}()`];
-          return value?.type === "self" ? given.get(`${self}.${name2}`) ?? null : step(valueOf(value), name2);
+          if (value?.type === "self") return given.get(`${self}.${name2}`) ?? null;
+          const from = valueOf(value);
+          return from?.slice(-2).join() === ">,[]" ? /^(iter|iter_mut|into_iter)\(\)$/.test(name2) && !named(node.childForFieldName("arguments")).length ? from : null : step(from, name2);
         }
         if (called?.type === "identifier") return names.has(called.text) ? null : own.has(called.text) ? given.get(`${called.text}()`) ?? null : step(brought(called.text) ?? null, "()");
         const path = called?.type === "scoped_identifier" && /^[\w:\s]+$/.test(called.text) ? pathOf(called.text) : null;
@@ -6128,7 +6172,8 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
     } else if (node.type === "field_expression") {
       const type = valueOf(node.childForFieldName("value"));
       const name2 = node.childForFieldName("field");
-      if (type && name2?.type === "field_identifier") use(type, name2.text, args2 === void 0 ? void 0 : args2 + 1);
+      const isList = type?.slice(-2).join() === ">,[]";
+      if (type && !isList && name2?.type === "field_identifier") use(type, name2.text, args2 === void 0 ? void 0 : args2 + 1);
     } else if (node.type === "struct_expression" || node.type === "struct_pattern") {
       const type = typePath(node.childForFieldName(node.type === "struct_expression" ? "name" : "type")?.text);
       const parts2 = node.type === "struct_expression" ? named(node.childForFieldName("body")) : named(node);
@@ -6400,6 +6445,18 @@ function usesOf2(root, java, info2) {
   let locals = /* @__PURE__ */ new Map();
   let untold = 0;
   const starred = java ? named(root).flatMap((child) => child.type === "import_declaration" && /\bstatic\b.*\*/s.test(child.text) ? plain(named(child)[0]?.text ?? "") : []) : [];
+  const staticStars = java ? [...root.descendantsOfType("import_declaration")].flatMap((child) => {
+    const words = new Set(child.children.map((part) => part?.type));
+    if (!words.has("static") || !words.has("asterisk")) return [];
+    const path = splitType(plain(named(child).filter((part) => part.type !== "asterisk").at(-1)?.text ?? ""))[1];
+    return path ? [path] : [];
+  }) : [...root.descendantsOfType("using_directive")].flatMap((child) => {
+    const words = new Set(child.children.map((part) => part?.type));
+    if (!words.has("static") || child.childForFieldName("name")) return [];
+    const path = plain(named(child).filter((part) => part.type !== "asterisk").at(-1)?.text ?? "").replace(/<.*/s, "");
+    const imported = path.slice(path.lastIndexOf(".") + 1);
+    return imported ? [imported] : [];
+  });
   const use = (path, calls, bare, beside = []) => {
     const [name2 = "", ...steps] = path.split(" ");
     if (own.has(name2.split(".", 1)[0])) return;
@@ -6455,6 +6512,11 @@ function usesOf2(root, java, info2) {
       if (scope.open && (name2.endsWith(")") || !new RegExp("^\\p{Lu}", "u").test(name2))) return null;
     }
     return void 0;
+  };
+  const wild = (name2, calls) => {
+    if (!staticStars.length || own.has(name2) || locals.has(name2) || info2.imports.some((item) => item.local === name2)) return;
+    if (scopes.some((scope) => scope.open || scope.fields.has(name2) || scope.fields.has(`${name2}()`))) return;
+    for (const item of staticStars) use(`${item}.${name2}`, calls);
   };
   const typeAt = (node) => {
     const path = plain(node.text);
@@ -6532,6 +6594,64 @@ function usesOf2(root, java, info2) {
     return list ? named(list).length : void 0;
   };
   const isType = (node, parent) => java ? node.type === "type_identifier" || node.type === "scoped_type_identifier" : (node.type === "identifier" || node.type === "qualified_name" || node.type === "generic_name") && (/^(base_list|type_argument_list|nullable_type|array_type|type_parameter_constraint|union_case_list)$/.test(parent.type) || [...field(parent, "type"), ...field(parent, "returns")].some((type) => type.id === node.id));
+  const NAMES2 = /* @__PURE__ */ new Set([
+    "annotation",
+    "marker_annotation",
+    "attribute",
+    "annotation_type_element_declaration",
+    "class_declaration",
+    "compact_constructor_declaration",
+    "constructor_declaration",
+    "delegate_declaration",
+    "enum_constant",
+    "enum_declaration",
+    "enum_member_declaration",
+    "event_declaration",
+    "event_field_declaration",
+    "file_scoped_namespace_declaration",
+    "indexer_declaration",
+    "interface_declaration",
+    "local_function_statement",
+    "method_declaration",
+    "namespace_declaration",
+    "property_declaration",
+    "record_declaration",
+    "struct_declaration",
+    "type_parameter",
+    "union_declaration",
+    "variable_declarator"
+  ]);
+  const DECLARES = /* @__PURE__ */ new Set([
+    "catch_formal_parameter",
+    "declaration_expression",
+    "declaration_pattern",
+    "formal_parameter",
+    "parameter",
+    "spread_parameter"
+  ]);
+  const writes = (node, parent) => {
+    const at = (name2) => parent.childForFieldName(name2)?.id === node.id;
+    if (NAMES2.has(parent.type) && at("name") || DECLARES.has(parent.type) && (at("name") || named(parent).length === 1)) return true;
+    if (parent.type === "labeled_statement" || /^(break|continue|goto)_statement$/.test(parent.type)) return true;
+    if (parent.type === "instanceof_expression" && at("name")) return true;
+    if (parent.type === "argument" && at("name")) return true;
+    if (parent.type === "element_value_pair" && at("key")) return true;
+    if (parent.type === "assignment_expression" && at("left") && parent.parent?.type === "initializer_expression") return true;
+    if (/^(anonymous_object_creation_expression|with_initializer|subpattern|attribute_argument)$/.test(parent.type) && /^[=:]$/.test(node.nextSibling?.type ?? "")) return true;
+    if (parent.type === "switch_label") return true;
+    return parent.type === "ERROR";
+  };
+  const elsewhere = (node, parent) => {
+    const at = (name2) => parent.childForFieldName(name2)?.id === node.id;
+    if (parent.type === "method_invocation" && at("name")) return true;
+    if (parent.type === "invocation_expression" && at("function")) return true;
+    if (parent.type === "field_access" && at("field")) return true;
+    if (parent.type === "member_access_expression" && at("name")) return true;
+    if (parent.type === "member_binding_expression" && at("name")) return true;
+    if (parent.type === "generic_name" || parent.type === "qualified_name" || parent.type === "alias_qualified_name") return true;
+    if (parent.type === "method_reference") return named(parent).at(-1)?.id === node.id;
+    return false;
+  };
   const fromAbove = (name2, aside, calls) => {
     if (untold || FOR_HEIRS.test(name2)) return;
     const open = scopes.filter((scope) => scope.open);
@@ -6549,8 +6669,14 @@ function usesOf2(root, java, info2) {
       if (type) use(type);
       if (node.type !== "generic_name") return;
     }
+    if (!java && node.type === "qualified_name" && parent.type === "is_expression" && parent.childForFieldName("right")?.id === node.id) {
+      const qualifier = node.childForFieldName("qualifier");
+      const name2 = node.childForFieldName("name");
+      if (qualifier && name2?.type === "identifier" && typeAt(qualifier)) member(qualifier, name2.text);
+    }
     if (!java && node.type === "identifier" && (parent.type === "constant_pattern" || /^(is|as)_expression$/.test(parent.type) && parent.childForFieldName("right")?.id === node.id)) {
       const type = typeAt(node);
+      if (parent.type === "constant_pattern") wild(node.text);
       if (type) use(type);
       return;
     }
@@ -6566,8 +6692,13 @@ function usesOf2(root, java, info2) {
       if (aside === null) member(object, name2, calls);
       else {
         if (!object && info2.imports.some((item) => item.local === name2) && !scopes.some((scope) => scope.open) && !info2.symbols.some((symbol) => symbol.name.endsWith(`.${name2}`))) use(name2, calls);
+        if (!object && !info2.imports.some((item) => item.local === name2)) wild(name2, calls);
         if (java && name2) fromAbove(name2, aside, calls);
       }
+    } else if (!java && node.type === "invocation_expression") {
+      const called = node.childForFieldName("function");
+      const name2 = called?.type === "identifier" ? called : called?.type === "generic_name" ? named(called).find((child) => child.type === "identifier") : null;
+      if (name2) wild(name2.text, argumentsOf(node));
     } else if (node.type === "method_reference") {
       const [object, name2] = named(node);
       if (object?.type === "identifier") {
@@ -6592,6 +6723,9 @@ function usesOf2(root, java, info2) {
         use(`${type}.${type.slice(type.lastIndexOf(".") + 1)}`, argumentsOf(node));
         for (const item of named(node.childForFieldName("initializer"))) if (item.type === "assignment_expression" && item.childForFieldName("left")?.type === "identifier") use(`${type}.${item.childForFieldName("left")?.text}`);
       }
+    } else if (staticStars.length && node.type === "identifier" && !writes(node, parent) && !elsewhere(node, parent)) {
+      const qualifier = parent.type === "field_access" && parent.childForFieldName("object")?.id === node.id || parent.type === "member_access_expression" && parent.childForFieldName("expression")?.id === node.id || parent.type === "method_invocation" && parent.childForFieldName("object")?.id === node.id;
+      if (!(qualifier && typeAt(node))) wild(node.text);
     }
     for (const child of named(node)) {
       const body2 = node.type === "object_creation_expression" && child.type === "class_body";

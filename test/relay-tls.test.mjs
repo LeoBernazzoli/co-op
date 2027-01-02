@@ -344,7 +344,9 @@ test("#832: the container's check finds the relay on its port and with its certi
   }
 });
 
-test('a certificate without the rest of its chain is told from one that is not trusted', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+// The openssl that macOS comes with is LibreSSL: Node refuses an authority made with it before it asks whom it trusts.
+const libre = /^LibreSSL/.test(String(spawnSync('openssl', ['version']).stdout));
+test('a certificate without the rest of its chain is told from one that is not trusted', { skip: (!hasOpenssl || libre) && 'needs OpenSSL, not LibreSSL' }, async () => {
   const { createServer } = await import('node:tls');
   const { tlsProblem } = await import('../packages/daemon/src/relay.ts');
   const dir = join(world.dir, 'chain');

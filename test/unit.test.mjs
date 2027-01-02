@@ -708,3 +708,12 @@ test('shell examples avoid trailing comments that interactive zsh treats as argu
     }
   }
 });
+
+test('the guide says how to update a relay that runs in a container', async () => {
+  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const section = (text, title) => text.split(`# ${title}\n`)[1].split(/\n#+ /)[0];
+  const guide = read('docs/guide.md');
+  assert.match(section(guide, 'The relay in a container'), /git pull[\s\S]*up -d --build/, 'the commands');
+  assert.match(section(guide, 'Updating, going back and removing'), /\(#the-relay-in-a-container\)/, 'where the guide speaks of updating');
+  assert.match(section(read('README.md'), 'Update or remove it'), /\(docs\/guide\.md#the-relay-in-a-container\)/, 'next to the command in the README');
+});
