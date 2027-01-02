@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+c0e1eda5ed" : "dev";
+var BUILD = true ? "2.0.9+1f16663ade" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4529,6 +4529,7 @@ var Stack = class {
   /** The base commit last written for each branch, and what it was made of. */
   bases = /* @__PURE__ */ new Map();
   cleared = /* @__PURE__ */ new Set();
+  cleaned = false;
   repo;
   log;
   file;
@@ -4631,10 +4632,28 @@ var Stack = class {
     return entry;
   }
   /**
+   * What branches that are gone from this repository leave: the ref, also of a worktree that was removed, and what was taken
+   * there, once it is as old as a version given may be. Once per run of the daemon.
+   */
+  async clean() {
+    if (this.cleaned) return;
+    this.cleaned = true;
+    const { code, stdout } = await gitResult(this.repo.root, ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/coop/base"]);
+    if (code !== 0) return;
+    const refs = stdout.split(/\r?\n/);
+    const here = new Set(refs.flatMap((ref) => ref.startsWith("refs/heads/") ? [ref.slice("refs/heads/".length)] : []));
+    const kept = new Set([...here].map((branch) => `refs/coop/base/${refPart(branch)}`));
+    for (const ref of refs) if (ref.startsWith("refs/coop/") && !kept.has(ref)) await setRef(this.repo.root, ref, null);
+    const old = [...this.branches].filter(([branch, { adopted }]) => !here.has(branch) && adopted.length && adopted.every((item) => item.at < Date.now() - SERVED_TTL_MS));
+    for (const [, entry] of old) entry.adopted = [];
+    if (old.length) this.save();
+  }
+  /**
    * The checkout is on `branch` now. One made from the branch it was on, or that one under a new name, holds the
    * same work: what was taken and given goes with it. Asked once per change of branch, so a file dropped stays dropped.
    */
   async arrive(branch) {
+    await this.clean();
     if (branch === this.on) return;
     const before = this.on;
     this.on = branch;
