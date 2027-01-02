@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+f3fd534c39" : "dev";
+var BUILD = true ? "2.0.9+81a13927b1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -10565,6 +10565,17 @@ async function nodeHere(typed2, use = "node") {
   }
   return hasFile(path) || changed(inside) ? inside + symbol : typed2;
 }
+var isFileHere = (path) => statSync6(join11(findRepo(process.cwd())?.root ?? ".", path), { throwIfNoEntry: false })?.isFile() ?? false;
+async function changedHere(typed2, use) {
+  const node = await nodeHere(typed2, use);
+  const { path, symbol } = splitNodeId(node);
+  const repo = findRepo(process.cwd());
+  if (!repo || isFileHere(path) && nameOnDisk(repo, join11(repo.root, path)) === path) return node;
+  const { own, peers } = await board();
+  const changed = new Set([own, ...peers.map((peer) => peer.lights)].flat().map((light) => light.path));
+  const same = changed.has(path) ? [] : [...changed].filter((other) => other.toLowerCase() === path.toLowerCase());
+  return same.length === 1 ? nodeId(same[0], symbol) : node;
+}
 function trace(input, output, unanswered) {
   const file = process.env.COOP_TRACE;
   if (!file) return;
@@ -11020,7 +11031,7 @@ var HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin 
 async function show(args) {
   const { flags, rest } = parseArgs(args, ["--from"], ["--diff", "--all"], 1);
   if (!rest[0]) throw new Error("usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]");
-  const node = await nodeHere(rest[0], "show");
+  const node = await changedHere(rest[0], "show");
   const r = await request(await daemonHere(), "POST", "/show", { node, from: flags.get("--from") ?? "", diff: flags.has("--diff") }, 12e3);
   if (!r.ok) throw new Error(`${r.error ?? "no answer"}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`);
   const what = r.symbol ? `\`${r.symbol}\` in ${r.path}` : r.path;
@@ -11041,11 +11052,9 @@ async function show(args) {
 async function mergeCheck(args) {
   const { flags, rest } = parseArgs(args, ["--from"], ["--json"], 1);
   const json = flags.has("--json");
-  const target = rest[0] ? await nodeHere(rest[0], "file") : "";
+  const target = rest[0] ? await changedHere(rest[0], "file") : "";
   if (target) {
-    const repo = findRepo(process.cwd());
-    const file = repo ? statSync6(join11(repo.root, target), { throwIfNoEntry: false })?.isFile() : false;
-    if (!file) {
+    if (!isFileHere(target)) {
       const { own, peers } = await board();
       const changed = [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === target);
       if (!changed) {
@@ -11074,12 +11083,17 @@ async function mergeCheck(args) {
   let conflicting = false;
   const deletions = /* @__PURE__ */ new Set();
   let lockConflict = false;
+  let untried = false;
   let mains = false;
   let taken2 = false;
   for (const file of r.files) {
     const head = `${file.path} with ${file.user}'s unmerged version`;
-    if (file.error) lines.push(`${head}: not tried (${file.error})`);
-    else if (file.split) lines.push(`${head}: conflict, ${saidSplit(file.path, file.user, file.split)}`);
+    if (file.error) {
+      const isLock = isBinary(file.error) && isLockFile(file.path);
+      lockConflict ||= isLock;
+      untried ||= isBinary(file.error) && !isLock;
+      lines.push(`${head}: not tried (${file.error})${isLock ? ": git cannot merge it, so it conflicts unless both versions are the same" : ""}`);
+    } else if (file.split) lines.push(`${head}: conflict, ${saidSplit(file.path, file.user, file.split)}`);
     else if (file.whole) {
       deletions.add(file.user);
       lockConflict ||= isLockFile(file.path);
@@ -11108,6 +11122,7 @@ async function mergeCheck(args) {
   if (ways.size) lines.push("", ...ways);
   if (deletions.size) lines.push("", `For a file deleted on one side, run ${[...deletions].map((user) => `coop adopt --all --from ${shellName(user)}`).join(" or ")} for that teammate, then make the change where that code lives now.`);
   if (lockConflict) lines.push("", "For a lock file: Do not edit it by hand. Whoever merges second runs the package manager's install again, which writes it.");
+  if (untried) lines.push("", "git may find a conflict at the merge in a file that was not tried: say so in your final answer.");
   if (conflicting) lines.push("", `${deletions.size || lockConflict ? "For files with conflicts in your lines: " : ""}${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   if (mains) lines.push("", "Where it says main's, the conflict is not with your change: it is between main and their version, and theirs to solve when they merge main. Leave main's lines as they are, since copying theirs would undo that work.");
   if (taken2) lines.push("", 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
@@ -11128,7 +11143,7 @@ var afterTheirs = async () => `commit, ${await fetchHere()}, coop restack`;
 async function adopt(args) {
   const { flags, rest: typed2 } = parseArgs(args, ["--from"], ["--all", "--drop", "--no-deps", "--json"]);
   const rest = [];
-  for (const path of typed2) rest.push(await nodeHere(path, "file"));
+  for (const path of typed2) rest.push(await changedHere(path, "file"));
   const usage = "usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all";
   if (flags.has("--drop")) {
     if (rest.length === 0 && !flags.has("--all")) throw new Error(usage);

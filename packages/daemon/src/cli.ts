@@ -8,7 +8,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { LIMITS, changedAt, text, visible, type Light, type PeerPlan, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, ping, request, serves, type Origin, type Running } from './client.ts';
 import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
-import { TOP_LEVEL, splitNodeId } from '@coop/graph/model';
+import { TOP_LEVEL, nodeId, splitNodeId } from '@coop/graph/model';
 import {
   EDIT_TOOLS,
   MAX_CHECK_LINES,
@@ -35,10 +35,10 @@ import {
 } from './daemon.ts';
 import { fetchMain, forkNote, gitUserName, knownFiles, repoKey } from './git.ts';
 import { isPlanFile } from './plan.ts';
-import { MERGE_RULE, ago, branchName, buildsOn, codeLines, fromName, isLockFile, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
+import { MERGE_RULE, ago, branchName, buildsOn, codeLines, fromName, isBinary, isLockFile, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import type { RestackResult } from './restack.ts';
-import { asGit, findRepo, logPath, makeStateDir, realPath, repoRelative, stoppedPath, type Repo } from './repo.ts';
+import { asGit, findRepo, logPath, makeStateDir, nameOnDisk, realPath, repoRelative, stoppedPath, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate } from './translate.ts';
 
 // Git gives its hooks variables that name one repository and index, for that command only: an agent, and a daemon, started from there go on after it.
@@ -196,6 +196,20 @@ async function nodeHere(typed: string, use: 'node' | 'file' | 'show' = 'node'): 
     return own.some(edited) || peers.some((peer) => peer.lights.some(edited)) ? inside + symbol : typed;
   }
   return hasFile(path) || changed(inside) ? inside + symbol : typed;
+}
+
+const isFileHere = (path: string): boolean => statSync(join(findRepo(process.cwd())?.root ?? '.', path), { throwIfNoEntry: false })?.isFile() ?? false;
+
+/** `nodeHere` for a file somebody changed: as the board spells it when it was typed in another case, which on a Mac and on Windows opens the same file. */
+async function changedHere(typed: string, use: 'file' | 'show'): Promise<string> {
+  const node = await nodeHere(typed, use);
+  const { path, symbol } = splitNodeId(node);
+  const repo = findRepo(process.cwd());
+  if (!repo || (isFileHere(path) && nameOnDisk(repo, join(repo.root, path)) === path)) return node;
+  const { own, peers } = await board();
+  const changed = new Set([own, ...peers.map((peer) => peer.lights)].flat().map((light) => light.path));
+  const same = changed.has(path) ? [] : [...changed].filter((other) => other.toLowerCase() === path.toLowerCase());
+  return same.length === 1 ? nodeId(same[0] as string, symbol) : node;
 }
 
 /**
@@ -763,7 +777,7 @@ const HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugi
 async function show(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--diff', '--all'], 1);
   if (!rest[0]) throw new Error('usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]');
-  const node = await nodeHere(rest[0], 'show');
+  const node = await changedHere(rest[0], 'show');
   const r = await request<ShowResult>(await daemonHere(), 'POST', '/show', { node, from: flags.get('--from') ?? '', diff: flags.has('--diff') }, 12_000);
   if (!r.ok) throw new Error(`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`);
 
@@ -786,11 +800,9 @@ async function show(args: string[]): Promise<void> {
 async function mergeCheck(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--json'], 1);
   const json = flags.has('--json');
-  const target = rest[0] ? await nodeHere(rest[0], 'file') : '';
+  const target = rest[0] ? await changedHere(rest[0], 'file') : '';
   if (target) {
-    const repo = findRepo(process.cwd());
-    const file = repo ? statSync(join(repo.root, target), { throwIfNoEntry: false })?.isFile() : false;
-    if (!file) {
+    if (!isFileHere(target)) {
       const { own, peers } = await board();
       const changed = [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === target);
       if (!changed) {
@@ -819,12 +831,18 @@ async function mergeCheck(args: string[]): Promise<void> {
   let conflicting = false;
   const deletions = new Set<string>();
   let lockConflict = false;
+  let untried = false;
   let mains = false;
   let taken = false;
   for (const file of r.files) {
     const head = `${file.path} with ${file.user}'s unmerged version`;
-    if (file.error) lines.push(`${head}: not tried (${file.error})`);
-    else if (file.split) lines.push(`${head}: conflict, ${saidSplit(file.path, file.user, file.split)}`);
+    if (file.error) {
+      // The hooks told whoever asks that a binary lock file conflicts. Of another file it is not known: text that is not UTF-8 is called binary too, and git merges it.
+      const isLock = isBinary(file.error) && isLockFile(file.path);
+      lockConflict ||= isLock;
+      untried ||= isBinary(file.error) && !isLock;
+      lines.push(`${head}: not tried (${file.error})${isLock ? ': git cannot merge it, so it conflicts unless both versions are the same' : ''}`);
+    } else if (file.split) lines.push(`${head}: conflict, ${saidSplit(file.path, file.user, file.split)}`);
     else if (file.whole) {
       deletions.add(file.user);
       lockConflict ||= isLockFile(file.path);
@@ -853,6 +871,7 @@ async function mergeCheck(args: string[]): Promise<void> {
   if (ways.size) lines.push('', ...ways);
   if (deletions.size) lines.push('', `For a file deleted on one side, run ${[...deletions].map((user) => `coop adopt --all --from ${shellName(user)}`).join(' or ')} for that teammate, then make the change where that code lives now.`);
   if (lockConflict) lines.push('', "For a lock file: Do not edit it by hand. Whoever merges second runs the package manager's install again, which writes it.");
+  if (untried) lines.push('', 'git may find a conflict at the merge in a file that was not tried: say so in your final answer.');
   if (conflicting) lines.push('', `${deletions.size || lockConflict ? 'For files with conflicts in your lines: ' : ''}${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   if (mains) lines.push('', "Where it says main's, the conflict is not with your change: it is between main and their version, and theirs to solve when they merge main. Leave main's lines as they are, since copying theirs would undo that work.");
   if (taken) lines.push('', 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
@@ -875,7 +894,7 @@ const afterTheirs = async (): Promise<string> => `commit, ${await fetchHere()}, 
 async function adopt(args: string[]): Promise<void> {
   const { flags, rest: typed } = parseArgs(args, ['--from'], ['--all', '--drop', '--no-deps', '--json']);
   const rest: string[] = [];
-  for (const path of typed) rest.push(await nodeHere(path, 'file'));
+  for (const path of typed) rest.push(await changedHere(path, 'file'));
   const usage = 'usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all';
   if (flags.has('--drop')) {
     if (rest.length === 0 && !flags.has('--all')) throw new Error(usage);
