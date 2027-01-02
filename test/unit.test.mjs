@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
-import { applyTaskCall, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
+import { applyTaskCall, keepOut, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, gateWrote, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, readable, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -67,6 +67,11 @@ test('every way of writing one repository gives one board, without the credentia
     'git.acme.test/shop/widgets': ['ssh://git@git.acme.test:7999/shop/widgets.git', 'https://dana@git.acme.test/scm/SHOP/widgets.git'],
   };
   for (const [key, forms] of Object.entries(same)) for (const form of forms) assert.equal(normalizeRemote(form), key, form);
+  // A leading `scm/` is the path of a group or an owner on the hosts here, and the prefix of a Bitbucket Server elsewhere.
+  for (const host of ['gitlab.com', 'github.com', 'bitbucket.org', 'codeberg.org'])
+    for (const form of [`https://${host}/scm/team/repo.git`, `git@${host}:scm/team/repo.git`]) assert.equal(normalizeRemote(form), `${host}/scm/team/repo`, form);
+  assert.notEqual(roomFor('gitlab.com/scm/team/repo'), roomFor('gitlab.com/team/repo'));
+  assert.equal(normalizeRemote('https://dev.azure.com/scm/team/_git/repo'), 'dev.azure.com/scm/team/repo');
   assert.equal(normalizeRemote('git@work:Acme/widgets.git', 'ssh.github.com'), 'github.com/acme/widgets', 'an ssh alias');
   // A path on this machine is one spelling already, and its case may matter.
   assert.equal(normalizeRemote('/srv/Git/widgets.git'), '/srv/Git/widgets');
@@ -503,6 +508,15 @@ test('an invite loses its secret also with a sign of Markdown right after it, an
     assert.equal(withoutSecret(`${before}${line}${after}`), `${before}wss://relay.example.com:7667#…${after}`);
   }
   for (const text of ['ws://localhost:7667', '_ws://relay.example.com:7667#_', 'ws://docs.example.com/a#how-it-works_', `ws://docs.example.com/a#${secret}_and-more`, `#${secret.slice(1)}_x`, `${secret}_`]) assert.equal(withoutSecret(text), text);
+});
+
+test('a secret of the own settings is taken out wherever it stands, unless it is as short as a word', () => {
+  keepOut(['acme', 'a+b/c=d(e)f.g*h[i', 'correct horse battery staple']);
+  try {
+    assert.equal(withoutSecret('acme: a+b/c=d(e)\n  f.g*h[i. Twice: correcthorse battery\nstaple, correct horse battery staple'), 'acme: …. Twice: …, …');
+  } finally {
+    keepOut([]);
+  }
 });
 
 test('the task tools, as a live session sent them (Claude Code 2.1.341)', () => {

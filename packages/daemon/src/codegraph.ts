@@ -8,18 +8,24 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
 import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, isTestName, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt, testsAt } from '@coop/graph/model';
 import { byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
-import { fileAt, knownFiles, type FileHunks } from './git.ts';
+import { BUILD } from './config.ts';
+import { fileAt, knownFiles, statOf, type FileHunks } from './git.ts';
 import { inMerge, lineEnds, type Together } from './merge.ts';
-import type { Repo } from './repo.ts';
+import { stateDir, type Repo } from './repo.ts';
 
 const MAX_FILES = 8000;
 const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_BASE_VERSIONS = 400;
+/** So many files parsed anew are worth writing down what all of them say for the next daemon. */
+const MIN_ANEW = 100;
+/** Of a sha1 in base64url. */
+const HASH_LENGTH = 27;
 /** `coop adopt --all` looks at up to 200 files again and again, each as it uses others and as it is used. */
 const MAX_CHECKED = 512;
 /** How long one slice of background indexing may keep the daemon busy. */
@@ -63,6 +69,24 @@ function parseLooseJson(text: string): unknown {
   return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
 }
 
+/** What `loadAliases` looked at, also where nothing was, and when each was written. */
+let looked = new Map<string, string>();
+
+const stampOf = (path: string): string => {
+  const stat = statOf(path);
+  return `${stat?.mtimeMs}:${stat?.size}`;
+};
+
+/** Where a file is that says how imports resolve. Its time is taken before it is read: a change in between counts as one. */
+function noted(root: string, file: string): string {
+  const path = join(root, file);
+  looked.set(path, stampOf(path));
+  return path;
+}
+
+/** The listed files by whose names alone `loadAliases` says something else. */
+const SAYS_ALIASES = /\.(json|py)$|(^|\/)(pnpm-workspace\.yaml|go\.mod|Cargo\.toml|pyproject\.toml)$/;
+
 interface Options {
   baseUrl?: string;
   paths?: Record<string, unknown>;
@@ -90,7 +114,7 @@ function pathFrom(dir: string, configDir: string, path: string): string {
  * shortcut: `extends` naming a package that is not in the repository (`@tsconfig/node22`) is skipped, read node_modules when one with `paths` shows up.
  */
 function readOptions(root: string, file: string, shared: Shared, configDir = posix.dirname(file), depth = 0): Options {
-  const config = parseLooseJson(readFileSync(join(root, file), 'utf8')) as { extends?: unknown; references?: { path?: unknown }[]; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
+  const config = parseLooseJson(readFileSync(noted(root, file), 'utf8')) as { extends?: unknown; references?: { path?: unknown }[]; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
   const dir = posix.dirname(file);
   const merged: Options = {};
   for (const parent of [config.extends].flat()) {
@@ -126,7 +150,7 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
       const nuxtDir = posix.join(dir, '.nuxt');
       for (const file of says(options) ? [] : (options.references ?? [])) {
         const refDir = posix.dirname(file);
-        if (!file.endsWith('.json') || (refDir !== dirName && refDir !== nuxtDir) || !existsSync(join(root, file))) continue;
+        if (!file.endsWith('.json') || (refDir !== dirName && refDir !== nuxtDir) || !existsSync(noted(root, file))) continue;
         const beside = readOptions(root, file, shared);
         if (!says(beside)) continue;
         options = beside;
@@ -148,7 +172,7 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
 /** Null: none there, or gone since it was listed. */
 function textOf(root: string, file: string): string | null {
   try {
-    return readFileSync(join(root, file), 'utf8');
+    return readFileSync(noted(root, file), 'utf8');
   } catch {
     return null;
   }
@@ -286,7 +310,7 @@ function ownImports(all: Manifests): NonNullable<Aliases['imports']> {
 function goModules(root: string, files: readonly string[]): GoModule[] {
   const read = (file: string): string => {
     try {
-      return readFileSync(join(root, file), 'utf8').replace(/\/\/.*/g, '');
+      return readFileSync(noted(root, file), 'utf8').replace(/\/\/.*/g, '');
     } catch {
       return '';
     }
@@ -296,7 +320,7 @@ function goModules(root: string, files: readonly string[]): GoModule[] {
   const nameOf = (dir: string): string | undefined => /^\s*module\s+["`]?([^\s"`]+)/m.exec(mods.get(dir) ?? '')?.[1];
   const replaced = (dir: string, text: string): [string, string][] =>
     // With a vendor folder it is the copy in there that is built.
-    existsSync(join(root, dir, 'vendor/modules.txt')) ? [] : [...text.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1] as string, posix.join(dir, match[2] as string)]);
+    existsSync(noted(root, posix.join(dir, 'vendor/modules.txt'))) ? [] : [...text.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1] as string, posix.join(dir, match[2] as string)]);
   return dirs.map((dir) => {
     const name = nameOf(dir);
     const sees: [string, string][] = name ? [[name, dir]] : [];
@@ -322,7 +346,7 @@ function crates(root: string, files: readonly string[]): [string, string][] {
   return files.filter((file) => /(^|\/)Cargo\.toml$/.test(file)).flatMap((file): [string, string][] => {
     let text = '';
     try {
-      text = readFileSync(join(root, file), 'utf8');
+      text = readFileSync(noted(root, file), 'utf8');
     } catch {
       // Gone since it was listed.
     }
@@ -392,6 +416,7 @@ function projects(files: readonly string[]): Record<string, string> {
  * `theirs`: files that only a teammate has, which may be of a Python project that is not here yet.
  */
 export function loadAliases(root: string, files: readonly string[] = [], theirs: Iterable<string> = []): Aliases {
+  looked = new Map();
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
   const nested: [string, Aliases][] = [];
   const all = manifests(root, files);
@@ -476,6 +501,8 @@ const goPlatform = (path: string): string =>
 export class LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   private known: string[] = [];
+  /** What the aliases of the graph were made of: they are made again once it is another. */
+  private aliased: { listed: string; looked: Map<string, string> } | null = null;
   /** Whether every file was read once. Until then, what is not in the graph may only be unread. */
   complete = false;
   private stats = new Map<string, string>();
@@ -483,6 +510,11 @@ export class LocalGraph {
   private pumping = false;
   /** By path, what was read of its text as it is now and as it was before, by their hashes: after a switch of branch often comes the one back. */
   private versions = new Map<string, { hash: string; info: FileInfo | null }[]>();
+  /**
+   * Until every file was read once: `known`, what the last daemon that read them all, maybe of another worktree, had of each text, by the hash of its
+   * path and the text; `lines`, the same of this one; `anew`, how many it had to parse. To parse 3,000 files takes three seconds of processor time.
+   */
+  private start: { known: Map<string, string>; lines: string[]; anew: number } | null = { known: new Map(), lines: [], anew: 0 };
   private total = 0;
   private leftOut = 0;
   private baseVersions = new Map<string, FileInfo | null>();
@@ -690,7 +722,7 @@ export class LocalGraph {
       if (!inherited.has(name)) inherited.set(name, bases.flatMap(({ type, files }) => this.follow(files, type, [name]) ?? []).flatMap((at) => this.graph.symbol(nodeId(at.path, at.name)) ?? []));
       return inherited.get(name) as SymbolInfo[];
     };
-    for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
+    for (const { name, calls, bare, heir, steps, beside } of info?.uses ?? []) {
       const [first = '', ...rest] = name.split('.');
       const imported = [info!.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join('.');
       const root = rootSymbol(imported);
@@ -710,12 +742,12 @@ export class LocalGraph {
       const isMember = steps || (dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split('.').at(-1) !== imported.slice(dot + 1));
       if (isMember) {
         const at = this.follow(files, steps ? imported : imported.slice(0, dot), steps ?? [imported.slice(dot + 1)]);
-        if (at && at.path !== path) result.set(at.path, [...(result.get(at.path) ?? []), { local: first, imported: at.name, from: '', spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ''], calls, via: at.via, ...(at.through && { through: at.through }) }]);
+        if (at && at.path !== path) result.set(at.path, [...(result.get(at.path) ?? []), { local: first, imported: at.name, from: '', spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ''], calls, via: at.via, ...(at.through && { through: at.through }), ...(beside && { beside }) }]);
         if (steps) continue;
       }
       // One that is nowhere may have been in what changed here, in one of those namespaces.
       const lost = files.length ? [] : before.filter((file) => this.graph.file(file)?.symbols.some((symbol) => spaces.includes(symbol.namespace ?? '')) ?? true);
-      for (const source of files.length ? files : lost) result.set(source, [...(result.get(source) ?? []), { local: first, imported, from: '', spaces, calls, heir }]);
+      for (const source of files.length ? files : lost) result.set(source, [...(result.get(source) ?? []), { local: first, imported, from: '', spaces, calls, heir, ...(beside && { beside }) }]);
     }
     return result;
   }
@@ -1079,7 +1111,8 @@ export class LocalGraph {
     /** Whether `type` may have the member from a type it extends; any of that name will do. In C# a class does not lend those of its interfaces. */
     const inherits = (one: FileInfo, type: string, lent = java || isInterface(one, type), depth = 0): boolean => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
     const lends = (base: string, member: string, lent: boolean, depth = 0): boolean => {
-      const from = depth < 8 ? versions(base) : [];
+      // One that this file declares is not among the versions, but another type of its name may be.
+      const from = depth < 8 && !declares(info, base) ? versions(base) : [];
       if (from.length) return from.some((other) => ((lent || !isInterface(other, base)) && declares(other, `${base}.${member}`)) || (other.bases?.[base] ?? []).some((next) => lends(next, member, lent, depth + 1)));
       if (Object.hasOwn(GIVEN, base)) return (GIVEN[base] as string).split(' ').includes(member);
       return lent || ENUMERABLE.test(base) || !/(^|\.)I\p{Lu}/u.test(base);
@@ -1090,7 +1123,8 @@ export class LocalGraph {
     const held = asks && maker ? owner : name;
     const holding = versions(held).filter((one) => declares(one, held, spaces));
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
-    const heirs = uses.flatMap((item) => item.heir ?? []);
+    // What a type has to write, not the method it writes over one: that has `calls`.
+    const heirs = uses.flatMap((item) => (item.calls ? [] : (item.heir ?? [])));
     if (asks?.has(name) && heirs.length) {
       const parts = (asks.get(name) as string[]).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ''), java))));
       asks.set(name, parts);
@@ -1098,7 +1132,7 @@ export class LocalGraph {
     }
     if (others.flatMap(versionsOf).some((one) => one?.extensions?.includes(last))) return false;
     if (!owner) return true;
-    if (uses.every((item) => [...(item.through ? [item.through] : []), ...(item.heir?.bases ?? [])].some((base) => lends(base, last, java)))) return false;
+    if (uses.every((item) => [...(item.through ? [item.through] : []), ...(item.heir?.bases ?? []), ...(item.beside ?? [])].some((base) => lends(base, last, java)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
     if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(splitNodeId(id).path)?.extensions?.includes(last))) return false;
     // A constructor is never one of another type, but a tool may write one more.
@@ -1433,9 +1467,22 @@ export class LocalGraph {
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
+    try {
+      const lines = this.start && !this.start.known.size ? (await readFile(this.shared, 'utf8')).split('\n') : [];
+      // Another build may read a file in another way, and without its last line the file is not whole.
+      if (lines.shift() === BUILD && lines.pop() === BUILD) for (const line of lines) this.start?.known.set(line.slice(0, HASH_LENGTH), line.slice(HASH_LENGTH));
+    } catch {
+      // None yet.
+    }
     // Those past the limit too: an import leads to them all the same. Not in Python, where what is in a file decides where its name leads.
     this.graph.setUniverse(sources.filter((path, i) => i < MAX_FILES || !path.endsWith('.py')));
-    this.graph.setAliases(loadAliases(this.repo.root, known));
+    // In a large repository they take 50 ms and more, and a hook waits for it after each commit and switch of branch.
+    const listed = known.filter((path) => SAYS_ALIASES.test(path)).join('\n');
+    if (listed !== this.aliased?.listed || [...this.aliased.looked].some(([path, stamp]) => stampOf(path) !== stamp)) {
+      this.graph.setAliases(loadAliases(this.repo.root, known));
+      // A copy: `inMovedPackage` notes what it reads too, and would hide a change.
+      this.aliased = { listed, looked: new Map(looked) };
+    }
     const present = new Set(files);
     for (const path of this.stats.keys()) {
       if (present.has(path)) continue;
@@ -1458,8 +1505,32 @@ export class LocalGraph {
       if (this.queue.length > 0) return void setImmediate(slice);
       this.pumping = false;
       this.complete = true;
+      if (this.start && this.start.anew >= MIN_ANEW) void this.share(this.start.lines);
+      this.start = null;
     };
     setImmediate(slice);
+  }
+
+  /** In the git folder of the main clone, which all its worktrees have. */
+  private get shared(): string {
+    const { gitDir } = this.repo;
+    return join(basename(dirname(gitDir)) === 'worktrees' ? dirname(dirname(gitDir)) : gitDir, 'coop', 'graph.jsonl');
+  }
+
+  private async share(lines: string[]): Promise<void> {
+    // Another daemon may be reading the last one, or writing its own. The next one of this checkout removes what a killed one leaves.
+    const own = join(stateDir(this.repo), 'graph.jsonl.new');
+    try {
+      // In a clone of another user, as for root in a container, co-op could not start for that user once the folder is there.
+      if (process.getuid && statSync(dirname(dirname(this.shared))).uid !== process.getuid()) return;
+      // That folder alone: a clone that is being removed is not made again.
+      await mkdir(dirname(this.shared), { mode: 0o700 }).catch(() => {});
+      await writeFile(own, [BUILD, ...lines, BUILD].join('\n'), { mode: 0o600 });
+      await rename(own, this.shared);
+    } catch (error) {
+      this.log(`what the code says is not kept for the next daemon: ${String(error)}`);
+      await rm(own, { force: true }).catch(() => {});
+    }
   }
 
   /** Reads what an edit of `paths` is told about before the rest, until `until`: these files, those they import, then `others`. */
@@ -1497,10 +1568,9 @@ export class LocalGraph {
     let info: FileInfo | null = null;
     try {
       const text = readFileSync(join(this.repo.root, path), 'utf8');
-      const hash = createHash('sha1').update(text).digest('base64url');
+      const hash = createHash('sha1').update(`${path}\0${text}`).digest('base64url');
       const before = this.versions.get(path) ?? [];
-      // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
-      const now = before.find((one) => one.hash === hash) ?? { hash, info: JSON.parse(JSON.stringify(this.extract(path, text))) as FileInfo | null };
+      const now = before.find((one) => one.hash === hash) ?? { hash, info: this.read(path, text, hash) };
       this.versions.set(path, [now, ...before.filter((one) => one !== now)].slice(0, 2));
       info = now.info;
     } catch (error) {
@@ -1508,6 +1578,16 @@ export class LocalGraph {
     }
     if (info) this.graph.set(path, info);
     else this.graph.delete(path);
+  }
+
+  private read(path: string, text: string, hash: string): FileInfo | null {
+    const known = this.start?.known.get(hash);
+    const said = known ?? JSON.stringify(this.extract(path, text));
+    if (this.start && !known) this.start.anew++;
+    // Null: it could not be read, and another time it may.
+    if (said !== 'null') this.start?.lines.push(hash + said);
+    // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
+    return JSON.parse(said) as FileInfo | null;
   }
 
   private async baseVersion(base: string, path: string): Promise<FileInfo | null> {

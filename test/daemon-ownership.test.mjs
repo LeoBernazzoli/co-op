@@ -324,14 +324,15 @@ test("a session of the program grok, which runs Claude Code's plugins without th
   assert.equal(stateIn(join(alice.clone, '.git')).pid, pid);
 });
 
-test('a lock left beside an index of co-op by a git that was killed goes when the daemon starts', async (t) => {
+test('a lock left beside an index of co-op by a git that was killed goes when the daemon starts, and a file half written by a daemon', async (t) => {
   const { dev } = await start(t, ['alice']);
   const alice = dev('alice');
   const locks = ['base.index', 'restack.index', 'scan.index.new'].map((name) => join(alice.clone, '.git/coop', `${name}.lock`));
   mkdirSync(join(alice.clone, '.git/coop'));
-  for (const lock of locks) writeFileSync(lock, '');
+  const left = [...locks, join(alice.clone, '.git/coop/graph.jsonl.new')];
+  for (const file of left) writeFileSync(file, '');
   await alice.hook('SessionStart');
-  assert.deepEqual(locks.filter((lock) => existsSync(lock)), []);
+  assert.deepEqual(left.filter((file) => existsSync(file)), []);
 });
 
 // Windows looks for a program in the current folder first; elsewhere this only checks that both ways in work.

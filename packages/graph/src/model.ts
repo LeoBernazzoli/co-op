@@ -41,6 +41,8 @@ export interface Use {
   /** C#: its first name may also be a property from a base: `typeImports` tells. */
   bare?: true;
   heir?: Heir;
+  /** Java: the types of `import static shop.Tools.*`: a method written alone may be one of theirs. */
+  beside?: string[];
 }
 
 /** Java, C#, Rust: a type of the file that has to have what the type it is made on asks for: a class of an interface, an `impl` of a trait. */
@@ -87,6 +89,8 @@ export interface ImportInfo {
   steps?: string[];
   /** Java, C#: the type it was used on, which had it from the one it is asked of. */
   through?: string;
+  /** As in `Use`. */
+  beside?: string[];
   /** `imported` is a member of a type that these declarations lead to, as long as each holds or returns that `result`. */
   via?: { path: string; name: string; result: string }[];
 }
