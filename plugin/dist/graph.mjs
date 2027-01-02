@@ -5849,7 +5849,7 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
   const starred = globs.some((path) => path.some(capital));
   const own = /* @__PURE__ */ new Set([...unclear, ...info2.symbols.flatMap(({ name: name2 }) => starred || !name2.includes(".") ? [name2.slice(name2.lastIndexOf(".") + 1)] : [])]);
   for (const node of root.descendantsOfType(["type_parameter", "const_parameter"])) own.add(node?.childForFieldName("name")?.text ?? "");
-  const glob = globs.length === 1 && !/^(std|core|alloc)$/.test(globs[0][0] ?? "") && !globs[0].some(capital) ? globs[0] : void 0;
+  const glob = globs.some((path) => /^(std|core|alloc)$/.test(path[0] ?? "") || path.some(capital)) ? void 0 : globs.length > 1 ? ["*"] : globs[0];
   if (glob) {
     for (const node of root.descendantsOfType([...Object.keys(ITEMS), "extern_crate_declaration"])) own.add((node?.childForFieldName("alias") ?? node?.childForFieldName("name"))?.text ?? "");
     for (const node of named(root)) {
@@ -5996,9 +5996,9 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
     const args2 = called?.type === "call_expression" && called.childForFieldName("function")?.startIndex === node.startIndex && called.childForFieldName("function")?.endIndex === (parent.type === "generic_function" ? parent : node).endIndex ? named(called.childForFieldName("arguments")).filter((arg) => arg.type !== "attribute_item").length : void 0;
     if (node.type === "scoped_identifier" || node.type === "scoped_type_identifier") {
       const path = pathOf(node.text);
-      const type = path && /^[\w:]+$/.test(path.join("::")) ? path.findIndex(capital) : -1;
+      const type = path && /^[\w:*]+$/.test(path.join("::")) ? path.findIndex(capital) : -1;
       if (path && type >= 0) use(path.slice(0, type + 1)), path[type + 1] && use(path.slice(0, type + 1), path[type + 1], path.length === type + 2 ? args2 : void 0);
-      else if (path && /^[\w:]+$/.test(path.join("::"))) use(path, void 0, args2);
+      else if (path && /^[\w:*]+$/.test(path.join("::"))) use(path, void 0, args2);
       return;
     }
     if (node.type === "identifier" && !names.has(node.text) || node.type === "type_identifier") {
@@ -6021,7 +6021,7 @@ function usesOf(root, info2, locals, unclear, repoGlob, globs) {
     ({ names, self } = outer);
   };
   for (const child of named(root)) visit(child, root);
-  info2.imports = [...info2.imports.filter((item) => item.local !== "*" && item.imported !== "*" && !item.local.includes("::")), ...found.values(), ...heirs];
+  info2.imports = [...info2.imports.filter((item) => item.local !== "*" && item.imported !== "*" && !item.local.includes("::")), ...[...found.values(), ...heirs].map((item) => item.from === "*" ? { ...item, globs: globs.map((path) => path.join("::")) } : item)];
 }
 
 // packages/graph/src/types.ts

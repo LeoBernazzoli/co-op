@@ -1428,7 +1428,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+322a5bc5b0" : "dev";
+var BUILD = true ? "2.0.9+87ca0644b0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2804,7 +2804,14 @@ var LocalGraph = class _LocalGraph {
     const result = /* @__PURE__ */ new Map();
     const before = [...also].filter((file) => file.endsWith(".rs") && !this.graph.has(file));
     const among = before.length ? /* @__PURE__ */ new Set([...this.known, ...before]) : void 0;
-    for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
+    for (let item of this.inspect(path, text2, "imports")?.imports ?? []) {
+      if (item.globs) {
+        const files = item.globs.map((from) => this.graph.resolve(path, from, among));
+        const having = new Set(files.filter((file) => file && this.graph.origin(file, rootSymbol(item.imported)).symbol));
+        if (having.size !== 1) continue;
+        const isIt = (_, i) => having.has(files[i]);
+        item = { ...item, from: item.globs.find(isIt), globs: item.globs.filter((from, i) => !isIt(from, i)) };
+      }
       const source = this.graph.resolve(path, item.from, among);
       if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`, among)) continue;
       const root = rootSymbol(item.imported);
@@ -3105,6 +3112,7 @@ var LocalGraph = class _LocalGraph {
           const cut = from.lastIndexOf("::");
           return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
         };
+        uses = uses.filter((item) => !item.globs?.some((from) => stands(path, from, rootSymbol(item.imported))));
         return names.filter((name) => uses.some((item) => item.imported === name.replace(/\(.*/s, "") && leads(item)) && (asks || name.endsWith(")") || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported), variants)));
       }
       if (types) {
@@ -8590,7 +8598,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const wildcard = missing.some((name) => !name.includes(".") && !name.endsWith(")")) && graph2.rustWildcard(file.path, source, now);
     const asked2 = (peer?.lights ?? []).filter((light) => {
       if (light.kind !== "edit" || extname(light.path) !== extname(source) && !rewrites(light.path, source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
-      if (source.endsWith(".rs") && (holdsModule(light.path, source) || hit.some((item) => graph2.code.resolve(file.path, item.from) === light.path))) return true;
+      if (source.endsWith(".rs") && (holdsModule(light.path, source) || hit.some((item) => [item.from, ...item.globs ?? []].some((from) => graph2.code.resolve(file.path, from) === light.path)))) return true;
       if (wildcard && light.symbols?.includes(TOP_LEVEL)) return true;
       return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || anywhere && lasts.has(lastOf(name)) || hidden2 && !name.includes(".") && !graph2.code.has(light.path));
     });
