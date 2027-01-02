@@ -315,7 +315,7 @@ export interface HookInput {
   visiting?: boolean;
   /** On Stop: the agent is already going on because a Stop hook held it. */
   stop_hook_active?: unknown;
-  /** On SessionStart: startup, resume, clear or compact. */
+  /** On SessionStart: startup, resume, fork, clear or compact. */
   source?: unknown;
   /** Codex, on a call that changes a file on another machine: that file is not in this checkout. */
   tool_target_is_remote?: unknown;
@@ -2665,7 +2665,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
     switch (input.hook_event_name) {
       case 'SessionStart':
-        if (input.source === 'resume') s.began = 0;
+        if (input.source === 'resume' || input.source === 'fork') s.began = 0;
         // A compaction may have taken it out of the agent's context.
         s.seen.delete('trial-rule');
         if (input.source === 'clear') s.cleared = true;

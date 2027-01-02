@@ -152,6 +152,21 @@ test('a session goes on with the next daemon: the edit it was stopped for goes t
   await bobsNextDaemon(() => writeFileSync(join(bob.clone, '.git', 'coop', 'memory.json'), JSON.stringify({ ...JSON.parse(memory()), sessions: [{ id: 'bob-1', prompt: '', told: 7, heard: [3], left: 'x', pendingAck: {} }] })));
 });
 
+test('a copy of a session, which has its conversation, hears that a conflict ended', async () => {
+  await bobEdits();
+  await bob.hook('SessionEnd', { session: 'bob-1' });
+  await bob.hook('SessionStart', { session: 'bob-2' });
+  await waitFor(async () => /would not merge with alice's/.test((await stop(bob, 'bob-2')).json?.reason), { what: 'bob to be told' });
+  writeFileSync(join(alice.clone, TOOLBAR), FILES[TOOLBAR]);
+  await waitFor(async () => (await alice.who()) && !(await lit(bob, 'alice')), { what: 'alice to take it back' });
+  const hears = async (source) => {
+    await bob.hook('SessionStart', { session: source, extra: { source } });
+    return context(await bob.hook('UserPromptSubmit', { session: source, prompt: 'Go on' }));
+  };
+  assert.match(await hears('fork'), /That conflict is gone/);
+  assert.doesNotMatch(await hears('clear'), /That conflict is gone/);
+});
+
 test('what Cursor has not passed on to its agent yet is told by the next daemon', async () => {
   const cursor = (event, fields) => bob.hook(event, { session: 'cursor-1', extra: { cursor_version: '3.13.25', workspace_roots: [bob.clone], ...fields } });
   await cursor('sessionStart');

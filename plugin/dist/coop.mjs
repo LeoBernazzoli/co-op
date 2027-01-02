@@ -1473,7 +1473,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+40cfbae856" : "dev";
+var BUILD = true ? "2.0.9+301094ac86" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7841,7 +7841,7 @@ ${state2}`;
     }
     switch (input.hook_event_name) {
       case "SessionStart":
-        if (input.source === "resume") s.began = 0;
+        if (input.source === "resume" || input.source === "fork") s.began = 0;
         s.seen.delete("trial-rule");
         if (input.source === "clear") s.cleared = true;
         return null;
