@@ -1780,7 +1780,9 @@ docker compose -f deploy/compose.yml exec relay rm /data/copy.db
 
 Stop the relay and put the copy in place of the database, without the `-wal` and `-shm` files that may be next to it. Then start the relay again.
 
-**On a new machine**, [install the relay](#the-relay-once-per-team) there first, without inviting anyone, and give the old one's options again: they are not in the copy. If its address is another one, each person replaces the part before the `#` in their invite. The secrets stay good. Then `uninstall` on the old machine.
+**On a new machine**, `uninstall` the relay on the old one first: that stops it and leaves the database. Make the copy after that. Then [install the relay](#the-relay-once-per-team) on the new machine, without inviting anyone, and give the old one's options again: they are not in the copy. If its address is another one, each person replaces the part before the `#` in their invite. The secrets stay good.
+
+**Do not let both run.** Those who still have the old address would work on there without the others, and co-op cannot tell them: to each side the others look offline. What they write there, such as notes and decisions, is not in the copy. Once the old relay is stopped, they hear that it cannot be reached.
 
 **An old copy brings back the people you removed since**: their secret opens the relay again. So look at what `people` lists before you run the last command, which starts the relay. `remove` them again: that works on a relay that is stopped too.
 
