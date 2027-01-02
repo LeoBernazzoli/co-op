@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+6ffcbfa1c7" : "dev";
+var BUILD = true ? "2.0.9+587607f163" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6267,6 +6267,7 @@ async function runDaemon(repo, origin) {
   const trialTimers = /* @__PURE__ */ new Map();
   const turns = /* @__PURE__ */ new Map();
   const ownTouched = /* @__PURE__ */ new Map();
+  const coarse = /* @__PURE__ */ new Map();
   const trialQueues = /* @__PURE__ */ new Map();
   let limitSaidAt = 0;
   let trialSeq = 0;
@@ -6705,8 +6706,15 @@ ${state2}`;
         let modified;
         try {
           if (gone.has(path)) throw new Error("deleted");
-          modified = statSync5(join10(repo.root, path)).mtimeMs;
+          const stat = statSync5(join10(repo.root, path));
+          modified = stat.mtimeMs;
           deletedAt.delete(path);
+          if (modified % 1e3 === 0 && stat.ctimeMs % 1e3 === 0) {
+            const [last2, hash] = [coarse.get(path), textOf2(readOwn(path))];
+            const more2 = last2?.modified === modified ? last2.more + Number(last2.hash !== hash) : 0;
+            coarse.set(path, { modified, hash, more: more2 });
+            modified += more2;
+          }
         } catch {
           const committed = hidden.has(path) ? ownCommits.last.get(path)?.at : void 0;
           modified = committed ?? deletedAt.get(path) ?? now;
@@ -6726,6 +6734,7 @@ ${state2}`;
       for (const path of ownTouched.keys()) {
         if (files.includes(path)) continue;
         ownTouched.delete(path);
+        coarse.delete(path);
         if (!rebasing) notices = notices.filter((n) => !n.id.startsWith(`overlap|${path}|`));
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);

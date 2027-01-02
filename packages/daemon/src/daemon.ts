@@ -830,6 +830,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** On a file more teammates share than are tried at once: whose turn it is, since when, and when each last had one. */
   const turns = new Map<string, { at: number; ids: string[]; had: Map<string, number> }>();
   const ownTouched = new Map<string, number>();
+  /** Of a changed file whose times are whole seconds: when it was written, the hash of what was in it then, and how many versions it had since with the same one. */
+  const coarse = new Map<string, { modified: number; hash: string; more: number }>();
   /** The last trial asked for of each file. */
   const trialQueues = new Map<string, Promise<void>>();
   let limitSaidAt = 0;
@@ -1431,8 +1433,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         let modified: number;
         try {
           if (gone.has(path)) throw new Error('deleted');
-          modified = statSync(join(repo.root, path)).mtimeMs;
+          const stat = statSync(join(repo.root, path));
+          modified = stat.mtimeMs;
           deletedAt.delete(path);
+          // Teammates ask for a file again when its time changes. A disk that keeps whole seconds (FAT, HFS+, sshfs) gives two versions within one the same.
+          if (modified % 1000 === 0 && stat.ctimeMs % 1000 === 0) {
+            const [last, hash] = [coarse.get(path), textOf(readOwn(path))];
+            const more = last?.modified === modified ? last.more + Number(last.hash !== hash) : 0;
+            coarse.set(path, { modified, hash, more });
+            modified += more;
+          }
         } catch {
           const committed = hidden.has(path) ? ownCommits.last.get(path)?.at : undefined;
           modified = committed ?? deletedAt.get(path) ?? now;
@@ -1461,6 +1471,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const path of ownTouched.keys()) {
         if (files.includes(path)) continue;
         ownTouched.delete(path);
+        coarse.delete(path);
         // Nothing of this checkout is left there to go over. A rebase takes a file off the board for a moment only.
         if (!rebasing) notices = notices.filter((n) => !n.id.startsWith(`overlap|${path}|`));
       }

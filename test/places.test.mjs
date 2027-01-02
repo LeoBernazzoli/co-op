@@ -39,3 +39,15 @@ test('without a temporary folder that it can write, an edit is tried all the sam
   await waitFor(touched, { what: "alice's change" });
   assert.equal(await stopped('c'), true);
 });
+
+test('on a disk that keeps the time of a file in whole seconds, two versions within one are two', async (t) => {
+  // Every file there is of the same second.
+  const coarse = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'; const real = fs.statSync; fs.statSync = (...args) => { const stat = real(...args); if (stat && typeof stat.mtimeMs === 'number') stat.mtimeMs = stat.ctimeMs = 1_790_000_000_000; return stat; }; syncBuiltinESMExports();`;
+  const { write, touched, stopped } = await start(t, { alice: { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(coarse)}` } });
+  await write(change('c'));
+  const first = await waitFor(touched, { what: "alice's change" });
+  assert.equal(await stopped('c'), true);
+  await write(change('g'));
+  await waitFor(async () => (await touched()) !== first, { what: 'the second version' });
+  assert.equal(await stopped('g'), true);
+});
