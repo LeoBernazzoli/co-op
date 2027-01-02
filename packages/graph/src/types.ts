@@ -102,6 +102,7 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
     ((info.bases ??= {})[name] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
     const symbol = add(name, TYPES[node.type] as SymbolKind, node, space);
     if (!java && node.children.some((child) => child?.type === 'modifier' && child.text === 'static')) symbol.isStatic = true;
+    if (java && /\babstract\b/.test(modifiersOf(node))) symbol.isAbstract = true;
     if (node.type === 'union_declaration') add(`${name}.Value`, 'field', node, space);
     if (node.type === 'record_declaration') {
       const parameters = node.childForFieldName('parameters') ?? named(node).find((child) => child.type === 'parameter_list');
@@ -322,6 +323,21 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   let untold = 0;
   /** Java: the types of `import static shop.Tools.*`. */
   const starred = java ? named(root).flatMap((child) => (child.type === 'import_declaration' && /\bstatic\b.*\*/s.test(child.text) ? plain(named(child)[0]?.text ?? '') : [])) : [];
+  /** Java and C#: the types of `import static shop.Tools.*` and `using static Shop.Tools`. */
+  const staticStars = (java
+    ? [...root.descendantsOfType('import_declaration')].flatMap((child) => {
+        const words = new Set(child.children.map((part) => part?.type));
+        if (!words.has('static') || !words.has('asterisk')) return [];
+        const path = splitType(plain(named(child).filter((part) => part.type !== 'asterisk').at(-1)?.text ?? ''))[1];
+        return path ? [path] : [];
+      })
+    : [...root.descendantsOfType('using_directive')].flatMap((child) => {
+        const words = new Set(child.children.map((part) => part?.type));
+        if (!words.has('static') || child.childForFieldName('name')) return [];
+        const path = plain(named(child).filter((part) => part.type !== 'asterisk').at(-1)?.text ?? '').replace(/<.*/s, '');
+        const imported = path.slice(path.lastIndexOf('.') + 1);
+        return imported ? [imported] : [];
+      }));
 
   const use = (path: string, calls?: number, bare?: true, beside: string[] = []): void => {
     const [name = '', ...steps] = path.split(' ');
@@ -386,6 +402,12 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     }
     return undefined;
   };
+  /** A bare name that a static wildcard import may bring from each of its classes. */
+  const wild = (name: string, calls?: number): void => {
+    if (!staticStars.length || own.has(name) || locals.has(name) || info.imports.some((item) => item.local === name)) return;
+    if (scopes.some((scope) => scope.open || scope.fields.has(name) || scope.fields.has(`${name}()`))) return;
+    for (const item of staticStars) use(`${item}.${name}`, calls);
+  };
   /** The type a path names, when nothing of that name is declared here. */
   const typeAt = (node: Node): string | null => {
     const path = plain(node.text);
@@ -423,6 +445,15 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
         const object = called?.childForFieldName(java ? 'object' : 'expression');
         const method = `${(name?.type === 'generic_name' ? named(name)[0] : name)?.text}()`;
         if (!/^(method_invocation|member_access_expression|identifier)$/.test(called?.type ?? '')) return null;
+        if (java && name?.text === 'verify') {
+          const imported = object?.type === 'identifier'
+            ? object.text === 'Mockito' && lookup('Mockito') === undefined
+              && info.imports.some((item) => item.local === 'Mockito' && item.imported === 'Mockito' && item.from === 'org.mockito')
+            : !object && !locals.has('verify') && !scopes.some((scope) => scope.fields.has('verify') || scope.fields.has('verify()'))
+              && info.imports.some((item) => item.from === 'org.mockito'
+                && ((item.local === 'verify' && item.imported === 'Mockito.verify') || (item.local === '*' && item.imported === 'Mockito')));
+          if (imported) return typeOf(named(node.childForFieldName('arguments'))[0]);
+        }
         return object && object.text !== 'this' ? step(object, method) : ((object ? scopes[0]?.fields.get(method)?.type : lookup(method)) ?? null);
       }
       case 'await_expression': {
@@ -468,6 +499,44 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       ? node.type === 'type_identifier' || node.type === 'scoped_type_identifier'
       : (node.type === 'identifier' || node.type === 'qualified_name' || node.type === 'generic_name') &&
         (/^(base_list|type_argument_list|nullable_type|array_type|type_parameter_constraint|union_case_list)$/.test(parent.type) || [...field(parent, 'type'), ...field(parent, 'returns')].some((type) => type.id === node.id));
+  const NAMES = new Set([
+    'annotation', 'marker_annotation', 'attribute',
+    'annotation_type_element_declaration', 'class_declaration', 'compact_constructor_declaration', 'constructor_declaration',
+    'delegate_declaration', 'enum_constant', 'enum_declaration', 'enum_member_declaration', 'event_declaration',
+    'event_field_declaration', 'file_scoped_namespace_declaration', 'indexer_declaration', 'interface_declaration',
+    'local_function_statement', 'method_declaration', 'namespace_declaration', 'property_declaration', 'record_declaration',
+    'struct_declaration', 'type_parameter', 'union_declaration', 'variable_declarator',
+  ]);
+  const DECLARES = new Set([
+    'catch_formal_parameter', 'declaration_expression', 'declaration_pattern', 'formal_parameter', 'parameter', 'spread_parameter',
+  ]);
+  /** Whether this identifier writes a name of the program instead of using one. */
+  const writes = (node: Node, parent: Node): boolean => {
+    const at = (name: string): boolean => parent.childForFieldName(name)?.id === node.id;
+    if ((NAMES.has(parent.type) && at('name')) || (DECLARES.has(parent.type) && (at('name') || named(parent).length === 1))) return true;
+    if (parent.type === 'labeled_statement' || /^(break|continue|goto)_statement$/.test(parent.type)) return true;
+    if (parent.type === 'instanceof_expression' && at('name')) return true;
+    if (parent.type === 'argument' && at('name')) return true;
+    if (parent.type === 'element_value_pair' && at('key')) return true;
+    if (parent.type === 'assignment_expression' && at('left') && parent.parent?.type === 'initializer_expression') return true;
+    // `new { Max = 1 }`, `order with { Max = 1 }`, `order is { Max: 1 }`, `[Limit(Max = 1)]`: a member of that. `new { Max }` reads it.
+    if (/^(anonymous_object_creation_expression|with_initializer|subpattern|attribute_argument)$/.test(parent.type) && /^[=:]$/.test(node.nextSibling?.type ?? '')) return true;
+    // Of an enum it is a constant of what the `switch` is on.
+    if (parent.type === 'switch_label') return true;
+    return parent.type === 'ERROR';
+  };
+  /** Whether this identifier is a qualifier or member name that another branch already reads. */
+  const elsewhere = (node: Node, parent: Node): boolean => {
+    const at = (name: string): boolean => parent.childForFieldName(name)?.id === node.id;
+    if (parent.type === 'method_invocation' && at('name')) return true;
+    if (parent.type === 'invocation_expression' && at('function')) return true;
+    if (parent.type === 'field_access' && at('field')) return true;
+    if (parent.type === 'member_access_expression' && at('name')) return true;
+    if (parent.type === 'member_binding_expression' && at('name')) return true;
+    if (parent.type === 'generic_name' || parent.type === 'qualified_name' || parent.type === 'alias_qualified_name') return true;
+    if (parent.type === 'method_reference') return named(parent).at(-1)?.id === node.id;
+    return false;
+  };
   /**
    * Java: `check(order)`, `this.check(order)` and `super.check(order)` on a class of this file, which has it from the one
    * it is made on. Told only when that is the one place it can come from: one of the classes around the place has one
@@ -494,9 +563,16 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       if (type) use(type);
       if (node.type !== 'generic_name') return;
     }
+    if (!java && node.type === 'qualified_name' && parent.type === 'is_expression' && parent.childForFieldName('right')?.id === node.id) {
+      // `x is Kind.Done` is parsed as a type name even when it names a constant; only follow an unshadowed type.
+      const qualifier = node.childForFieldName('qualifier');
+      const name = node.childForFieldName('name');
+      if (qualifier && name?.type === 'identifier' && typeAt(qualifier)) member(qualifier, name.text);
+    }
     if (!java && node.type === 'identifier' && (parent.type === 'constant_pattern' || (/^(is|as)_expression$/.test(parent.type) && parent.childForFieldName('right')?.id === node.id))) {
       // A name declared here (e.g. `const int Folder = 1;`) is a constant, not a type.
       const type = typeAt(node);
+      if (parent.type === 'constant_pattern') wild(node.text);
       if (type) use(type);
       return;
     }
@@ -514,8 +590,13 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       else {
         // `max(1)` of a static import, unless a method of that name can be there without one.
         if (!object && info.imports.some((item) => item.local === name) && !scopes.some((scope) => scope.open) && !info.symbols.some((symbol) => symbol.name.endsWith(`.${name}`))) use(name, calls);
+        if (!object && !info.imports.some((item) => item.local === name)) wild(name, calls);
         if (java && name) fromAbove(name, aside, calls);
       }
+    } else if (!java && node.type === 'invocation_expression') {
+      const called = node.childForFieldName('function');
+      const name = called?.type === 'identifier' ? called : called?.type === 'generic_name' ? named(called).find((child) => child.type === 'identifier') : null;
+      if (name) wild(name.text, argumentsOf(node));
     } else if (node.type === 'method_reference') {
       const [object, name] = named(node);
       if (object?.type === 'identifier') {
@@ -541,6 +622,11 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
         use(`${type}.${type.slice(type.lastIndexOf('.') + 1)}`, argumentsOf(node));
         for (const item of named(node.childForFieldName('initializer'))) if (item.type === 'assignment_expression' && item.childForFieldName('left')?.type === 'identifier') use(`${type}.${item.childForFieldName('left')?.text}`);
       }
+    } else if (staticStars.length && node.type === 'identifier' && !writes(node, parent) && !elsewhere(node, parent)) {
+      const qualifier = (parent.type === 'field_access' && parent.childForFieldName('object')?.id === node.id)
+        || (parent.type === 'member_access_expression' && parent.childForFieldName('expression')?.id === node.id)
+        || (parent.type === 'method_invocation' && parent.childForFieldName('object')?.id === node.id);
+      if (!(qualifier && typeAt(node))) wild(node.text);
     }
     for (const child of named(node)) {
       const body = node.type === 'object_creation_expression' && child.type === 'class_body';

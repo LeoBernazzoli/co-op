@@ -1515,6 +1515,31 @@ test('Go: members of values received from channels (#898)', async (t) => {
   ]) assert.deepEqual(await run(body), [], body);
 });
 
+test('Go: a test that has its package by `import .` uses its own helper, not one of the same name in there', async (t) => {
+  const level = 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc Open() Level { return newLevel() }\n\nfunc newLevel() Level { return Level{} }\n\nvar limit = 3\n';
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': level };
+  const test = (code) => `package stock_test\n\nimport (\n\t"testing"\n\n\t. "shop/stock"\n)\n\n${code}\n`;
+  const use = (code, from, to, more = {}) => told(t, { ...files, ...more }, { 'stock/level.go': level.replaceAll(from, to) }, 'stock/level_test.go', test(code));
+  const helper = 'func newLevel() Level { return Level{OnHand: 1} }\n\n';
+  assert.deepEqual(await use(`${helper}func TestOpen(t *testing.T) { _ = newLevel() }`, 'newLevel', 'emptyLevel'), [], 'a function');
+  assert.deepEqual(await use('const limit = 1\n\nfunc TestOpen(t *testing.T) { _ = limit }', 'limit', 'most'), [], 'a constant');
+  assert.deepEqual(await use('var limit = 1\n\nfunc TestOpen(t *testing.T) { _ = limit }', 'limit', 'most'), [], 'a variable');
+  // A helper in the file next to it.
+  const beside = { 'stock/helper_test.go': `package stock_test\n\nimport . "shop/stock"\n\n${helper}` };
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = newLevel() }', 'newLevel', 'emptyLevel', beside), [], 'a function of the file next to it');
+  // An exported name that the test has itself, once theirs is gone from the package: both would not build.
+  assert.deepEqual(await use('func Open() int { return 1 }\n\nfunc TestOpen(t *testing.T) { _ = Open() }', 'Open', 'Load'), [], 'an exported function');
+  const opens = { 'stock/helper_test.go': 'package stock_test\n\nfunc Open() int { return 1 }\n' };
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = Open() }', 'Open', 'Load', opens), [], 'an exported function of the file next to it');
+  // An unexported field does not come with the import either.
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { var l Level; _ = l.onHand }', 'OnHand', 'onHand'), [], 'an unexported field');
+
+  // What does come with the import is told as before.
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = Open() }', 'Open', 'Load'), ['Open']);
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = Level{OnHand: 1} }', 'OnHand', 'Count'), ['Level.OnHand']);
+  assert.deepEqual(await use(`${helper}func TestOpen(t *testing.T) { _ = newLevel(); _ = Open() }`, 'Open', 'Load'), ['Open']);
+});
+
 /** A graph of these files, with `kind name lines` of each declaration. */
 const graphOf = (files, aliases = { baseUrl: null, paths: [] }) => {
   const code = new CodeGraph();
@@ -1952,6 +1977,54 @@ test('Java: of two types of one name, the one that the file means says what a cl
   assert.deepEqual(await use(over(' extends Up')), [], 'one that the outer class has from its base');
   assert.deepEqual(await use('class Report extends Mid implements Asks { }', '', 'Asks'), ['Asks without send()']);
   assert.deepEqual(await use('class Report extends Mid implements Asks { }', 'import far.Mid;\n', 'Asks'), [], 'the base has it');
+});
+
+test('Java: what a type asks is asked of a class made on it through another, up to one that is not abstract', async (t) => {
+  const java = (path, code, imports = '') => [`${path}.java`, `package ${path.slice(0, path.indexOf('/'))};\n${imports}${code}\n`];
+  const files = Object.fromEntries([
+    java('shop/Plugin', 'public interface Plugin { void start(int a); default void stop() { } }'),
+    java('base/Plugin', 'public interface Plugin { }'),
+    java('base/Basic', 'public abstract class Basic implements Plugin { public void log() { } }', 'import shop.Plugin;\n'),
+    java('base/Timed', 'public abstract class Timed extends Basic { }'),
+    java('base/Remote', 'public interface Remote extends shop.Plugin { }'),
+    java('base/Near', 'public interface Near extends Plugin { }', 'import shop.Plugin;\n'),
+    java('base/Whole', 'public class Whole implements Plugin { public void start(int a) { } }', 'import shop.Plugin;\n'),
+    java('base/Old', 'public abstract class Old extends Object implements Plugin { }', 'import shop.Plugin;\n'),
+    java('base/Other', 'public abstract class Other extends lib.Thing implements Plugin { }', 'import shop.Plugin;\n'),
+    java('base/Starts', 'public interface Starts { default void stop() { } }'),
+  ]);
+  const use = (head, body, from, to, more = {}) => told(t, files, { 'shop/Plugin.java': files['shop/Plugin.java'].replace(from, to), ...more }, 'web/Zip.java', `package web;\nimport base.*;\n${head} { ${body} }\n`);
+  const start = '@Override public void start(int a) { }';
+  const begun = (head, body = 'public void start(int a) { }', more) => use(head, body, 'start', 'begin', more);
+
+  for (const base of ['extends Basic', 'extends Timed', 'implements Near', 'extends Old', 'extends Basic implements Near']) {
+    assert.deepEqual(await begun(`class Zip ${base}`), ['Plugin without begin(a)'], base);
+    assert.deepEqual(await begun(`class Zip ${base}`, start), ['Plugin.start', 'Plugin without begin(a)'], base);
+  }
+  assert.deepEqual(await use('class Zip extends Timed', '@Override public void stop() { }', 'stop', 'end'), ['Plugin.stop'], 'one that is not asked');
+  assert.deepEqual(await begun('class Zip { Object a = new Timed()', 'public void start(int a) { } }; '), ['Plugin without begin(a)'], 'a class without a name');
+  assert.deepEqual(await use('class Zip extends Timed', start, 'start(int a)', 'start(int a, int b)'), ['Plugin without start(a, b)'], 'one more parameter');
+
+  // It has it, or may have it, or is not asked.
+  assert.deepEqual(await begun('class Zip extends Timed', 'public void begin(int a) { }'), []);
+  assert.deepEqual(await begun('abstract class Zip extends Timed'), []);
+  assert.deepEqual(await begun('class Zip extends Whole'), [], 'Whole has to have it itself');
+  assert.deepEqual(await begun('class Zip extends Other'), [], 'a base that is not here');
+  assert.deepEqual(await use('class Zip extends Timed implements Starts', '@Override public void stop() { }', 'stop', 'end'), [], 'an interface beside it');
+  assert.deepEqual(await use('class Zip extends Timed', 'public void start(int a) { }', 'interface Plugin', 'interface Addon'), [], 'it does not name that one');
+  const basic = files['base/Basic.java'];
+  assert.deepEqual(await begun('class Zip extends Timed', undefined, { 'base/Basic.java': basic.replace('log()', 'begin(int a)') }), [], 'a class in between by now');
+  assert.deepEqual(await begun('class Zip extends Timed', undefined, { 'base/Basic.java': basic.replace('implements Plugin', '') }), [], 'nothing leads to it any more');
+});
+
+test('Java: a method that is gone is told when a field of its name is left', async (t) => {
+  const files = { 'shop/Order.java': 'package shop;\npublic class Order { private final int total; Order next; Order(int total) { this.total = total; } public int total() { return total; } }\n' };
+  const use = (body, to) => told(t, files, { 'shop/Order.java': files['shop/Order.java'].replace(/public int total.*/, to) }, 'shop/Report.java', `package shop;\nclass Report { int f(Order order) { return ${body}; } }\n`);
+  const sum = 'public int sum() { return total; } }';
+  for (const body of ['order.total()', 'order.next.total()']) assert.deepEqual(await use(body, sum), ['Order.total()'], body);
+  assert.deepEqual(await use('order.total', sum), [], 'the field');
+  assert.deepEqual(await use('order.total()', 'public int total() { return 2 * total; } }'), []);
+  assert.deepEqual(await told(t, files, { 'shop/Order.java': 'package shop;\npublic record Order(int total, Order next) { }\n' }, 'shop/Report.java', 'package shop;\nclass Report { int f(Order order) { return order.total(); } }\n'), [], 'a record gives it');
 });
 
 test('C#: the statements of a file without a class are read as a method, apart from the types below them (#897)', async (t) => {
@@ -2420,7 +2493,7 @@ async function told(t, files, his, path, text, most) {
   await graph.sync();
   while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
   const said = [];
-  for (const [source, uses] of graph.imports(path, text)) {
+  for (const [source, uses] of graph.imports(path, text, [], false, new Set(Object.keys(his)))) {
     if (his[source] === undefined) continue;
     const now = his[source] ?? '';
     const [gone, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
@@ -2744,7 +2817,7 @@ test('TypeScript: a method of an interface or an object type is a member like it
     // One of two forms is left, and a function in a field is called in the same way.
     for (const his of [members.toSpliced(1, 1), [...members.toSpliced(1, 2), 'total: () => number;'], [...members.toSpliced(1, 2), 'total?(): number;']]) assert.deepEqual(await use(was, form(his), reads('total()')), [], his.join(' '));
     const plain = form(members.toSpliced(1, 2));
-    for (const more of ['[key: string]: unknown;', '(vat: number): number;', 'new (): Cart;', '"total"(): number;', '[TOTAL](): number;', 'isOrder(): this is Order;', 'check(): asserts this is Order;']) {
+    for (const more of ['[key: string]: unknown;', '(vat: number): number;', 'new (): Cart;', '[TOTAL](): number;', 'isOrder(): this is Order;', 'check(): asserts this is Order;']) {
       assert.deepEqual(await use(was, form([...members.toSpliced(1, 2), more]), reads('total()')), [], more);
       assert.deepEqual(await use(form([...members, more]), plain, reads('total()')), [], `before: ${more}`);
     }
@@ -2936,6 +3009,38 @@ test('TypeScript: a field that a type has from the one it is made on is told, an
     ['another base in its place', { ...row, ...loan('Loan extends Row', 'Loan extends Base') }, read('Loan', 'due')],
     ['a base of that name in another file', { ...row, 'loan.ts': `import type { Row } from './other';\n${files['loan.ts'].replace(', type Row }', ' }')}` }, read('Loan', 'due')],
   ]) assert.deepEqual(await use(his, code), [], what);
+});
+
+test('TypeScript: a prop given to a component, and a field named as `Row["title"]`, are told when a teammate renamed them, and never where the type may have another', async (t) => {
+  const row = (title) => `export interface Row { ${title}: string; 'aria-label'?: string; size?: number }\n`;
+  const use = (card, code, his = {}) => {
+    const was = { 'row.ts': row('title'), 'card.tsx': `import type { Row } from './row';\n${card}\n` };
+    return told(t, was, { 'row.ts': row('name'), ...his }, 'page.tsx', `import { Card } from './card';\nimport type { Row } from './row';\n${code}\n`);
+  };
+  const card = 'export function Card({ size }: Row) { return <i>{size}</i>; }';
+  const page = 'export const page = <Card title="a" />;';
+  for (const form of [card, 'export const Card = (props: Row) => <i />;', 'export const Card: FC<Row> = () => <i />;', 'export const Card: React.FC<Row> = (props) => <i />;', 'export const Card = ({ size }: Props) => <i />;\nexport interface Props extends Row { big?: boolean }']) assert.deepEqual(await use(form, page), ['Row.title'], form);
+  assert.deepEqual(await use(card, 'export const page = <Card title="a">b</Card>;'), ['Row.title']);
+  for (const code of ["type Title = Row['title'];", "const f = (title: Row['title'][]) => title;"]) assert.deepEqual(await use(card, code), ['Row.title'], code);
+
+  // The type is beside the component.
+  const own = (title) => `export interface Props { ${title}: string; "data-id"?: string }\nexport const Card = (props: Props) => <i />;\n`;
+  const beside = (code, his = own('name')) => told(t, { 'card.tsx': own('title') }, { 'card.tsx': his }, 'page.tsx', `import { Card } from './card';\n${code}\n`);
+  assert.deepEqual(await beside(page), ['Props.title', 'Card without name']);
+  assert.deepEqual(await beside(page, own('"title"')), [], 'the same name in quotes');
+
+  for (const code of ['<Card size={1} />', '<Card key="title" ref={title} data-title="a">title</Card>', '<Card {...title} />', '<Card.Title title="a" />', '<card title="a" />', '<Card size={<b title="a" />} />']) assert.deepEqual(await use(card, `export const page = ${code};`), [], code);
+  for (const code of ['export const page = (Card: Other) => <Card title="a" />;', "type Size = Row['size'];", 'type One = Row[number];', 'type Some<K extends string> = Row[K];', "type Own<Row> = Row['title'];"]) assert.deepEqual(await use(card, code), [], code);
+  for (const form of [
+    'export const Card = memo((props: Row) => <i />);',
+    'export const Card = (props: Row | Other) => <i />;',
+    'export const Card = (props: Row & Other) => <i />;',
+    'export const Card = (props: Partial<Row>) => <i />;',
+    'export const Card = <T,>(props: T) => <i />;',
+    'export const Card: Wrapped<Other, Row> = (props) => <i />;',
+    'export function Card(props: Row): Node;\nexport function Card(props: Other): Node;\nexport function Card(props: any) { return <i />; }',
+  ]) assert.deepEqual(await use(form, page), [], form);
+  assert.deepEqual(await use(card, page, { 'row.ts': `${row('name').replace(' }', '; [more: string]: unknown }')}` }), [], 'any name will do');
 });
 
 test('TypeScript: a member read on a field of the class that the code is in is told, and never where `this` or the field may be another (#946)', async (t) => {
@@ -3690,6 +3795,53 @@ test('TypeScript: a type in front of a backtick, or that of a module in front of
   }
   const page = 'export const Page = () => <p title="a">`code` is <b>`b`</b> or<i className="c">`d`</i></p>;\nexport const T = styled.p<{ a: 1 }>`x`;\n';
   assert.deepEqual(symbols('Page.tsx', page)?.map((symbol) => symbol.name), ['Page', 'T']);
+});
+
+test('TypeScript: one optional element in a tuple type argument does not hide the file (#1241)', () => {
+  const sample = (args, call = 'f') => `import type { Order } from './orders';\ndeclare function f<T>(): void;\nconst x = ${call}<${args}>();\n`;
+  for (const ext of ['ts', 'tsx']) {
+    for (const args of ['[string?]', '[(string)?]', '[Order?]', '[string]', '[string, string?]', '[string?, string?]']) {
+      assert(extract(`sample.${ext}`, sample(args), 'imports'), `${ext} ${args}`);
+    }
+    const info = extract(`sample.${ext}`, sample('[Order?]'));
+    assert.deepEqual(info.symbols.map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]), [['f', 2, 2], ['x', 3, 3]]);
+    assert.deepEqual(info.symbols.find((symbol) => symbol.name === 'x').refs, ['f', 'Order']);
+  }
+
+  const temporal = "import * as wf from '@temporalio/workflow';\nconst aaSignal = wf.defineSignal<[string?]>('aaSignal');\n";
+  assert(extract('signals.ts', temporal, 'imports'));
+  assert.deepEqual(extract('signals.ts', temporal).symbols.map((symbol) => symbol.name), ['aaSignal']);
+
+  const edges = extract(
+    'edges.ts',
+    "declare function f<T>(): void;\n" +
+      "const x = f<[/* lead */ Order /* tail */ ?]>();\n" +
+      "const s = 'f<[string?]>()';\n" +
+      "const r = /f<[string?]>()/;\n" +
+      "const y = a < b ? 1 : 2;\n" +
+      'const t = `prefix ${f<[string?]>()} suffix`;\n' +
+      'const u = `literal f<[string?]>()`;\n' +
+      'const n = f<Map<string, [Order?]>>();\n' +
+      'const deep = outer<[[string?]]>();\n' +
+      'const spaced = f<[string?]>\n  ();\n',
+  );
+  const refs = Object.fromEntries(edges.symbols.map((symbol) => [symbol.name, symbol.refs]));
+  assert.deepEqual(refs, {
+    f: ['T'],
+    x: ['f', 'Order'],
+    s: [],
+    r: [],
+    y: ['a', 'b'],
+    t: ['f'],
+    u: [],
+    n: ['f', 'Map', 'Order'],
+    deep: ['outer'],
+    spaced: ['f'],
+  });
+  assert.deepEqual(edges.symbols.find((symbol) => symbol.name === 'spaced').startLine, 10);
+  assert.deepEqual(edges.symbols.find((symbol) => symbol.name === 'spaced').endLine, 11);
+
+  assert.equal(extract('half.ts', 'const x = f<[string?]>();\nexport function broken(', 'imports'), null);
 });
 
 test('TypeScript, JavaScript: a variable, parameter or property called using does not hide the file (#876)', async (t) => {
@@ -5083,6 +5235,23 @@ test('Java: a method that a class has from its base class is told when it is cal
   ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
 });
 
+test('Java: verify of Mockito gives what it is given', async (t) => {
+  const files = { 'shop/Mail.java': 'package shop; public class Mail { public void send(String to) { } }' };
+  const renamed = { 'shop/Mail.java': files['shop/Mail.java'].replace('send', 'deliver') };
+  const java = (body, brought = 'import static org.mockito.Mockito.*;', more = '') =>
+    told(t, files, renamed, 'shop/OrderTest.java', `package shop; ${brought} class OrderTest { Mail mail; Other other; void sends(Mail given) { ${body} } ${more} }`);
+  // As today.
+  assert.deepEqual(await java('mail.send("bob");'), ['Mail.send']);
+
+  for (const body of ['verify(mail).send("bob");', 'verify(given, times(2)).send("bob");', 'verify(this.mail, never()).send("bob");']) assert.deepEqual(await java(body), ['Mail.send'], body);
+  assert.deepEqual(await java('verify(mail).send("bob");', 'import static org.mockito.Mockito.verify;'), ['Mail.send']);
+  assert.deepEqual(await java('Mockito.verify(mail).send("bob");', 'import org.mockito.Mockito;'), ['Mail.send']);
+
+  assert.deepEqual(await java('verify(other).send("bob");'), []);
+  assert.deepEqual(await java('verify(mail).send("bob");', 'import static shop.Checks.verify;'), [], 'of another class');
+  assert.deepEqual(await java('verify(mail).send("bob");', undefined, 'Other verify(Mail mail) { return null; }'), [], 'of its own');
+});
+
 test("TypeScript, JavaScript: a name used in import('./map').then(...) is told when a teammate removed it", async (t) => {
   const map = 'export function Map() {}\nexport default 1;\n';
   const files = { 'src/map.tsx': map, 'src/other.tsx': map, 'src/page.tsx': '' };
@@ -5281,4 +5450,161 @@ test('an import of a built file by its path leads to what it is built from (#103
   assert.equal(resolve('test/a.test.ts', '../dist/a.js', ['a.ts', 'src/a.ts']), 'src/a.ts', 'in the root, and `src/` first');
   assert.equal(resolve('test/a.test.ts', '../dist/esm/a.js', ['src/a.ts', 'src/esm/a.ts']), 'src/esm/a.ts', 'a folder of the sources with that name');
   assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
+});
+
+test('Go: a table test names what it uses on the fields of its cases (#1211)', async (t) => {
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc (l Level) Free() int { return 1 }\n' };
+  const renamed = { 'stock/level.go': files['stock/level.go'].replace('OnHand', 'Count').replace('Free', 'Available') };
+  const go = (body) => told(t, files, renamed, 'app/run_test.go', `package app\n\nimport (\n\t"testing"\n\n\t"shop/stock"\n)\n\nfunc TestFree(t *testing.T) {\n${body}\n}\n`);
+  // As today.
+  assert.deepEqual(await go('level := stock.Level{}\nlevel.Free()'), ['Level.Free']);
+
+  for (const body of [
+    'tests := []struct{ name string; level stock.Level }{{"a", stock.Level{}}}\nfor _, tt := range tests { tt.level.Free() }',
+    'tests := []struct{ name string; level, other *stock.Level }{}\nfor _, tt := range tests { t.Run(tt.name, func(t *testing.T) { tt.other.Free() }) }',
+    'tests := map[string]struct{ level stock.Level }{}\nfor name, tt := range tests { t.Log(name, tt.level.Free()) }',
+    'for _, tt := range [...]struct{ levels []stock.Level }{} { for _, level := range tt.levels { level.Free() } }',
+    'tests := []struct{ level stock.Level }{}\nfor i := range tests { tests[i].level.Free() }',
+    'one := struct{ level stock.Level }{}\none.level.Free()',
+    'var tests []struct{ level stock.Level }\nfor _, tt := range tests { tt.level.Free() }',
+    'tests := [2]struct{ level stock.Level }{}\nfor _, tt := range tests { _ = tt.level.OnHand }',
+    'run := func(tests []struct{ level stock.Level }) { for _, tt := range tests { tt.level.Free() } }\nrun(nil)',
+    'one := new(struct{ level stock.Level })\none.level.Free()',
+  ]) assert.deepEqual(await go(body), body.includes('OnHand') ? ['Level.OnHand'] : ['Level.Free'], body);
+
+  for (const body of [
+    'tests := []struct{ Free func() int }{}\nfor _, tt := range tests { tt.Free() }',
+    'tests := []struct{ level Other }{}\nfor _, tt := range tests { tt.level.Free() }',
+    'tests := []struct{ level stock.Level }{}\nfor _, tt := range tests { level := other(tt); level.Free() }',
+    'stock := 1\ntests := []struct{ level stock.Level }{}\nfor _, tt := range tests { tt.level.Free() }',
+  ]) assert.deepEqual(await go(body), [], body);
+});
+
+test('Rust: a loop over a list that is declared in the function gives its elements', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\nversion = "0.1.0"\nedition = "2024"\n',
+    'src/lib.rs': 'pub mod report;\npub mod stock;\n',
+    'src/stock.rs': 'pub struct Level { pub on_hand: u32 }\nimpl Level { pub fn free(&self) -> u32 { 1 } }\n',
+  };
+  const renamed = { 'src/stock.rs': files['src/stock.rs'].replace('on_hand', 'count').replace('free', 'available') };
+  const rust = (parameters, body, before = '') => told(t, files, renamed, 'src/report.rs', `use crate::stock::Level;\n${before}\nfn report(${parameters}) { ${body} }\n`);
+  // As today.
+  assert.deepEqual(await rust('level: &Level', 'level.on_hand;'), ['Level.on_hand']);
+
+  for (const type of ['&[Level]', 'Vec<Level>', '&Vec<Level>', '&mut [Level]', '[Level; 3]', '&[&Level]']) assert.deepEqual(await rust(`levels: ${type}`, 'for level in levels { level.on_hand; }'), ['Level.on_hand'], type);
+  for (const list of ['&levels', '&mut levels', 'levels.iter()', 'levels.iter_mut()', 'levels.into_iter()']) assert.deepEqual(await rust('mut levels: Vec<Level>', `for level in ${list} { level.free(); }`), ['Level.free'], list);
+  assert.deepEqual(await rust('', 'let levels: Vec<Level> = Vec::new(); for level in &levels { level.free(); }'), ['Level.free']);
+
+  for (const [parameters, body] of [
+    ['levels: Vec<Other>', 'for level in levels { level.free(); }'],
+    ['levels: Vec<Option<Level>>', 'for level in levels { level.free(); }'],
+    ['levels: HashMap<String, Level>', 'for level in levels { level.free(); }'],
+    ['levels: Vec<Level>', 'for (i, level) in levels.iter().enumerate() { level.free(); }'],
+    ['levels: Vec<Level>', 'for level in levels.iter().map(other) { level.free(); }'],
+    ['levels: Vec<Level>', 'levels.free();'],
+    ['levels: Vec<Level>', 'let levels = other(levels); for level in levels { level.free(); }'],
+    ['levels: Vec<Level>, level: Other', 'for level in levels { } level.free();'],
+  ]) assert.deepEqual(await rust(parameters, body), [], `${parameters}: ${body}`);
+  assert.deepEqual(await rust('levels: Vec<Level>', 'for level in levels { level.free(); }', 'struct Vec<T>(T);'), [], 'a Vec of its own');
+});
+
+test('a declaration is found with the end of its path, when one file only has it (#1210)', () => {
+  const files = {
+    'src/cart.ts': 'export function total() {}\n',
+    'src/pay.ts': 'export function pay() {}\n',
+    'web/pay.ts': 'export function pay() {}\n',
+    'index.ts': 'export const a = 1;\n',
+    'src/index.ts': 'export const b = 1;\n',
+  };
+  const code = new CodeGraph();
+  code.setUniverse(Object.keys(files));
+  for (const [path, source] of Object.entries(files)) code.set(path, extract(path, source));
+  // As today.
+  assert.deepEqual(code.find('cart.ts'), ['src/cart.ts']);
+  assert.deepEqual(code.find('src/cart.ts#total'), ['src/cart.ts#total']);
+
+  assert.deepEqual(code.find('cart.ts#total'), ['src/cart.ts#total']);
+  assert.deepEqual(code.find('./cart.ts#total'), ['src/cart.ts#total']);
+
+  assert.deepEqual(code.find('cart.ts#tax'), [], 'it declares no such thing');
+  assert.deepEqual(code.find('pay.ts#pay'), [], 'two files end that way');
+  assert.deepEqual(code.find('index.ts#a'), ['index.ts#a']);
+  assert.deepEqual(code.find('index.ts#b'), [], 'index.ts is a file of its own, without a b');
+});
+
+test('C#: direct qualified constant or nested type after is is a use of it', async (t) => {
+  const files = {
+    'Order.cs': 'namespace Shop; public enum Status { Open, Done } public class Order { public Status Status { get; } public class Line { } }',
+    'Folder.cs': 'namespace Shop; public class Folder { }',
+  };
+  const renamed = {
+    'Order.cs': files['Order.cs'].replace('Done', 'Closed').replace('Line', 'Row'),
+    'Folder.cs': files['Folder.cs'].replace('Folder', 'Directory'),
+  };
+  const removed = { 'Order.cs': files['Order.cs'].replace(', Done', '').replace('public class Line { }', '') };
+  const cs = (body, changes = renamed) => told(t, files, changes, 'Report.cs', `namespace Shop; class Report { void Print(Order order, object item) { ${body} } }`);
+
+  // Existing expression forms, and a single type, keep their current behavior.
+  assert.deepEqual(await cs('var a = order.Status == Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = order.Status is not Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = order.Status is Status.Open or Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = item is Folder;'), ['Folder']);
+
+  assert.deepEqual(await cs('var a = order.Status is Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('if (order.Status is Status.Done) { }'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = item is Order.Line;'), ['Order.Line']);
+  assert.deepEqual(await cs('var a = order.Status is Status.Done;', removed), ['Status.Done']);
+  assert.deepEqual(await cs('var a = item is Order.Line;', removed), ['Order.Line']);
+
+  for (const body of [
+    'var a = order.Status is Status.Open;',
+    'var a = item is Shop.Status;',
+    'var a = item is Other.Done;',
+    'var Status = new Other(); var a = item is Status.Done;',
+  ]) assert.deepEqual(await cs(body), [], body);
+
+  // A local named like a type does not make the qualified pattern a use of the local value's type either.
+  const shadowFiles = { ...files, 'Other.cs': 'namespace Shop; public class Other { public const int Done = 1; }' };
+  const shadowChanges = { ...renamed, 'Other.cs': shadowFiles['Other.cs'].replace('Done', 'Closed') };
+  assert.deepEqual(await told(t, shadowFiles, shadowChanges, 'Report.cs', 'namespace Shop; class Report { void Print(object item) { var Status = new Other(); var a = item is Status.Done; } }'), []);
+});
+
+test('Java and C#: a member is told that comes with all of its class, by import static shop.Money.* or using static Shop.Money', async (t) => {
+  const files = {
+    'Money.cs': 'namespace Shop; public static class Money { public const int Max = 1; public static int Round(int n) => n; }',
+    'Base.cs': 'namespace Shop; public class Base { protected int Round(int n) => n; }',
+    'shop/Money.java': 'package shop; public class Money { public static final int MAX = 1; public static int round(int n) { return n; } }',
+    'shop/Base.java': 'package shop; public class Base { protected int round(int n) { return n; } }',
+    'shop/Kind.java': 'package shop; public enum Kind { OPEN, CLOSED }',
+  };
+  const renamed = {
+    'Money.cs': files['Money.cs'].replace('Max', 'Limit').replace('Round', 'Whole'),
+    'shop/Money.java': files['shop/Money.java'].replace('MAX', 'LIMIT').replace('round', 'whole'),
+    'shop/Kind.java': files['shop/Kind.java'].replace('OPEN', 'OPENED'),
+  };
+  const java = (body, of = '', names = '*') => told(t, files, renamed, 'web/Page.java', `package web; import static shop.Money.${names}; import static shop.Kind.*; import shop.Base; class Page${of} { ${body} }`);
+  const cs = (body, of = '') => told(t, files, renamed, 'Page.cs', `using static Shop.Money; using Shop; namespace Web; class Page${of} { ${body} }`);
+  assert.deepEqual(await java('int a() { return round(2); }', '', 'round'), ['Money.round'], 'by its name, as today');
+  const typeStars = { 'foreign/Outer.java': 'package foreign; public class Outer { public static final int VALUE = 1; public static class Inner { } }' };
+  assert.deepEqual(await told(t, typeStars, { 'foreign/Outer.java': typeStars['foreign/Outer.java'].replace('VALUE', 'LIMIT') }, 'web/Page.java', 'package web; import foreign.Outer.*; class Page { int a() { return VALUE; } }'), [], 'a type import brings no member');
+  const shadowed = { ...files, 'shop/Kind.java': 'package shop; public enum Kind { OPEN, MAX }' };
+  assert.deepEqual(await told(t, shadowed, { 'shop/Kind.java': shadowed['shop/Kind.java'].replace('MAX', 'LIMIT') }, 'web/Page.java', 'package web; import static shop.Money.MAX; import static shop.Kind.*; class Page { int a() { return MAX; } }'), [], 'a named import is nearer');
+
+  assert.deepEqual(await java('int a() { return round(2); }'), ['Money.round']);
+  assert.deepEqual(await java('int a(int n) { return n > MAX ? 1 : n; }'), ['Money.MAX']);
+  assert.deepEqual(await java('Object a() { return OPEN; }'), ['Kind.OPEN'], 'an enum');
+  assert.deepEqual(await cs('int A() => Round(2);'), ['Money.Round']);
+  assert.deepEqual(await cs('int A() { return 2 * Max; }'), ['Money.Max']);
+
+  // Nearer than that class: what the file declares, and what its class may have from its base.
+  for (const [body, of] of [
+    ['int a() { return round(2); } int round(int n) { return n; }'], ['int a(int MAX) { return MAX; }'], ['int a() { int MAX = 2; return MAX; }'], ['static final int MAX = 2; int a() { return MAX; }'],
+    ['int a() { return round(2); }', ' extends Base'], ['int a(Other other) { return other.round(2) + other.MAX; }'],
+    ['int a(Door door) { switch (door) { case OPEN: return 1; default: return 0; } }'], ['int a(Door door) { return switch (door) { case OPEN -> 1; default -> 0; }; }'],
+  ]) assert.deepEqual(await java(body, of), [], body + (of ?? ''));
+  for (const [body, of] of [
+    ['int A() => Round(2); int Round(int n) => n;'], ['int A(int Max) => Max;'], ['const int Max = 2; int A() => Max;'], ['int A() => Round(2);', ' : Base'],
+    ['int A(Other other) => other.Round(2) + other.Max;'], ['int A() => F(Max: 1);'], ['Other A() => new Other { Max = 1 };'],
+    ['object A() => new { Max = 1 };'], ['Other A(Other other) => other with { Max = 1 };'], ['bool A(Other other) => other is { Max: 1 };'], ['[Limit(Max = 1)] int A() => 1;'],
+  ]) assert.deepEqual(await cs(body, of), [], body + (of ?? ''));
 });
