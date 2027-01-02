@@ -1709,7 +1709,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.1.0+2c71cd5824" : "dev";
+var BUILD = true ? "2.1.0+4687d1c6d4" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3407,7 +3407,8 @@ var LocalGraph = class _LocalGraph {
     };
     let at = { files, type: name };
     let [path, owner, text2] = ["", "", ""];
-    for (const step of steps.slice(0, -1)) {
+    for (const [index, step] of steps.slice(0, -1).entries()) {
+      if (!at && files[0]?.endsWith(".cs") && step === "ConfigureAwait()" && steps[index + 1] === "await" && /^(?:Value)?Task<.*>$/s.test(text2)) continue;
       const inner = step === "await" ? rust ? text2 : /^(?:Value)?Task<(.*)>$/s.exec(text2)?.[1] : step === "?" || rust && /^(unwrap|expect)\(\)$/.test(step) ? /^(?:\w+::)*(?:Option|Result)<([^,<]+(?:<.*>)?)(?:,.*)?>$/s.exec(text2)?.[1] : void 0;
       if (step === "[]" && !rust) {
         const element = listElement(text2);

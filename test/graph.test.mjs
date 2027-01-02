@@ -1724,6 +1724,35 @@ test('Java and C#: var in a loop takes the element type, not the collection type
 });
 
 
+test('C#: ConfigureAwait gives the same value as without it (#1246)', async (t) => {
+  const files = { 'Order.cs': 'namespace Shop; public class Level { public int Free() => 1; } public class Ledger { public Task<Level> FindAsync(string sku) => null; public Task<List<Level>> AllAsync() => null; public ValueTask<Level> ValueAsync() => default; public Level FindSync() => null; public Other Wrapped() => null; } public class Other { public Task<Level> ConfigureAwait(bool keep) => null; }' };
+  const renamed = { 'Order.cs': files['Order.cs'].replace('Free', 'Available') };
+  // Subtests keep the controls visible and report each regression even when one fails.
+  for (const [body, expected] of [
+    ['var level = await ledger.FindAsync("a"); level.Free();', ['Level.Free']],
+    ['(await ledger.FindAsync("a")).Free();', ['Level.Free']],
+    ['foreach (var level in await ledger.AllAsync()) level.Free();', ['Level.Free']],
+    ['var level = await ledger.FindAsync("a").ConfigureAwait(false); level.Free();', ['Level.Free']],
+    ['(await ledger.FindAsync("a").ConfigureAwait(false)).Free();', ['Level.Free']],
+    ['var level = await (ledger.FindAsync("a").ConfigureAwait(false)); level.Free();', ['Level.Free']],
+    ['foreach (var level in await ledger.AllAsync().ConfigureAwait(false)) level.Free();', ['Level.Free']],
+    ['var level = await ledger.ValueAsync().ConfigureAwait(true); level.Free();', ['Level.Free']],
+    ['var task = ledger.FindAsync("a").ConfigureAwait(false); task.Free();', []],
+    ['var level = await ledger.Other().ConfigureAwait(false); level.Free();', []],
+    ['var level = await ledger.FindAsync("a").ConfigureAwaited(false); level.Free();', []],
+    ['var level = await ledger.FindSync().ConfigureAwait(false); level.Free();', []],
+    ['var level = await ledger.Wrapped().ConfigureAwait(false); level.Free();', ['Level.Free']],
+  ]) await t.test(body, async (sub) => {
+    assert.deepEqual(await told(sub, files, renamed, 'Shelf.cs', `namespace Shop; class Shelf { async Task Run(Ledger ledger) { ${body} } }`), expected);
+  });
+});
+
+test('Java: ConfigureAwait is an ordinary method name', async (t) => {
+  const files = { 'shop/Level.java': 'package shop; public class Level { public int Free() { return 1; } }', 'shop/Ledger.java': 'package shop; public class Ledger { public Level ConfigureAwait(boolean keep) { return null; } }' };
+  const renamed = { 'shop/Level.java': files['shop/Level.java'].replace('Free', 'Available') };
+  assert.deepEqual(await told(t, files, renamed, 'shop/Shelf.java', 'package shop; class Shelf { void run(Ledger ledger) { ledger.ConfigureAwait(false).Free(); } }'), ['Level.Free']);
+});
+
 test('Java: unqualified enum constants in switch labels follow the selector type (#923)', async (t) => {
   const base = {
     'shop/Kind.java': 'package shop;\npublic enum Kind { IN, OUT }\n',
