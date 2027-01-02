@@ -5057,7 +5057,8 @@ function initializerType(value) {
 function goType(text) {
   const [one, many, channel] = [ONE.exec(text), MANY.exec(text), CHANNEL.exec(text)];
   const found = one ?? many ?? channel;
-  return found && { of: found[1] ?? "", name: found[2], many: !one, ...channel && { channel: true } };
+  const sequence = many && text.startsWith("[") ? text.startsWith("[]") ? "slice" : "array" : void 0;
+  return found && { of: found[1] ?? "", name: found[2], many: !one, ...channel && { channel: true }, ...sequence && { sequence } };
 }
 function parametersOf(list) {
   const all = named(list).map((parameter) => ({ parameter, names: field(parameter, "name").map((name2) => name2.text) }));
@@ -5095,7 +5096,7 @@ function extractGo(root, check) {
   const free = (name2) => !PREDECLARED.has(name2) && lookup(name2) === void 0;
   const use = (item, calls, literal2) => {
     if (!info2.uses) return;
-    const key = [item.of, item.name, item.held, ...item.steps ?? []].join("\n");
+    const key = [item.of, item.name, item.held, item.builtinAppend, ...item.steps ?? []].join("\n");
     if (!uses.has(key)) uses.set(key, item), info2.uses.push(item);
     if (calls !== void 0) (uses.get(key).calls ??= []).push(calls);
     if (literal2) (uses.get(key).literals ??= []).push(literal2);
@@ -5112,9 +5113,10 @@ function extractGo(root, check) {
   };
   const fieldOf = (value, name2, calls) => {
     if (!value || value.many) return;
-    const { of, held, steps } = value;
-    if (held || steps.length) use({ of, name: value.name, steps: [...steps, name2], ...held ? { held } : {} }, calls);
-    else use({ of, name: `${value.name}.${name2}` }, calls);
+    const { of, held, steps, builtinAppend } = value;
+    const builtin = builtinAppend ? { builtinAppend } : {};
+    if (held || steps.length) use({ of, name: value.name, steps: [...steps, name2], ...held ? { held } : {}, ...builtin }, calls);
+    else use({ of, name: `${value.name}.${name2}`, ...builtin }, calls);
   };
   const typed = (text) => {
     const type = text && info2.uses ? goType(text) : null;
@@ -5123,6 +5125,11 @@ function extractGo(root, check) {
   const step = (value, to) => value && !value.many && value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
   const elementOf = (value) => value?.channel ? null : value?.many ? { ...value, many: false } : step(value, "[]");
   const received = (value) => value?.channel ? { ...value, many: false, channel: void 0 } : value?.held || value?.steps.length ? step(value, "<-") : null;
+  const sliceOf = (value, appending = false) => {
+    if (!value || value.many && (!value.sequence || appending && value.sequence !== "slice")) return null;
+    const sliced = value.many ? { ...value, sequence: "slice" } : step(value, appending ? "append()" : "[:]");
+    return appending && sliced ? { ...sliced, builtinAppend: true } : sliced;
+  };
   const valueOf = (node) => {
     if (!info2.uses || !node) return null;
     switch (node.type) {
@@ -5139,6 +5146,8 @@ function extractGo(root, check) {
         return typed(node.childForFieldName("type")?.text);
       case "index_expression":
         return elementOf(valueOf(node.childForFieldName("operand")));
+      case "slice_expression":
+        return sliceOf(valueOf(node.childForFieldName("operand")));
       case "selector_expression": {
         const operand = node.childForFieldName("operand");
         const name2 = node.childForFieldName("field")?.text ?? "";
@@ -5147,6 +5156,7 @@ function extractGo(root, check) {
       }
       case "call_expression": {
         const callee = node.childForFieldName("function");
+        if (callee?.type === "identifier" && callee.text === "append" && lookup(callee.text) === void 0) return sliceOf(valueOf(named(node.childForFieldName("arguments"))[0]), true);
         if (callee?.type === "identifier" && (callee.text === "new" || callee.text === "make") && lookup(callee.text) === void 0) return typed(named(node.childForFieldName("arguments"))[0]?.text);
         if (callee?.type !== "identifier" && callee?.type !== "selector_expression") return null;
         return callee.type === "identifier" && lookup(callee.text) !== void 0 ? null : step(valueOf(callee), "()");
