@@ -1,7 +1,7 @@
 // People who work from forks on the project's board (#141), end to end without Claude: a project, forks of it
 // listed and not, and a checkout of the project itself, on one relay.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -56,7 +56,7 @@ before(async () => {
   };
   await invite('nobody', project, 'ws://127.0.0.1:1');
   relay = await startRelay(world.dir, '');
-  for (const name of ['pat', 'maya', 'zoe', 'priv', 'late']) invites[name] = await invite(name, project, relay.url);
+  for (const name of ['pat', 'maya', 'zoe', 'priv', 'late', 'solo']) invites[name] = await invite(name, project, relay.url);
   invites.elsewhere = await invite('elsewhere', 'github.com/acme/other', relay.url);
   for (const name of ['maya', 'zoe', 'priv']) devs[name] = developer(name, await fork(name), relay, invites[name], { COOP_SHARE_CODE: 'true' });
   devs.pat = developer('pat', world.clones.pat, relay, invites.pat, { COOP_SHARE_CODE: 'true' });
@@ -121,6 +121,44 @@ test('a listed fork without the project as a remote is told what to add', async 
   await wrong.hook('SessionStart', { session: 'elsewhere' });
   await waitFor(async () => /does not open this repository \(retrying; if this repository is your team's, ask whoever runs the relay to run `node ~\/\.coop\/coop-server\.cjs allow <the name you were invited under> --repo (\S+origin|<what the board: line says>)` there/.test(await line(wrong, 'relay')), { what: 'the refusal on the board' });
   await late.stop();
+});
+
+test('an own fork that the project does not list and that has no upstream gets to the board by what status says, one sentence after the other (#1050)', async () => {
+  const solo = (devs.solo = developer('solo', await fork('solo', { upstream: false }), relay, invites.solo));
+  await solo.hook('SessionStart');
+  await waitFor(async () => /does not open this repository \(retrying; if this is your own fork of your team's repository, run/.test(await line(solo, 'relay')), { what: 'the refusal' });
+  const [add, fetch] = [...(await line(solo, 'relay')).matchAll(/`git ([^`]+)`/g)].map(([, command]) => command);
+  await git(solo.clone, ...add.replace('<the address of that repository>', project).split(' '));
+  await git(solo.clone, ...fetch.split(' '));
+  const entry = /must have "board": "(.+?)" and "forks": \["(.+?)"\]; then git fetch upstream and start a new session$/.exec(await line(solo, 'fork'));
+  await land((seed) => {
+    const file = join(seed, '.coop.json');
+    const { forks } = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ board: entry[1], forks: [...forks, entry[2]] }));
+  });
+  await git(solo.clone, 'fetch', '--quiet', 'upstream');
+  await solo.hook('SessionStart', { session: 'again' });
+  await connected(solo);
+  assert.equal(await line(solo, 'board'), join(world.dir, 'origin'));
+  await solo.stop();
+});
+
+test('an origin set during a session: status says to start a new one, not to open the board of the first commit (#1050)', async () => {
+  const clone = join(world.dir, 'later');
+  await git(world.dir, ...CLONE, project, clone);
+  await git(clone, 'remote', 'remove', 'origin');
+  const later = (devs.later = developer('pat', clone, relay, invites.pat));
+  await later.hook('SessionStart');
+  await waitFor(async () => /\(retrying; if this repository is your team's, .* --repo '?root:/.test(await line(later, 'relay')), { what: 'the refusal without an origin' });
+  assert.match(await line(later, 'board'), /^first commit [0-9a-f]{12} \(this repository has no origin\)$/);
+  await git(clone, 'remote', 'add', 'origin', project);
+  assert.match(await line(later, 'relay'), /does not open this repository \(its origin was set or changed since co-op started here: start a new Claude Code session\)$/);
+  const board = await line(later, 'board');
+  assert.ok(board.endsWith(`start a new session to be on the board of ${join(world.dir, 'origin')})`), board);
+  await later.hook('SessionStart', { session: 'again' });
+  await connected(later);
+  assert.equal(await line(later, 'board'), join(world.dir, 'origin'));
+  await later.stop();
 });
 
 test('a listed fork is told to fetch, or to name a main that is called something else; a trunk main is found by fetch alone', async (t) => {

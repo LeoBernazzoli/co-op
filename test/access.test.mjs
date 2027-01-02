@@ -784,7 +784,7 @@ test('a real checkout gets in with an address and a secret given apart, and coop
   await says(alice, /^connected/);
   assert.match((await alice.coop('status')).stdout, /^user: +Alice$/m, 'the name teammates see, not the one set here');
   assert.match((await alice.coop('who')).stdout, /^coop: Alice on feat\/alice, /);
-  await says(bob, /your invite does not open this repository \(retrying; if this repository is your team's, ask whoever runs the relay to run `node ~\/\.coop\/coop-server\.cjs allow <the name you were invited under> --repo (\S+origin|<what the board: line says>)` there: this checkout then gets in by itself\)/);
+  await says(bob, /your invite does not open this repository \(retrying; if this is your own fork of [^;]+; if this repository is your team's, ask whoever runs the relay to run `node ~\/\.coop\/coop-server\.cjs allow <the name you were invited under> --repo (\S+origin|<what the board: line says>)` there: this checkout then gets in by itself\)/);
   assert.match((await bob.hook('Stop', { session: 'later' })).json.systemMessage, /does not open this repository\. If this repository is not your team's, nothing is missing: .*`claude plugin disable coop@coop --scope local`/);
   await command('remove', 'alice');
   await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);
@@ -1099,4 +1099,28 @@ test('a relay started by hand says what to do when --host is no address of this 
   const database = await run(process.execPath, [...refusing('file.cjs', `const fs = require('node:fs'); const { openSync } = fs; fs.openSync = (path, ...rest) => { if (path === ${JSON.stringify(file)}) throw ${denied('open kept.db', 'open')}; return openSync(path, ...rest); };`), '--port', '0', '--invited-only', '--db', file], { env });
   assert.equal(database.code, 1);
   assert.equal(database.stderr.replace(TIME, ''), 'coop-server: EACCES: permission denied, open kept.db\n');
+});
+
+test('a whole git clone command, or curly quotes, is not taken for the address of a repository', async (t) => {
+  const { command } = folder(t);
+  assert.equal((await command('invite', 'maya', '--repo', SHOP, '--address', ADDRESS)).code, 0);
+  const before = (await command('people')).stdout;
+  for (const repo of ['git clone https://bitbucket.org/acme/shop.git', 'git clone git@bitbucket.org:acme/shop.git', '\u201chttps://github.com/acme/shop\u201d']) {
+    for (const cmd of [['invite', 'bob', '--repo', repo, '--address', ADDRESS], ['allow', 'maya', '--repo', repo]]) {
+      const refused = await command(...cmd);
+      assert.equal(refused.code, 1, `${cmd[0]}: ${repo}`);
+      assert.match(refused.stderr, /--repo is not the address of a repository/, repo);
+    }
+  }
+  assert.equal((await command('people')).stdout, before, 'nobody was added, and maya has no more repositories');
+  // These are addresses of repositories, and still work.
+  for (const [name, repo, board] of [
+    ['ana', 'https://dev.azure.com/acme/My Shop/_git/web', 'dev.azure.com/acme/my shop/web'],
+    ['ben', '/srv/git/my shop.git', '/srv/git/my shop'],
+    ['cy', ' https://bitbucket.org/acme/shop.git ', 'bitbucket.org/acme/shop'],
+  ]) {
+    const ok = await command('invite', name, '--repo', repo, '--address', ADDRESS);
+    assert.equal(ok.code, 0, `${repo}: ${ok.stderr}`);
+    assert.ok(ok.stderr.includes(`  ${board}\n`), `${repo}: ${ok.stderr}`);
+  }
 });

@@ -75,6 +75,7 @@ function sanitizePresenceUpdate(raw) {
       ...symbols.length ? { symbols } : {},
       touchedAt: typeof l.touchedAt === "number" && Number.isFinite(l.touchedAt) ? Math.max(0, l.touchedAt) : 0,
       ...isCommit(l.commit) ? { commit: l.commit } : {},
+      ...Number.isSafeInteger(l.madeAt) ? { madeAt: Math.max(0, l.madeAt) } : {},
       ...by ? { by } : {}
     });
   }
@@ -143,6 +144,7 @@ function sanitizeDecisionFields(raw) {
   return { id, node, text: body, commit: isCommit(r.commit) ? r.commit : "" };
 }
 var validId = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : "";
+var changedAt = (light) => light.madeAt ?? light.touchedAt;
 var isCommit = (value) => typeof value === "string" && /^[0-9a-f]{7,64}$/.test(value);
 function sanitizeCodeRequest(raw) {
   if (typeof raw !== "object" || raw === null) return null;
@@ -1420,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+c1632e9cf1" : "dev";
+var BUILD = true ? "2.0.9+4615b1b556" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3772,11 +3774,11 @@ function hitsOn(path, peers, now) {
   for (const peer of peers) {
     for (const light of peer.lights) {
       if (light.path !== path) continue;
-      const active = light.kind === "edit" && peer.online && light.touchedAt > 0 && now - light.touchedAt < ACTIVE_WINDOW_MS;
+      const active = light.kind === "edit" && peer.online && light.touchedAt > 0 && now - changedAt(light) < ACTIVE_WINDOW_MS;
       hits.push({ peer, light, active });
     }
   }
-  return hits.sort((a, b) => b.light.touchedAt - a.light.touchedAt);
+  return hits.sort((a, b) => changedAt(b.light) - changedAt(a.light));
 }
 var key = (kind, path, hit) => `${kind}|${path}|${hit.peer.clientId}`;
 var named = (path, hit) => `named|${path}|${hit.peer.clientId}|${hit.light.symbols}`;
@@ -3859,7 +3861,7 @@ function describe(hit, now, session, stop2 = false) {
   return `${who(peer, light, now)}${areas}${task}`;
 }
 function who(peer, light, now) {
-  const when = light.touchedAt > 0 ? `, edited ${ago(now - light.touchedAt)} ago` : "";
+  const when = light.touchedAt > 0 ? `, edited ${ago(now - changedAt(light))} ago` : "";
   return `${peer.user} (branch ${peer.branch || "unknown"}${when}${peer.online ? "" : ", offline now"})`;
 }
 var shellPath = (path) => shellQuoted(path.replace(/^-/, "./-"), /^[A-Za-z0-9_./+-][A-Za-z0-9_./@+#-]*$/) ?? "<file>";
@@ -4057,14 +4059,14 @@ function noteClashes(session, clashes) {
   return lines.join("\n") || void 0;
 }
 var seeName = (source, name, user) => `coop show ${shellPath(/^[\w$.]+$/.test(name) ? `${source}#${name}` : source)} --from ${shellName(user)}`;
-var changedAt = (peer, path) => peer?.lights.find((light) => light.kind === "edit" && light.path === path)?.touchedAt ?? -1;
+var changedAt2 = (peer, path) => peer?.lights.find((light) => light.kind === "edit" && light.path === path)?.touchedAt ?? -1;
 function followable(items, pathOf, taken2) {
   const latest = /* @__PURE__ */ new Map();
   for (const item of items) {
     const path = pathOf(item);
-    if (item.adoptable !== false && changedAt(item.peer, path) > changedAt(latest.get(path), path)) latest.set(path, item.peer);
+    if (item.adoptable !== false && changedAt2(item.peer, path) > changedAt2(latest.get(path), path)) latest.set(path, item.peer);
   }
-  const after = new Map(items.map(({ peer }) => [peer.clientId, [...latest].filter(([path, { clientId }]) => clientId !== peer.clientId && changedAt(peer, path) >= 0).length]));
+  const after = new Map(items.map(({ peer }) => [peer.clientId, [...latest].filter(([path, { clientId }]) => clientId !== peer.clientId && changedAt2(peer, path) >= 0).length]));
   const rank = ({ peer }) => after.get(peer.clientId);
   return [...items].sort((a, b) => Number(!!a.apart) - Number(!!b.apart) || rank(a) - rank(b)).filter((item) => {
     const { clientId, lights } = item.peer;
@@ -4192,7 +4194,7 @@ function holdAbove(session, hits, unfit2 = [], over = /* @__PURE__ */ new Set())
 }
 function holdLeft(session, hits, unfit2) {
   const fresh = ({ peer }) => !session.seen.has(`left-stop|${peer.clientId}`);
-  const names = hits.filter(fresh).sort((a, b) => changedAt(b.peer, b.consumer) - changedAt(a.peer, a.consumer));
+  const names = hits.filter(fresh).sort((a, b) => changedAt2(b.peer, b.consumer) - changedAt2(a.peer, a.consumer));
   const files = unfit2.filter(fresh);
   const reasons = /* @__PURE__ */ new Map();
   const add = (reason, { peer }) => reasons.set(reason, (reasons.get(reason) ?? /* @__PURE__ */ new Set()).add(fromName(peer)));
@@ -4279,7 +4281,7 @@ function planOverlapText(session, overlaps, now) {
     const near = closest(o.hits);
     for (const hit of near.shown) if (people.size < MAX_HITS_SHOWN) people.set(hit.peer.clientId, hit.peer);
     const who3 = near.shown.map(
-      (hit) => hit.light.kind === "intent" ? `${hit.peer.user} plans to change it` : `${hit.peer.user} ${hit.peer.online ? "has" : "had"} unmerged changes${hit.light.touchedAt > 0 ? ` (edited ${ago(now - hit.light.touchedAt)} ago)` : ""}`
+      (hit) => hit.light.kind === "intent" ? `${hit.peer.user} plans to change it` : `${hit.peer.user} ${hit.peer.online ? "has" : "had"} unmerged changes${hit.light.touchedAt > 0 ? ` (edited ${ago(now - changedAt(hit.light))} ago)` : ""}`
     );
     return `- ${o.path}: ${who3.join("; ")}${near.more ? `; and ${near.more} more teammates` : ""}`;
   });
@@ -4319,7 +4321,7 @@ var MAX_TEAM_FILES = 4;
 function noteTeam(session, peers, isBoth = () => false, clashes = /* @__PURE__ */ new Set()) {
   const isTried = (peer) => peer.online && peer.code;
   const rank = (peer) => peer.lights.some((light) => light.kind === "edit" && isBoth(light)) ? isTried(peer) ? 1 : 0 : peer.online ? 2 : 3;
-  const last = (peer) => Math.max(0, ...peer.lights.map((light) => light.kind === "edit" ? light.touchedAt : 0));
+  const last = (peer) => Math.max(0, ...peer.lights.map((light) => light.kind === "edit" ? changedAt(light) : 0));
   const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === "edit")).sort((a, b) => rank(a) - rank(b) || last(b) - last(a));
   if (there.length === 0) return void 0;
   const lines = there.slice(0, MAX_TEAM_SHOWN).map((peer) => {
@@ -5233,7 +5235,7 @@ function siblingsOf(path, candidates) {
 // packages/daemon/src/plan.ts
 import { resolve as resolve2, sep as sep2 } from "node:path";
 var status = (value) => value === "completed" || value === "in_progress" ? value : "pending";
-var withoutSecret = (text2) => text2.replace(/#[\w-]{43}(?=[_-]*(?![\w-]))/g, "#\u2026");
+var withoutSecret = (text2) => text2.replace(/#(?:[\w-]{43}|(?<=\S#)(?:\s*[\w-]){43})(?=[_-]*(?![\w-]))/g, (found) => found.split(/\s+/).length > 4 ? found : "#\u2026");
 function tasksFromTodos(todos) {
   if (!Array.isArray(todos)) return null;
   const tasks = [];
@@ -5940,12 +5942,12 @@ function buildViewGraph(input) {
   };
   people.forEach((person, index2) => {
     for (const light of person.lights) {
-      const active = light.kind === "edit" && person.online && light.touchedAt > 0 && now - light.touchedAt < ACTIVE_WINDOW_MS;
+      const active = light.kind === "edit" && person.online && light.touchedAt > 0 && now - changedAt(light) < ACTIVE_WINDOW_MS;
       for (const id of light.symbols?.length ? light.symbols.map((symbol) => nodeId(light.path, symbol)) : [light.path]) {
         const lights = node(id, false).lights;
         const mine = lights.find((l) => l.person === index2);
-        if (!mine) lights.push({ person: index2, kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
-        else if (mine.kind === "intent" && light.kind === "edit") Object.assign(mine, { kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
+        if (!mine) lights.push({ person: index2, kind: light.kind, touchedAt: changedAt(light), active, commit: light.commit });
+        else if (mine.kind === "intent" && light.kind === "edit") Object.assign(mine, { kind: light.kind, touchedAt: changedAt(light), active, commit: light.commit });
       }
     }
   });
@@ -6555,8 +6557,8 @@ ${state2}`;
         const loose = new Set(untracked);
         const rank = (path) => written.has(path) ? 0 : loose.has(path) ? 2 : 1;
         const timed = files.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TIMED);
-        const changedAt2 = new Map(timed.map((path) => [path, statSync5(join10(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
-        files = timed.sort((a, b) => rank(a) - rank(b) || changedAt2.get(b) - changedAt2.get(a)).slice(0, LIMITS.maxLights);
+        const changedAt3 = new Map(timed.map((path) => [path, statSync5(join10(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
+        files = timed.sort((a, b) => rank(a) - rank(b) || changedAt3.get(b) - changedAt3.get(a)).slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
       const { hunks: read2, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
@@ -6625,8 +6627,8 @@ ${state2}`;
         const named4 = all.filter((name) => !credentialShaped(name));
         const names2 = named4.length && (named4.length === all.length || all.length < LIMITS.maxSymbols) ? named4 : void 0;
         const areas = [];
-        const commit = state2.includes(` ${path}\0`) ? void 0 : ownCommits.last.get(path)?.commit;
-        return { nodeId: path, path, kind: "edit", areas, ...names2 ? { symbols: names2 } : {}, touchedAt: Math.round(modified + clockOffset), ...commit ? { commit } : {} };
+        const last = state2.includes(` ${path}\0`) ? void 0 : ownCommits.last.get(path);
+        return { nodeId: path, path, kind: "edit", areas, ...names2 ? { symbols: names2 } : {}, touchedAt: Math.round(modified + clockOffset), ...last ? { commit: last.commit, ...last.at < modified ? { madeAt: Math.round(last.at + clockOffset) } : {} } : {} };
       });
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
       const changed = lights.filter((light) => ownTouched.get(light.path) !== light.touchedAt);
@@ -8654,8 +8656,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       for (const [path, to] of all?.moved ?? []) if (all?.conflicts.has(to) && all.ours.get(path) != null && !all.theirs.has(path) && canAdoptFrom(peer, path)) found.unfit.push({ peer, path, to, whole: "deleted-there", count: 1, apart: true });
     });
     const files = [];
-    const changedAt2 = (peer) => Math.max(0, ...peer.lights.map((light) => light.touchedAt));
-    for (const peer of [...peers.values()].sort((a, b) => changedAt2(b) - changedAt2(a))) {
+    const changedAt3 = (peer) => Math.max(0, ...peer.lights.map((light) => light.touchedAt));
+    for (const peer of [...peers.values()].sort((a, b) => changedAt3(b) - changedAt3(a))) {
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
       if (apart && (!mine.size || isAtWork(peer))) continue;
@@ -9741,7 +9743,7 @@ ${toLf(theirs.text)}
     const add = (light, who3) => {
       if (light.path !== path) return;
       if (symbol && light.symbols?.length && !light.symbols.some((name) => symbolsOverlap(name, symbol))) return;
-      found.push({ ...who3, kind: light.kind, touchedAt: light.touchedAt, symbols: light.symbols ?? [] });
+      found.push({ ...who3, kind: light.kind, touchedAt: changedAt(light), symbols: light.symbols ?? [] });
     };
     for (const light of own.lights) add(light, { user: ownName() ?? "you", branch: own.branch, online: true, own: true });
     for (const peer of unmerged2()) for (const light of peer.lights) add(light, { user: peer.user, branch: peer.branch, online: peer.online, own: false });
@@ -10686,6 +10688,10 @@ async function board() {
 }
 var agentHere = () => process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : process.env.OPENCODE ? "OpenCode" : process.env.ANTIGRAVITY_AGENT ? "Antigravity" : process.env.CLAUDECODE ? "Claude Code" : process.env.COOP_AGENT ?? "Claude Code";
 var forkOf = (r) => forkNote(findRepo(process.cwd())?.root ?? ".", r.key);
+async function nextBoard(r) {
+  const now = r.key && await repoKey(findRepo(process.cwd())?.root ?? ".");
+  return now && now !== r.key ? now : null;
+}
 async function connection(r, fork) {
   if (r.connected) return `connected to ${r.server}`;
   const agent = agentHere();
@@ -10695,22 +10701,26 @@ async function connection(r, fork) {
   if (!r.relayProblem) return `NOT connected to ${r.server} yet (the first try can take 15 seconds: ask again then)`;
   if ([INVITE_NOT_WHOLE, BAD_ADDRESS].includes(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
-  if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === void 0 ? await forkOf(r) : fork) ?? "")) {
-    return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? "below" : "of coop status"})`;
-  }
-  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : /does not open/.test(r.relayProblem) ? `; if this repository is your team's, ask whoever runs the relay to run \`node ~/.coop/coop-server.cjs allow <the name you were invited under> --repo ${shellPath(r.key ?? "").replace("<file>", "<what the board: line says>")}\` there: this checkout then gets in by itself` : "";
+  const refused = /does not open/.test(r.relayProblem);
+  const note = refused ? fork === void 0 ? await forkOf(r) : fork : null;
+  if (/start a new session/.test(note ?? "")) return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? "below" : "of coop status"})`;
+  if (refused && await nextBoard(r)) return `NOT connected to ${r.server}: ${r.relayProblem} (its origin was set or changed since co-op started here: start a new ${agent} session)`;
+  const ownFork = note || r.key?.startsWith("root:") ? "" : `; if this is your own fork of your team's repository, run \`git remote add upstream <the address of that repository>\` and \`git fetch upstream\`, then coop status again: its fork: line says what is missing`;
+  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : refused ? `${ownFork}; if this repository is your team's, ask whoever runs the relay to run \`node ~/.coop/coop-server.cjs allow <the name you were invited under> --repo ${shellPath(r.key ?? "").replace("<file>", "<what the board: line says>")}\` there: this checkout then gets in by itself` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
-function boardName(key2) {
-  if (!key2) return "none yet: git names no origin and no commit here";
-  return key2.startsWith("root:") ? `first commit ${key2.slice(5, 17)} (this repository has no origin)` : key2;
+async function boardName(r) {
+  if (!r.key) return "none yet: git names no origin and no commit here";
+  if (!r.key.startsWith("root:")) return r.key;
+  const next = await nextBoard(r);
+  return `first commit ${r.key.slice(5, 17)} (${next ? `the origin was set since co-op started here: start a new session to be on the board of ${next}` : "this repository has no origin"})`;
 }
 var symbolLabel = (name) => name === TOP_LEVEL ? "imports/top level" : safeName(name);
 function lightLines(lights, now) {
   const shown = lights.slice(0, MAX_FILES_SHOWN);
   const width = Math.min(48, Math.max(0, ...shown.map((l) => l.path.length)));
   const lines = shown.map((l) => {
-    const when = l.kind === "intent" ? "planned" : l.touchedAt > 0 ? `edited ${ago(now - l.touchedAt)} ago` : "";
+    const when = l.kind === "intent" ? "planned" : l.touchedAt > 0 ? `edited ${ago(now - changedAt(l))} ago` : "";
     const names = l.symbols?.map(symbolLabel).join(", ");
     const capped = (l.symbols?.length ?? 0) >= LIMITS.maxSymbols ? ` and more (list capped at ${LIMITS.maxSymbols})` : "";
     const what = names ? names + capped : l.areas.map(safeName).join(" | ");
@@ -11389,7 +11399,7 @@ async function status2(args) {
       ...r.connected ? [] : ["help:    https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#when-it-does-not-connect"],
       // Undefined: from a daemon that does not know of it.
       ...r.connected && r.relayVersion !== void 0 && !serves(r.relayVersion ?? "") ? [`update:  the relay is older than this plugin (${r.relayVersion ?? "it does not say its version"}) and leaves out what it does not know: whoever runs it should update it`] : [],
-      `board:   ${boardName(r.key)}`,
+      `board:   ${await boardName(r)}`,
       ...fork ? [`fork:    ${fork}`] : [],
       `lights:  ${r.own.length} of yours, ${r.peers.reduce((n, p) => n + p.lights.length, 0)} from ${r.peers.length} other checkout(s)`,
       `plans:   ${r.plans.length} shared by others${r.ownPlan ? ", yours is shared" : ""}`,

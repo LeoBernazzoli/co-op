@@ -89,7 +89,11 @@ function boardOf(repo: string): string {
   if (!local && url.split(/[,\s]+/).filter(looksLikeAddress).length > 1) {
     throw new Error('--repo takes one repository: write --repo again for each of them');
   }
-  if (!local && !((bareAddress(url) || url.includes(':')) && /^[^/]+\/./.test(board))) {
+  // A whole `git clone ...` command, or an address in the curly quotes of a chat.
+  // A space further on is fine: Azure DevOps has projects with one.
+  const start = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/:]/, 1)[0] ?? '';
+  const noAddress = /\s/.test(start) || /^[\u2018-\u201f]|[\u2018-\u201f]$/.test(url);
+  if (!local && (noAddress || !((bareAddress(url) || url.includes(':')) && /^[^/]+\/./.test(board)))) {
     throw new Error('--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop');
   }
   const [host = '', ...path] = board.split('/');

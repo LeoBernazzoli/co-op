@@ -396,8 +396,9 @@ function renderPeople() {
           `lights|${person.id}`,
           `Files: ${count}`,
           h('table', { class: 'lights' }, h('tbody', {}, person.lights.map((light) => {
-            const active = light.kind === 'edit' && person.online && light.touchedAt > 0 && now - light.touchedAt < 15 * 60000;
-            const [what, when] = lightWords({ ...light, active }, now);
+            const touchedAt = light.madeAt ?? light.touchedAt;
+            const active = light.kind === 'edit' && person.online && touchedAt > 0 && now - touchedAt < 15 * 60000;
+            const [what, when] = lightWords({ ...light, touchedAt, active }, now);
             const inside = light.symbols?.length ? light.symbols.join(', ') : (light.areas ?? []).join(' | ');
             return h('tr', {}, h('td', {}, h('div', { class: 'path' }, light.path), inside && h('div', { class: 'syms' }, inside)), h('td', {}, [what, when].filter(Boolean).join(' ')));
           }))),

@@ -7,7 +7,7 @@
  * and never say the same thing twice to the same session.
  */
 import { TOP_LEVEL, splitNodeId, symbolsOverlap } from '@coop/graph/model';
-import { LIMITS, visible, type BuiltOn, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
+import { LIMITS, changedAt as lastChange, visible, type BuiltOn, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
 import { secretFile } from './git.ts';
 import type { Trial, TrialConflict } from './merge.ts';
 import type { PushedBranch } from './pushed.ts';
@@ -73,11 +73,11 @@ export function hitsOn(path: string, peers: Iterable<Presence>, now: number): Hi
   for (const peer of peers) {
     for (const light of peer.lights) {
       if (light.path !== path) continue;
-      const active = light.kind === 'edit' && peer.online && light.touchedAt > 0 && now - light.touchedAt < ACTIVE_WINDOW_MS;
+      const active = light.kind === 'edit' && peer.online && light.touchedAt > 0 && now - lastChange(light) < ACTIVE_WINDOW_MS;
       hits.push({ peer, light, active });
     }
   }
-  return hits.sort((a, b) => b.light.touchedAt - a.light.touchedAt);
+  return hits.sort((a, b) => lastChange(b.light) - lastChange(a.light));
 }
 
 const key = (kind: 'gate' | 'note' | 'read' | 'plan', path: string, hit: Hit) => `${kind}|${path}|${hit.peer.clientId}`;
@@ -222,7 +222,7 @@ function describe(hit: Hit, now: number, session?: SessionState, stop = false): 
 }
 
 function who(peer: Presence, light: Light, now: number): string {
-  const when = light.touchedAt > 0 ? `, edited ${ago(now - light.touchedAt)} ago` : '';
+  const when = light.touchedAt > 0 ? `, edited ${ago(now - lastChange(light))} ago` : '';
   return `${peer.user} (branch ${peer.branch || 'unknown'}${when}${peer.online ? '' : ', offline now'})`;
 }
 
@@ -993,7 +993,7 @@ function planOverlapText(session: SessionState, overlaps: PlanOverlap[], now: nu
     const who = near.shown.map((hit) =>
       hit.light.kind === 'intent'
         ? `${hit.peer.user} plans to change it`
-        : `${hit.peer.user} ${hit.peer.online ? 'has' : 'had'} unmerged changes${hit.light.touchedAt > 0 ? ` (edited ${ago(now - hit.light.touchedAt)} ago)` : ''}`,
+        : `${hit.peer.user} ${hit.peer.online ? 'has' : 'had'} unmerged changes${hit.light.touchedAt > 0 ? ` (edited ${ago(now - lastChange(hit.light))} ago)` : ''}`,
     );
     return `- ${o.path}: ${who.join('; ')}${near.more ? `; and ${near.more} more teammates` : ''}`;
   });
@@ -1057,7 +1057,7 @@ const MAX_TEAM_FILES = 4;
 export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBoth: (light: Light) => boolean = () => false, clashes: ReadonlySet<string | null> = new Set()): string | undefined {
   const isTried = (peer: Presence) => peer.online && peer.code;
   const rank = (peer: Presence) => (peer.lights.some((light) => light.kind === 'edit' && isBoth(light)) ? (isTried(peer) ? 1 : 0) : peer.online ? 2 : 3);
-  const last = (peer: Presence) => Math.max(0, ...peer.lights.map((light) => (light.kind === 'edit' ? light.touchedAt : 0)));
+  const last = (peer: Presence) => Math.max(0, ...peer.lights.map((light) => (light.kind === 'edit' ? lastChange(light) : 0)));
   const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === 'edit')).sort((a, b) => rank(a) - rank(b) || last(b) - last(a));
   if (there.length === 0) return undefined;
   const lines = there.slice(0, MAX_TEAM_SHOWN).map((peer) => {
