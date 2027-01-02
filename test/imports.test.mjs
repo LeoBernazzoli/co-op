@@ -606,6 +606,21 @@ test('TypeScript: what goes to and comes from an imported function is told, unle
   assert.doesNotMatch(await told('another type'), /will not build/);
 });
 
+test('TypeScript: a prop that a teammate renamed in a file which the page itself does not import is told at the end of the turn, unless their component takes another type', async (t) => {
+  const files = { 'src/row.ts': 'export interface Row {\n  title: string;\n}\n', 'src/Card.tsx': "import type { Row } from './row';\n\nexport const Card = ({ title }: Row) => <i>{title}</i>;\n" };
+  for (const his of [{}, { 'src/Card.tsx': files['src/Card.tsx'].replace('Row }', 'Old }').replace(': Row', ': Old') }]) {
+    const { bob, alice, put, sees } = await goSetup(t, {}, files);
+    const page = { 'src/page.tsx': "import { Card } from './Card';\n\nexport const page = <Card title=\"a\" />;\n" };
+    await put(alice, page, 90);
+    const all = { 'src/row.ts': `${files['src/row.ts'].replace('title', 'name')}\nexport interface Old {\n  title: string;\n}\n`, ...his };
+    await put(bob, all, 80);
+    await Promise.all([sees(alice, all), sees(bob, page)]);
+    const said = (await alice.hook('Stop')).json?.reason ?? '';
+    if (his['src/Card.tsx']) assert.doesNotMatch(said, /Row/);
+    else assert.match(said, /src\/page\.tsx[^]*`Row\.title`/);
+  }
+});
+
 test('TypeScript: a field that a type had from one it extends is told, unless the teammate moved it to that type', async (t) => {
   const files = {
     'src/row.ts': 'export interface Row {\n  id: string;\n  due: string;\n}\n',
