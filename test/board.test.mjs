@@ -4,7 +4,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, 
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+import { COOP, developer, git, giveId, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'board-token';
 const NOWHERE = { url: 'ws://127.0.0.1:9' };
@@ -20,7 +20,7 @@ const dev = (...args) => {
 };
 
 before(async () => {
-  world = await makeWorld({ 'a.txt': 'a\n' }, ['dana', 'erin', 'finn', 'gina', 'hugo', 'dave', 'judy']);
+  world = await makeWorld({ 'a.txt': 'a\n' }, ['dana', 'erin', 'finn', 'gina', 'hugo', 'dave', 'judy', 'kate', 'kate2']);
   relay = await startRelay(world.dir, TOKEN);
   empty = mkdtempSync(join(realpathSync(tmpdir()), 'coop-empty-'));
   await git(empty, 'init', '--quiet');
@@ -214,4 +214,22 @@ test('a copied checkout is another checkout; a moved one goes on', async () => {
   const moved = dev('hugo', there, relay, TOKEN);
   await moved.hook('SessionStart');
   await connected(moved);
+});
+
+test('a checkout copied to the same folder of another computer is a checkout of its own', async () => {
+  // Two folders on this one: each notes that the id it finds was made for it, as the same path on two computers does.
+  const both = [world.clones.kate, world.clones.kate2].map((clone) => {
+    giveId(clone, 'copied-with-its-git');
+    return dev('kate', clone, relay, TOKEN);
+  });
+  for (const one of both) await one.hook('SessionStart');
+  const ids = await waitFor(async () => {
+    const boards = [await both[0].who(), await both[1].who()];
+    const sees = (board, other) => board.peers.some((peer) => peer.clientId === other.clientId && peer.online);
+    return sees(boards[0], boards[1]) && sees(boards[1], boards[0]) && boards.map((board) => board.clientId);
+  }, { what: 'each to see the other' });
+  assert.notEqual(ids[0], ids[1]);
+  // For good, not until the next start.
+  for (const one of both) await one.stop();
+  assert.deepEqual([(await both[0].who()).clientId, (await both[1].who()).clientId], ids);
 });

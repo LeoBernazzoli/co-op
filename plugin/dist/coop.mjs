@@ -1342,7 +1342,7 @@ var Relay = class {
       }
       this.handlers.onMessage(message);
     });
-    const down = (silent = false) => {
+    const down = (silent = false, replaced = false) => {
       clearTimeout(opening);
       if (this.socket !== socket) return;
       this.socket = null;
@@ -1361,7 +1361,7 @@ var Relay = class {
       }
       if (wasConnected) {
         this.handlers.log(silent ? "relay: no answer to a ping, dropping the link" : "relay: connection lost");
-        this.handlers.onDown();
+        this.handlers.onDown(replaced);
       }
       this.retryLater(refused);
     };
@@ -1372,7 +1372,7 @@ var Relay = class {
       } catch {
       }
     };
-    socket.addEventListener("close", () => down());
+    socket.addEventListener("close", ({ code }) => down(false, code === 4002));
     let closing = false;
     socket.addEventListener("error", () => {
       if (!closing) {
@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+551a582f19" : "dev";
+var BUILD = true ? "2.0.9+c96cc275f7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6136,7 +6136,7 @@ async function runDaemon(repo, origin) {
   let oldGit = null;
   const viewKey = randomBytes(18).toString("hex");
   const place = placeOf(repo);
-  const clientId = loadClientId(repo, place);
+  let clientId = loadClientId(repo, place);
   const idFile = () => {
     try {
       return readFileSync8(clientIdPath(repo), "utf8");
@@ -6144,7 +6144,7 @@ async function runDaemon(repo, origin) {
       return null;
     }
   };
-  const idAtStart = idFile();
+  let idAtStart = idFile();
   const sessions = /* @__PURE__ */ new Map();
   const peers = /* @__PURE__ */ new Map();
   const plans = /* @__PURE__ */ new Map();
@@ -9852,13 +9852,20 @@ ${toLf(theirs.text)}
       key2 = name;
       joined2 = true;
       if (!config.server || config.serverProblem || !key2) return;
+      const hello = { t: "hello", v: PROTOCOL_VERSION, room: roomFor(key2), token: config.token, clientId, user: config.user, changes: true, branch };
       relay = new Relay(
         config.server,
-        { t: "hello", v: PROTOCOL_VERSION, room: roomFor(key2), token: config.token, clientId, user: config.user, changes: true, branch },
+        hello,
         {
           onMessage: onRelayMessage,
-          onDown: () => {
+          onDown: (replaced2) => {
             if (!isOurs()) return leave();
+            if (replaced2) {
+              rmSync6(clientIdPath(repo), { force: true });
+              hello.clientId = clientId = loadClientId(repo, place);
+              idAtStart = idFile();
+              log("a copy of this checkout has its id: this one goes on with a new one");
+            }
             peers.clear();
             plans.clear();
             takers.clear();

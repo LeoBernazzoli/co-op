@@ -756,15 +756,17 @@ test('sixty unread notes are told once, also when the link was lost before or af
     const link = await teammate(`dev${i}`, { [`src/own-${i}.ts`]: 'x' });
     for (let n = 0; n < 10; n++) link.send({ t: 'note', id: `note-${i}-${n}`, to: '@all', about: '', text: `text ${i}${n}` });
   }
-  const { clientId } = await alice.who();
   const loseLink = async () => {
-    // Another connection under her id: the relay closes hers, and she comes back in its place.
+    // Another connection under her id: the relay closes hers, and she comes back with an id of her own.
+    const { clientId } = await alice.who();
     const ws = new WebSocketClient(relay.url);
     await new Promise((resolve) => ws.once('open', resolve));
-    const closed = new Promise((resolve) => ws.once('close', resolve));
     ws.send(JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, room, token: TOKEN, clientId, user: 'alice' }));
-    await closed;
-    await waitFor(async () => (await alice.who()).connected, { what: 'alice to be back' });
+    await waitFor(async () => {
+      const now = await alice.who();
+      return now.connected && now.clientId !== clientId;
+    }, { what: 'alice to be back' });
+    ws.terminate();
   };
   await waitFor(async () => (await alice.who()).notes.length === 50, { what: 'the notes' });
   await loseLink();

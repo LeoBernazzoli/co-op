@@ -764,7 +764,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Given to the web page: it opens the read-only routes and nothing else. */
   const viewKey = randomBytes(18).toString('hex');
   const place = placeOf(repo);
-  const clientId = loadClientId(repo, place);
+  let clientId = loadClientId(repo, place);
   const idFile = (): string | null => {
     try {
       return readFileSync(clientIdPath(repo), 'utf8');
@@ -772,7 +772,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return null;
     }
   };
-  const idAtStart = idFile();
+  let idAtStart = idFile();
   const sessions = new Map<string, LocalSession>();
   const peers = new Map<string, Presence>();
   const plans = new Map<string, PeerPlan>();
@@ -5564,14 +5564,22 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       key = name;
       joined = true;
       if (!config.server || config.serverProblem || !key) return;
+      const hello = { t: 'hello' as const, v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user, changes: true, branch };
       relay = new Relay(
         config.server,
-        { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user, changes: true, branch },
+        hello,
         {
           onMessage: onRelayMessage,
-          onDown: () => {
+          onDown: (replaced) => {
             // The relay takes one link per checkout: a daemon that took this one over has it now.
             if (!isOurs()) return leave();
+            // Or a copy of this checkout, in the same folder of another computer: with one id the two would take the link from each other for ever.
+            if (replaced) {
+              rmSync(clientIdPath(repo), { force: true });
+              hello.clientId = clientId = loadClientId(repo, place);
+              idAtStart = idFile();
+              log('a copy of this checkout has its id: this one goes on with a new one');
+            }
             // Without the relay we know nothing current about anyone: stay silent rather than act on stale lights.
             peers.clear();
             plans.clear();
