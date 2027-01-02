@@ -37,7 +37,8 @@ test('of a file with a git filter that an earlier co-op took, the branch on top 
   await w.write(bob, HELP, 'export const masked = true\n');
   await w.adopt(alice, '--all', '--from', 'bob');
   writeFileSync(join(alice.clone, '.git/info/attributes'), `${HELP} filter=mask\n`);
-  const before = Date.now();
+  // Linux gives a file the time of its last tick, a few milliseconds behind the clock.
+  const before = Date.now() - 100;
   rmSync(join(alice.clone, HELP));
   await w.write(alice, NOTE, 'export const note = 2\n');
   await waitFor(async () => (await carol.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === HELP && l.touchedAt >= before)), { what: "alice's deletion" });
@@ -246,7 +247,8 @@ test('an edit of lines that a newer main changed is stopped as that, and not as 
   assert.equal(await edit('four', 'load(tax)', 'load(7)'), '', 'as the stop said: it merges with main and with hers');
 
   // Once she has rewritten main's line herself it is her work that collides, with main merged or not.
-  const before = Date.now();
+  // As above.
+  const before = Date.now() - 100;
   await w.write(alice, FLOW, taxed.replace('load(tax)', 'load(tax, rate)'));
   await git(carol.clone, 'fetch', '-q', 'origin');
   for (const [dev, from] of [[bob, 'load(tax)'], [carol, 'load()']]) {
@@ -398,6 +400,11 @@ test('in a shallow clone, which no fetch brings the start of an older branch, a 
   await git(clone, 'checkout', '-q', '-b', 'feat/bob');
   const bob = (w.devs.bob = developer('bob', clone, w.relay, TOKEN, { COOP_SHARE_CODE: 'true' }));
   await bob.hook('SessionStart');
+  await w.write(alice, LIST, FILES[LIST].replace('third', 'hers'));
+  await waitFor(async () => (await bob.who()).peers.some((p) => p.lights.some((l) => l.path === LIST)), { what: "alice's change" });
+  const stop = (await bob.hook('PreToolUse', { tool: 'Edit', file: LIST, toolInput: { old_string: 'third', new_string: 'his' } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+  assert.match(stop, /^coop: first run `git fetch --unshallow`, then `git merge origin\/main`/);
+  await w.write(alice, LIST, FILES[LIST]);
   await w.write(bob, FLOW, FILES[FLOW].replace('load()', 'load(tax)'));
   await w.commit(bob);
   await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(rate)'));

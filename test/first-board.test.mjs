@@ -1,7 +1,8 @@
 // The call that starts the daemon comes before the relay's board (#201): an edit or `coop adopt` waits for it, for a moment and only then.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
@@ -68,6 +69,19 @@ test('the first edit after the daemon starts is tried against a board that takes
   }
   const adopted = await alice.coop('adopt', FILE, '--from', 'bob');
   assert.equal(adopted.code, 0, adopted.stderr);
+});
+
+test('the first edit after this machine slept is tried against the board of the link opened again', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-slept-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const slept = join(dir, 'slept');
+  const clock = `import { existsSync } from 'node:fs'; const now = Date.now; Date.now = () => now() + (existsSync(${JSON.stringify(slept)}) ? 8 * 3_600_000 : 0);`;
+  const { alice } = await start(t, undefined, 200, 0, { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(clock)}` });
+  await alice.hook('SessionStart');
+  await waitFor(async () => (await alice.who()).peers?.length === 1, { what: 'bob on the board of alice' });
+  writeFileSync(slept, '');
+  await waitFor(() => /slept or its clock was set/.test(readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8')), { what: 'the sleep to be noticed' });
+  assert.equal((await alice.hook('PreToolUse', EDIT)).json?.hookSpecificOutput?.permissionDecision, 'deny');
 });
 
 /** A file of alice's that uses what bob changes, and an edit of it. */
@@ -457,21 +471,24 @@ test('while git writes the files, a version and new names wait, and come without
   const names = async () => (await alice.who()).own[0]?.symbols;
   const show = () => bob.coop('show', FILE, '--from', 'alice');
   await waitFor(async () => (await alice.who()).graph.indexed === 1, { what: 'the code graph' });
+  // On the board before git starts: until it is done, that stays as it was (#477).
+  change('const i = 1;', 'const i = 3;');
+  assert.deepEqual(await names(), ['i']);
+  await waitFor(async () => (await bob.who()).peers[0]?.lights.length === 1, { what: "alice's change" });
   writeFileSync(lock, '');
   change('const a = 1;', 'const a = 3;');
-  assert.equal(await names(), undefined);
-  await waitFor(async () => (await bob.who()).peers[0]?.lights.length === 1, { what: "alice's change" });
+  assert.deepEqual(await names(), ['i']);
   assert.match((await show()).stderr, /was being written: try again in a moment/);
   let heard = (await bob.hook('PostToolUse', { tool: 'Edit', file: FILE })).stdout;
   assert.doesNotMatch(heard, /would not merge/);
   rmSync(lock);
-  await waitFor(async () => (await bob.who()).peers[0].lights[0].symbols?.join() === 'a', { timeoutMs: 10_000, what: 'the names' });
+  await waitFor(async () => (await bob.who()).peers[0].lights[0].symbols?.join() === 'a,i', { timeoutMs: 10_000, what: 'the names' });
   await waitFor(async () => /would not merge with alice's/.test((heard += (await bob.hook('PostToolUse', { tool: 'Bash' })).stdout)), { what: 'bob to hear of the conflict' });
   // Left behind by a git that ended.
   writeFileSync(lock, '');
   utimesSync(lock, new Date(0), new Date(0));
   change('const b = 1;', 'const b = 3;');
-  assert.deepEqual(await names(), ['a', 'b']);
+  assert.deepEqual(await names(), ['a', 'b', 'i']);
   assert.match((await show()).stdout, /const b = 3;/);
 });
 

@@ -1,7 +1,7 @@
 // What a checkout that does not share its code tells the team, end to end
 // without Claude: paths and the names of what changed, never a line of a file.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -119,9 +119,9 @@ test('a plan shared before is taken back once a session starts with sharing plan
   assert.doesNotMatch(rows, /Quiet plan|Second plan|db\.py|help\.ts/);
 });
 
-test('of the session that wrote a plan a short digest is sent, and its id is in nothing that is (#463)', async (t) => {
+test('of the session that wrote a plan, and of a test, a short digest is sent: its id and its title are in nothing that is (#463, #1082)', async (t) => {
   const session = '6d0a3f52-93c1-4c7e-8f0b-2a1e5d7c9b84';
-  const own = await makeWorld({ 'src/a.ts': 'export const a = 1;\n' }, ['carol']);
+  const own = await makeWorld({ 'src/a.ts': 'export const a = 1;\n', 'src/b.test.ts': "describe('Payroll', () => {\n  it('pays Ada twice', () => {\n    expect(1).toBe(1);\n  });\n});\n" }, ['carol']);
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise((resolve) => wss.once('listening', resolve));
   const sent = [];
@@ -143,7 +143,15 @@ test('of the session that wrote a plan a short digest is sent, and its id is in 
   await waitFor(() => planned() && sent.some((text) => text.includes('"first"')), { what: 'the plan and its task to be sent' });
   assert.deepEqual(Object.keys(planned()).sort(), ['areas', 'by', 'kind', 'nodeId', 'path', 'touchedAt']);
   assert.match(planned().by, /^[\w-]{12}$/);
-  for (const text of sent) assert.ok(!text.includes(session) && !text.includes(session.slice(0, 8)), text);
+  assert.equal((await carol.coop('graph', 'src/b.test.ts')).code, 0);
+  writeFileSync(join(carol.clone, 'src/b.test.ts'), readFileSync(join(carol.clone, 'src/b.test.ts'), 'utf8').replace('toBe(1)', 'toBe(2)'));
+  await carol.hook('PostToolUse', { session, tool: 'Edit', file: 'src/b.test.ts' });
+  await carol.coop('decide', 'src/b.test.ts', 'Totals are in cents.');
+  const changed = () => sent.flatMap((text) => JSON.parse(text).lights ?? []).find((light) => light.path === 'src/b.test.ts' && light.symbols);
+  await waitFor(() => changed() && sent.some((text) => text.includes('in cents')), { what: 'the changed test and the decision to be sent' });
+  assert.equal(changed().symbols[0], '(top level)', 'for an older version, which knows no tests');
+  assert.match(changed().symbols[1], /^test [0-9a-f]{6}\.[0-9a-f]{6}$/);
+  for (const text of sent) assert.ok(!text.includes(session) && !text.includes(session.slice(0, 8)) && !/Payroll|pays Ada/.test(text), text);
 });
 
 test('a prompt goes to nobody once sharing prompts is off, in the environment or in the own file', async () => {
@@ -179,6 +187,46 @@ test('a prompt goes to nobody once sharing prompts is off, in the environment or
       return shown === '' && !/loud prompt/.test(stored());
     }, { what: `the shared prompt to leave the board: ${place}` });
   }
+});
+
+test('the own secret, also alone and in the first words of a session, is neither on the board nor in what co-op keeps', async (t) => {
+  const own = await makeWorld({ 'src/x.ts': 'export const x = 1;\n' }, ['carol']);
+  const [used, filed] = ['the-one-in-use', 'the-one-in-the-file'].map((name) => name.padEnd(43, '_'));
+  const ownRelay = await startRelay(own.dir, used);
+  const home = mkdtempSync(join(own.dir, 'home-'));
+  mkdirSync(join(home, '.coop'));
+  writeFileSync(join(home, '.coop', 'config.json'), JSON.stringify({ team_token: `wss://relay.example.com:7667#${filed}` }));
+  const carol = developer('carol', own.clones.carol, ownRelay, `${ownRelay.url}#${used}`, { HOME: home, USERPROFILE: home });
+  t.after(async () => {
+    await carol.stop();
+    await ownRelay.stop();
+    own.cleanup();
+  });
+  const written = (kind) => `${kind}: one ${used}, two ${filed.slice(0, 20)}\n  ${filed.slice(20)} and three`;
+  const board = () => {
+    const db = new DatabaseSync(join(own.dir, 'relay.db'), { readOnly: true });
+    try {
+      return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(({ name }) => JSON.stringify(db.prepare(`SELECT * FROM ${name}`).all())).join('\n');
+    } finally {
+      db.close();
+    }
+  };
+  const shows = (kind) => waitFor(() => board().includes(`${kind}: one …, two … and three`), { what: `the ${kind} on the board` });
+  // No session start: this hook starts the daemon.
+  await carol.hook('UserPromptSubmit', { prompt: written('prompt') });
+  await shows('prompt');
+  await carol.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: written('plan') } });
+  await carol.hook('PostToolUse', { tool: 'TodoWrite', toolInput: { todos: [{ content: written('list'), status: 'pending' }] } });
+  await shows('list');
+  await carol.hook('PostToolUse', { tool: 'TaskCreate', toolInput: { subject: written('task') }, toolResponse: { task: { id: '1' } } });
+  await carol.coop('msg', 'send', '@all', written('note'));
+  await carol.coop('decide', 'src/x.ts', written('decision'));
+  for (const kind of ['plan', 'task', 'note', 'decision']) await shows(kind);
+  const state = join(own.clones.carol, '.git/coop');
+  assert.match(readFileSync(join(state, 'memory.json'), 'utf8'), /prompt: one …, two … and three/);
+  const kept = readdirSync(state, { withFileTypes: true }).filter((entry) => entry.isFile()).map(({ name }) => [name, readFileSync(join(state, name), 'utf8')]);
+  // The start of each, so that no part of one passes.
+  for (const [place, text] of [['the board', board()], ...kept]) assert.ok(!/the-one-in-/.test(text), place);
 });
 
 test('a file asked for before code sharing was switched off is not given after', { skip: process.platform === 'win32' && 'git is held back by a shell script' }, async (t) => {
@@ -376,4 +424,19 @@ test('the hook of a session that keeps its prompts home does not send them, what
   assert.equal(await arrives(claude, 'my words', { CLAUDE_PLUGIN_OPTION_SHARE_PROMPT: 'false' }), '');
   // Not the user's: the turn is still the same one.
   for (const prompt of ['coop: before you finish, words', '<task-notification>words</task-notification>']) assert.equal(await arrives(claude, prompt, { COOP_SHARE_PROMPT: 'false' }), undefined);
+});
+
+test('a folder that a killed daemon left in the temporary folder goes when the next one starts', async () => {
+  const temp = mkdtempSync(join(world.dir, 'temp-'));
+  const past = new Date(Date.now() - 2 * 3_600_000);
+  for (const [name, at] of [['coop-merge-aB3xY9', past], ['coop-delta-aB3xY9', past], ['coop-merge-inUse1', new Date()], ['coop-merge-of-mine', past]]) {
+    mkdirSync(join(temp, name));
+    writeFileSync(join(temp, name, 'theirs'), 'their code\n');
+    utimesSync(join(temp, name), at, at);
+  }
+  await alice.stop();
+  await developer('alice', alice.clone, relay, TOKEN, { TMPDIR: temp, TEMP: temp, TMP: temp }).hook('SessionStart', { session: 'next' });
+  const left = () => readdirSync(temp).filter((name) => existsSync(join(temp, name, 'theirs'))).sort();
+  await waitFor(() => left().length <= 2, { what: 'the old ones to go' });
+  assert.deepEqual(left(), ['coop-merge-inUse1', 'coop-merge-of-mine']);
 });

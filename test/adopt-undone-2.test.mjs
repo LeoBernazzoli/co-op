@@ -31,6 +31,10 @@ test('nothing is taken in the middle of a merge, and what was taken on a main th
   writeFileSync(join(bob.clone, NOTE), 'export const note = 2\n');
   await w.commit(bob);
   await main({ [NOTE]: 'export const note = 3\n', 'src/big.ts': big(mains) });
+  // What was taken into a file in conflict would be gone with `--abort`, and his branch still said to be built on it.
+  assert.notEqual((await run('git', ['cherry-pick', 'origin/main'], { cwd: bob.clone })).code, 0);
+  assert.match((await bob.coop('adopt', 'src/big.ts', '--from', 'alice')).stderr, /^coop: files of feat\/bob are in conflict, as a cherry-pick/);
+  await g('cherry-pick', '--abort');
   assert.notEqual((await run('git', ['merge', 'origin/main'], { cwd: bob.clone })).code, 0);
   const underWay = "a merge into feat/bob is under way. Finish it first (git commit), then run this command again. If another session in this folder is doing it, leave it to that one, and run this once it is done";
   assert.equal((await bob.coop('adopt', 'src/big.ts', '--from', 'alice')).stderr.trim(), `coop: ${underWay}`);
@@ -307,12 +311,11 @@ test('a teammate who is on another branch since the last look at their checkout 
   const bin = mkdtempSync(join(tmpdir(), 'coop-git-'));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   const [diff, status, waits] = ['diff', 'status', 'waits'].map((name) => join(bin, name));
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" diff "*) while [ -e '${diff}' ]; do : > '${waits}'; sleep 0.05; done;; *" status "*) while [ -e '${status}' ]; do sleep 0.05; done;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" diff "*) while [ -e '${diff}' ]; do : > '${waits}'; sleep 0.05; done;; *" status "*) while [ -e '${status}' ]; do : > '${waits}'; sleep 0.05; done;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
   const { alice, bob, g, on, ...w } = await reworked(t, { alice: { PATH: `${bin}:${process.env.PATH}` }, bob: { COOP_CODE_TIMEOUT_MS: '1000' } });
   await on('feat/alice');
   const hers = async () => (await bob.who()).peers[0];
-  const touched = async () => (await hers()).lights.find((light) => light.path === LIST).touchedAt;
-  const before = await touched();
+  const before = await hers();
   writeFileSync(diff, '');
   writeFileSync(join(alice.clone, NOTE), 'export const note = 2\n');
   const look = alice.who();
@@ -321,9 +324,11 @@ test('a teammate who is on another branch since the last look at their checkout 
   writeFileSync(join(alice.clone, LIST), FILES[LIST].replace('third,', 'thirdOfAll,'));
   await w.commit(alice);
   writeFileSync(status, '');
+  rmSync(waits);
   rmSync(diff);
-  await waitFor(async () => (await touched()) !== before, { what: 'bob to see her new list' });
-  assert.equal((await hers()).branch, 'feat/alice');
+  // That look had the files of one branch and the name of the other: nobody hears of it, and the next one waits.
+  await waitFor(() => existsSync(waits), { what: 'the look after it' });
+  assert.deepEqual([(await hers()).branch, (await hers()).lights], ['feat/alice', before.lights]);
   assert.equal((await bob.coop('adopt', LIST, '--from', 'alice')).code, 1);
   assert.equal(w.read(bob, LIST), TWO);
   rmSync(status);

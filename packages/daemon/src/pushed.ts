@@ -14,6 +14,8 @@ export type PushedBranch = { name: string; spec: string; tip: string; author: st
 type Looked = { base: string; files: string[] };
 
 const MAX_BRANCHES = 50;
+/** A branch that changed more files than this is left out: their names are kept in memory. */
+const MAX_FILES = 5_000;
 const MAX_AGE_MS = 14 * 24 * 60 * 60_000;
 /** What came out last time, by main's commit and the branch's. */
 let looked = new Map<string, Looked>();
@@ -29,15 +31,27 @@ export async function pushedBranches(root: string, mainRef: string, main: string
   if (!remote || ![...names].some(counts) || (await leftOut(root))) return [];
   const me = /<.+>/.exec((await gitResult(root, ['var', 'GIT_AUTHOR_IDENT'])).stdout.toLowerCase())?.[0];
   if (!me) return [];
-  const { stdout } = await gitResult(root, ['for-each-ref', '--sort=-committerdate', `--count=${MAX_BRANCHES}`, `--no-merged=${main}`, '--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)', remote]);
-  const beside: PushedBranch[] = stdout.split('\n').filter(Boolean).flatMap((line) => {
+  const { stdout } = await gitResult(root, ['for-each-ref', '--sort=-committerdate', `--no-merged=${main}`, '--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)', remote]);
+  // The newest of each author come first, then the second of each: one who pushes many, or with a date still to come, hides nobody else's.
+  const turns = new Map<string, number>();
+  const listed = stdout.split('\n').filter(Boolean).flatMap((line): { turn: number; branch: PushedBranch }[] => {
     const [ref, tip, date, author] = line.split('\0') as [string, string, string, string];
-    const [raw, at] = [ref.slice(remote.length), Number(date) * 1000];
+    const [raw, at] = [ref.slice(remote.length), Math.min(Number(date) * 1000, Date.now())];
     if (at < Date.now() - MAX_AGE_MS || !counts(ref)) return [];
     const name = branchName(text(raw, LIMITS.maxBranchLength));
-    return [{ name, spec: name === raw ? ref.slice('refs/remotes/'.length) : tip.slice(0, 12), tip, author: personName(sanitizeUser(author)), at, base: '', files: [], ...looked.get(main + tip) }];
+    const turn = (turns.get(author) ?? 0) + 1;
+    turns.set(author, turn);
+    return [{ turn, branch: { name, spec: name === raw ? ref.slice('refs/remotes/'.length) : tip.slice(0, 12), tip, author: personName(sanitizeUser(author)), at, base: '', files: [], ...looked.get(main + tip) } }];
   });
-  await look(root, main, beside.filter(({ tip }) => !looked.has(main + tip)), me);
+  const beside = listed.sort((a, b) => a.turn - b.turn).slice(0, MAX_BRANCHES).map(({ branch }) => branch);
+  // One that git has too much to say of, or cannot read, is left out, and not the others with it.
+  const lookAt = (some: PushedBranch[]): Promise<void> =>
+    look(root, main, some, me).catch(async () => {
+      for (const branch of some) branch.base = '';
+      const half = some.length >> 1;
+      if (half) for (const part of [some.slice(0, half), some.slice(half)]) await lookAt(part);
+    });
+  await lookAt(beside.filter(({ tip }) => !looked.has(main + tip)));
   looked = new Map(beside.map(({ tip, base, files }) => [main + tip, { base, files }]));
   return beside.filter(({ base }) => base);
 }
@@ -67,16 +81,19 @@ async function look(root: string, main: string, branches: PushedBranch[], me: st
     if (![...its].some((id) => own.has(id))) branch.base = (bases.size > 1 ? await commonBase(root, main, branch.tip) : [...bases][0]) ?? '';
   }
   const left = branches.filter(({ base }) => base);
-  // For each a line with a `/`, and the files it changed. A name with a line end in it comes quoted, in one line.
-  const changed = (await ask(['diff-tree', '--stdin', '--always', '-r', '--name-only', '--no-renames', '--format=tformat:/'], left.map(({ tip, base }) => `${tip} ${base}`))).split(/^\/$/m);
-  for (const [i, branch] of left.entries()) branch.files = (changed[i + 1] ?? '').split('\n').filter(Boolean);
-  // What `main` has there, and what it had.
-  const names = left.flatMap(({ base, files }) => files.flatMap((path) => [`${main}:${path}`, `${base}:${path}`]));
-  const blobs = (await ask(['cat-file', '--batch-check=%(objectname)'], names)).replace(/^.* missing$/gm, '').split('\n');
-  const blob = new Map(names.map((name, i) => [name, blobs[i]]));
-  for (const branch of left) {
-    const { tip, base, files } = branch;
-    const both = files.filter((path) => blob.get(`${main}:${path}`) !== blob.get(`${base}:${path}`));
+  // For each a line with a `/`, and the files it changed, then the same of `main` since each place where one left it. A name with a line end in it comes quoted, in one line.
+  const bases = [...new Set(left.map(({ base }) => base))];
+  const changed = (await ask(['diff-tree', '--stdin', '--always', '-r', '--name-only', '--no-renames', '--format=tformat:/'], [...left.map(({ tip, base }) => `${tip} ${base}`), ...bases.map((base) => `${main} ${base}`)])).split(/^\/$/m).slice(1).map((files) => files.split('\n').filter(Boolean));
+  const onMain = new Map(bases.map((base, i) => [base, new Set(changed[left.length + i])]));
+  for (const [i, branch] of left.entries()) {
+    const { tip, base } = branch;
+    const files = changed[i] ?? [];
+    if (files.length > MAX_FILES) {
+      branch.base = '';
+      continue;
+    }
+    branch.files = files;
+    const both = files.filter((path) => onMain.get(base)?.has(path));
     const texts = await filesAt(root, both.flatMap((path) => [base, tip, main].map((commit) => `${commit}:${path}`)));
     const landed = !texts || both.some((_, i) => landedScore(texts[3 * i] ?? null, texts[3 * i + 1] ?? GONE, texts[3 * i + 2] ?? null) > 0);
     if (landed || (both.length && (await mergeBranches(root, { parents: [main], files: new Map() }, { parents: [tip], files: new Map() }))?.conflicts.size !== 0)) branch.base = '';

@@ -175,7 +175,7 @@ for (const share of [true, false]) {
   });
 }
 
-test('in a repository in the reftable format an amend and the branch are seen as in any other (#461)', async (t) => {
+test('in a repository in the reftable format an amend, a reset and the branch are seen as in any other (#461)', async (t) => {
   process.env.GIT_DEFAULT_REF_FORMAT = 'reftable';
   const { alice, bob } = await start(t, { share: false }).finally(() => delete process.env.GIT_DEFAULT_REF_FORMAT);
   if ((await run('git', ['rev-parse', '--show-ref-format'], { cwd: alice.clone })).stdout.trim() !== 'reftable') return t.skip('this git cannot make one');
@@ -183,6 +183,11 @@ test('in a repository in the reftable format an amend and the branch are seen as
   await commit(alice);
   await push(alice);
   await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  await settled(bob, alice);
+  assert.equal(await stopped(bob, A, 'a = 111', 'a = 112'), false, 'he has it');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/main');
+  assert.equal(await stopped(bob, A, LINE, LINE.replace('1;', '7;')), true, 'not any more, before co-op looked again');
   await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
   put(alice, A, 'a = 111', 'a = 112');
   await git(alice.clone, 'commit', '-qa', '--amend', '--no-edit');
