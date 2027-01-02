@@ -1427,7 +1427,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+8be0772902" : "dev";
+var BUILD = true ? "2.0.9+22b50515d7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4326,6 +4326,7 @@ ${fresh.context}${fresh.read && `${fresh.read} `}Adjust the plan, or say in it h
 }
 var MAX_TEAM_SHOWN = 3;
 var MAX_TEAM_FILES = 4;
+var amongCompared = (lights) => lights.length >= LIMITS.maxLights ? ` among the ${LIMITS.maxLights} files that coop compares` : "";
 function noteTeam(session, peers, isBoth = () => false, clashes = /* @__PURE__ */ new Set()) {
   const isTried = (peer) => peer.online && peer.code;
   const rank = (peer) => peer.lights.some((light) => light.kind === "edit" && isBoth(light)) ? isTried(peer) ? 1 : 0 : peer.online ? 2 : 3;
@@ -6576,9 +6577,10 @@ ${state2}`;
       for (const path of untracked) gone.delete(path);
       const cut = files.length > LIMITS.maxLights;
       if (cut) {
-        if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first, then the ones changed longest ago`);
+        if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: of those no teammate changed too, untracked ones no agent wrote are left out first, then the ones changed longest ago`);
         const loose = new Set(untracked);
-        const rank = (path) => written.has(path) ? 0 : loose.has(path) ? 2 : 1;
+        const shared2 = new Set([...peers.values()].flatMap(({ lights: lights2 }) => lights2.map((light) => light.path)));
+        const rank = (path) => shared2.has(path) ? -1 : written.has(path) ? 0 : loose.has(path) ? 2 : 1;
         const timed = files.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TIMED);
         const changedAt3 = new Map(timed.map((path) => [path, statSync5(join10(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
         files = timed.sort((a, b) => rank(a) - rank(b) || changedAt3.get(b) - changedAt3.get(a)).slice(0, LIMITS.maxLights);
@@ -7724,7 +7726,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
     const refusal = closed();
     if (refusal) return send(refusal);
-    const unchanged = { error: `${me} has no unmerged change to ${request2.path}` };
+    const unchanged = { error: `${me} has no unmerged change to ${request2.path}${amongCompared(own.lights)}` };
     if (!own.lights.some((light) => light.kind === "edit" && light.path === request2.path)) return send(unchanged);
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
     const [rules, onDisk] = [rulesOf([request2.path]), readOwn(request2.path)];
@@ -8967,7 +8969,7 @@ ${toLf(theirs.text)}
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : "you have no unmerged changes", files };
     const silent = [...peers.values()].filter((peer) => (!from || ids.has(peer.clientId)) && !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
     return {
-      note: silent.length ? `${[...new Set(silent.map((peer) => peer.user))].join(", ")} changed the same files but did not switch on code sharing, so no merge can be tried` : `${from ? `no checkout of ${from}'s that` : "no teammate who"} is online has unmerged changes to the same files`,
+      note: silent.length ? `${[...new Set(silent.map((peer) => peer.user))].join(", ")} changed the same files but did not switch on code sharing, so no merge can be tried` : `${from ? `no checkout of ${from}'s that` : "no teammate who"} is online has unmerged changes to the same files${[...peers.values()].map((peer) => amongCompared(peer.lights)).find(Boolean) ?? amongCompared(own.lights)}`,
       files
     };
   };
@@ -9293,7 +9295,7 @@ ${toLf(theirs.text)}
         return problem ? { problem } : got.size && i < LIMITS.maxAdopted ? { asked: await ask(path) } : {};
       };
       for await (const [{ path, because, named: named3 }, { problem, asked: asked2 }] of inTurn(queue, look2, MAX_ASKED_AT_ONCE)) {
-        if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who3);
+        if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}${amongCompared(peer.lights)}`, who3);
         if (problem && named3) return fail(`${path} ${problem}`, who3);
         if (problem) {
           skipped.push({ path, why: problem });
