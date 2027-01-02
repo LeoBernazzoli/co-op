@@ -1070,3 +1070,33 @@ test('#962: a page of Azure DevOps or of a Bitbucket Server is refused with the 
     assert.ok(ok.stderr.includes(`  ${board}\n`), `${repo}: ${ok.stderr}`);
   }
 });
+
+test('a relay started by hand says what to do when --host is no address of this machine, or the port is not for this user', async (t) => {
+  const { dir } = folder(t);
+  const start = (...args) => run(process.execPath, [...args, '--invited-only', '--db', ':memory:'], { env });
+  // No machine has 203.0.113.5: that network is kept for examples. Nor does a name that ends in .invalid lead anywhere.
+  for (const host of ['203.0.113.5', 'relay.invalid']) {
+    const tried = await start(SERVER, '--host', host, '--port', '0');
+    assert.equal(tried.code, 1);
+    assert.match(tried.stderr, TIME);
+    assert.ok(tried.stderr.includes(`--host ${host} is not an address of this machine`), tried.stderr);
+    assert.match(tried.stderr, /--host 0\.0\.0\.0.*`invite`.*--address/);
+  }
+
+  // Which ports are kept for an administrator differs by system, so Node's answers are played here.
+  const refusing = (name, code) => {
+    writeFileSync(join(dir, name), code);
+    return ['--require', join(dir, name), SERVER];
+  };
+  const denied = (what, syscall) => `Object.assign(new Error('EACCES: permission denied, ${what}'), { code: 'EACCES', syscall: '${syscall}' })`;
+  const port = await start(...refusing('port.cjs', `require('node:net').Server.prototype.listen = function () { process.nextTick(() => this.emit('error', ${denied('0.0.0.0:443', 'listen')})); return this; };`), '--host', '0.0.0.0', '--port', '443');
+  assert.equal(port.code, 1);
+  assert.match(port.stderr, TIME);
+  assert.equal(port.stderr.replace(TIME, ''), 'coop-server: this user may not listen on port 443: choose another --port, 1024 or above\n');
+
+  // The same code for the database is not about the port.
+  const file = join(dir, 'kept.db');
+  const database = await run(process.execPath, [...refusing('file.cjs', `const fs = require('node:fs'); const { openSync } = fs; fs.openSync = (path, ...rest) => { if (path === ${JSON.stringify(file)}) throw ${denied('open kept.db', 'open')}; return openSync(path, ...rest); };`), '--port', '0', '--invited-only', '--db', file], { env });
+  assert.equal(database.code, 1);
+  assert.equal(database.stderr.replace(TIME, ''), 'coop-server: EACCES: permission denied, open kept.db\n');
+});

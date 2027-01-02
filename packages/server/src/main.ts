@@ -306,7 +306,14 @@ async function main(): Promise<void> {
     tls,
     log,
   }).catch((error: unknown) => {
-    throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new Error(inUse) : databaseError(error, dbPath);
+    const { code, syscall } = error as NodeJS.ErrnoException;
+    if (code === 'EADDRINUSE') throw new Error(inUse);
+    if (code === 'EADDRNOTAVAIL' || code === 'ENOTFOUND') {
+      throw new Error(`--host ${host} is not an address of this machine, so the relay cannot listen there: start it with --host 0.0.0.0, and give \`invite\` the address that teammates use, with --address`);
+    }
+    // A database file that cannot be opened is an EACCES as well.
+    if (code === 'EACCES' && syscall === 'listen') throw new Error(`this user may not listen on port ${port}: choose another --port, 1024 or above`);
+    throw databaseError(error, dbPath);
   });
   let stopping = false;
   const stop = (signal: NodeJS.Signals) => {
