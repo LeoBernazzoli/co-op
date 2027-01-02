@@ -1008,7 +1008,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - A member used on the element of a list or array in `for (var line : order.lines())` or `foreach (var line in order.Lines)`, when the declaration gives its element type.
 - In C#, also what an initializer sets: `new Ledger { Name = "a" }`.
 - An `@Override` or `override` of a method that is gone.
-- In Java, a method that a class here has from the class it is made on, when it is called as `check(order)`, `this.check(order)` or `super.check(order)`, in the class that is made on it or in one made on that. co-op says nothing when the class writes an interface beside that one, when a class of the file has a method of that name, when a static import brings one, when two of the classes around the place have a base, or in `new Other() { ... }`.
+- In Java, a method that a class here has from the class it is made on, when it is called as `check(order)`, `this.check(order)` or `super.check(order)`, in the class that is made on it or in one made on that. co-op says nothing when the class writes an interface beside that one, when a class around the place has a method of that name, when a static import brings one, or may because the class of its `*` is not in the repository, when two of the classes around the place have a base, or in `new Other() { ... }` and in an enum.
 
 **Rust**
 
