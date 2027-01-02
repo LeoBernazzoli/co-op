@@ -39,10 +39,11 @@ function initializerType(value: Node | undefined): string | undefined {
 }
 
 /** The type named by the text of a type: `T`, `*T`, `pkg.T`, `T[int]`, or of its elements: `[]T`, `map[string]*T`, `<-chan T`. */
-export function goType(text: string): { of: string; name: string; many: boolean; channel?: true } | null {
+export function goType(text: string): { of: string; name: string; many: boolean; channel?: true; sequence?: 'slice' | 'array' } | null {
   const [one, many, channel] = [ONE.exec(text), MANY.exec(text), CHANNEL.exec(text)];
   const found = one ?? many ?? channel;
-  return found && { of: found[1] ?? '', name: found[2] as string, many: !one, ...(channel && { channel: true }) };
+  const sequence = many && text.startsWith('[') ? (text.startsWith('[]') ? 'slice' : 'array') : undefined;
+  return found && { of: found[1] ?? '', name: found[2] as string, many: !one, ...(channel && { channel: true }), ...(sequence && { sequence }) };
 }
 
 /** Each parameter with its names. Of ten names or more with one type the grammar gives the first as types, and Go has no list with both. */
@@ -65,6 +66,8 @@ interface Value {
   name: string;
   many: boolean;
   channel?: true;
+  sequence?: 'slice' | 'array';
+  builtinAppend?: true;
   held?: true;
   steps: string[];
 }
@@ -99,7 +102,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
 
   const use = (item: Use, calls?: number, literal?: Literal): void => {
     if (!info.uses) return;
-    const key = [item.of, item.name, item.held, ...(item.steps ?? [])].join('\n');
+    const key = [item.of, item.name, item.held, item.builtinAppend, ...(item.steps ?? [])].join('\n');
     if (!uses.has(key)) uses.set(key, item), info.uses.push(item);
     if (calls !== undefined) (uses.get(key)!.calls ??= []).push(calls);
     if (literal) (uses.get(key)!.literals ??= []).push(literal);
@@ -116,9 +119,10 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   };
   const fieldOf = (value: Value | null | undefined, name: string, calls?: number): void => {
     if (!value || value.many) return;
-    const { of, held, steps } = value;
-    if (held || steps.length) use({ of, name: value.name, steps: [...steps, name], ...(held ? { held } : {}) }, calls);
-    else use({ of, name: `${value.name}.${name}` }, calls);
+    const { of, held, steps, builtinAppend } = value;
+    const builtin = builtinAppend ? { builtinAppend } : {};
+    if (held || steps.length) use({ of, name: value.name, steps: [...steps, name], ...(held ? { held } : {}), ...builtin }, calls);
+    else use({ of, name: `${value.name}.${name}`, ...builtin }, calls);
   };
 
   const typed = (text: string | undefined): Value | null => {
@@ -129,6 +133,12 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   /** Of a type with a name, its declaration tells (`type Levels []Level`): that is a step. */
   const elementOf = (value: Value | null | undefined): Value | null => (value?.channel ? null : value?.many ? { ...value, many: false } : step(value, '[]'));
   const received = (value: Value | null | undefined): Value | null => (value?.channel ? { ...value, many: false, channel: undefined } : value?.held || value?.steps.length ? step(value, '<-') : null);
+  /** A part of a slice or array is a slice; append only accepts slices. Follow a named value's type later. */
+  const sliceOf = (value: Value | null, appending = false): Value | null => {
+    if (!value || (value.many && (!value.sequence || (appending && value.sequence !== 'slice')))) return null;
+    const sliced: Value | null = value.many ? { ...value, sequence: 'slice' } : step(value, appending ? 'append()' : '[:]');
+    return appending && sliced ? { ...sliced, builtinAppend: true } : sliced;
+  };
   /** What an expression gives, where its own text and the declarations it names tell. */
   const valueOf = (node: Node | null | undefined): Value | null => {
     if (!info.uses || !node) return null;
@@ -146,6 +156,8 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
         return typed(node.childForFieldName('type')?.text);
       case 'index_expression':
         return elementOf(valueOf(node.childForFieldName('operand')));
+      case 'slice_expression':
+        return sliceOf(valueOf(node.childForFieldName('operand')));
       case 'selector_expression': {
         const operand = node.childForFieldName('operand');
         const name = node.childForFieldName('field')?.text ?? '';
@@ -154,6 +166,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       }
       case 'call_expression': {
         const callee = node.childForFieldName('function');
+        if (callee?.type === 'identifier' && callee.text === 'append' && lookup(callee.text) === undefined) return sliceOf(valueOf(named(node.childForFieldName('arguments'))[0]), true);
         if (callee?.type === 'identifier' && (callee.text === 'new' || callee.text === 'make') && lookup(callee.text) === undefined) return typed(named(node.childForFieldName('arguments'))[0]?.text);
         if (callee?.type !== 'identifier' && callee?.type !== 'selector_expression') return null;
         return callee.type === 'identifier' && lookup(callee.text) !== undefined ? null : step(valueOf(callee), '()');
