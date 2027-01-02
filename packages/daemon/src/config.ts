@@ -4,6 +4,7 @@ import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { sanitizeUser } from '@coop/protocol';
 import { gitUserName, mainRemote, repoKey, settingsOnMain } from './git.ts';
+import { keepOut } from './plan.ts';
 import { FILE_NOT_VALID, INVITE_NOT_WHOLE, RELAY_NOT_CONFIRMED, REPOSITORY_FILE_NOT_VALID, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY } from './relay.ts';
 import type { Repo } from './repo.ts';
 
@@ -128,7 +129,7 @@ const misnamed = (file: Record<string, unknown> | null, names: Record<string, st
  * keys. It counts for the relay it names, in its invite or else its `server_url`, and no other, so that its token never reaches the address
  * a repository's `.coop.json` gives. A setting switched off in it counts for every relay, and a file that cannot be read may hold one.
  */
-function ownFile(server: string | undefined): { own: (key: string) => string | undefined; ignores: (key: string) => boolean; named: string | undefined; problem: string | null; unknown: string[] } {
+function ownFile(server: string | undefined): { own: (key: string) => string | undefined; ignores: (key: string) => boolean; named: string | undefined; token: string | undefined; problem: string | null; unknown: string[] } {
   const file = readJson(join(homedir(), '.coop', 'config.json'));
   const read = (key: string) => String(file?.[key] ?? '').trim() || undefined;
   const named = inviteOf(read('team_token'))?.address ?? read('server_url');
@@ -142,6 +143,7 @@ function ownFile(server: string | undefined): { own: (key: string) => string | u
     own,
     ignores: (key) => read(key) !== undefined && own(key) === undefined,
     named,
+    token: read('team_token'),
     problem: !file ? FILE_NOT_VALID : read('team_token') && !named ? INVITE_NOT_WHOLE : null,
     unknown: misnamed(file, NOT_IN_OWN_FILE, '~/.coop/config.json'),
   };
@@ -160,8 +162,10 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
   const shared = file ?? {};
   const named = env('COOP_SERVER') ?? option('server_url');
   const given = env('COOP_TOKEN') ?? option('team_token');
-  const { own, ignores, named: filed, problem, unknown } = ownFile(inviteOf(given)?.address ?? named);
+  const { own, ignores, named: filed, token: inFile, problem, unknown } = ownFile(inviteOf(given)?.address ?? named);
   const setting = (key: string) => option(key) ?? own(key);
+  // Also those that are not used here, and before anything is waited for: the daemon answers hooks already.
+  keepOut([env('COOP_TOKEN'), option('team_token'), inFile].map((line) => inviteOf(line)?.secret ?? line ?? ''));
   const token = given ?? own('team_token') ?? '';
   const invite = inviteOf(token);
   const personal = invite?.address ?? named ?? own('server_url');
