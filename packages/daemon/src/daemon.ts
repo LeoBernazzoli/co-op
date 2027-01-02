@@ -123,6 +123,7 @@ import {
   holdImports,
   isBinary,
   isLockFile,
+  LEAVE_LINES,
   leftBranch,
   manifestsOf,
   mergeOrder,
@@ -146,6 +147,7 @@ import {
   sameName,
   shellName,
   shellPath,
+  TRIAL_RULE,
   trialCount,
   UNLESS_CARRIED,
   waySplit,
@@ -2265,6 +2267,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const { path, peer, adoptable } of followable(ways, (way) => way.path, new Map())) {
       if (adoptable && ways.some((way) => way.path === path && way.peer !== peer)) lines.push(`coop: ${safeName(path)} can be built on one teammate only: of the \`coop adopt\` commands for it, run at most the one for ${fromName(peer)}.`);
     }
+    // The end of a turn is where it acts on that: there it is said again.
+    let ruled = !ending && s.seen.has('trial-rule');
+    for (const [i, line] of lines.entries()) {
+      if (line.includes(LEAVE_LINES)) {
+        ruled = false;
+        s.seen.delete('trial-rule');
+      }
+      if (!line.includes(TRIAL_RULE)) continue;
+      if (ruled) lines[i] = line.replace(TRIAL_RULE, '');
+      ruled = true;
+      s.seen.add('trial-rule');
+    }
     lines.unshift(...new Set(fresh.flatMap(({ first }) => first ?? [])));
     for (const id of new Set([...counted].map((n) => n.id.split('|')[1] ?? ''))) {
       const theirs = [...counted].filter((n) => n.id.split('|')[1] === id);
@@ -2536,6 +2550,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     switch (input.hook_event_name) {
       case 'SessionStart':
         if (input.source === 'resume') s.began = 0;
+        // A compaction may have taken it out of the agent's context.
+        s.seen.delete('trial-rule');
         return null;
       case 'UserPromptSubmit': {
         if (typeof input.prompt === 'string' && !isSystemPrompt(input.prompt)) {

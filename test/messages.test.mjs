@@ -208,6 +208,30 @@ test('after a stash or a switch of branch by hand, the edit that follows a promp
   }
 });
 
+test('how two changes merge is said once for all the files that do not, and again at the end of a turn or after a compaction (#1070)', async (t) => {
+  const { alice, bob, sees } = await team(t, Object.fromEntries(['a', 'b', 'c', 'd'].map((name) => [`src/${name}.ts`, CART])));
+  const clash = async (...names) => {
+    for (const [dev, text] of [[alice, 'return 22'], [bob, 'return 3']]) await dev.put(Object.fromEntries(names.map((name) => [`src/${name}.ts`, CART.replace('return 2', text)])));
+    for (const name of names) await sees(alice, `src/${name}.ts`);
+  };
+  /** Of each answer: the files that do not merge, and how often the rule is in it. */
+  const count = (told) => [told.match(/src\/\w\.ts(?= as you have it now would not merge)/g)?.sort() ?? [], told.split('Two changes to a file merge only when').length - 1];
+  await clash('a', 'b');
+  assert.deepEqual(count(await alice.heard(/(?=[^]*src\/a\.ts as you have it)[^]*src\/b\.ts as you have it/)), [['src/a.ts', 'src/b.ts'], 1]);
+  assert.deepEqual(count(await alice.said('UserPromptSubmit', { session: 'later', prompt: 'go on' })), [['src/a.ts', 'src/b.ts'], 1], 'a session that has not heard it');
+
+  await clash('c');
+  const told = await alice.heard(/src\/c\.ts as you have it now would not merge/);
+  assert.deepEqual(count(told), [['src/c.ts'], 0]);
+  assert.match(told, /src\/c\.ts as you have it now would not merge with bob's unmerged version: 1 conflict, in `b` \(your line 8\)\. Both sides of each conflict: coop merge-check src\/c\.ts/);
+
+  await alice.hook('SessionStart', { extra: { source: 'compact' } });
+  await clash('d');
+  assert.deepEqual(count(await alice.heard(/src\/d\.ts as you have it now would not merge/)), [['src/d.ts'], 1], 'after a compaction');
+  // The first two also, if alice's checkout is the one of the two that goes on.
+  assert.equal(count(await alice.said('Stop', { session: 'later' }))[1], 1, 'the end of a turn, though it was heard');
+});
+
 test('three holds are the most for one prompt, not for a session', async (t) => {
   const { alice, bob } = await team(t, { 'src/cart.ts': CART });
   await alice.said();

@@ -326,6 +326,11 @@ const MID_CHANGE = `they are still mid-change: run it once more after your own l
 /** What git needs for two changes to merge: said wherever an agent is about to write next to someone. */
 export const MERGE_RULE = 'Two changes to a file merge only when they are identical or at least one unchanged line apart.';
 
+/** The part of `noteTrial` that is the same for every file: an agent is told it once (#1070). */
+export const TRIAL_RULE = `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. `;
+/** The opposite, of a conflict that is not with what was changed here: after this, the rule is said again. */
+export const LEAVE_LINES = 'leave those lines as you took them';
+
 /**
  * The agent is about to modify `path`; `targets` are the declarations the edit
  * touches, when the code graph can tell.
@@ -1351,13 +1356,13 @@ export function noteTrial(
   if (between !== undefined) {
     return (
       `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
-      `That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work${main ? `. It is ${user}'s to solve, when they merge main. ` : ', and say in your final answer that the two conflict there. '}` +
+      `That is between those two versions, not your change: ${LEAVE_LINES}, since copying ${user}'s would undo that work${main ? `. It is ${user}'s to solve, when they merge main. ` : ', and say in your final answer that the two conflict there. '}` +
       `Both sides of each conflict: coop merge-check ${shellPath(path)}`
     );
   }
   return (
     `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
-    `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. ` +
+    TRIAL_RULE +
     `Both sides of each conflict: coop merge-check ${shellPath(path)}` +
     // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
     (adopt === 'first' || adopt === 'theirs'
