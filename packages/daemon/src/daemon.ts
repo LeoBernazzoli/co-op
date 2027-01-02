@@ -45,6 +45,7 @@ import {
   baseCommit,
   branchRefs,
   branchCommits,
+  forkNote,
   headMark,
   headMoves,
   branchNow,
@@ -90,6 +91,7 @@ import {
   mergeAttribute,
   merging,
   movedBetween,
+  projectOf,
   readTogether,
   rebasedBranch,
   repoKey,
@@ -2451,15 +2453,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** Adds, once per session, what Claude Code shows to the person and not to the agent: without it, co-op not connected looks like co-op with nothing to say, and a setting that does not count like one that does. */
-  const tellPerson = (s: LocalSession, output: object | null): object | null => {
+  const tellPerson = (s: LocalSession, output: object | null, fork?: string | null): object | null => {
     const problem = relayProblem();
     const said: string[] = [];
     const tell = (key: string, line: string) => void (s.seen.has(key) || (s.seen.add(key), said.push(line)));
     // The plugin is on in all of a person's repositories, their own ones too (#448).
-    const alien = problem?.includes('does not open') ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : '';
+    const ends = ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message";
+    const alien = problem?.includes('does not open') ? ends : '';
     // These can pass without anybody changing a setting. What to check is in `coop status`.
     const away = /^(cannot reach it|it stopped answering|the connection was lost)/.test(problem ?? '') ? '. Your agent works on without it, and co-op connects by itself once it answers' : '';
     if (problem) tell('not-connected', `co-op is not connected to your team's relay: ${problem.replace(/^(cannot reach it):.*/, '$1')}${alien}${away}. For what to do, ask your agent for coop status`);
+    if (fork) tell('own-board', `co-op is connected, and nobody else is on this checkout's board. The fork: line of coop status says: ${fork}${ends}.`);
     if (config?.server && oldGit) tell('old-git', `co-op: ${oldGit}.`);
     if (config?.server && config.notApplied) tell('not-applied', `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join('\n') } : output;
@@ -2688,7 +2692,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // The person may have switched branches or stashed since the last scan: the edits that follow are judged by the tree as it is now.
         await scanBeforeNews(s, relay?.connected);
         await isThere();
-        return tellPerson(s, context('UserPromptSubmit', [takeTeam(s), ...takeMail(s)]));
+        // Connected and alone: a fork whose board is not the project's looks like co-op with nothing to say.
+        const fork = relay?.connected && !peers.size && !s.seen.has('own-board') && !(await projectOf(repo.root)) ? await forkNote(repo.root, key) : null;
+        return tellPerson(s, context('UserPromptSubmit', [takeTeam(s), ...takeMail(s)]), fork);
       }
       case 'Stop': {
         // The agent is about to end its turn. A teammate may have changed their side since its last

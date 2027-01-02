@@ -580,7 +580,7 @@ function boardFor(origin, json) {
   try {
     const { board: board2, forks } = JSON.parse((json ?? "{}").replace(/^\uFEFF/, ""));
     if (typeof board2 !== "string" || !Array.isArray(forks)) return null;
-    return forks.some((fork) => typeof fork === "string" && writtenAddress(fork.trim()) === origin) ? writtenAddress(board2.trim()) : null;
+    return !origin || forks.some((fork) => typeof fork === "string" && writtenAddress(fork.trim()) === origin) ? writtenAddress(board2.trim()) : null;
   } catch {
     return null;
   }
@@ -644,7 +644,9 @@ async function forkNote(root, key2) {
     }
     return `on its own board, not on that of ${upstream} (remote upstream). To share that one, .coop.json on the project's main must have "board": "${upstream}" and "forks": ["${origin}"]; then git fetch upstream and start a new session`;
   }
-  return listed && listed !== origin && listed !== key2 ? "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git remote add upstream <the project's address>, git fetch upstream, and start a new session" : null;
+  if (listed && listed !== origin && listed !== key2) return "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git remote add upstream <the project's address>, git fetch upstream, and start a new session";
+  const theirs = boardFor(null, here);
+  return theirs && theirs !== origin && theirs !== key2 ? `the .coop.json here lists the forks of a project, and not this one. To be on the project's board: have "${origin}" added to "forks" on the project's main, then git remote add upstream <the project's address>, git fetch upstream, and start a new session. If this is the project itself, "board" there must be "${origin}"` : null;
 }
 async function repoKey(root) {
   const key2 = (await projectOf(root))?.key ?? await remoteKey(root, "origin");
@@ -1473,7 +1475,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+31b035eb29" : "dev";
+var BUILD = true ? "2.0.9+d99537b735" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7685,13 +7687,15 @@ ${state2}`;
     await code?.readFirst(paths, others, until);
     while (code && !code.complete && paths.some((path) => /\.(java|cs|rs)$/.test(path)) && Date.now() < soon) await sleep2(10);
   };
-  const tellPerson = (s, output) => {
+  const tellPerson = (s, output, fork) => {
     const problem = relayProblem();
     const said = [];
     const tell = (key3, line) => void (s.seen.has(key3) || (s.seen.add(key3), said.push(line)));
-    const alien = problem?.includes("does not open") ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : "";
+    const ends = ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message";
+    const alien = problem?.includes("does not open") ? ends : "";
     const away = /^(cannot reach it|it stopped answering|the connection was lost)/.test(problem ?? "") ? ". Your agent works on without it, and co-op connects by itself once it answers" : "";
     if (problem) tell("not-connected", `co-op is not connected to your team's relay: ${problem.replace(/^(cannot reach it):.*/, "$1")}${alien}${away}. For what to do, ask your agent for coop status`);
+    if (fork) tell("own-board", `co-op is connected, and nobody else is on this checkout's board. The fork: line of coop status says: ${fork}${ends}.`);
     if (config?.server && oldGit) tell("old-git", `co-op: ${oldGit}.`);
     if (config?.server && config.notApplied) tell("not-applied", `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join("\n") } : output;
@@ -7859,7 +7863,8 @@ ${state2}`;
         }
         await scanBeforeNews(s, relay?.connected);
         await isThere();
-        return tellPerson(s, context("UserPromptSubmit", [takeTeam(s), ...takeMail(s)]));
+        const fork = relay?.connected && !peers.size && !s.seen.has("own-board") && !await projectOf(repo.root) ? await forkNote(repo.root, key2) : null;
+        return tellPerson(s, context("UserPromptSubmit", [takeTeam(s), ...takeMail(s)]), fork);
       }
       case "Stop": {
         if (!relay?.connected) return tellPerson(s, null);
@@ -11230,6 +11235,7 @@ async function nextBoard(r) {
   const now = r.key && await repoKey(findRepo(process.cwd())?.root ?? ".");
   return now && now !== r.key ? now : null;
 }
+var OWN_FORK = "if this is your own fork of your team's repository, run `git remote add upstream <the address of that repository>` and `git fetch upstream`, then coop status again: its fork: line says what is missing";
 async function connection(r, fork) {
   if (r.connected) return `connected to ${r.server}`;
   const agent = agentHere();
@@ -11243,7 +11249,7 @@ async function connection(r, fork) {
   const note = refused ? fork === void 0 ? await forkOf(r) : fork : null;
   if (/start a new session/.test(note ?? "")) return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? "below" : "of coop status"})`;
   if (refused && await nextBoard(r)) return `NOT connected to ${r.server}: ${r.relayProblem} (its origin was set or changed since co-op started here: start a new ${agent} session)`;
-  const ownFork = note || r.key?.startsWith("root:") ? "" : `; if this is your own fork of your team's repository, run \`git remote add upstream <the address of that repository>\` and \`git fetch upstream\`, then coop status again: its fork: line says what is missing`;
+  const ownFork = note || r.key?.startsWith("root:") ? "" : `; ${OWN_FORK}`;
   const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : refused ? `${ownFork}; if this repository is your team's, ask whoever runs the relay to run \`node ~/.coop/coop-server.cjs allow <the name you were invited under> --repo ${shellPath(r.key ?? "").replace("<file>", "<what the board: line says>")}\` there: this checkout then gets in by itself` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
@@ -11935,7 +11941,7 @@ async function restack2(args) {
 async function status2(args) {
   parseArgs(args, [], [], 0);
   const r = await board();
-  const fork = await forkOf(r);
+  const fork = await forkOf(r) ?? (r.connected && !r.peers.length && !r.key?.startsWith("root:") ? `nobody else is on this board now; ${OWN_FORK}` : null);
   const option2 = agentHere() === "Claude Code" ? "the plugin option share_code (/plugin configure coop@coop)" : '"share_code": true in ~/.coop/config.json';
   const git2 = r.connected && await gitUserName(process.cwd()) || r.user;
   const [a, b] = [r.user, personName(git2)].map((name) => name.toLowerCase());

@@ -532,6 +532,8 @@ co-op looks at the remote branches your clone has (`refs/remotes/origin/`, or `u
 - no teammate on the board is on it, and your branch has no files taken from it: then the board tells more;
 - if both it and `main` have changed a file since it left `main`, it merges with `main` without a conflict and no part of it is on `main` already.
 
+**The pull request of a fork** is a branch of the fork, so a clone of the project does not have it and nothing is told. On GitHub, `git config --add remote.origin.fetch '+refs/pull/*/head:refs/remotes/origin/pr/*'` makes `git fetch` bring every pull request, as `origin/pr/<number>` (in a fork on the project's board: `remote.upstream.fetch` and `upstream/pr/*`). `git fetch --prune` does not take out the closed ones: they count until they are 14 days old.
+
 When in doubt co-op says nothing. So these conflicts are not told:
 
 - one in a file that either side moved, added or deleted, that your branch took from a teammate, or that a shell command changed;
@@ -1648,7 +1650,7 @@ A fork has another `origin`, so by itself it is on another board. To have everyo
 { "board": "github.com/acme/widgets", "forks": ["github.com/maya/widgets", "github.com/zoe/widgets"] }
 ```
 
-Whoever clones the project itself changes nothing. Whoever works from a listed fork needs the project as a remote, which `gh repo clone` sets up by itself, and its main fetched:
+Whoever clones the project itself changes nothing. Whoever works from a listed fork needs the project as a remote, which `gh repo fork --clone` and `gh repo clone` set up by themselves, and its main fetched:
 
 ```bash
 git remote add upstream https://github.com/acme/widgets.git
@@ -1660,7 +1662,7 @@ The next session of that checkout is on the project's board. `coop status` then 
 - **Invites are for the project's address**: `coop-server invite maya --repo github.com/acme/widgets`. The fork needs none of its own.
 - **The project's main is what counts.** Changes, trial merges, `coop adopt` and `coop restack` compare with `upstream/main`. They do not use the fork's own `main`, which is as old as its last sync. co-op never fetches: run `git fetch upstream` where this guide says `git fetch`.
 - **The project's main branch is not called `main`, `master` or `trunk`.** Run `git remote set-head upstream -a` too.
-- **The checkout could be on the project's board and is not.** Its `fork:` line says what is missing.
+- **The checkout could be on the project's board and is not.** Its `fork:` line says what is missing. You are also told at the first prompt of a session, as long as nobody else is on its board and something in it shows that there is a project: the remote `upstream`, or a `.coop.json` that lists forks.
 - **To take a fork off the board**, remove it from the list. Its checkouts move at their first session after they fetch that. To shut a person out, use `coop-server remove`.
 
 Both sides have to say it: the project by listing the fork, the developer by having the project as the remote `upstream`.
