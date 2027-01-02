@@ -146,6 +146,7 @@ import {
   quoted,
   safeName,
   saysGenerated,
+  amongCompared,
   GENERATE_AGAIN,
   sameName,
   shellName,
@@ -1354,11 +1355,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const path of untracked) gone.delete(path);
       const cut = files.length > LIMITS.maxLights;
       if (cut) {
-        if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first, then the ones changed longest ago`);
+        if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: of those no teammate changed too, untracked ones no agent wrote are left out first, then the ones changed longest ago`);
         // Which files an agent wrote is not known after a restart: when they were changed is.
         // shortcut: past MAX_TIMED files their order stays that of their names, raise it if such a repository misses files.
         const loose = new Set(untracked);
-        const rank = (path: string) => (written.has(path) ? 0 : loose.has(path) ? 2 : 1);
+        // Only what two people changed can conflict.
+        const shared = new Set([...peers.values()].flatMap(({ lights }) => lights.map((light) => light.path)));
+        const rank = (path: string) => (shared.has(path) ? -1 : written.has(path) ? 0 : loose.has(path) ? 2 : 1);
         const timed = files.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TIMED);
         const changedAt = new Map(timed.map((path) => [path, statSync(join(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
         files = timed.sort((a, b) => rank(a) - rank(b) || (changedAt.get(b) as number) - (changedAt.get(a) as number)).slice(0, LIMITS.maxLights);
@@ -2850,7 +2853,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     };
     const refusal = closed();
     if (refusal) return send(refusal);
-    const unchanged = { error: `${me} has no unmerged change to ${request.path}` };
+    const unchanged = { error: `${me} has no unmerged change to ${request.path}${amongCompared(own.lights)}` };
     if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send(unchanged);
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const [rules, onDisk] = [rulesOf([request.path]), readOwn(request.path)];
@@ -4463,7 +4466,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return {
       note: silent.length
         ? `${[...new Set(silent.map((peer) => peer.user))].join(', ')} changed the same files but did not switch on code sharing, so no merge can be tried`
-        : `${from ? `no checkout of ${from}'s that` : 'no teammate who'} is online has unmerged changes to the same files`,
+        : `${from ? `no checkout of ${from}'s that` : 'no teammate who'} is online has unmerged changes to the same files${[...peers.values()].map((peer) => amongCompared(peer.lights)).find(Boolean) ?? amongCompared(own.lights)}`,
       files,
     };
   };
@@ -4908,7 +4911,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return problem ? { problem } : got.size && i < LIMITS.maxAdopted ? { asked: await ask(path) } : {};
       };
       for await (const [{ path, because, named }, { problem, asked }] of inTurn(queue, look, MAX_ASKED_AT_ONCE)) {
-        if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
+        if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}${amongCompared(peer.lights)}`, who);
         if (problem && named) return fail(`${path} ${problem}`, who);
         if (problem) {
           skipped.push({ path, why: problem });

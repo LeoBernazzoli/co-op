@@ -1060,6 +1060,9 @@ export function notePlan(session: SessionState, overlaps: PlanOverlap[], now: nu
 const MAX_TEAM_SHOWN = 3;
 const MAX_TEAM_FILES = 4;
 
+/** Of a full board, which leaves files out: what it does not have may be changed all the same. */
+export const amongCompared = (lights: Light[]): string => (lights.length >= LIMITS.maxLights ? ` among the ${LIMITS.maxLights} files that coop compares` : '');
+
 /**
  * Who else is working on the repository, for the start of a session: teammates online
  * or with unmerged work. Undefined when there is nobody. A task named here is not
