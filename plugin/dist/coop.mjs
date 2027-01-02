@@ -758,7 +758,7 @@ async function isUnmerged(root, path) {
     unmerged = null;
     return tryGit(root, ["ls-files", "--unmerged", "-z"]).then(splitNul);
   });
-  return (await unmerged).some((line) => line.slice(line.indexOf("	") + 1) === path);
+  return (await unmerged).some((line) => path === void 0 || line.slice(line.indexOf("	") + 1) === path);
 }
 async function hiddenFiles(root, missing) {
   if (!missing.length) return [];
@@ -1418,7 +1418,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+b81bd8e7bc" : "dev";
+var BUILD = true ? "2.0.9+111d204336" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5503,6 +5503,7 @@ var MAX_MERGED_READ = 300;
 var NOT_YOURS = "If another session in this folder is doing it, leave it to that one, and run this once it is done";
 var duringRebase = (branch) => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
 var duringMerge = (branch) => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
+var duringConflict = (branch) => `files of ${branch} are in conflict, as a cherry-pick, a revert or a stash leaves them. Resolve them first, or give that up (git status says how), then run this command again. ${NOT_YOURS}`;
 var commitFirst = (paths) => `commit your work first: ${nameList(paths.map(safeName))} ${paths.length === 1 ? "is" : "are"} not committed (git add, git commit). Then run this command again`;
 var needsGit = (version2) => `coop restack, the last step for a branch built on a teammate's work, needs git 2.40 or newer, and co-op found ${version2 ? `git ${version2.join(".")}` : "none"}: install a newer one, then start a new session`;
 var restackInstead = (doing) => `. If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work`;
@@ -9296,6 +9297,7 @@ ${toLf(theirs.text)}
     const branch = own.branch;
     if (own.rebasing) return fail(duringRebase(branch));
     if (merging(repo.root).length) return fail(duringMerge(branch));
+    if (await isUnmerged(repo.root)) return fail(duringConflict(branch));
     if (headOf()) return fail(`${headOf()} keeps HEAD off your branch in this checkout, so co-op could not restack it later: go on with your change and say in your final answer where it conflicts, or run this in a git worktree on a plain branch`);
     if (!branch || branch === "no-commits" || isDetached(branch)) return fail("check out a branch first (git switch -c <name> keeps your changes), then run this again: what a branch is built on is remembered per branch");
     const peer = checkoutFrom(from, first);
