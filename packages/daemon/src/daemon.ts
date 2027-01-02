@@ -433,6 +433,8 @@ export interface GraphNode {
   /** Empty for a file. */
   symbol: string;
   kind: string;
+  /** A file of a kind that is not read: nothing is known of what it declares or uses. */
+  unread?: true;
   lines: [number, number] | null;
   exported: boolean;
   /** A file's declarations. */
@@ -3054,6 +3056,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const info = code?.code.file(request.path);
       const found = info?.symbols.find((symbol) => symbol.name === request.symbol);
       if (!found) {
+        if (!code?.isSupported(request.path)) return send({ error: `co-op cannot find a declaration in ${me}'s ${request.path}, ${code ? 'a kind of file it does not read' : 'since there is no code graph there'}: ask for the whole file` });
         const names = (info?.symbols ?? []).filter((symbol) => !symbol.name.includes('.')).map((symbol) => symbol.name).slice(0, 12).join(', ');
         return send({ error: `no declaration named ${request.symbol} in ${me}'s ${request.path}${names ? ` (it declares: ${names})` : ''}` });
       }
@@ -5637,13 +5640,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const report: GraphReport = { ...graphState(), now: serverNow(), query, matches: [], part: false, node: null };
     if (!code) return report;
     report.matches = code.code.find(query, MAX_GRAPH_LIST);
-    if (!report.matches.length) {
+    const unread = !report.matches.length && !code.isSupported(query) && (await knownFiles(repo.root)).includes(query);
+    if (!report.matches.length && !unread) {
       // Never the report of a node, not even for one match: it is another name than the one asked for.
       report.matches = code.code.containing(query, MAX_GRAPH_LIST);
       report.part = report.matches.length > 0;
       return report;
     }
-    const id = report.matches.length === 1 ? report.matches[0] : undefined;
+    const id = unread ? query : report.matches.length === 1 ? report.matches[0] : undefined;
     if (!id) return report;
 
     const { path, symbol } = splitNodeId(id);
@@ -5665,6 +5669,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       path,
       symbol,
       kind: found?.kind ?? 'file',
+      ...(unread ? { unread: true as const } : {}),
       lines: found ? [found.startLine, found.endLine] : null,
       exported: found?.exported ?? false,
       declares: symbol

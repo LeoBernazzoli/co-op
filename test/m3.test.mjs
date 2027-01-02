@@ -12,6 +12,7 @@ const BUTTON = 'src/Button.tsx';
 const TOOLBAR = 'src/Toolbar.tsx';
 const APP = 'src/App.tsx';
 const UTIL = 'src/util.ts';
+const CARD = 'src/Card.vue';
 const MANY = 'src/many.ts';
 const LONG = 'src/long.ts';
 const CONSTS = 'src/consts.ts';
@@ -52,6 +53,8 @@ const FILES = {
   ...Object.fromEntries(GAPS.map((file) => [file, `import './util';\n\nexport function one() {\n  return 1;\n}\n\n${file.includes('documented') ? '/** Two. */\n' : ''}export function two() {\n  return 2;\n}\n`])),
   [LIST]: "import { expect, it } from 'vitest';\n\ndescribe('list', () => {\n  it('sorts by name', () => {\n    expect(1).toBe(1);\n  });\n\n  it('keeps stars first', () => {\n    expect(2).toBe(2);\n  });\n});\n\nit('is empty at first', () => {\n  expect(0).toBe(0);\n});\n",
   [LONG]: `export function first() {\n  return 1;\n}\n${'// more\n'.repeat(5200)}export function last() {\n  return 2;\n}\n`,
+  // A kind of file that co-op does not read.
+  [CARD]: Array.from({ length: 300 }, (_, i) => `<p>line ${i + 1}</p>\n`).join(''),
   [UTIL]: 'export function formatDate(d: Date): string {\n  return d.toISOString();\n}\n\nexport function other(n: number): number {\n  return n + 1;\n}\n',
 };
 
@@ -274,7 +277,7 @@ test('a checkout without the parser works at file level, and the others cope wit
 test('coop graph shows a declaration, its neighbours and who is on them', async () => {
   const button = (await bob.coop('graph', 'Button')).stdout;
   assert.match(button, /^src\/Button\.tsx#Button {2}function, lines 1-3, exported$/m);
-  assert.match(button, /uses: +nothing in this repository/);
+  assert.match(button, /uses: +nothing in the files that co-op reads/);
   assert.match(button, /used by: +src\/Toolbar\.tsx#Toolbar/);
   assert.match(button, /changing: +alice \(feat\/alice, edited \S+( min)? ago\)/);
 
@@ -328,4 +331,13 @@ test('a plan that names a declaration lights its file, with the name', async () 
   const light = await lightOf(bob, 'alice', APP, (l) => l.kind === 'intent');
   assert.deepEqual(light.symbols, ['App']);
   assert.match((await bob.coop('plan', 'alice')).stdout, /files named: src\/App\.tsx/);
+});
+
+test('coop graph on a file that co-op does not read says so, and who is on it', async () => {
+  await edit(alice, CARD, 'line 280<', 'line 280, changed<');
+  await lightOf(bob, 'alice', CARD, () => true);
+  const shown = (await bob.coop('graph', CARD)).stdout;
+  assert.match(shown, /^src\/Card\.vue {2}a kind of file that co-op does not read: what it declares and uses is not known$/m);
+  assert.match(shown, /changing: +alice \(feat\/alice, edited /);
+  assert.doesNotMatch(shown, /used by:|nothing called/);
 });
