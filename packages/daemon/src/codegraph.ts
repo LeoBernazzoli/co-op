@@ -957,13 +957,17 @@ export class LocalGraph {
       wanted.get(key)!.items.push({ local: own ? '' : folder, from: folder, ...item });
     };
     const dots = info.imports.filter((item) => item.local === '.').flatMap((item) => this.graph.resolve(path, item.from) ?? []);
+    const beside = (name: string): boolean =>
+      this.graph.filesOf(here).some((file) => file !== path && this.visible(path, info, file, this.graph.file(file), true) && this.graph.symbol(nodeId(file, name)));
     // A package-level declaration shadows a predeclared name regardless of its position or file.
-    const appendShadowed = info.uses.some((item) => item.builtinAppend) && (declared.has('append') || info.imports.some((item) => item.local === 'append') ||
-      this.graph.filesOf(here).some((file) => file !== path && this.visible(path, info, file, this.graph.file(file), true) && this.graph.symbol(nodeId(file, 'append'))));
+    const appendShadowed = info.uses.some((item) => item.builtinAppend) && (declared.has('append') || info.imports.some((item) => item.local === 'append') || beside('append'));
+    // `import .` brings only the exported names, and none that the file's own package declares: Go refuses to build that.
+    const brought = (name: string): boolean =>
+      name.split('.').every((part) => /^\p{Lu}/u.test(part)) && !declared.has(rootSymbol(name)) && !beside(rootSymbol(name));
     for (const { of, name, calls, literals, held, steps = [], builtinAppend } of info.uses) {
       if (builtinAppend && appendShadowed) continue;
       const folder = folderOf(of);
-      if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
+      if (!of && !held && !steps.length && brought(name)) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
       if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
       else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {

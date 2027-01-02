@@ -1515,6 +1515,31 @@ test('Go: members of values received from channels (#898)', async (t) => {
   ]) assert.deepEqual(await run(body), [], body);
 });
 
+test('Go: a test that has its package by `import .` uses its own helper, not one of the same name in there', async (t) => {
+  const level = 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc Open() Level { return newLevel() }\n\nfunc newLevel() Level { return Level{} }\n\nvar limit = 3\n';
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': level };
+  const test = (code) => `package stock_test\n\nimport (\n\t"testing"\n\n\t. "shop/stock"\n)\n\n${code}\n`;
+  const use = (code, from, to, more = {}) => told(t, { ...files, ...more }, { 'stock/level.go': level.replaceAll(from, to) }, 'stock/level_test.go', test(code));
+  const helper = 'func newLevel() Level { return Level{OnHand: 1} }\n\n';
+  assert.deepEqual(await use(`${helper}func TestOpen(t *testing.T) { _ = newLevel() }`, 'newLevel', 'emptyLevel'), [], 'a function');
+  assert.deepEqual(await use('const limit = 1\n\nfunc TestOpen(t *testing.T) { _ = limit }', 'limit', 'most'), [], 'a constant');
+  assert.deepEqual(await use('var limit = 1\n\nfunc TestOpen(t *testing.T) { _ = limit }', 'limit', 'most'), [], 'a variable');
+  // A helper in the file next to it.
+  const beside = { 'stock/helper_test.go': `package stock_test\n\nimport . "shop/stock"\n\n${helper}` };
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = newLevel() }', 'newLevel', 'emptyLevel', beside), [], 'a function of the file next to it');
+  // An exported name that the test has itself, once theirs is gone from the package: both would not build.
+  assert.deepEqual(await use('func Open() int { return 1 }\n\nfunc TestOpen(t *testing.T) { _ = Open() }', 'Open', 'Load'), [], 'an exported function');
+  const opens = { 'stock/helper_test.go': 'package stock_test\n\nfunc Open() int { return 1 }\n' };
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = Open() }', 'Open', 'Load', opens), [], 'an exported function of the file next to it');
+  // An unexported field does not come with the import either.
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { var l Level; _ = l.onHand }', 'OnHand', 'onHand'), [], 'an unexported field');
+
+  // What does come with the import is told as before.
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = Open() }', 'Open', 'Load'), ['Open']);
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = Level{OnHand: 1} }', 'OnHand', 'Count'), ['Level.OnHand']);
+  assert.deepEqual(await use(`${helper}func TestOpen(t *testing.T) { _ = newLevel(); _ = Open() }`, 'Open', 'Load'), ['Open']);
+});
+
 /** A graph of these files, with `kind name lines` of each declaration. */
 const graphOf = (files, aliases = { baseUrl: null, paths: [] }) => {
   const code = new CodeGraph();
