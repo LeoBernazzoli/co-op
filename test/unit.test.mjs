@@ -428,6 +428,31 @@ test('the files a plan names are found in prose, in code spans and in Markdown l
   assert.deepEqual(mentionedFiles('Change [the page](app/[id].tsx) and app/[id].tsx', files), ['app/[id].tsx']);
 });
 
+test('a plan that names `Dockerfile` or `Makefile` names that file (#1130)', () => {
+  const files = ['Dockerfile', 'Makefile', 'build', 'bin/deploy', 'src/cart.ts'];
+  const found = (text) => mentionedFiles(text, files);
+  assert.deepEqual(found('Change `src/cart.ts` first'), ['src/cart.ts']);
+  assert.deepEqual(found('Run `deploy` at the end'), [], 'a command, not bin/deploy');
+  assert.deepEqual(found('Then build the image'), [], 'a word of a sentence, not the file called build');
+  assert.deepEqual(found('Change Dockerfile and Makefile.'), []);
+  assert.deepEqual(found('Change `Dockerfile` first'), ['Dockerfile']);
+  assert.deepEqual(found('Change `./Dockerfile` first'), ['Dockerfile']);
+  assert.deepEqual(found('Change `.\\Dockerfile` first'), ['Dockerfile']);
+  assert.deepEqual(found('1. **`Makefile`**: a target for the image'), ['Makefile']);
+  assert.deepEqual(found('Change `Dockerfile`, `Makefile` and `src/cart.ts`'), ['Dockerfile', 'Makefile', 'src/cart.ts']);
+});
+
+test('a backticked dotless name must identify an exact top-level file (#1130)', () => {
+  const files = ['Dockerfile', 'web/Dockerfile', 'bin/deploy', 'src/cart.ts'];
+  const found = (text) => mentionedFiles(text, files);
+  assert.deepEqual(found('Change `web/Dockerfile` and bin/deploy.'), ['bin/deploy', 'web/Dockerfile']);
+  assert.deepEqual(found('Run `deploy` and change Dockerfile.'), []);
+  assert.deepEqual(found('Change `dockerfile` and `missing` first.'), []);
+  assert.deepEqual(found('Change `@Dockerfile` first.'), []);
+  assert.deepEqual(found('Change `Dockerfile` first.'), ['Dockerfile']);
+  assert.deepEqual(mentionedFiles('Change `Dockerfile` first.', ['web/Dockerfile']), []);
+});
+
 test('the files a plan names may contain spaces in code spans, accents, symbols or leading brackets (#880)', () => {
   const noSpace = [
     'app/routes/$postId.tsx',
@@ -691,4 +716,37 @@ test('the guide says how to update a relay that runs in a container', async () =
   assert.match(section(guide, 'The relay in a container'), /git pull[\s\S]*up -d --build/, 'the commands');
   assert.match(section(guide, 'Updating, going back and removing'), /\(#the-relay-in-a-container\)/, 'where the guide speaks of updating');
   assert.match(section(read('README.md'), 'Update or remove it'), /\(docs\/guide\.md#the-relay-in-a-container\)/, 'next to the command in the README');
+});
+
+test('a plan names each of the files that are written with braces', () => {
+  const files = [
+    'src/cart.ts',
+    'src/cart.test.ts',
+    'src/pay.ts',
+    'src/ui/Button.tsx',
+    'src/ui/Button.module.css',
+    'app/{id}.ts',
+    'app/{id}/cart.ts',
+    'app/{id}/pay.ts',
+    'my app/cart.ts',
+    'my app/pay.ts',
+  ];
+  const found = (text) => mentionedFiles(`Change ${text} first`, files);
+  // As today.
+  assert.deepEqual(found('`src/cart.ts` and `src/pay.ts`'), ['src/cart.ts', 'src/pay.ts']);
+  assert.deepEqual(found('{src/pay.ts}'), ['src/pay.ts']);
+  assert.deepEqual(found('`app/{id}.ts`'), ['app/{id}.ts']);
+  assert.deepEqual(found("`import { a, b } from './c'`"), []);
+
+  for (const text of ['src/{cart,pay}.ts', '`src/{cart,pay}.ts`', '**`src/{cart,pay}.ts`**:', '**src/{cart,pay}.ts**:', '(src/{cart,pay}.ts)', '("src/{cart,pay}.ts")']) {
+    assert.deepEqual(found(text), ['src/cart.ts', 'src/pay.ts'], text);
+  }
+  assert.deepEqual(found('`src/cart.{ts,test.ts}`'), ['src/cart.test.ts', 'src/cart.ts']);
+  assert.deepEqual(found('`src/cart{,.test}.ts`'), ['src/cart.test.ts', 'src/cart.ts']);
+  assert.deepEqual(found('`src/ui/Button.{tsx,module.css}`'), ['src/ui/Button.module.css', 'src/ui/Button.tsx']);
+  assert.deepEqual(found('`src/{cart,nothing}.ts`'), ['src/cart.ts']);
+  assert.deepEqual(found('`app/{id}/{cart,pay}.ts`'), ['app/{id}/cart.ts', 'app/{id}/pay.ts']);
+  assert.deepEqual(found('`my app/{cart,pay}.ts`'), ['my app/cart.ts', 'my app/pay.ts']);
+  const many = Array.from({ length: 40 }, (_, n) => `src/a${10 + n}.ts`);
+  assert.deepEqual(mentionedFiles(`{"files":[${many.map((file) => `"${file}"`)}]}`, many), many, 'a long list is read as it is written');
 });

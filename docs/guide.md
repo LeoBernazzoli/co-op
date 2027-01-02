@@ -330,19 +330,19 @@ co-op's messages point your agent to the command it needs. The easy way to run o
 ```
 coop who [--json]                  who is working where, and the order to merge branches in that are built on one another
 coop plan [user] [--full]          what the others intend to do; <user>:<branch> when that person has several checkouts
-coop graph <file|file#Symbol|Symbol>   a declaration: what it uses, what uses it, who is on it or next to it
-coop decisions [file|file#Symbol|Symbol]   choices already made about that code; with no name, the 20 newest of all
+coop graph <file|file#Symbol|Symbol> [--json]   a declaration: what it uses, what uses it, who is on it or next to it
+coop decisions [file|file#Symbol|Symbol] [--json]   choices already made about that code; with no name, the 20 newest of all
 coop show <file|file#Symbol> [--from user] [--diff] [--all]   a teammate's unmerged version, if they share it; --all: a long one whole
-coop merge-check [file] [--from user] [--exit-code]  a trial merge of your changed files with theirs: each conflict, both sides (--exit-code: 0 merges, 1 conflict, 2 not known)
-coop adopt <file>... --from <user> [--no-deps] build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust; --no-deps: without those)
-coop adopt --all --from <user>     build on their unmerged version of the files they changed
+coop merge-check [file] [--from user] [--exit-code] [--json]  a trial merge of your changed files with theirs: each conflict, both sides (--exit-code: 0 merges, 1 conflict, 2 not known)
+coop adopt <file>... --from <user> [--no-deps] [--json] build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust; --no-deps: without those)
+coop adopt --all --from <user> [--json] build on their unmerged version of the files they changed
     --from <user>:<branch>         the same commands, when that person has several checkouts
-coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
+coop adopt --drop <file>... | --drop --all [--json]   stop treating a file as theirs
 coop diff [--stat]                 what this branch changes, without the teammate's work it is built on
 coop stack [--json]                what this branch is built on, and whose branch is built on it
-coop restack [--onto <ref>] [--landed [<user>]] once the other branch is on main: merge main in, on top of what was shared
+coop restack [--onto <ref>] [--landed [<user>]] [--json] once the other branch is on main: merge main in, on top of what was shared
 coop decide <file|file#Symbol|Symbol> <text>   record one, for whoever works on that code next
-coop decisions forget <id>         withdraw one that no longer holds
+coop decisions forget <id> [--json] withdraw one that no longer holds
 coop msg send <user|"@all"> <text> [--about <file>]
 coop msg inbox
 coop view [--open|--no-open]       a live page for people: the picture of all of the above
@@ -352,6 +352,8 @@ coop version
 ```
 
 An option the command does not have, or one without its value, is an error, and nothing is done. `--help` after any command prints the list and does nothing else. In `coop decide` and `coop msg send`, what comes after the name is the text, words with a dash included, apart from `--about <file>`.
+
+`--json` prints the result as JSON, for a script. Its fields may change with a new version. `coop decisions`, `coop merge-check`, `coop adopt` and `coop restack` end with 1 when they fail, with `--json` too.
 
 #### Naming a file or a person
 
@@ -951,7 +953,7 @@ coop adopt --all --from bob
 
 It comes as your agent writes or edits such code, once per name and teammate. It never stops an edit and never takes a file by itself.
 
-- **His change comes after your code was written.** Your agent hears of it at its next edit.
+- **His change comes after your code was written.** Your agent hears of it at its next edit. Where your file only uses something that names his, such as a component whose props he declares, that is the next edit of that file, or the end of the turn.
 - **He is still going through his own callers.** A line that his version of that file also still has is his to update, so your agent hears nothing of it. It does once he has updated the file and your version brings an old use back, has committed the change, or has changed no file for a minute. A line of your own with the old name is told at once.
 - **Your agent ends its turn with such code still there**, and his version can be built on. It is kept from finishing, once per teammate, with the names and the same way out. It is told to finish the task in a way that merges and say so, without leaving it to its user.
 - **He removes more names after that.** Those are told at the end of the turn too, once each.
@@ -994,7 +996,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **TypeScript**
 
-- Fields and methods read on a value whose type is imported from such a file: `doc.kind` where `doc: DocumentItem`. Also on an element of a `DocumentItem[]`, in a `for...of`, in callbacks of `map`, `filter`, `find`, `some`, `every`, `forEach`, `flatMap`, `sort` or `toSorted` (both parameters) and `reduce` (the second parameter), and after `filter`, `slice`, `sort`, `toSorted`, `reverse` or `toReversed`.
+- Fields and methods read on a value whose type is imported from such a file: `doc.kind` where `doc: DocumentItem`. Also on an element of a `DocumentItem[]`, in a `for...of`, in callbacks of `map`, `filter`, `find`, `some`, `every`, `forEach`, `flatMap`, `sort` or `toSorted` (both parameters) and `reduce` (the second parameter), and after `filter`, `slice`, `sort`, `toSorted`, `reverse` or `toReversed`. Also a field named by its type: `Row['title']`.
 - The same where the value is a field of the class that the code is in (`this.cart.total()`): one with a type, one made in place (`cart = new Cart()`), or a parameter of its constructor (`constructor(private readonly cart: Cart)`).
 - The same fields where the file takes the value out of a typed object, as a component does with its props (`function Row({ doc }: { doc: DocumentItem })`), out of React state (`useState<DocumentItem>()`), or takes the field itself with a pattern (`const { kind } = doc`).
 - Members of an enum imported from such a file: `Status.Active`.
@@ -1004,6 +1006,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - Both of these through a function that the file imports, when its declaration names the type: what it gives (`const doc = load()`, `await load()`, where `load(): Promise<DocumentItem>`), and an object written by hand that it takes (`save({ sku, total })`), also by the constructor of an imported class.
 - The same for an object in an array or inside another object (`quote: { lines: [{ ... }] }`), as far as the declarations name the types.
 - Components used without a prop that has become required. co-op reads a typed function's required parameters and the required fields of its props, against each `<Name ... />` and call.
+- A prop given to a component whose props type no longer has it: `<Card title="a" />`, where `Card({ size }: Row)`. That type is exported, by the component's file or by another that it imports.
 
 **Python**
 
@@ -1024,7 +1027,8 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - A method, constant or enum constant that a file has from all of a class (`import static shop.Money.*`, `using static Shop.Money`), unless something of the file or a possible base member is nearer. It says nothing for a member read on a value (`other.round(2)`), a named argument or an initializer.
 - A member used on the element of a list or array in `for (var line : order.lines())` or `foreach (var line in order.Lines)`, when the declaration gives its element type.
 - In C#, also what an initializer sets: `new Ledger { Name = "a" }`.
-- An `@Override` or `override` of a method that is gone.
+- In C#, a constant or nested type named directly after `is` (`order.Status is Status.Done`, `item is Order.Line`), when nothing here shadows the type name.
+- An `@Override` or `override` of a method that is gone. In Java also one that the class has from further up, through other types of this repository.
 - In Java, a method that a class here has from the class it is made on, when it is called as `check(order)`, `this.check(order)` or `super.check(order)`, in the class that is made on it or in one made on that. co-op says nothing when an interface that the class writes beside that one has a method of that name, or may because it is not in the repository, when a class around the place has a method of that name, when a static import brings one, or may because the class of its `*` is not in the repository, when two of the classes around the place have a base, or in `new Other() { ... }` and in an enum.
 
 **Rust**
@@ -1039,8 +1043,8 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **Java, C# and Rust**
 
 - Members of what a field, a method or a Java enum constant of this repository is declared to give: `shelf.find("a").reserved`, `Status.PAID.label()`, `var ledger = await shelf.Find("a")`, `open()?.ledger`. The teammate's version has to declare the same there.
-- A method that has become required by the interface, abstract class or trait that a class or an `impl` is made on.
-- Calls with a number of arguments that no form of the function takes any more.
+- A method that has become required by the interface, abstract class or trait that a class or an `impl` is made on. In Java also by one further up, as far as interfaces and abstract classes of this repository lead to it.
+- Calls with a number of arguments that no form of the function takes any more. In Java also calls of a method that is gone while a field of its name is still there (`order.total()`).
 
 #### What this comparison does not see
 
@@ -1056,7 +1060,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
 - A declaring file where a teammate's change conflicts with the `main` your branch is on. That is theirs to resolve when they merge `main`, and it is compared from then on.
 - What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:
-  - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed. In Go, Java and C# all files of a package count as such, and those that name nothing of his file come after the others. Files that one of the two deleted or moved are counted apart, at most 12 of them too, so that a folder that was moved leaves room for the others.
+  - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed. In Go, Java and C# all files of a package count as such, and those that name nothing of his file come after the others. At the end of a turn, those that only use something that names his file come last. Files that one of the two deleted or moved are counted apart, at most 12 of them too, so that a folder that was moved leaves room for the others.
   - At an edit, co-op reads teammates' versions of at most three of the files that the edited file imports.
   - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first. At most 12 more, from which your files take no name that it compares (`import Page from './Page'`), are asked for only to see whether they were deleted.
   - When bob has changed more than 100 files, or you 500, no import is told of a file that one of you deleted or moved.
@@ -1326,7 +1330,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 `main` is the one of `origin`, or of the project in a [fork that is on its board](#working-from-forks). In a clone without an `origin` (`git clone -o acme`, `git remote rename origin upstream`), it is the one of the remote you cloned from, or added first, when your own `main` follows it.
 
 - **Your branch started from `develop` or `dev`.** That branch takes the place of `main` here and in the rest of this guide, `coop restack` included. Work that started from `main` still counts against `main` after it is merged into `develop` with a merge commit or a squash.
-- **It started from `main`, `master` or `trunk`, and the default branch is another one**, as in a hotfix where `develop` is the default, or after a rename. It counts against the one it started from. Where both have that commit, because a release only moves `main` up to `develop`, it counts against the default branch, and is merged once `main` is merged back there. One that was squashed comes back on the board when the same file changes again on `main`, or on `develop` after the next release, until its owner is on another branch.
+- **It started from `main`, `master` or `trunk`, and the default branch is another one**, as in a hotfix where `develop` is the default, or after a rename. It counts against the one it started from. Where both have that commit, because a release only moves `main` up to `develop`, it counts against the default branch, and is merged once `main` is merged back there. One that was squashed comes back on the board when the lines it changed, or a file it added, change again on `main`, or on `develop` after the next release, until its owner is on another branch.
 - **It started from a release branch** (`release/2.1`, `releases/2.1` or `release-2.1` on the remote). Then it counts against that one. The branch of that name itself, as where a release is prepared, still counts against `main`.
 - **It started from a branch with another name** (`next`, `stable/2.1`), or from `develop` while `develop` and `main` were at the same commit. Name the branch in each clone: `git remote set-head origin <branch>`. What you start from `main` there still counts against `main`.
 - **A fix takes no feature along.** A branch for a release cannot be built on one that has commits of `main` the release lacks, nor a branch from `main` on one from `develop`: `coop adopt` refuses, and a stop does not offer it. The other way round it can. Where the release changed that same file, a teammate on `main` who builds on the fix takes that along too: check their pull request's own list of changes, since `coop diff` leaves out what was taken.

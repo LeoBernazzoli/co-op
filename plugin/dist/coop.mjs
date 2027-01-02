@@ -1086,8 +1086,9 @@ async function* readTogether(root, commits, items) {
   const most = Math.floor(MAX_TEXTS_AT / (commits.length + 1));
   for (let at = 0; at < items.length; at += most) {
     const some = items.slice(at, at + most);
-    const texts = await filesAt(root, some.flatMap(({ path }) => commits.map((commit) => `${commit}:${path}`)));
-    if (texts && !texts.some((text2) => text2?.includes("\uFFFD"))) for (const { path } of some) for (const commit of commits) knownAt(root, commit, path, texts.shift());
+    const unread = some.filter(({ path }) => commits.some((commit) => !textsAt.has(`${root}|${commit}|${path}`)));
+    const texts = await filesAt(root, unread.flatMap(({ path }) => commits.map((commit) => `${commit}:${path}`)));
+    if (texts && !texts.some((text2) => text2?.includes("\uFFFD"))) for (const { path } of unread) for (const commit of commits) knownAt(root, commit, path, texts.shift());
     yield* some;
   }
 }
@@ -1331,6 +1332,31 @@ function planTitle(text2) {
   const title = stripInlineMarkdown((heading ?? lines.find(Boolean) ?? "").replace(/^#{1,6}\s+/, "").slice(0, 4 * LIMITS.maxPlanTitle));
   return title.slice(0, LIMITS.maxPlanTitle);
 }
+var expandBraces = (token) => {
+  if (!token.includes("{") || !token.includes("}") || !token.includes(",")) return [token];
+  let out = [token];
+  for (let i = 0; i < 8; i++) {
+    const next = [];
+    let changed = false;
+    for (const item of out) {
+      const m = /\{([^{}\s,]*,[^{}\s]*)\}/.exec(item);
+      if (!m || m.index === void 0) {
+        next.push(item);
+        continue;
+      }
+      changed = true;
+      const before = item.slice(0, m.index);
+      const after = item.slice(m.index + m[0].length);
+      for (const alt of (m[1] ?? "").split(",")) {
+        if (next.length >= 32) return [token];
+        next.push(`${before}${alt}${after}`);
+      }
+    }
+    out = next;
+    if (!changed) break;
+  }
+  return out;
+};
 function mentionedFiles(text2, files) {
   const exact = new Set(files);
   const bySuffix = /* @__PURE__ */ new Map();
@@ -1370,12 +1396,34 @@ function mentionedFiles(text2, files) {
     );
     return matchCandidate(unwrapped);
   };
-  const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? " " : span);
+  const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => {
+    if (found.size >= LIMITS.maxPlanNodes) return span;
+    const token = inner.trim();
+    const root = token.replaceAll("\\", "/").replace(/^\.\//, "");
+    if (!root.includes(".") && !root.includes("/") && exact.has(root)) {
+      found.add(root);
+      return " ";
+    }
+    if (tryToken(token)) return " ";
+    const expanded = expandBraces(token);
+    if (expanded.length > 1) {
+      let matched = false;
+      for (const candidate of expanded) {
+        if (found.size >= LIMITS.maxPlanNodes) break;
+        if (tryToken(candidate)) matched = true;
+      }
+      if (matched) return " ";
+    }
+    return span;
+  });
   for (const raw of rest.replaceAll("](", " ").match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
-    if (!tryToken(raw)) {
-      for (const part of raw.match(/[\w@.+\-/[\]()$~&\\]+/g) ?? []) {
-        if (!tryToken(part) && part.includes("\\")) for (const piece of part.split("\\")) tryToken(piece);
+    for (const item of expandBraces(raw)) {
+      if (found.size >= LIMITS.maxPlanNodes) break;
+      if (!tryToken(item)) {
+        for (const part of item.match(/[\w@.+\-/[\]()$~&\\]+/g) ?? []) {
+          if (!tryToken(part) && part.includes("\\")) for (const piece of part.split("\\")) tryToken(piece);
+        }
       }
     }
   }
@@ -1661,7 +1709,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.1.0+19796ec0da" : "dev";
+var BUILD = true ? "2.1.0+2c71cd5824" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3083,8 +3131,9 @@ var LocalGraph = class _LocalGraph {
    * Resolve named imports in a proposed file without putting it in the checkout's graph.
    * In Go a use names a package: it is asked of the file that declares it here, and of all of `also`, which may have declared it before.
    * `passed`: with the names that it only passes on (`export { a } from './b'`).
+   * `asked`: the files that the answer is for, when it is not for all.
    */
-  imports(path, text2, also = [], passed = false) {
+  imports(path, text2, also = [], passed = false, asked2 = new Set(also)) {
     if (path.endsWith(".go")) return this.goImports(path, text2, also);
     if (byNamespace(path)) return this.typeImports(path, text2, also);
     if (path.endsWith(".rs")) return this.rustImports(path, text2, also);
@@ -3096,6 +3145,7 @@ var LocalGraph = class _LocalGraph {
     const others = new Set(also);
     const objects = /* @__PURE__ */ new Set();
     const types = /* @__PURE__ */ new Map();
+    const families = /* @__PURE__ */ new Map();
     const language = !COMPONENT.test(path) ? path : /^<script\b[^>]*\slang=["']?(ts|typescript)\b/im.test(text2) ? ".ts" : ".js";
     const items = [...this.inspect(path, text2, "imports")?.imports ?? []];
     for (const item of items) {
@@ -3123,8 +3173,8 @@ var LocalGraph = class _LocalGraph {
           if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...stars[0] && { index: item.index ?? { path: source, name: item.imported } } });
         }
         for (const { at, gives, part } of /\.[cm]?jsx?$/.test(language) ? [] : item.literals ?? []) {
-          const key2 = `${origin.path}#${origin.symbol} ${at.join(" ")}`;
-          if (at.length && !types.has(key2)) types.set(key2, this.typeAt(origin, at));
+          const key2 = `${origin.path}#${origin.symbol} ${part} ${at.join(" ")}`;
+          if (at.length && !types.has(key2)) types.set(key2, part && at[0] === "(0)" && !this.names(origin, asked2) ? null : this.typeAt(origin, at));
           const type = at.length ? types.get(key2) : null;
           if (!type?.symbol || type.path === path) continue;
           add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, via: type.via, ...part ? { fields: gives } : { literals: [{ at: [], gives }] } });
@@ -3134,7 +3184,9 @@ var LocalGraph = class _LocalGraph {
     for (const [source, uses] of /\.[cm]?tsx?$/.test(language) ? [...result] : []) {
       for (const [i, item] of [...uses].entries()) {
         const fields = item.kin ? [] : fieldsOf(item);
-        const kin = fields.length ? this.family({ path: source, symbol: item.imported }) : [];
+        const of = nodeId(source, item.imported);
+        if (fields.length && !families.has(of)) families.set(of, this.family({ path: source, symbol: item.imported }));
+        const kin = fields.length ? families.get(of) : [];
         if (kin.length < 2) continue;
         uses[i] = { ...item, kin };
         for (const at of kin.slice(1)) if (at.path !== path) add(at.path, { local: item.local, imported: at.symbol, from: item.from, indirect: true, via: item.via, fields, kin });
@@ -3187,6 +3239,12 @@ var LocalGraph = class _LocalGraph {
       }
     }
     return result;
+  }
+  /** Whether a declaration is in one of `files`, or names something of them, itself or through a type. With no files, that is not asked. */
+  names({ path, symbol }, files) {
+    const isOf = (id) => files.has(splitNodeId(id).path);
+    const isType2 = (id) => /^(interface|type)$/.test(this.graph.symbol(id)?.kind ?? "");
+    return !files.size || files.has(path) || this.graph.uses(nodeId(path, symbol)).some((id) => isOf(id) || isType2(id) && this.graph.uses(id).some(isOf));
   }
   /** TypeScript: the type of what is inside a value of the type `at`, by what the types on the way are declared with here. */
   typeAt(at, steps) {
@@ -3276,10 +3334,17 @@ var LocalGraph = class _LocalGraph {
       const isImported = info.imports.some((item) => item.local === first || rootSymbol(item.imported) === first);
       if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && isType(symbol))) continue;
       const dot = imported.lastIndexOf(".");
-      const isMember = steps || dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split(".").at(-1) !== imported.slice(dot + 1);
+      const java = path.endsWith(".java");
+      const asking = /* @__PURE__ */ new Set();
+      if (java && heir && !calls) this.follow(files, imported, [""], asking);
+      for (const at of [...asking].slice(1).map(splitNodeId)) {
+        const spaces2 = [this.graph.symbol(nodeId(at.path, at.symbol))?.namespace ?? ""];
+        if (at.path !== path) result.set(at.path, [...result.get(at.path) ?? [], { local: first, imported: at.symbol, from: "", spaces: spaces2, heir: { ...heir, bases: [...heir.bases, name] }, through: name, indirect: true }]);
+      }
+      const isMember = steps || dot > 0 && (!heir || java && calls) && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split(".").at(-1) !== imported.slice(dot + 1);
       if (isMember) {
         const at = this.follow(files, steps ? imported : imported.slice(0, dot), steps ?? [imported.slice(dot + 1)]);
-        if (at && at.path !== path) result.set(at.path, [...result.get(at.path) ?? [], { local: first, imported: at.name, from: "", spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ""], calls, via: at.via, ...at.through && { through: at.through }, ...beside && { beside } }]);
+        if (at && at.path !== path) result.set(at.path, [...result.get(at.path) ?? [], { local: first, imported: at.name, from: "", spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ""], calls, via: at.via, ...heir && { heir }, ...at.through && { through: at.through }, ...beside && { beside } }]);
         if (steps) continue;
       }
       const lost = files.length ? [] : before.filter((file) => this.graph.file(file)?.symbols.some((symbol) => spaces.includes(symbol.namespace ?? "")) ?? true);
@@ -3290,9 +3355,10 @@ var LocalGraph = class _LocalGraph {
   /**
    * Java, C#, Rust: the member that `steps` lead to from a value of the type `name`, or in Rust from the function of that
    * name, by the types this checkout's declarations are written with; null when one does not tell. `through`: the type
-   * at the end, when it has the member from one it extends.
+   * at the end, when it has the member from one it extends. `asking`: filled with that type and those it extends, up to a
+   * class that is not abstract, which has what they ask.
    */
-  follow(files, name, steps) {
+  follow(files, name, steps, asking) {
     const via = [];
     const rust = files[0]?.endsWith(".rs") === true;
     const isType2 = (symbol) => /^(class|interface|enum)$/.test(symbol?.kind ?? "");
@@ -3308,7 +3374,8 @@ var LocalGraph = class _LocalGraph {
         }
       }
       const key2 = `${at2.files[0]}#${at2.type}`;
-      if (rust || seen.has(key2)) return null;
+      const own2 = asking && this.graph.symbol(key2);
+      if (rust || seen.has(key2) || own2 && own2.kind !== "interface" && !own2.isAbstract) return null;
       seen.add(key2);
       for (const path2 of at2.files) {
         for (const base of this.graph.file(path2)?.bases?.[at2.type] ?? []) {
@@ -3362,7 +3429,7 @@ var LocalGraph = class _LocalGraph {
       at = typeAt(path, owner, text2);
     }
     const last = steps.at(-1);
-    const found = at && member(at, last);
+    const found = at && member(at, last, asking);
     return found?.symbols.length ? { path: found.path, name: `${found.type}.${last}`, via, ...found.type !== at?.type && { through: at?.type } } : null;
   }
   goImports(path, text2, also) {
@@ -3634,10 +3701,16 @@ var LocalGraph = class _LocalGraph {
       return [[], name2];
     };
     const inheritsMember = (one, type, lent = java || isInterface(one, type), depth = 0) => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth, one, type));
+    let isAbove = false;
     const lends = (base, member, lent, depth = 0, from, owner2 = "") => {
       const [all, type] = depth < 8 ? java && from ? meant2(base, from, owner2) : [declares(info, base) ? [] : versions(base), base] : [[], base];
+      if (type === name && all[0] && versionsOf(source).includes(all[0])) {
+        isAbove = true;
+        return false;
+      }
       if (all.length) return all.some((other) => (lent || !isInterface(other, type)) && declares(other, `${type}.${member}`) || (other.bases?.[type] ?? []).some((next) => lends(next, member, lent, depth + 1, other, type)));
-      if (Object.hasOwn(GIVEN, base)) return GIVEN[base].split(" ").includes(member);
+      const given = java && base === "Object" ? "java.lang.Object" : base;
+      if (Object.hasOwn(GIVEN, given)) return GIVEN[given].split(" ").includes(member);
       return lent || ENUMERABLE.test(base) || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(base);
     };
     if (declares(info, rootSymbol(name))) return false;
@@ -3645,9 +3718,12 @@ var LocalGraph = class _LocalGraph {
     const held = asks && maker ? owner : name;
     const holding = versions(held).filter((one) => declares(one, held, spaces));
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
-    const heirs = uses.flatMap((item) => item.calls ? [] : item.heir ?? []);
+    const heirs = uses.flatMap(({ calls, heir, through }) => calls || !heir ? [] : [{ ...heir, through }]);
     if (asks?.has(name) && heirs.length) {
-      const parts = asks.get(name).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ""), java, 0, info))));
+      const parts = asks.get(name).filter((part) => heirs.some((heir) => {
+        isAbove = !heir.through;
+        return lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ""), java, 0, info)) && isAbove;
+      }));
       asks.set(name, parts);
       return parts.length > 0;
     }
@@ -3860,7 +3936,7 @@ var LocalGraph = class _LocalGraph {
     const missing = /* @__PURE__ */ new Set();
     const fits = (form, count2) => form.min <= count2 && count2 <= form.max;
     for (const { imported, calls = [], heir, spaces } of imports) {
-      const next = now?.takes?.get(imported);
+      const next = now?.takes?.get(imported) ?? (path.endsWith(".java") && after.has(imported) ? [] : void 0);
       if (!next || !inSpaces(was, imported, spaces)) continue;
       for (const count2 of calls) {
         const old = was?.takes?.get(imported)?.find((form) => fits(form, count2));
@@ -7142,6 +7218,32 @@ async function runDaemon(repo, origin) {
     const [first] = both2;
     if (first && id === `${behindId()}|moved`) addNotice(id, noteMainMoved(first.path, mainMoved.now?.get(first.path), fromName(first.peer), both2.length - 1, mergeMain()));
   };
+  let squashed = { from: "", tip: "", changed: /* @__PURE__ */ new Set(), files: /* @__PURE__ */ new Map() };
+  let lookingForSquashed = Promise.resolve();
+  const lookForSquashed = async (from, tip, paths) => {
+    const last = squashed.from === from ? squashed : null;
+    const changed = last?.tip === tip ? last.changed : new Set(await leftOut(repo.root) ? [] : (await gitResult(repo.root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, tip])).stdout.split("\0"));
+    const files = /* @__PURE__ */ new Map();
+    const fresh = [];
+    for (const path of paths.filter((path2) => changed.has(path2))) {
+      const mine = readOwn(path);
+      if ("error" in mine || mine.text === null) continue;
+      const known = last?.files.get(path);
+      const text2 = textOf2(mine);
+      if (last?.tip === tip && known?.text === text2) files.set(path, known);
+      else files.set(path, { text: text2, all: false }), fresh.push({ path, text: mine.text });
+    }
+    const [ours, main2] = [/* @__PURE__ */ new Map(), /* @__PURE__ */ new Map()];
+    for await (const { path, text: text2 } of readTogether(repo.root, [from, tip], fresh)) {
+      const [before = null, now = null] = await Promise.all([from, tip].map((commit) => fileAt(repo.root, commit, path)));
+      if (landedScore(before, text2, now) === 1) ours.set(path, text2), main2.set(path, now);
+    }
+    const merged = ours.size ? await mergeBranches(repo.root, { parents: [from], files: ours }, { parents: [tip], files: /* @__PURE__ */ new Map() }) : void 0;
+    for (const [path, now] of main2) if (merged && !merged.conflicts.has(path) && merged.files.get(path) === now) files.get(path).all = true;
+    const news = /* @__PURE__ */ new Set([...files.keys(), ...last?.files.keys() ?? []]);
+    squashed = { from, tip, changed, files };
+    if ([...news].some((path) => !!files.get(path)?.all !== !!last?.files.get(path)?.all)) void rescan();
+  };
   let pushed = { refs: "", ref: "", tip: "", branches: [] };
   const lookAtPushed = async (refs, { ref, tip }) => {
     if (!refs || !ref || !tip || refs === pushed.refs && ref === pushed.ref) return;
@@ -7206,11 +7308,13 @@ async function runDaemon(repo, origin) {
       const reading = readCommits(fork, at, look2);
       reading.catch(() => {
       });
+      const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
+      const landed = new Set(moved && squashed.from === fork ? [...squashed.files].flatMap(([path, { text: text2, all }]) => all && textOf2(readOwn(path)) === text2 ? path : []) : []);
       const key3 = `${base}
 ${trunk?.tip}
-${state2}`;
+${state2}
+${[...landed]}`;
       const known = diffed?.key === key3 ? diffed : null;
-      const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
       let tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
       let [untracked, latest] = [listed2, state2];
       for (const settled = new Set(ownGone); base && tracked?.gone.some((path) => !settled.has(path)); ) {
@@ -7225,7 +7329,13 @@ ${state2}`;
       const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
       const away = known?.away ?? unlanded?.added.filter((path) => tracked?.files.includes(path) && !tracked.added.includes(path)) ?? [];
       const taken2 = stack.adopted(branch);
-      const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files, ...untracked, ...taken2.map((item) => item.path)]);
+      if (unlanded && fork && moved) {
+        const paths = unlanded.files.filter((path) => !taken2.some((item) => item.path === path));
+        lookingForSquashed = lookingForSquashed.then(() => lookForSquashed(fork, moved, paths)).catch((error) => log(`could not look for landed work: ${String(error)}`));
+        if (branch !== own2.branch) await lookingForSquashed;
+        if (branch !== own2.branch && again > 0 && [...squashed.files.values()].filter(({ all }) => all).length > landed.size) return scanOnce(calm, again - 1);
+      }
+      const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files.filter((path) => !landed.has(path)), ...untracked, ...taken2.map((item) => item.path)]);
       const [left, there] = [tracked?.gone.filter((path) => mine && !mine.has(path)) ?? [], tracked?.added.filter((path) => mine?.has(path)) ?? []];
       if (base && left.length && there.length) for (const path of (await movedBetween(repo.root, base, null, [...left, ...there])).keys()) mine?.add(path);
       const names = new Set(left.length ? untracked.map((path) => basename3(path)) : []);
@@ -9409,8 +9519,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!sources.size && !(edit && sharingOn(edit.path).length)) return [];
     const recent = own2.lights.filter((l) => l.kind === "edit" && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
     const names = (path) => graph2.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    const through = (path) => graph2.code.uses(path).some(names);
     const near = recent.map((l) => l.path).filter((path) => sources.has(path) || graph2.code.reaches(path, sources) || names(path));
     const rest = new Set(near.filter((path) => (path.endsWith(".go") || byNamespace(path)) && !names(path)));
+    if (!edit) {
+      for (const { path } of recent) if (!near.includes(path) && through(path)) rest.add(path);
+    }
     const consumers = [false, true].flatMap((moved) => [...near.filter((path) => !rest.has(path)), ...rest].filter((path) => gone.has(path) === moved).slice(0, MAX_STOP_TRIALS));
     if (edit) consumers.unshift(edit.path);
     const checks = [];
@@ -9450,7 +9564,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
       if (!text2) continue;
       if (consumer === edit?.path) next = { path: consumer, text: text2 };
-      const uses = graph2.imports(consumer, text2);
+      const uses = graph2.imports(consumer, text2, [], false, sources);
       if (!edit) {
         for (const source of graph2.lost(consumer, text2, new Set(sources.keys()), [consumer])) if (!uses.has(source) && !movesFreely(source)) uses.set(source, []);
       }
@@ -9492,7 +9606,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
                 return [{ ...how, missing: told(missing).filter((name) => !isModule(name)) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               const without = async (hits2, as, version4, path = consumer) => {
-                const still = hits2.length && version4 !== null && !light.commit && isAtWork(peer) ? await against(graph2.imports(path, version4).get(source) ?? [], version4, path) : [];
+                const still = hits2.length && version4 !== null && !light.commit && isAtWork(peer) ? await against(graph2.imports(path, version4, [], false, /* @__PURE__ */ new Set([source])).get(source) ?? [], version4, path) : [];
                 const isTheirs2 = (of, name) => still.some((hit) => hit.of === of && hit.missing.includes(name)) && !addsLine(of ?? name, as, version4);
                 return hits2.map((hit) => ({ ...hit, missing: hit.missing.filter((name) => !isTheirs2(hit.of, name)) })).filter((hit) => hit.missing.length);
               };
@@ -11420,10 +11534,10 @@ Read the board:
   coop who [--json]                 Who is working where: every checkout's unmerged and planned files, and
                                     the order to merge branches in that are built on one another
   coop plan [user] [--full]         What the others intend to do: plans and task lists
-  coop graph <file|file#Symbol|Symbol>
+  coop graph <file|file#Symbol|Symbol> [--json]
                                     A declaration or a file in the code graph: what it uses, what uses it,
                                     and who is changing it or something next to it
-  coop decisions [file|file#Symbol|Symbol]
+  coop decisions [file|file#Symbol|Symbol] [--json]
                                     Choices already made about that code (the 20 newest when nothing is named)
   coop msg inbox                    Notes received from teammates
 
@@ -11431,25 +11545,26 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop show <file|file#Symbol> [--from <user>] [--diff] [--all]
                                     Their version, as it is on their disk right now, of a file they are
                                     changing or of one declaration in it. --diff: what they changed in it
-  coop merge-check [file] [--from <user>] [--exit-code]
+  coop merge-check [file] [--from <user>] [--exit-code] [--json]
                                     A trial merge of your changed files with theirs: where the two
                                     would conflict today, with both sides of each conflict
                                     --exit-code: ends with 0 (merges), 1 (conflict) or 2 (not known)
   --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
-  coop adopt <file>... --from <user> [--no-deps]
+  coop adopt <file>... --from <user> [--no-deps] [--json]
                                     Put their unmerged version of the files in your working tree, merged
                                     with what you changed in them, along with the files of theirs they
                                     import. Your branch then contains that work and is merged after theirs
-  coop adopt --all --from <user>    The same for the files they changed: when your code needs names their
+  coop adopt --all --from <user> [--json]
+                                    The same for the files they changed: when your code needs names their
                                     branch renames or removes, the callers they updated have to come too
-  coop adopt --drop <file>... | --drop --all
+  coop adopt --drop <file>... | --drop --all [--json]
                                     Stop treating files as theirs: they count as your own change again
   coop diff [--stat]                What this branch changes, without the teammate's work it is built on:
                                     your own change, to review alone
   coop stack [--json]               What this branch is built on, and whose branch is built on it
-  coop restack [--onto <ref>] [--landed [<user>]]
+  coop restack [--onto <ref>] [--landed [<user>]] [--json]
                                     Once the other branch is on main (commit and git fetch first): merge
                                     main into this branch on top of the versions that were shared, so that
                                     it merges without the conflicts a plain git merge would report
@@ -11457,7 +11572,8 @@ When both changes rewrite the same lines (one signature, markup one re-indents),
 Leave something for whoever works on that code next:
   coop decide <file|file#Symbol|Symbol> <text>
                                     Record a choice others must respect, and why. Not progress, not a to-do
-  coop decisions forget <id>        Withdraw one that no longer holds
+  coop decisions forget <id> [--json]
+                                    Withdraw one that no longer holds
 
 Talk (sparingly: read the board first):
   coop msg send <user|"@all"> <text> [--about <file>]

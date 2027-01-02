@@ -102,6 +102,7 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
     ((info.bases ??= {})[name] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
     const symbol = add(name, TYPES[node.type] as SymbolKind, node, space);
     if (!java && node.children.some((child) => child?.type === 'modifier' && child.text === 'static')) symbol.isStatic = true;
+    if (java && /\babstract\b/.test(modifiersOf(node))) symbol.isAbstract = true;
     if (node.type === 'union_declaration') add(`${name}.Value`, 'field', node, space);
     if (node.type === 'record_declaration') {
       const parameters = node.childForFieldName('parameters') ?? named(node).find((child) => child.type === 'parameter_list');
@@ -561,6 +562,12 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       const type = typeName(node);
       if (type) use(type);
       if (node.type !== 'generic_name') return;
+    }
+    if (!java && node.type === 'qualified_name' && parent.type === 'is_expression' && parent.childForFieldName('right')?.id === node.id) {
+      // `x is Kind.Done` is parsed as a type name even when it names a constant; only follow an unshadowed type.
+      const qualifier = node.childForFieldName('qualifier');
+      const name = node.childForFieldName('name');
+      if (qualifier && name?.type === 'identifier' && typeAt(qualifier)) member(qualifier, name.text);
     }
     if (!java && node.type === 'identifier' && (parent.type === 'constant_pattern' || (/^(is|as)_expression$/.test(parent.type) && parent.childForFieldName('right')?.id === node.id))) {
       // A name declared here (e.g. `const int Folder = 1;`) is a constant, not a type.
