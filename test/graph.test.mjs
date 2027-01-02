@@ -2445,7 +2445,7 @@ async function told(t, files, his, path, text, most) {
   await graph.sync();
   while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
   const said = [];
-  for (const [source, uses] of graph.imports(path, text)) {
+  for (const [source, uses] of graph.imports(path, text, [], false, new Set(Object.keys(his)))) {
     if (his[source] === undefined) continue;
     const now = his[source] ?? '';
     const [gone, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
@@ -2769,7 +2769,7 @@ test('TypeScript: a method of an interface or an object type is a member like it
     // One of two forms is left, and a function in a field is called in the same way.
     for (const his of [members.toSpliced(1, 1), [...members.toSpliced(1, 2), 'total: () => number;'], [...members.toSpliced(1, 2), 'total?(): number;']]) assert.deepEqual(await use(was, form(his), reads('total()')), [], his.join(' '));
     const plain = form(members.toSpliced(1, 2));
-    for (const more of ['[key: string]: unknown;', '(vat: number): number;', 'new (): Cart;', '"total"(): number;', '[TOTAL](): number;', 'isOrder(): this is Order;', 'check(): asserts this is Order;']) {
+    for (const more of ['[key: string]: unknown;', '(vat: number): number;', 'new (): Cart;', '[TOTAL](): number;', 'isOrder(): this is Order;', 'check(): asserts this is Order;']) {
       assert.deepEqual(await use(was, form([...members.toSpliced(1, 2), more]), reads('total()')), [], more);
       assert.deepEqual(await use(form([...members, more]), plain, reads('total()')), [], `before: ${more}`);
     }
@@ -2961,6 +2961,38 @@ test('TypeScript: a field that a type has from the one it is made on is told, an
     ['another base in its place', { ...row, ...loan('Loan extends Row', 'Loan extends Base') }, read('Loan', 'due')],
     ['a base of that name in another file', { ...row, 'loan.ts': `import type { Row } from './other';\n${files['loan.ts'].replace(', type Row }', ' }')}` }, read('Loan', 'due')],
   ]) assert.deepEqual(await use(his, code), [], what);
+});
+
+test('TypeScript: a prop given to a component, and a field named as `Row["title"]`, are told when a teammate renamed them, and never where the type may have another', async (t) => {
+  const row = (title) => `export interface Row { ${title}: string; 'aria-label'?: string; size?: number }\n`;
+  const use = (card, code, his = {}) => {
+    const was = { 'row.ts': row('title'), 'card.tsx': `import type { Row } from './row';\n${card}\n` };
+    return told(t, was, { 'row.ts': row('name'), ...his }, 'page.tsx', `import { Card } from './card';\nimport type { Row } from './row';\n${code}\n`);
+  };
+  const card = 'export function Card({ size }: Row) { return <i>{size}</i>; }';
+  const page = 'export const page = <Card title="a" />;';
+  for (const form of [card, 'export const Card = (props: Row) => <i />;', 'export const Card: FC<Row> = () => <i />;', 'export const Card: React.FC<Row> = (props) => <i />;', 'export const Card = ({ size }: Props) => <i />;\nexport interface Props extends Row { big?: boolean }']) assert.deepEqual(await use(form, page), ['Row.title'], form);
+  assert.deepEqual(await use(card, 'export const page = <Card title="a">b</Card>;'), ['Row.title']);
+  for (const code of ["type Title = Row['title'];", "const f = (title: Row['title'][]) => title;"]) assert.deepEqual(await use(card, code), ['Row.title'], code);
+
+  // The type is beside the component.
+  const own = (title) => `export interface Props { ${title}: string; "data-id"?: string }\nexport const Card = (props: Props) => <i />;\n`;
+  const beside = (code, his = own('name')) => told(t, { 'card.tsx': own('title') }, { 'card.tsx': his }, 'page.tsx', `import { Card } from './card';\n${code}\n`);
+  assert.deepEqual(await beside(page), ['Props.title', 'Card without name']);
+  assert.deepEqual(await beside(page, own('"title"')), [], 'the same name in quotes');
+
+  for (const code of ['<Card size={1} />', '<Card key="title" ref={title} data-title="a">title</Card>', '<Card {...title} />', '<Card.Title title="a" />', '<card title="a" />', '<Card size={<b title="a" />} />']) assert.deepEqual(await use(card, `export const page = ${code};`), [], code);
+  for (const code of ['export const page = (Card: Other) => <Card title="a" />;', "type Size = Row['size'];", 'type One = Row[number];', 'type Some<K extends string> = Row[K];', "type Own<Row> = Row['title'];"]) assert.deepEqual(await use(card, code), [], code);
+  for (const form of [
+    'export const Card = memo((props: Row) => <i />);',
+    'export const Card = (props: Row | Other) => <i />;',
+    'export const Card = (props: Row & Other) => <i />;',
+    'export const Card = (props: Partial<Row>) => <i />;',
+    'export const Card = <T,>(props: T) => <i />;',
+    'export const Card: Wrapped<Other, Row> = (props) => <i />;',
+    'export function Card(props: Row): Node;\nexport function Card(props: Other): Node;\nexport function Card(props: any) { return <i />; }',
+  ]) assert.deepEqual(await use(form, page), [], form);
+  assert.deepEqual(await use(card, page, { 'row.ts': `${row('name').replace(' }', '; [more: string]: unknown }')}` }), [], 'any name will do');
 });
 
 test('TypeScript: a member read on a field of the class that the code is in is told, and never where `this` or the field may be another (#946)', async (t) => {

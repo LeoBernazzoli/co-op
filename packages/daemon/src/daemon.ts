@@ -4328,9 +4328,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
     // `sources` has the files here that a teammate moved: from their new place, what they import may be elsewhere.
     const names = (path: string) => graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    /** Uses what names something of theirs: a component whose props they declare. */
+    const through = (path: string) => graph.code.uses(path).some(names);
     const near = recent.map((l) => l.path).filter((path) => sources.has(path) || graph.code.reaches(path, sources) || names(path));
     // In Go, Java and C# every file of the package is: those that name nothing of theirs come last (#389).
     const rest = new Set(near.filter((path) => (path.endsWith('.go') || byNamespace(path)) && !names(path)));
+    // At an edit that would double the time it takes to choose: 10 ms more with 100 changed files.
+    if (!edit) for (const { path } of recent) if (!near.includes(path) && through(path)) rest.add(path);
     // A folder that was moved would take every place: its files have their own, after the others (#623).
     const consumers = [false, true].flatMap((moved) => [...near.filter((path) => !rest.has(path)), ...rest].filter((path) => gone.has(path) === moved).slice(0, MAX_STOP_TRIALS));
     if (edit) consumers.unshift(edit.path);
@@ -4378,7 +4382,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       if (!text) continue;
       if (consumer === edit?.path) next = { path: consumer, text };
-      const uses = graph.imports(consumer, text);
+      const uses = graph.imports(consumer, text, [], false, sources);
       // One it takes no name of matters only if they deleted it: during an edit nobody is asked for that, and these are counted apart (#368).
       if (!edit) for (const source of graph.lost(consumer, text, new Set(sources.keys()), [consumer])) if (!uses.has(source) && !movesFreely(source)) uses.set(source, []);
       for (const [source, imports] of uses) {
@@ -4426,7 +4430,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               };
               /** Without what their own `version` of the file has on the same lines while they are at work and have not committed `source`: a rename goes through the callers one by one, and those are theirs to bring up to date. */
               const without = async (hits: BrokenImport[], as: string, version: string | null, path = consumer): Promise<BrokenImport[]> => {
-                const still = hits.length && version !== null && !light.commit && isAtWork(peer) ? await against(graph.imports(path, version).get(source) ?? [], version, path) : [];
+                const still = hits.length && version !== null && !light.commit && isAtWork(peer) ? await against(graph.imports(path, version, [], false, new Set([source])).get(source) ?? [], version, path) : [];
                 const isTheirs = (of: string | undefined, name: string) => still.some((hit) => hit.of === of && hit.missing.includes(name)) && !addsLine(of ?? name, as, version as string);
                 return hits.map((hit) => ({ ...hit, missing: hit.missing.filter((name) => !isTheirs(hit.of, name)) })).filter((hit) => hit.missing.length);
               };
