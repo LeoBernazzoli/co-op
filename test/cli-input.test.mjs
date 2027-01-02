@@ -438,3 +438,39 @@ test('merge-check refuses a name that is no file (#967)', async () => {
   for (const name of ['b.ts', 'C#/notes.txt', 'src/hers.css']) assert.equal((await bob.coop('merge-check', name)).code, 0, name);
   assert.equal((await bob.coop('merge-check')).code, 0);
 });
+
+test('with --json, adopt --drop and decisions answer in JSON, also when something is wrong', async () => {
+  const dropped = await bob.coop('adopt', '--drop', 'b.ts', '--json');
+  assert.deepEqual(JSON.parse(dropped.stdout), { dropped: [] });
+
+  const list = async (name) => {
+    const { code, stdout } = await bob.coop('decisions', name, '--json');
+    return { code, ...JSON.parse(stdout) };
+  };
+  await bob.coop('decide', 'b.ts', 'For', 'a', 'script.');
+  const { id } = await waitFor(async () => (await list('b.ts')).decisions.find((one) => one.text === 'For a script.'), { what: 'the decision' });
+  const forget = async () => {
+    const { code, stdout } = await bob.coop('decisions', 'forget', id, '--json');
+    return { code, ...JSON.parse(stdout) };
+  };
+  const done = await forget();
+  assert.deepEqual([done.code, done.ok], [0, true]);
+  await waitFor(async () => (await list('b.ts')).decisions.length === 0, { what: 'the decision to go' });
+  const again = await forget();
+  assert.equal(again.code, 1);
+  assert.match(again.error, /no decision with that id/);
+
+  const wrong = await list('nowhere.ts');
+  assert.match(wrong.error, /no file or declaration called "nowhere\.ts"/);
+  assert.equal(wrong.code, 1);
+});
+
+test('coop who says when it does not name every declaration that changed in a file', async () => {
+  const functions = (count) => Array.from({ length: count }, (_, i) => `export const f${i} = () => ${i};\n`).join('');
+  write(bob, 'src/many.ts', functions(30));
+  write(bob, 'src/few.ts', functions(3));
+  const { stdout } = await bob.coop('who');
+  assert.match(stdout, /^  src\/many\.ts .* f23 and more \(list capped at 24\)$/m);
+  assert.match(stdout, /^  src\/few\.ts .* f0, f1, f2$/m);
+  for (const file of ['src/many.ts', 'src/few.ts']) rmSync(join(bob.clone, file));
+});

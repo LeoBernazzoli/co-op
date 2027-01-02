@@ -14,6 +14,8 @@
  * declares it is looked up when asked. Where a namespace is in no path at all (Java, C#), it is an edge to the
  * language (`*.java`), and `declarers` tells whose it is.
  */
+import { posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { nodeId, rootSymbol, splitNodeId, type FileInfo, type ImportInfo, type SymbolInfo } from './model.ts';
 import { besideScript, packageFolder, resolveAmong, type Aliases } from './resolve.ts';
 
@@ -74,13 +76,14 @@ export class CodeGraph {
 
   setAliases(aliases: Aliases): void {
     // Set again at every sync: every edge would be recomputed at the next edit.
-    if (JSON.stringify(aliases) === JSON.stringify(this.aliases)) return;
+    if (isDeepStrictEqual(aliases, this.aliases)) return;
     this.aliases = aliases;
     this.stale = true;
   }
 
   set(path: string, info: FileInfo): void {
     if (!this.stale && this.entries.has(path)) this.unlink(path);
+    const wrapped = this.wraps(path);
     const top = new Map<string, SymbolInfo>();
     for (const symbol of info.symbols) if (!top.has(symbol.name)) top.set(symbol.name, symbol);
     if (info.sees) {
@@ -94,6 +97,7 @@ export class CodeGraph {
       }
     }
     this.entries.set(path, { info, top, out: new Map(), fileOut: [], reexportFrom: [] });
+    if (this.wraps(path) !== wrapped) this.stale = true;
     if (info.package) {
       const folder = packageFolder(path);
       let known = this.folders.get(folder);
@@ -352,7 +356,15 @@ export class CodeGraph {
 
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from: string, specifier: string, among: ReadonlySet<string> = this.universe, sure = false): string | null {
-    return resolveAmong(from, specifier, among, this.aliases, this.universe, sure);
+    const found = resolveAmong(from, specifier, among, this.aliases, this.universe, sure);
+    if (!found || specifier.includes('/') || !this.wraps(found)) return found;
+    return this.resolve(from, specifier, new Set([...among].filter((path) => path !== found)), sure);
+  }
+
+  /** Python: openai.py that imports `openai` itself. A bare `openai` beside it is the library too, not this file. */
+  private wraps(path: string): boolean {
+    const name = posix.basename(path, '.py');
+    return path.endsWith('.py') && this.entries.get(path)?.info.imports.some(({ from }) => from === name || from.startsWith(`${name}/`)) === true;
   }
 
   /** The same for an import of which the name is known too. */

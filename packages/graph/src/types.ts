@@ -10,6 +10,7 @@ const TYPES: Record<string, SymbolKind> = {
   class_declaration: 'class',
   record_declaration: 'class',
   struct_declaration: 'class',
+  union_declaration: 'class',
   interface_declaration: 'interface',
   annotation_type_declaration: 'interface',
   enum_declaration: 'enum',
@@ -98,6 +99,7 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
     ((info.bases ??= {})[name] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
     const symbol = add(name, TYPES[node.type] as SymbolKind, node, space);
     if (!java && node.children.some((child) => child?.type === 'modifier' && child.text === 'static')) symbol.isStatic = true;
+    if (node.type === 'union_declaration') add(`${name}.Value`, 'field', node, space);
     if (node.type === 'record_declaration') {
       const parameters = node.childForFieldName('parameters') ?? named(node).find((child) => child.type === 'parameter_list');
       for (const parameter of named(parameters)) {
@@ -188,7 +190,7 @@ function basesOf(node: Node, java: boolean): string[] {
 function givenBy(node: Node, java: boolean): string[] {
   const type = node.type === 'enum_declaration' ? 'Enum' : null;
   if (java) return ['java.lang.Object', ...(type ? ['java.lang.Enum'] : []), ...(node.type === 'record_declaration' ? ['java.lang.Record'] : [])];
-  const struct = type || node.type === 'struct_declaration' || node.children.some((child) => child?.type === 'struct');
+  const struct = type || node.type === 'struct_declaration' || node.type === 'union_declaration' || node.children.some((child) => child?.type === 'struct');
   // `Level?` of a struct is another type, with members of its own.
   return ['System.Object', ...(type ? ['System.Enum'] : []), ...(struct ? ['System.Nullable'] : []), ...(node.type === 'record_declaration' ? ['record'] : [])];
 }
@@ -210,6 +212,7 @@ function membersOf(type: Node, java: boolean): { node: Node; label: string }[] {
   });
   const first = type.type === 'record_declaration' ? (type.childForFieldName('parameters') ?? named(type).find((child) => child.type === 'parameter_list')) : null;
   for (const node of named(first)) found.push({ node, label: `${node.childForFieldName('name')?.text}${java ? '()' : ''}` });
+  if (type.type === 'union_declaration') found.push({ node: type.childForFieldName('name') ?? type, label: 'Value' });
   return found;
 }
 
@@ -278,6 +281,8 @@ function formsOf(root: Node, java: boolean, needs: Map<string, string[] | null>)
           }
         }
         if (/^(class|record|struct)_declaration$/.test(child.type) && (found.get(maker)?.length === makers || child.type === 'struct_declaration')) add(maker, { params: [], min: 0, max: 0, made: true });
+        // `new Pet(cat)`: a union has a constructor for each of its types, and the empty one of a struct.
+        if (child.type === 'union_declaration') add(maker, { params: ['value'], min: 0, max: 1, made: true });
       } else if (AROUND.has(child.type) || child.type.endsWith('namespace_declaration')) visit(child, owner);
     }
   };
@@ -301,7 +306,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   const uses = new Map<string, Use>();
   const heirs: Use[] = [];
   const own = new Set(info.symbols.filter((symbol) => symbol.kind !== 'method' && symbol.kind !== 'field').map((symbol) => symbol.name.slice(symbol.name.lastIndexOf('.') + 1)));
-  for (const node of root.descendantsOfType(['type_parameter', 'class_declaration', 'interface_declaration', 'enum_declaration', 'record_declaration'])) {
+  for (const node of root.descendantsOfType(['type_parameter', 'class_declaration', 'interface_declaration', 'enum_declaration', 'record_declaration', 'struct_declaration', 'union_declaration'])) {
     const name = node?.childForFieldName('name') ?? (node?.type === 'type_parameter' ? named(node).find((child) => child.type === 'type_identifier') : null);
     if (name) own.add(name.text);
   }
@@ -339,6 +344,9 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
         const written = item.childForFieldName('dimensions') ? null : type;
         bind(names, item.childForFieldName('name')?.text, written?.text === 'var' ? typeOf(java ? item.childForFieldName('value') : named(item).at(-1)) : typeName(written), written);
       }
+    } else if (type?.text === 'var' && node.type === 'resource') {
+      const name = node.childForFieldName('name');
+      if (name?.type === 'identifier') bind(names, name.text, typeOf(node.childForFieldName('value')));
     } else if (type?.text === 'var' && node.type === (java ? 'enhanced_for_statement' : 'foreach_statement')) {
       const source = node.childForFieldName(java ? 'value' : 'right');
       const name = node.childForFieldName(java ? 'name' : 'left');
@@ -449,7 +457,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     java
       ? node.type === 'type_identifier' || node.type === 'scoped_type_identifier'
       : (node.type === 'identifier' || node.type === 'qualified_name' || node.type === 'generic_name') &&
-        (/^(base_list|type_argument_list|nullable_type|array_type|type_parameter_constraint)$/.test(parent.type) || [...field(parent, 'type'), ...field(parent, 'returns')].some((type) => type.id === node.id));
+        (/^(base_list|type_argument_list|nullable_type|array_type|type_parameter_constraint|union_case_list)$/.test(parent.type) || [...field(parent, 'type'), ...field(parent, 'returns')].some((type) => type.id === node.id));
 
   const visit = (node: Node, parent: Node): void => {
     if (TYPES[node.type] && node.type !== 'delegate_declaration') return declare(node);

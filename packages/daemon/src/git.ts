@@ -318,7 +318,7 @@ const SAME_HOST: Record<string, string> = {
 };
 
 /** The host and path of a remote URL, without user, password, port or query; null for a path on this machine. */
-function splitRemote(url: string): { host: string; path: string; ssh: boolean } | null {
+export function splitRemote(url: string): { host: string; path: string; ssh: boolean } | null {
   const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(url);
   if (scheme) {
     if (scheme[1]!.toLowerCase() === 'file') return null;

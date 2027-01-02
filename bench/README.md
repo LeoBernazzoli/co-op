@@ -136,10 +136,12 @@ node bench/run.mjs --with-coop --share-code --scenario five-people --runs 1 --mo
 
 `five-people.mjs` plays the same tasks without a model, for free. Five scripts make the edits of the scenario's `edits.mjs`, one at a time, in five clones with the real hooks, daemons and relay. They do what co-op's texts say: another place for the edit, `coop adopt`, what a hold at the end of a turn asks for. Then the runner's own code merges the five branches, and the build and every task's tests judge main.
 
+By default, the script tries 30 orders. With `--without-coop`, Git merges the same edits without co-op.
+
 ```bash
 npm run build
-node bench/five-people.mjs                 # 30 orders
-node bench/five-people.mjs --without-coop  # the same edits, merged with git
+node bench/five-people.mjs
+node bench/five-people.mjs --without-coop
 node bench/five-people.mjs --scenario five-people-go --jobs 1
 node bench/five-people.mjs --seed 7 --runs 1 --log seven.json
 ```
@@ -198,11 +200,13 @@ The exit code is 0 when the experiment ran, whatever it found. It is 1 when a ru
 
 `replay.mjs` plays the agents of the last measurement again on the co-op of this checkout, without a model and for free. The traces in `results/` have every hook call of both sessions. The replay makes the same edits and runs the same commands in the same order, with the real hooks, daemons and relay, then merges, builds and tests with the runner's own code.
 
+With no argument, the replay runs all 15 recordings in 4 to 6 minutes. Use `toolbar` for one scenario or `toolbar/2` for a single run.
+
 ```bash
 npm run build
-node bench/replay.mjs                # all 15 runs, 4 to 6 minutes
-node bench/replay.mjs toolbar        # one scenario
-node bench/replay.mjs toolbar/2      # one run
+node bench/replay.mjs
+node bench/replay.mjs toolbar
+node bench/replay.mjs toolbar/2
 ```
 
 It takes, for each scenario with two agents, the newest report with co-op, code sharing and five runs or more. Each run gets a line with what came out and, in brackets, what was recorded: the merge before and after `coop restack` with the number of tests that pass, the adopts, the stops and the notes. `strayed` counts the files that were not as the recorded agent had them, at an edit or at the end, and the merged app when it does not build to the same files. The command fails when a merge or a number of tests is worse than recorded, or when a run strayed. Stops, notes and the text of an adopt may differ: read the last line, which names them. A note or two more or less is timing.

@@ -1034,3 +1034,39 @@ test('one person cannot fill a board, and the others go on', async (t) => {
   store.close();
   assert.equal((await join1x(t, relay, { token: maya })).first.t, 'welcome');
 });
+
+test('#962: a page of Azure DevOps or of a Bitbucket Server is refused with the address to write', async (t) => {
+  const { command } = folder(t);
+  assert.equal((await command('invite', 'maya', '--repo', SHOP, '--address', ADDRESS)).code, 0);
+  const before = (await command('people')).stdout;
+  for (const [repo, write] of [
+    ['https://dev.azure.com/acme/Web/_git/shop/pullrequest/12', 'write dev.azure.com/acme/web/shop\n'],
+    ['https://acme.visualstudio.com/Web/_git/shop/commits', 'write dev.azure.com/acme/web/shop\n'],
+    ['https://dev.azure.com/acme/_git/shop/pullrequest/12', 'write dev.azure.com/acme/shop/shop\n'],
+    ['https://bitbucket.example.com/projects/SHOP/repos/cart/browse', 'write bitbucket.example.com/shop/cart\n'],
+    ['https://dev.azure.com/acme/Web', 'not the address of a repository'],
+    ['https://dev.azure.com/acme/Web/_workitems/edit/12', 'write it as in `git remote get-url origin`'],
+    ['https://dev.azure.com/acme', 'not the address of a repository'],
+  ]) {
+    for (const cmd of [['invite', 'bob', '--repo', repo, '--address', ADDRESS], ['allow', 'maya', '--repo', repo]]) {
+      const refused = await command(...cmd);
+      assert.equal(refused.code, 1, `${cmd[0]}: ${repo}`);
+      assert.ok(refused.stderr.includes(write), `${cmd[0]}: ${repo}: ${refused.stderr}`);
+    }
+  }
+  assert.equal((await command('people')).stdout, before, 'nobody was added, and maya has no more repositories');
+  // These are addresses of repositories, and still work.
+  for (const [name, repo, board] of [
+    ['ana', 'https://acme@dev.azure.com/acme/Web/_git/shop', 'dev.azure.com/acme/web/shop'],
+    ['ben', 'git@ssh.dev.azure.com:v3/acme/Web/shop', 'dev.azure.com/acme/web/shop'],
+    ['cy', 'https://dev.azure.com/acme/_git/shop', 'dev.azure.com/acme/shop/shop'],
+    ['di', 'https://dev.azure.com/acme/Web/_git/shop?path=/src/cart.ts', 'dev.azure.com/acme/web/shop'],
+    ['ed', 'dev.azure.com/acme/web/shop', 'dev.azure.com/acme/web/shop'],
+    ['fay', 'https://bitbucket.example.com/scm/SHOP/cart.git', 'bitbucket.example.com/shop/cart'],
+    ['gus', 'ssh://git@bitbucket.example.com:7999/shop/cart.git', 'bitbucket.example.com/shop/cart'],
+  ]) {
+    const ok = await command('invite', name, '--repo', repo, '--address', ADDRESS);
+    assert.equal(ok.code, 0, `${repo}: ${ok.stderr}`);
+    assert.ok(ok.stderr.includes(`  ${board}\n`), `${repo}: ${ok.stderr}`);
+  }
+});

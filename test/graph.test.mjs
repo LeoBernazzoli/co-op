@@ -5,6 +5,7 @@ import { before, test } from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { LocalGraph, loadAliases } from '../packages/daemon/src/codegraph.ts';
@@ -1711,6 +1712,45 @@ test('C#: what a file uses, by the types it declares; silent where the text does
   assert.deepEqual([api.bases, api.extensions], [{ A: ['B', 'IC', 'System.Object'], D: ['?', 'System.Object'], E: ['System.Object'] }, ['Sum']]);
   assert.deepEqual(extract('A.cs', 'class A {\n#if X\n  int F;\n#else\n  int G;\n#endif\n}\n', 'exports').extensions, ['else', 'int', 'G'], 'not parsed, so only known to be there');
   assert.deepEqual(extract('A.cs', 'struct A { } enum B { C } record D(int E); record struct F(int G);').bases, { A: ['System.Object', 'System.Nullable'], B: ['System.Object', 'System.Enum', 'System.Nullable'], D: ['System.Object', 'record'], F: ['System.Object', 'System.Nullable', 'record'] });
+});
+
+test('Java and C#: a type that a class has from its base is nearer than one of the package', async (t) => {
+  const files = {
+    'shop/Base.java': 'package shop;\npublic class Base extends Root implements Named {\n  public Base() { }\n  public static class Line { public int count() { return 1; } }\n  private static class Row { }\n}\n',
+    'shop/Root.java': 'package shop;\npublic class Root { public enum Kind { NEW } }\n',
+    'shop/Named.java': 'package shop;\npublic interface Named { interface Label { } }\n',
+    'shop/Line.java': 'package shop;\npublic class Line { public int count() { return 1; } }\n',
+    'shop/Row.java': 'package shop;\npublic class Row { }\n',
+    'shop/Kind.java': 'package shop;\npublic enum Kind { NEW }\n',
+    'shop/Label.java': 'package shop;\npublic interface Label { }\n',
+    'shop/Ring.java': 'package shop;\npublic class Ring extends Loop { }\n',
+    'shop/Loop.java': 'package shop;\npublic class Loop extends Ring { }\n',
+  };
+  const java = (code, file, from, to, head = 'package shop;') => told(t, files, { [file]: files[file].replaceAll(from, to) }, 'shop/Report.java', `${head}\n${code}\n`);
+  const heir = 'class Report extends Base { Line line = new Line(); int f() { return line.count(); } Kind kind = Kind.NEW; Label label; Row row; }';
+  assert.deepEqual(await java(heir, 'shop/Line.java', 'Line', 'Item'), [], 'from the base class');
+  assert.deepEqual(await java(heir, 'shop/Line.java', 'count', 'size'), [], 'a member of it');
+  assert.deepEqual(await java(heir, 'shop/Kind.java', 'Kind', 'Sort'), [], 'from the base of the base');
+  assert.deepEqual(await java(heir, 'shop/Label.java', 'Label', 'Title'), [], 'from an interface');
+  assert.deepEqual(await java(heir, 'shop/Line.java', 'Line {', 'Line { public Line(int count) { }'), [], 'its constructor');
+  for (const code of ['class Report extends Base { static class Total extends Line { } }', 'class Report { static class Page extends Base { } static class Last extends Page { Line line; } }']) {
+    assert.deepEqual(await java(code, 'shop/Line.java', 'Line', 'Item'), [], code);
+  }
+
+  // The one of the package is meant.
+  assert.deepEqual(await java(heir, 'shop/Row.java', 'Row', 'Tier'), ['Row'], 'the base has one for itself only');
+  assert.deepEqual(await java('class Report { Line line; }', 'shop/Line.java', 'Line', 'Item'), ['Line'], 'no base');
+  assert.deepEqual(await java('class Report extends Base { Base base = new Base(); }', 'shop/Base.java', 'Base', 'Floor'), ['Base'], 'the base itself');
+  assert.deepEqual(await java('class Report extends Base { Line line; }', 'shop/Line.java', 'Line', 'Item', 'package app;\nimport shop.Base;\nimport shop.Line;'), ['Line'], 'an import that leads nowhere');
+  assert.deepEqual(await java('class Report extends Base { Line line; }', 'shop/Base.java', 'Line', 'Item', 'package shop;\nimport shop.Base.Line;'), ['Base.Line'], 'imported and inherited, the same one');
+  for (const base of ['Ring', 'java.util.ArrayList<String>']) assert.deepEqual(await java(`class Report extends ${base} { Line line; }`, 'shop/Line.java', 'Line', 'Item'), ['Line'], base);
+
+  const line = 'namespace Shop;\npublic class Line { public int Count; }\n';
+  const sharp = { 'Shop.csproj': '<Project/>', 'Base.cs': 'namespace Shop;\npublic class Base { public class Line { public int Count; } }\n', 'Line.cs': line, 'Part.cs': 'namespace Shop;\npublic partial class Part : Base { }\n' };
+  const cs = (code) => told(t, sharp, { 'Line.cs': line.replace('Line', 'Item') }, 'Report.cs', `namespace Shop;\n${code}\n`);
+  assert.deepEqual(await cs('class Report : Base { Line line = new Line { Count = 1 }; }'), [], 'C#');
+  assert.deepEqual(await cs('partial class Part { Line line; }'), [], 'C#, the other part has the base');
+  assert.deepEqual(await cs('class Report { Line line; }'), ['Line'], 'C#, no base');
 });
 
 test('C#: the statements of a file without a class are read as a method, apart from the types below them (#897)', async (t) => {
@@ -3693,6 +3733,67 @@ test('Go: a variable of the package has the type of the value it is made with (#
   ]) assert.deepEqual(await use(vars, body), [], `${vars}: ${body}`);
 });
 
+test('Go: the elements of a slice or map type with a name of its own are followed to their type', async (t) => {
+  const level = 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc (l *Level) Free() int { return 0 }\n\ntype Other struct{ OnHand int }\n';
+  const list = 'package stock\n\ntype Levels []*Level\n\ntype ByBin map[string]Level\n\ntype Rows []Levels\n\ntype Others []Other\n\ntype Best = Levels\n\ntype List[T any] []T\n\nfunc (l Levels) Len() int { return len(l) }\n\nfunc Load() Levels { return nil }\n';
+  const sort = 'package app\n\nimport "shop/stock"\n\ntype byHand []stock.Level\n\ntype shelf struct{ levels stock.Levels }\n';
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': level, 'stock/list.go': list, 'app/sort.go': sort };
+  const use = (code, from = 'OnHand int }\n\nfunc', to = 'Count int }\n\nfunc', more = {}) => told(t, files, { 'stock/level.go': level.replace(from, to), ...more }, 'app/sort.go', `${sort}\n${code}\n`);
+  for (const code of [
+    // As today.
+    'func f(ls []stock.Level) { _ = ls[0].OnHand }',
+
+    'func f(ls stock.Levels) { _ = ls[0].OnHand }',
+    'func f(ls stock.Levels) { for _, l := range ls { _ = l.OnHand } }',
+    'func f(ls *stock.Levels) { _ = (*ls)[0].OnHand }',
+    'func f(ls stock.Best) { _ = ls[0].OnHand }',
+    'func f(all []stock.Levels) { _ = all[0][0].OnHand }',
+    'func (b byHand) Less(i, j int) bool { return b[i].OnHand < b[j].OnHand }',
+    'func f(m stock.ByBin) { _ = m["a"].OnHand }',
+    'func f(m stock.ByBin) { for _, l := range m { _ = l.OnHand } }',
+    'func f() { for _, l := range stock.Load() { _ = l.OnHand } }',
+    'func (s shelf) f() { _ = s.levels[0].OnHand }',
+    'func f(rows stock.Rows) { for _, ls := range rows { _ = ls[0].OnHand } }',
+    'var ls = stock.Levels{{OnHand: 1}}',
+    'var m = stock.ByBin{"a": {OnHand: 1}}',
+  ]) assert.deepEqual(await use(code), ['Level.OnHand'], code);
+  assert.deepEqual(await use('func f(ls stock.Levels) { ls[0].Free() }', 'Free()', 'Left()'), ['Level.Free'], 'a method');
+
+  for (const code of [
+    'func f(ls stock.Levels) { _ = ls.OnHand }',
+    'func f(ls stock.Levels) { for l := range ls { _ = l.OnHand } }',
+    'func f(ls stock.Others) { _ = ls[0].OnHand }',
+    'func f(rows stock.Rows) { _ = rows[0].OnHand }',
+    'func f(ls stock.List[stock.Other]) { _ = ls[0].OnHand }',
+    'func f() { type Levels []stock.Other; var ls Levels; _ = ls[0].OnHand }',
+    'func f(ls stock.Levels) { { ls := others(); _ = ls[0].OnHand } }',
+  ]) assert.deepEqual(await use(code), [], code);
+  // The file being written has another `byHand` than the one on disk.
+  assert.deepEqual(await told(t, files, { 'stock/level.go': level.replace('OnHand', 'Count') }, 'app/sort.go', `${sort.replace('[]stock.Level', '[]stock.Other')}\nfunc f(b byHand) { _ = b[0].OnHand }\n`), []);
+
+  // What the teammate's version of the types on the way says.
+  const root = mkdtempSync(join(tmpdir(), 'coop-levels-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const graph = new LocalGraph({ root }, await import('../packages/graph/src/index.ts'), extract, () => {});
+  await graph.sync();
+  while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
+  const settled = (text, his) => {
+    const uses = graph.imports('app/sort.go', text).get('stock/level.go') ?? [];
+    return graph.settled('app/sort.go', text, 'stock/level.go', ['Level.OnHand'], uses, new Map(Object.entries({ 'stock/level.go': level.replace('OnHand', 'Count'), ...his })), new Set());
+  };
+  const rows = `${sort}\nfunc f(rows stock.Rows) { _ = rows[0][0].OnHand }\n`;
+  assert.deepEqual(settled(rows, {}), ['Level.OnHand']);
+  assert.deepEqual(settled(rows, { 'stock/list.go': `${list}\nvar size = 1\n` }), ['Level.OnHand'], 'a change beside them');
+  for (const [from, to] of [['Levels []*Level', 'Levels []*Other'], ['Rows []Levels', 'Rows []Others'], ['type Rows []Levels', '']]) {
+    assert.deepEqual(settled(rows, { 'stock/list.go': list.replace(from, to) }), [], to || 'gone');
+  }
+});
+
 test('Java: Level::new is a use of the class Level (#968)', async (t) => {
   const level = 'package shop;\npublic record Level(String sku) { public static Level of(String sku) { return null; } }\n';
   const files = { 'shop/Level.java': level, 'shop/Shelf.java': 'package shop;\npublic class Shelf { public static class Level { } }\n' };
@@ -3822,4 +3923,225 @@ test('a teammate moves a member to a nested base of a generic type, or removes i
     const use = 'package shop; class Report { boolean read(Request request) { return request.required(); } }';
     assert.deepEqual(await told(t, java, changed, 'shop/Report.java', use), present ? [] : ['Request.required']);
   }
+});
+
+test('Rust: a variant is told of an enum with a derive that is not known, and a function is not', async (t) => {
+  const args = (attributes) => `${attributes}\npub enum Format { Json, Text }\nimpl Format { pub fn all() {} pub fn short(&self) {} }\n`;
+  const files = { 'Cargo.toml': '[package]\nname = "shop"\n', 'src/lib.rs': 'pub mod args;\npub mod print;\n', 'src/print.rs': '' };
+  const use = (attributes, from, to, body = 'match format { Format::Json => 1, _ => 2 };', more = '') =>
+    told(t, { ...files, 'src/args.rs': args(attributes) }, { 'src/args.rs': args(attributes).replaceAll(from, to) + more }, 'src/print.rs', `use crate::args::Format;\nfn print(format: Format) { ${body} }\n`);
+  const all = 'Format::all(); format.short();';
+  // As today.
+  assert.deepEqual(await use('#[derive(Debug)]', 'Json', 'Lines'), ['Format.Json']);
+  assert.deepEqual(await use('#[derive(Debug)]', 'all', 'every', all), ['Format.all']);
+
+  for (const attributes of ['#[derive(Debug, clap::ValueEnum)]', '#[derive(EnumIter)]', '/// How to print.\n#[derive(Debug)]\n#[derive(ToSchema)]\n#[non_exhaustive]']) {
+    assert.deepEqual(await use(attributes, 'Json', 'Lines'), ['Format.Json'], attributes);
+    assert.deepEqual(await use(attributes, 'all', 'every', all), [], `${attributes}: a function`);
+    assert.deepEqual(await use(attributes, 'short', 'brief', all), [], `${attributes}: a method`);
+    assert.deepEqual(await use(attributes, 'Text', 'Plain'), [], `${attributes}: another variant`);
+    assert.deepEqual(await use(attributes, 'Json', 'Lines', undefined, 'impl Format { pub const Json: Format = Format::Lines; }\n'), [], `${attributes}: a constant in its place`);
+  }
+  for (const attributes of ['#[bitflags]', '#[derive(ValueEnum)]\n#[value(rename_all = "lower")]', '#[bitflags]\n#[derive(ValueEnum)]']) assert.deepEqual(await use(attributes, 'Json', 'Lines'), [], attributes);
+  // The teammate gave it an attribute that may write it anew.
+  assert.deepEqual(await told(t, { ...files, 'src/args.rs': args('#[derive(ValueEnum)]') }, { 'src/args.rs': args('#[bitflags]\n#[derive(ValueEnum)]').replace('Json', 'Lines') }, 'src/print.rs', 'use crate::args::Format;\nfn print(format: Format) { match format { Format::Json => 1, _ => 2 }; }\n'), []);
+  // A struct: the field may come through a Deref.
+  const level = '#[derive(Debug, Deref)]\npub struct Level { pub on_hand: u32 }\n';
+  assert.deepEqual(await told(t, { ...files, 'src/args.rs': level }, { 'src/args.rs': level.replace('on_hand', 'left') }, 'src/print.rs', 'use crate::args::Level;\nfn print(level: &Level) { level.on_hand; }\n'), []);
+});
+
+test('an example that takes the published package is not told of a change to the one in the repository', async (t) => {
+  const core = { 'packages/core/package.json': '{ "name": "@shop/core", "version": "2.1.0", "main": "src/index.ts" }', 'packages/core/src/index.ts': 'export function open() {}\n' };
+  const his = { 'packages/core/src/index.ts': 'export function start() {}\n' };
+  const asks = (version, where = 'dependencies') => JSON.stringify({ name: 'app', [where]: { '@shop/core': version } });
+  const use = (files, path) => told(t, { ...core, ...files }, his, path, "import { open } from '@shop/core';\nopen();\n");
+  const npm = (workspaces) => ({ 'package.json': JSON.stringify({ name: 'root', workspaces }) });
+  const pnpm = (text) => ({ 'package.json': '{ "name": "root" }', 'pnpm-workspace.yaml': text });
+  const roots = [npm(['packages/*', 'apps/**']), npm({ packages: ['./packages/*', 'apps/**/'] }), pnpm("packages:\n  # all of them\n  - 'packages/*'\n  - \"apps/**\"\n\ncatalog:\n  react: ^19.0.0\n")];
+  for (const root of roots) {
+    for (const version of ['latest', '^2.0.0', '2.1.0', '*']) {
+      // No workspace has it: npm takes the package from the registry.
+      assert.deepEqual(await use({ ...root, 'examples/cart/package.json': asks(version) }, 'examples/cart/src/page.ts'), [], version);
+      // This one is in the workspace, and gets the folder itself.
+      assert.deepEqual(await use({ ...root, 'apps/shop/web/package.json': asks(version) }, 'apps/shop/web/src/page.ts'), ['open'], version);
+    }
+    for (const version of ['file:../../packages/core', 'link:../../packages/core', 'workspace:*']) assert.deepEqual(await use({ ...root, 'examples/cart/package.json': asks(version) }, 'examples/cart/page.ts'), ['open'], version);
+    assert.deepEqual(await use({ ...root, 'examples/cart/package.json': asks('latest', 'devDependencies') }, 'examples/cart/page.ts'), []);
+    // It does not say where it has it from, or its tsconfig does.
+    assert.deepEqual(await use({ ...root, 'examples/cart/package.json': '{ "name": "app" }' }, 'examples/cart/page.ts'), ['open']);
+    assert.deepEqual(await use({ ...root, 'examples/cart/package.json': asks('latest'), 'examples/cart/tsconfig.json': '{ "compilerOptions": { "paths": { "@shop/core": ["../../packages/core/src/index.ts"] } } }' }, 'examples/cart/page.ts'), ['open']);
+    assert.deepEqual(await use(root, 'packages/core/test/open.test.ts'), ['open'], 'a package by its own name');
+  }
+  // Left out of the workspace by a `!`.
+  assert.deepEqual(await use({ ...npm(['packages/*', 'apps/*', '!apps/old']), 'apps/old/package.json': asks('^2.0.0') }, 'apps/old/page.ts'), []);
+  // An example that is a workspace of its own.
+  const own = { 'examples/cart/package.json': '{ "name": "cart", "workspaces": ["web"] }', 'examples/cart/web/package.json': asks('^2.0.0') };
+  assert.deepEqual(await use({ ...roots[0], ...own }, 'examples/cart/web/page.ts'), []);
+  const cart = (version, root, where) => use({ ...root, 'examples/cart/package.json': asks(version, where) }, 'examples/cart/page.ts');
+  // No workspace at all: npm links no folder by itself, and takes what a peer asks for from the registry too.
+  for (const where of ['dependencies', 'peerDependencies', 'optionalDependencies']) assert.deepEqual(await cart('^2.0.0', {}, where), [], where);
+  assert.deepEqual(await cart('npm:@shop/core@^2.0.0', roots[0]), []);
+  // A path is one without `file:` too, also as Windows writes it, and beside a version for those who install it.
+  for (const path of ['../../packages/core', '..\\..\\packages\\core', '..', 'catalog:']) assert.deepEqual(await cart(path, roots[0]), ['open'], path);
+  const both = JSON.stringify({ peerDependencies: { '@shop/core': '^2.0.0' }, devDependencies: { '@shop/core': 'link:../../packages/core' } });
+  assert.deepEqual(await use({ ...roots[0], 'examples/cart/package.json': both }, 'examples/cart/page.ts'), ['open']);
+  for (const where of ['resolutions', 'overrides']) assert.deepEqual(await use({ ...roots[0], 'examples/cart/package.json': JSON.stringify({ dependencies: { '@shop/core': '^2.0.0' }, [where]: { '@shop/core': 'link:../../packages/core' } }) }, 'examples/cart/page.ts'), ['open'], where);
+  assert.deepEqual(await use({ 'examples/package.json': asks('file:../packages/core'), 'examples/cart/package.json': asks('^2.0.0') }, 'examples/cart/page.ts'), [], 'the nearest counts');
+  assert.deepEqual(await use({ 'package.json': asks('^1.0.0', 'devDependencies') }, 'packages/core/test/open.test.ts'), ['open'], 'the package itself, under a root that builds with the last one');
+  // npm has no private package.
+  assert.deepEqual(await cart('*', { 'packages/core/package.json': core['packages/core/package.json'].replace('{', '{ "private": true,') }), ['open']);
+  // Lines as Windows ends them, and a list that is not indented.
+  assert.deepEqual(await cart('latest', pnpm("packages: # all\r\n- 'packages/*'\r\n# and\r\n- apps/*\r\nsaveExact: true\r\n")), []);
+  // What is not read here is as if every folder were in the workspace.
+  const unread = ['packages: ["packages/*"]\n', 'packages: &all\n  - packages/*\n', 'packages:\n  - packages/*\n  - *more\n', 'packages:\n  - "packages/{core,ui}"\n', 'saveExact: true\n', ''].map(pnpm);
+  unread.push(npm({ nohoist: ['react'] }), npm(['packages/@(core|ui)']), { 'package.json': '<<<<<<< HEAD\n{}\n' }, { 'lerna.json': '{ "packages": ["packages/*"] }' }, { 'rush.json': '{}' });
+  for (const root of unread) assert.deepEqual(await cart('^2.0.0', root), ['open'], JSON.stringify(root));
+  assert.deepEqual(await use({ 'package.json': asks('^2.0.0'), 'examples/cart/package.json': '{{ name }}' }, 'examples/cart/page.ts'), ['open']);
+  assert.deepEqual(await cart('^2.0.0', { ...roots[0], 'lerna.json': '{}' }), [], 'the workspaces say it');
+  // This repository: its packages ask for each other, and nothing of it is from npm.
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  assert.equal(loadAliases(root, ['packages/daemon/package.json', 'packages/graph/package.json', 'packages/protocol/package.json']).published, undefined);
+  // Yarn: a workspace in one is of both. A workspace may also begin below the root, and take from above itself.
+  const shop = { 'apps/shop/package.json': '{ "name": "shop", "workspaces": ["plugins/*"] }', 'apps/shop/plugins/pay/package.json': asks('^2.0.0') };
+  assert.deepEqual(await use({ ...npm(['packages/*', 'apps/*']), ...shop }, 'apps/shop/plugins/pay/page.ts'), ['open']);
+  assert.deepEqual(await cart('^2.0.0', { 'web/pnpm-workspace.yaml': "packages:\n  - '../packages/*'\n  - '../examples/**'\n" }), ['open']);
+  assert.deepEqual(await cart('^2.0.0', { 'web/pnpm-workspace.yaml': "packages:\n  - '../packages/*'\n" }), []);
+});
+
+test('an example that changes where it takes a package from is seen at the next sync, while another still takes the published one', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  const names = ['@shop/core', 'constructor'];
+  const asks = (version) => `{ "dependencies": { ${names.map((name) => `"${name}": "${version}"`).join(', ')} } }`;
+  names.forEach((name, i) => {
+    put(`packages/p${i}/package.json`, `{ "name": "${name}", "main": "index.ts" }`);
+    put(`packages/p${i}/index.ts`, 'export function open() {}\n');
+  });
+  // Folders with the names of what every object has: no package.json in them asks for anything.
+  const pages = ['examples/cart/page.ts', 'examples/cart/constructor/page.ts', 'examples/cart/__proto__/page.ts'];
+  for (const page of [...pages, 'examples/other/page.ts']) put(page, '');
+  put('examples/other/package.json', asks('^2.0.0'));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+  const leads = (page) => [...graph.imports(page, names.map((name, i) => `import { open as o${i} } from '${name}';\no${i}();\n`).join('')).keys()].sort();
+  const here = names.map((_, i) => `packages/p${i}/index.ts`);
+  for (const [version, to] of [['^2.0.0', []], ['file:../../packages/p0', here], ['latest', []], ['workspace:*', here]]) {
+    put('examples/cart/package.json', asks(version));
+    await graph.sync();
+    while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
+    for (const page of pages) assert.deepEqual(leads(page), to, `${page} ${version}`);
+    assert.deepEqual(leads('examples/other/page.ts'), []);
+  }
+});
+
+test('Python: app/openai.py that has openai from a library is not what `import openai` means beside it', async (t) => {
+  const wrapper = 'from openai import OpenAI\n\n\ndef client():\n    return OpenAI()\n';
+  const files = { 'app/openai.py': wrapper, 'app/prices.py': 'from decimal import Decimal\n\n\ndef total():\n    return Decimal(1)\n' };
+  const his = { 'app/openai.py': wrapper.replaceAll('OpenAI', 'AsyncOpenAI'), 'app/prices.py': files['app/prices.py'].replace('total', 'amount') };
+  const use = (code, path = 'app/chat.py', mine = files, other = his) => told(t, mine, other, path, `${code}\n`);
+  for (const path of ['app/chat.py', 'app/routes/chat.py']) {
+    assert.deepEqual(await use('from openai import OpenAI\n\nllm = OpenAI()', path), [], path);
+    assert.deepEqual(await use('import openai\n\nllm = openai.OpenAI()', path), [], path);
+  }
+  // The library is named in another way in there.
+  for (const head of ['import openai', 'import openai as ai', 'from openai.types import Model', 'def client():\n    from openai import OpenAI']) {
+    const text = `${head}\n\nOpenAI = 1\n`;
+    assert.deepEqual(await use('from openai import OpenAI', 'app/chat.py', { 'app/openai.py': text }, { 'app/openai.py': text.replace('OpenAI = 1', 'Other = 1') }), [], head);
+  }
+
+  // By its whole path, or from the folder it is in, the file is meant.
+  for (const code of ['from app.openai import OpenAI', 'from .openai import OpenAI', 'from . import openai\n\nopenai.OpenAI()']) assert.deepEqual(await use(code), ['OpenAI'], code);
+  assert.deepEqual(await use('from prices import total'), ['total'], 'a file beside a script');
+  // What a package imports of itself says nothing of a library.
+  const shop = { 'shop/__init__.py': 'from shop.cart import total\n\nVERSION = 1\n', 'shop/cart.py': 'def total():\n    return 1\n' };
+  assert.deepEqual(await use('from shop import VERSION', 'run.py', shop, { 'shop/__init__.py': 'from shop.cart import total\n\nRELEASE = 1\n' }), ['VERSION']);
+
+  // It can become such a file, and stop being one, while the daemon runs.
+  const code = new CodeGraph();
+  const set = (path, text) => code.set(path, extract(path, text));
+  set('app/chat.py', 'from openai import OpenAI\n\nllm = OpenAI()\n');
+  for (const [text, users] of [['class OpenAI:\n    pass\n', ['app/chat.py#llm']], [wrapper, []], ['class OpenAI:\n    pass\n', ['app/chat.py#llm']]]) {
+    set('app/openai.py', text);
+    assert.deepEqual(code.usedBy('app/openai.py'), users, text);
+  }
+});
+
+test('Python: an absolute import leads to another project of the repository that has its packages in the same namespace', async (t) => {
+  const resolve = (from, specifier, files, among = files) => resolveAmong(from, specifier, new Set(among), loadAliases('.', files), new Set(files));
+  const price = 'packages/core/src/acme/core/price.py';
+  const cart = 'packages/api/src/acme/api/cart.py';
+  const files = ['pyproject.toml', 'packages/core/pyproject.toml', 'packages/core/src/acme/core/__init__.py', price, 'packages/core/tests/unit/test_price.py', 'packages/api/pyproject.toml', 'packages/api/src/acme/api/__init__.py', cart, 'packages/api/tests/unit/test_cart.py'];
+  assert.equal(resolve(cart, 'acme/core/price', files), price);
+  assert.equal(resolve(cart, 'acme/core', files), 'packages/core/src/acme/core/__init__.py');
+  assert.equal(resolve('tools/run.py', 'acme/core/price', files), price, 'from a file of no project');
+  assert.equal(resolve('packages/core/tests/unit/test_price.py', 'acme/api/cart', files), cart, 'and the other way');
+  // The namespace has as many folders as it likes, and no src/.
+  const cloud = ['storage/pyproject.toml', 'storage/acme/cloud/storage/blob.py', 'queue/pyproject.toml', 'queue/acme/cloud/queue/job.py'];
+  assert.equal(resolve('queue/acme/cloud/queue/job.py', 'acme/cloud/storage/blob', cloud), 'storage/acme/cloud/storage/blob.py');
+  const his = { [price]: 'def order_total(n): ...\n' };
+  const texts = { ...Object.fromEntries(files.map((file) => [file, ''])), [price]: 'def total(n): ...\n' };
+  assert.deepEqual(await told(t, texts, his, cart, 'from acme.core.price import total\n\ntotal(1)\n'), ['total']);
+
+  // Two services with an `app` each: what one of them lacks is not the other's.
+  const services = ['a/pyproject.toml', 'a/app/main.py', 'a/app/core/log.py', 'b/pyproject.toml', 'b/app/main.py', 'b/app/settings.py', 'b/app/core/config.py'];
+  assert.equal(resolve('a/app/main.py', 'app/settings', services), null, 'a file that git does not have here');
+  assert.equal(resolve('a/app/main.py', 'app/core/config', services), null, 'in a folder that both have');
+  assert.equal(resolve('a/app/main.py', 'app/core/log', services), 'a/app/core/log.py');
+  // `acme` is a package of its own here, and hides the others.
+  assert.equal(resolve(cart, 'acme/core/price', [...files, 'packages/api/src/acme/__init__.py']), null);
+  const twice = [...files, 'packages/old/pyproject.toml', 'packages/old/src/acme/core/price.py'];
+  assert.equal(resolve(cart, 'acme/core/price', twice), null, 'two projects have it');
+});
+
+test('C#: a union is a type, with what is written in it', async (t) => {
+  const file = (pet) => `namespace Shop;\npublic record Cat(string Name);\npublic record Dog(string Name);\n${pet}\n`;
+  const body = '{ public string Tag => ""; public static Pet Of(string name) => null; public class Box { } }';
+  const use = (code, was, now) => told(t, { 'Shop.csproj': '<Project/>', 'Pet.cs': was }, { 'Pet.cs': now }, 'Report.cs', `namespace Shop;\n${code}\n`);
+  const record = file(`public abstract record Pet ${body}`);
+  const union = file(`public union Pet(Cat, Dog) ${body}`);
+
+  // The type is still there, and so is what the code uses of it.
+  const shows = 'class Report { string Show(Pet pet, Pet.Box box) => pet.Tag + Pet.Of("a"); }';
+  assert.deepEqual(await use(shows, record, union), [], 'a record that became a union');
+  assert.deepEqual(await use('class Report { object Show(Pet pet) => pet.Value; }', file('public record Pet(object Value);'), union), [], 'Value, which every union has');
+  assert.deepEqual(await use('class Report { Pet Make(Cat cat) => new Pet(cat); }', file('public class Pet { public Pet(Cat cat) { } public Pet(Dog dog) { } }'), union), [], 'a constructor for each of its types');
+  assert.deepEqual(await use('class Report { void Show(Zoo.Pet pet) { } }', file('public class Zoo { public class Pet { } }'), file('public class Zoo { public union Pet(Cat, Dog); }')), [], 'a union inside a class');
+
+  // It is not.
+  assert.deepEqual(await use('class Report { string Show(Pet pet) => pet.Tag; }', record, file('public union Pet(Cat, Dog);')), ['Pet.Tag']);
+  assert.deepEqual(await use('class Report { string Show(Pet pet) => pet.Tag; }', union, union.replace('Tag', 'Label')), ['Pet.Tag']);
+  assert.deepEqual(await use('class Report { void Show(Pet pet) { } }', union, union.replaceAll('Pet', 'Animal')), ['Pet']);
+
+  // What a union uses.
+  const hound = record.replace('record Dog', 'record Hound');
+  for (const types of ['Cat, Dog', 'Dog?, Cat', 'Cat, List<Dog>']) assert.deepEqual(await use(`public union Mine(${types});`, record, hound), ['Dog'], types);
+  assert.deepEqual(await use('public union Mine(Cat, int) { public string Show(Cat cat) => cat.Name; }', record, record.replace('Cat(string Name)', 'Cat(string Nick)')), ['Cat.Name']);
+  assert.deepEqual(await use('public union Mine(Cat, Dog) : IPet { public string Speak() => ""; }', 'namespace Shop;\npublic interface IPet { string Speak(); }\n', 'namespace Shop;\npublic interface IPet { string Speak(); object? Value { get; } }\n'), [], 'Value satisfies an interface member');
+});
+
+test('Java: var between the parentheses of a try has the type of its value', async (t) => {
+  const ledger = 'package shop;\npublic class Ledger implements AutoCloseable {\n  public static Ledger open() { return null; }\n  public int total() { return 1; }\n  public int due;\n  public void close() { }\n}\n';
+  const files = { 'shop/Ledger.java': ledger, 'shop/Desk.java': 'package shop;\npublic class Desk implements AutoCloseable { public Ledger ledger() { return null; } public int total() { return 1; } public void close() { } }\n' };
+  const use = (code, from = 'total', to = 'sum') => told(t, files, { 'shop/Ledger.java': ledger.replaceAll(from, to) }, 'shop/Report.java', `package shop;\nclass Report { Ledger own; void f(Desk desk, java.util.List<Ledger> all) { ${code} } }\n`);
+  // As today.
+  assert.deepEqual(await use('try (Ledger ledger = Ledger.open()) { ledger.total(); }'), ['Ledger.total']);
+  assert.deepEqual(await use('var ledger = Ledger.open(); ledger.total();'), ['Ledger.total']);
+
+  for (const resource of ['var ledger = Ledger.open()', 'var ledger = new Ledger()', 'final var ledger = desk.ledger()', 'var ledger = own', 'var other = new Desk(); var ledger = other.ledger()']) {
+    assert.deepEqual(await use(`try (${resource}) { ledger.total(); }`), ['Ledger.total'], resource);
+  }
+  assert.deepEqual(await use('try (var ledger = Ledger.open()) { ledger.due = 1; }', 'due', 'owed'), ['Ledger.due']);
+
+  // The text does not give the type, it is another, or nothing of it is gone.
+  for (const code of [
+    'try (var ledger = all.get(0)) { ledger.total(); }',
+    'try (var ledger = new Desk()) { ledger.total(); }',
+    'try (var one = Ledger.open()) { one.close(); } try (var one = new Desk()) { one.total(); }',
+    'try (own) { own.close(); }',
+  ]) assert.deepEqual(await use(code), [], code);
+  assert.deepEqual(await use('try (var ledger = Ledger.open()) { ledger.total(); }', 'due', 'owed'), []);
 });

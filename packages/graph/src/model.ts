@@ -14,7 +14,7 @@ export interface SymbolInfo {
   refs: string[];
   /** `object.property` accesses on plain identifiers: how a namespace import is used. */
   memberRefs: string[];
-  /** Go, Java, C#, Rust: the text of its type, or for a function of the (first) type it returns. */
+  /** Go, Java, C#, Rust: the text of its type, or for a function of the (first) type it returns. Go: for a type, of the one it is made from (`[]Level`). */
   result?: string;
   /** Java, C#: the namespace its outermost type is in; none for the global one. */
   namespace?: string;
@@ -151,8 +151,10 @@ export interface FileInfo {
   bases?: Record<string, string[]>;
   /** Not TypeScript nor Python: part of it could not be parsed, so what is not listed may be there. */
   broken?: true;
-  /** Go: its types that have members this file does not list: with an embedded type, or made from another type. */
+  /** Go: its types that have members this file does not list: with an embedded type, or made from another type. Rust: its types that a derive or an attribute co-op does not know may give members to. */
   open?: string[];
+  /** Rust, only for an export check: the `Type.Variant` of its enums whose variants are all written here, though a derive co-op does not know may give the type more functions; none of an enum whose attribute is not a derive. */
+  variants?: string[];
   /** Go, only for an import check. */
   uses?: Use[];
   /** Only for an import check. Every module named anywhere in the file, also without a binding (`import './a'`, `export * from './a'`). `names`: Python's `from a import b, c`, where each may be a module of its own. */
