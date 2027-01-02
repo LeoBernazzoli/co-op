@@ -103,6 +103,9 @@ function rustModule(from: string, specifier: string, candidates: ReadonlySet<str
   return at;
 }
 
+/** A Vue or Svelte file. Of it only the `<script>` parts are read. */
+export const COMPONENT = /\.(vue|svelte)$/i;
+
 const EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.mjs', '.cts', '.cjs'];
 /** TypeScript sources are imported by the name of the file they compile to. */
 const COMPILED_FROM: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
@@ -166,7 +169,7 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
   if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
     const base = posix.join(posix.dirname(from), specifier);
     // A relative import of the directory itself cannot name a file beside it.
-    if (EXTENSIONS.includes(posix.extname(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
+    if ((EXTENSIONS.includes(posix.extname(from)) || COMPONENT.test(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
       if (base === '..' || base.startsWith('../')) return null;
       for (const extension of EXTENSIONS) {
         const index = posix.join(base, `index${extension}`);

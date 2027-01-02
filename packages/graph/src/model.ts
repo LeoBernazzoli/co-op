@@ -141,6 +141,8 @@ export interface FileInfo {
   tests?: (SymbolInfo & { title: string })[];
   imports: ImportInfo[];
   reexports: ReExportInfo[];
+  /** Vue, Svelte: the lines of each `<script>` part, its tags too. Nothing else of the file is read. */
+  scripts?: [number, number][];
   /** The local symbol that is the default export, if it is one. */
   defaultExport: string | null;
   /** exported name -> local symbol, for `export { a as b }`. */
@@ -235,12 +237,15 @@ export function outermost(info: FileInfo): string[] {
 /** Two symbol names denote overlapping code: the same one, or a class and one of its members. */
 export const symbolsOverlap = (a: string, b: string): boolean => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
 
+/** Whether all these lines are in a part of the file that is read. */
+export const isRead = ({ scripts }: FileInfo, first: number, last = first): boolean => !scripts || scripts.some(([from, to]) => from <= first && last <= to);
+
 /** `symbolsAt` looks no further into a range. */
 export const MAX_LINES_PER_RANGE = 5000;
 
 /**
  * The innermost symbol on each line of the given ranges (1-based, inclusive).
- * A change inside a method names the method, not its class.
+ * A change inside a method names the method, not its class. A line that is not read has no name.
  */
 export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, number])[], limit = 24): string[] {
   const found = new Set<string>();
@@ -255,7 +260,7 @@ export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, nu
         // `const { a, b } = c`: a change of it may be one of either.
         else if (wider === 0 && !symbol.name.includes('.')) best.push(symbol);
       }
-      if (!best.length) found.add(TOP_LEVEL);
+      if (!best.length && isRead(info, line)) found.add(TOP_LEVEL);
       for (const symbol of best) found.add(symbol.name);
     }
   }
@@ -270,5 +275,5 @@ export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, nu
  */
 export function betweenDeclarations(info: FileInfo, before: number, after: number): boolean {
   const [above = '', below = ''] = [before, after].map((line) => rootSymbol(symbolsAt(info, [[line, line]])[0] ?? ''));
-  return above !== below;
+  return above !== '' && below !== '' && above !== below;
 }

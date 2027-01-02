@@ -2,6 +2,7 @@ export { isSupported, loadExtractor, loadGrammars, type Extractor } from './extr
 export { CodeGraph } from './graph.ts';
 export {
   TOP_LEVEL,
+  isRead,
   nodeId,
   outermost,
   rootSymbol,

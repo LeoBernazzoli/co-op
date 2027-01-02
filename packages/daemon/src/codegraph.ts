@@ -11,8 +11,8 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
-import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, isTestName, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt, testsAt } from '@coop/graph/model';
-import { byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
+import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, isRead, isTestName, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt, testsAt } from '@coop/graph/model';
+import { COMPONENT, byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { BUILD } from './config.ts';
 import { fileAt, knownFiles, statOf, type FileHunks } from './git.ts';
@@ -1240,7 +1240,7 @@ export class LocalGraph {
     if (!gone.size && was === path) return found;
     const before = was === path ? gone : new Set([...this.known, ...changed]);
     // `./data` may lead to data.json, data.vue or data.ios.tsx, as a bundler is set, and `.data` to what data.pyx builds.
-    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix.extname(path))])) : undefined;
+    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, COMPONENT.test(path) ? '.ts' : posix.extname(path))])) : undefined;
     /** Where a path that is not relative starts may be set anew, or have moved with the file: what the path says of it is then at the end of another. */
     const elsewhere = (file: string, from: string) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|[^/]*configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || (other !== file && other.endsWith(`/${file}`.slice(Math.max(0, `/${file}`.lastIndexOf(`/${from}`))))));
     const isPackage = (file: string) => file.endsWith('/__init__.py') && [...(among ?? [])].some((other) => other.startsWith(file.slice(0, -'__init__.py'.length)));
@@ -1368,7 +1368,7 @@ export class LocalGraph {
         // Its `export *` may give it now: `gives` is asked before it is told.
         if ((!isOpen || /\.[cm]?[jt]sx?$/.test(path)) && (!indirect || index)) missing.add(imported);
         // In JavaScript a class also has what its code gives it: `this.total = 0`.
-      } else if (!/\.[cm]?jsx?$/.test(path)) {
+      } else if (!/\.([cm]?jsx?|vue|svelte)$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
         const [own, owns] = [was?.enums?.get(imported), now?.enums?.get(imported)];
@@ -1610,7 +1610,7 @@ export class LocalGraph {
       // New and untracked: everything it declares.
       if (!current) return undefined;
       for (const name of outermost(current)) names.add(name);
-      if (names.size === 0) names.add(TOP_LEVEL);
+      if (names.size === 0 && current.scripts?.length !== 0) names.add(TOP_LEVEL);
     } else {
       if (current) for (const name of testsAt(current, hunks.newRanges)) names.add(name);
       if (current && hunks.added.some(([first, last]) => betweenDeclarations(current, first - 1, last + 1))) names.add(TOP_LEVEL);
@@ -1632,7 +1632,7 @@ export class LocalGraph {
   /**
    * Which declarations an edit is about to touch: where the text an Edit replaces is in the
    * file as it is now, or what a Write leaves different in it. Null when that cannot be told
-   * (a notebook, a text that is not there or not known): the whole file is then assumed.
+   * (a notebook, a text that is not there or not known): the whole file is then assumed. None when it is all in a part that is not read.
    * `tests`: name these too, to compare with a light that does.
    */
   editTargets(tool: string, input: Record<string, unknown>, path: string, tests = false): string[] | null {
@@ -1717,6 +1717,7 @@ export class LocalGraph {
     // one below. No declaration is on line 0.
     const touched = ranges.map(([first, last]): [number, number] => (last < first ? [last, first] : [first, last]));
     const names = tests ? testsAt(info, touched) : symbolsAt(info, touched, Infinity);
+    if (!touched.every(([first, last]) => isRead(info, first, last))) return names.length ? null : [];
     if (!names.includes(TOP_LEVEL) && (top || ranges.some(([first, last]) => last < first && betweenDeclarations(info, last, first)))) names.push(TOP_LEVEL);
     // All of them: one left out would let through an edit of what a teammate is changing.
     return names;

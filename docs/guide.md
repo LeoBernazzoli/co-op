@@ -792,7 +792,7 @@ It names each file and the lines of the result. Nobody has read the two together
 - an addition directly above a rewritten line
 - any such place where a side deleted, moved, repeated or re-indented a line
 - any such place in a file for which `.gitattributes` sets how to merge
-- any such place in a file that is not TypeScript, JavaScript, Python, Go, Java, C# or Rust: lock files, JSON and YAML too
+- any such place in a file that is not TypeScript, JavaScript, Python, Go, Java, C# or Rust: lock files, JSON, YAML, `.vue` and `.svelte` too
 
 #### When it names a file for you to check
 
@@ -1274,7 +1274,13 @@ It reads your source files with the parser tree-sitter: `.ts`, `.tsx`, `.js`, `.
 
 Other files, and checkouts where the graph is [off](#settings), are handled per file. There an edit anywhere in a file someone is changing counts as the same spot.
 
-The code inside a `.vue`, `.svelte` or `.astro` file is not read either. When a teammate renames a function that only such a file uses, co-op says nothing. Nor does it know which code uses a class of a `.css` file or a key of a `.json` file.
+Of a `.vue` or `.svelte` file only the `<script>` parts are read, as TypeScript or JavaScript:
+
+- **Told:** a name that the script imports and a teammate renamed or removed, also when only the template uses it, and an import of a file that is gone.
+- **Not told:** what the template alone says, such as a prop that a component no longer has or a function that Nuxt supplies without an import. Nor a name that the merge leaves in the script without its import or its declaration.
+- **A change in the template or the style** has no name. Your edit there counts as the same spot as any change of that file, and so does any edit of yours when a teammate changed nothing but the template or the style.
+
+The code inside an `.astro` file is not read. When a teammate renames a function that only such a file uses, co-op says nothing. Nor does it know which code uses a class of a `.css` file or a key of a `.json` file.
 
 - **How much is read:** up to 8,000 source files of at most 512 KB each. `coop status` says how many are left out past that number.
 - **When:** as the daemon first reaches the relay. Where there is no relay, at the first `coop` command or look at the live view.
@@ -1283,7 +1289,7 @@ The code inside a `.vue`, `.svelte` or `.astro` file is not read either. When a 
 
 Any repository works, because co-op tries real git merges on whole files. How much more it understands depends on the language:
 
-| | TypeScript, JavaScript, Python, Go, Java, C#, Rust | Everything else: PHP, Ruby, Kotlin, Swift, C, C++, `.vue`, `.svelte`, `.astro`, SQL, CSS, JSON, YAML and so on |
+| | TypeScript, JavaScript ([in `.vue` and `.svelte` files too](#the-code-graph)), Python, Go, Java, C#, Rust | Everything else: PHP, Ruby, Kotlin, Swift, C, C++, `.astro`, SQL, CSS, JSON, YAML and so on |
 | --- | --- | --- |
 | Who is changing which file, plans, notes, decisions | yes | yes |
 | Trying the merge before an edit, `coop adopt`, `coop restack` | yes | yes |
@@ -1474,7 +1480,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 
 - User and branch names, and file paths.
 - The addresses of the repositories people were invited to, without any user or password in them. Of the others, only a hash.
-- Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. A test that is a call, such as `it('adds two', ...)`, goes by a short hash of its title and of those around it, never by the title. For any other file, for a file whose name says it holds secrets, and for one [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form), only its path.
+- Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files, and in the `<script>` parts of `.vue` and `.svelte` files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. A test that is a call, such as `it('adds two', ...)`, goes by a short hash of its title and of those around it, never by the title. For any other file, for a file whose name says it holds secrets, and for one [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form), only its path.
 - The ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file, and when; with a request for a teammate's version, to try the merge or to take it, also that of the commit of `main` the branch starts from, and with the answer that of the newest of your commits that this `main` has.
 - Whose work a branch is built on, or is taking at that moment, with the name of the branch it was taken from.
 - Plans, task lists and the current prompt, unless switched off. With a plan that names files, unless a subagent wrote it, goes a short hash of its session's id, by which co-op knows a session's own plan in another worktree. co-op never sends the id itself.

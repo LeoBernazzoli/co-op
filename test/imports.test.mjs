@@ -874,3 +874,51 @@ test('an edit of an __init__.py that gives the name of a module the teammate del
   assert.doesNotMatch(await edit('pkg/__init__.py', 'VERSION = 1\n', 'VERSION = 1\nfrom pkg.helpers import util\n'), /use\.py uses/);
   assert.match(await edit('pkg/other.py', 'return 1', 'return 2'), /use\.py uses pkg\/util\.py, which bob's unmerged version no longer has/);
 });
+
+test('Vue, Svelte: a renamed name is told of a component whose script imports it, and nothing of what only its template says', async (t) => {
+  const page = (script, template = '<p />', attributes = ' setup lang="ts"') => `<script${attributes}>\n${script}\n</script>\n\n<template>\n  ${template}\n</template>\n`;
+  const files = {
+    'src/format.ts': 'export const kindLabel = String;\nexport const keep = 1;\n',
+    'src/props.ts': 'export interface CardProps { kind: string }\nexport interface RowProps { id: string }\n',
+    'src/Old.vue': page('const a = 1;'),
+    'src/Plain.vue': page('const a = 1;'),
+    'src/Card.vue': page('export default { data: () => ({ a: 1 }) };', '<p>{{ a }}</p>', ''),
+    'src/index.ts': "export { default as Card } from './Card.vue';\nexport { default } from './Card.vue';\n",
+    'src/Mod.svelte': '<script module>\n  export const load = () => 1;\n</script>\n<script>\n  export let a;\n</script>\n<p>{a}</p>\n',
+  };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  const his = {
+    'src/format.ts': files['src/format.ts'].replace('kindLabel', 'typeLabel'),
+    'src/props.ts': files['src/props.ts'].replace('kind', 'type').replace('RowProps', 'LineProps'),
+    'src/Old.vue': null,
+    'src/Plain.vue': page('const a = 1;', '<p>token</p>'),
+    'src/Card.vue': page('const b = 1;', '<p>{{ b }}</p>'),
+    'src/Mod.svelte': '<script module>\n  export const fetchAll = () => 1;\n</script>\n<script>\n  let { b } = $props();\n</script>\n<p>{b}</p>\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  // What leaves the machine: names from the script, and of a change of the template alone none.
+  const { lights } = (await alice.who()).peers[0];
+  assert.deepEqual(['src/Card.vue', 'src/Plain.vue'].map((path) => lights.find((one) => one.path === path).symbols), [['b', 'default', '(top level)'], undefined]);
+
+  const silent = {
+    'src/NoImport.vue': page('const labels = [1];\ndefinePageMeta({ a: kindLabel });', '<p v-for="kindLabel in labels">{{ kindLabel }}</p>'),
+    'src/Default.vue': page("import Card from './Card.vue';\nimport Main, { Card as Second } from '.';", '<Card /><Main /><Second />'),
+    'src/default.ts': "import Card from './Card.vue';\nimport Main, { Card as Second } from '.';\nexport const all = [Card, Main, Second];\n",
+    'src/Field.vue': page("import type { CardProps } from './props';\nimport { keep } from './format';\ndefineProps<CardProps>();\nkeep;", '<p>{{ kind }}</p>'),
+    'src/Each.svelte': "<script>\n  import Mod from './Mod.svelte';\n  let { rows } = $props();\n</script>\n{#each rows as load}<Mod a={load} />{/each}\n",
+  };
+  for (const [file, text] of Object.entries(silent)) assert.equal(await propose(file, text), '', file);
+
+  const told = {
+    'src/Shown.vue': [page("import { kindLabel as label } from './format';", '<p>{{ label(1) }}</p>'), /src\/Shown\.vue uses `kindLabel`, which bob's unmerged src\/format\.ts no longer has/],
+    'src/Row.vue': [page("import type { RowProps } from './props';\nwithDefaults(defineProps<RowProps>(), { id: '' });"), /src\/Row\.vue uses `RowProps`/],
+    'src/Page.svelte': ["<script>\n  import Mod, { load } from './Mod.svelte';\n  $: rows = $load;\n</script>\n<Mod />\n", /src\/Page\.svelte uses `load`, which bob's unmerged src\/Mod\.svelte no longer has/],
+  };
+  for (const [file, [text, what]] of Object.entries(told)) assert.match(await propose(file, text), what, file);
+
+  await put(alice, { ...silent, 'src/Gone.vue': page("import Old from './Old.vue';", '<Old />') });
+  const { reason = '' } = (await alice.hook('Stop')).json ?? {};
+  assert.match(reason, /src\/Gone\.vue uses src\/Old\.vue, which bob's unmerged version no longer has/);
+  assert.doesNotMatch(reason, /NoImport|efault|Field|Each/);
+});
