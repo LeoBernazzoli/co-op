@@ -5271,7 +5271,7 @@ test('an import of a built file by its path leads to what it is built from (#103
   assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
 });
 
-test('Go: a table test names what it uses on the fields of its cases', async (t) => {
+test('Go: a table test names what it uses on the fields of its cases (#1211)', async (t) => {
   const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc (l Level) Free() int { return 1 }\n' };
   const renamed = { 'stock/level.go': files['stock/level.go'].replace('OnHand', 'Count').replace('Free', 'Available') };
   const go = (body) => told(t, files, renamed, 'app/run_test.go', `package app\n\nimport (\n\t"testing"\n\n\t"shop/stock"\n)\n\nfunc TestFree(t *testing.T) {\n${body}\n}\n`);
@@ -5285,7 +5285,11 @@ test('Go: a table test names what it uses on the fields of its cases', async (t)
     'for _, tt := range [...]struct{ levels []stock.Level }{} { for _, level := range tt.levels { level.Free() } }',
     'tests := []struct{ level stock.Level }{}\nfor i := range tests { tests[i].level.Free() }',
     'one := struct{ level stock.Level }{}\none.level.Free()',
-  ]) assert.deepEqual(await go(body), ['Level.Free'], body);
+    'var tests []struct{ level stock.Level }\nfor _, tt := range tests { tt.level.Free() }',
+    'tests := [2]struct{ level stock.Level }{}\nfor _, tt := range tests { _ = tt.level.OnHand }',
+    'run := func(tests []struct{ level stock.Level }) { for _, tt := range tests { tt.level.Free() } }\nrun(nil)',
+    'one := new(struct{ level stock.Level })\none.level.Free()',
+  ]) assert.deepEqual(await go(body), body.includes('OnHand') ? ['Level.OnHand'] : ['Level.Free'], body);
 
   for (const body of [
     'tests := []struct{ Free func() int }{}\nfor _, tt := range tests { tt.Free() }',
