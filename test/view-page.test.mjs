@@ -298,3 +298,76 @@ test('the author of a decision stands by itself, in whatever direction the name 
   await page.select('cart.ts#total');
   assert.equal(alone(), 2, 'under Selected too');
 });
+
+test('what the page says of the selected file follows the code graph', async () => {
+  const { $, page, poll, graph } = open();
+  $('scroll').clientWidth = 1000;
+  const node = { id: 'src/cart.ts', path: 'src/cart.ts', symbol: '', kind: 'file', lines: null, missing: false, decisions: 0, context: false, lights: [] };
+  const report = (...usedBy) => ({ indexing: false, node: { id: node.id, path: node.path, symbol: '', kind: 'file', lines: null, declares: [], uses: [], usedBy, plans: [] } });
+  let asked = 0;
+  const { fetch } = page;
+  page.fetch = (url, ...rest) => { if (String(url).startsWith('/graph')) asked++; return fetch(url, ...rest); };
+  // Each look finds the board changed, as it is while co-op reads the code.
+  let indexed = 0;
+  const look = async (state) => {
+    await poll(board({ nodes: [node], graph: { available: true, loading: false, indexing: false, indexed: ++indexed, total: 7, ...state } }));
+    await new Promise(setImmediate);
+  };
+  const says = (what) => assert.match($('side').textContent, what);
+
+  // Chosen before co-op has its code graph, then while it reads the files, then when it has read them.
+  await look({ available: false, loading: true });
+  await page.select(node.id);
+  await graph({ indexing: true, node: null });
+  await look({ indexing: true });
+  says(/Reading what it uses/);
+  await graph(report('src/pay.ts'));
+  await look();
+  says(/Used by \(1\)src\/pay\.ts/);
+
+  // A teammate's change: the list follows, and is there while the answer is on its way.
+  await graph(report('src/pay.ts', 'src/print.ts'));
+  const before = $('side').textContent;
+  const seen = [];
+  const { renderSide } = page;
+  page.renderSide = () => { renderSide(); seen.push($('side').textContent); };
+  await look();
+  says(/Used by \(2\)src\/pay\.tssrc\/print\.ts/);
+  assert.ok(seen.every((text) => text === before || /Used by \(2\)/.test(text)), 'no "Reading…" in between');
+
+  // Nothing new on the board: nothing is asked.
+  const until = asked;
+  const same = board({ nodes: [node] });
+  await poll(same);
+  await new Promise(setImmediate);
+  const once = asked;
+  assert.ok(once <= until + 1);
+  for (let i = 0; i < 3; i++) await poll({ ...same, now: same.now + i });
+  assert.equal(asked, once);
+
+  // An answer that comes late is not put under another name.
+  let late;
+  page.fetch = (url, ...rest) => (String(url).includes('print.ts') ? new Promise((resolve) => (late = () => resolve({ ok: true, json: async () => ({ node: { ...report().node, id: 'src/print.ts', usedBy: ['src/late.ts'] } }) }))) : fetch(url, ...rest));
+  const slow = page.select('src/print.ts');
+  await page.select(node.id);
+  late();
+  await slow;
+  assert.doesNotMatch($('side').textContent, /late\.ts/);
+});
+
+test('the keyboard stays on the link of the selected panel while its answer is drawn again', async () => {
+  const { $, page, poll, graph } = open();
+  $('scroll').clientWidth = 1000;
+  const node = { id: 'src/cart.ts', path: 'src/cart.ts', symbol: '', kind: 'file', lines: null, missing: false, decisions: 0, context: false, lights: [] };
+  const report = (...usedBy) => ({ indexing: false, node: { id: node.id, path: node.path, symbol: '', kind: 'file', lines: null, declares: [{ name: 'total', kind: 'function', lines: [1, 2], changing: [] }], uses: [], usedBy, plans: [] } });
+  await poll(board({ nodes: [node] }));
+  await graph(report());
+  await page.select(node.id);
+  const link = () => all($('side')).find((el) => el.tag === 'button' && el.dataset.key === 'link|src/cart.ts#total');
+  link().focus();
+  await graph(report('src/pay.ts'));
+  await poll(board({ nodes: [node], graph: { available: true, loading: false, indexing: false, indexed: 2, total: 7 } }));
+  await new Promise(setImmediate);
+  assert.match($('side').textContent, /Used by \(1\)src\/pay\.ts/);
+  assert.equal(page.document.activeElement, link());
+});
