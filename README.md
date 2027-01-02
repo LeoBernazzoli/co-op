@@ -73,7 +73,7 @@ Often another place is not enough. In all 15 [test runs below](#does-it-help), o
 
 Ask your agent for `coop view`, a live page of who is changing what, here in a scripted demo:
 
-![Part of that page, a map of five files: you and maya are changing Toolbar, priya is changing api.ts.](docs/images/board.png)
+![Part of that page, a map of four files: you and maya are both changing ToolbarProps, and your DocumentsPage uses toggleStar, which jonas is changing.](docs/images/board.png)
 
 ## Is it for you?
 

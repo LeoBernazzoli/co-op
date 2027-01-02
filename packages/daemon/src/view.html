@@ -130,6 +130,7 @@
   #edges path { fill: none; stroke: var(--text); stroke-width: 1.25; }
   #edges path.risk, #edges path.hi { stroke-width: 3; }
   #edges path.dim { opacity: 0.3; }
+  #edges path.off { display: none; }
   #edges .head { fill: var(--text); }
   .card { position: absolute; width: 224px; background: var(--surface); border: var(--edge); overflow: hidden; }
   .card:not(.lit) { background: var(--page); }
@@ -145,7 +146,6 @@
   .row .first { display: flex; align-items: baseline; gap: 7px; min-height: 27px; padding: 4px 10px; }
   .row .k { font-family: var(--mono); font-size: 11px; color: var(--text-2); width: 10px; flex: none; text-align: center; }
   .row .nm { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row.context .nm { color: var(--text-2); }
   .row .tag { margin-left: auto; flex: none; font-size: 11px; color: var(--text-2); white-space: nowrap; }
   .row .missing { display: block; margin: 2px 10px 6px 27px; font-size: 11.5px; color: var(--text-2); font-style: italic; }
 
@@ -411,7 +411,7 @@ function renderPeople() {
 
 // ---- the picture ----------------------------------------------------------------------------
 
-/** Files that use others to the left, what they use to the right; files with no link below. */
+/** Where one person's file uses another's: the one that uses to the left, what it uses to the right. The other files below. */
 function layout(cards, links, width) {
   const out = new Map(cards.map((c) => [c.path, []]));
   const inn = new Map(cards.map((c) => [c.path, []]));
@@ -495,7 +495,8 @@ function renderDiagram() {
   nodes.forEach((node, i) => { if (!files.has(node.path)) files.set(node.path, []); files.get(node.path).push(i); });
   const clash = new Set(state.overlaps.filter((o) => !o.uses).flatMap((o) => o.ids));
   const cards = [];
-  for (const [path, members] of files) {
+  const first = ([, members]) => Number(members.some((i) => clash.has(nodes[i].id)));
+  for (const [path, members] of [...files].sort((a, b) => first(b) - first(a))) {
     members.sort((a, b) => Number(Boolean(nodes[a].symbol)) - Number(Boolean(nodes[b].symbol)) || (nodes[a].lines?.[0] ?? 1e9) - (nodes[b].lines?.[0] ?? 1e9) || nodes[a].id.localeCompare(nodes[b].id));
     const cut = path.lastIndexOf('/') + 1;
     const el = h('div', { class: `card${members.some((i) => nodes[i].lights.length) ? ' lit' : ''}` },
@@ -504,7 +505,7 @@ function renderDiagram() {
       const node = nodes[i];
       const said = [label(node), node.kind !== 'unknown' && node.kind !== 'top' ? node.kind : '', path];
       const row = h('button', {
-        class: `row${node.context ? ' context' : ''}${clash.has(node.id) ? ' clash' : ''}`,
+        class: `row${clash.has(node.id) ? ' clash' : ''}`,
         'data-key': `row|${node.id}`,
         title: node.lines ? `${node.id} · lines ${node.lines[0]}–${node.lines[1]}` : node.id,
         onclick: () => select(node.id),
@@ -536,8 +537,10 @@ function renderDiagram() {
   }
   for (const c of cards) c.h = c.el.offsetHeight;
 
+  // Two people on the two ends of a "uses" link: the case the whole board exists for.
+  const meet = (a, b) => nodes[a].lights.some((la) => nodes[b].lights.some((lb) => la.person !== lb.person && (la.kind === 'edit' || lb.kind === 'edit')));
   const links = new Map();
-  for (const [a, b] of edges) if (nodes[a].path !== nodes[b].path) links.set(`${nodes[a].path}\n${nodes[b].path}`, [nodes[a].path, nodes[b].path]);
+  for (const [a, b] of edges) if (nodes[a].path !== nodes[b].path && meet(a, b)) links.set(`${nodes[a].path}\n${nodes[b].path}`, [nodes[a].path, nodes[b].path]);
   const at = layout(cards, [...links.values()], $('scroll').clientWidth);
   let w = 0, hgt = 0;
   for (const c of cards) {
@@ -570,8 +573,6 @@ function renderDiagram() {
       d = `M${x1} ${A.y}C${x1 - bend} ${A.y} ${x2 + bend} ${B.y} ${x2} ${B.y}`;
       tip = [x2, B.y, -1];
     }
-    // Two people on the two ends of a "uses" link: the case the whole board exists for.
-    const risk = nodes[a].lights.some((la) => nodes[b].lights.some((lb) => la.person !== lb.person && (la.kind === 'edit' || lb.kind === 'edit')));
     const path = document.createElementNS(SVG, 'path');
     path.setAttribute('d', d);
     const head = document.createElementNS(SVG, 'path');
@@ -580,7 +581,7 @@ function renderDiagram() {
     head.setAttribute('class', 'head');
     head.style.stroke = 'none';
     svg.append(path, head);
-    edgeEls.push({ a, b, path, head, risk });
+    edgeEls.push({ a, b, path, head, risk: meet(a, b) });
   }
   renderLegend();
   paint();
@@ -612,6 +613,8 @@ function paint() {
       el.classList.toggle('hi', hi);
       el.classList.toggle('risk', e.risk && !hi);
       el.classList.toggle('dim', dim);
+      // The others come when one of their ends is pointed at or selected.
+      el.classList.toggle('off', !e.risk && !hi);
     }
   }
 }
@@ -622,7 +625,7 @@ function renderLegend() {
     h('span', {}, h('i', { class: 'dot' }), 'changed, not merged'),
     h('span', {}, h('i', { class: 'dot intent' }), 'planned'),
     h('span', {}, '◆ decision recorded'),
-    h('span', {}, '→ uses'),
+    h('span', {}, '→ uses what somebody else is on'),
   ];
   const more = [];
   if (state.hidden > 0) more.push(`${state.hidden} more not shown`);

@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+1db9941dab" : "dev";
+var BUILD = true ? "2.0.9+d7f2c8b9d8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5870,7 +5870,6 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
 // packages/daemon/src/view.ts
 var MAX_VIEW_NODES = 140;
 var MAX_OVERLAPS = 100;
-var MAX_NEIGHBOURS = 6;
 function findOverlaps(nodes, graph2, sameCommit) {
   const found = [];
   const add = (first, others, uses) => {
@@ -5918,7 +5917,7 @@ function findOverlaps(nodes, graph2, sameCommit) {
 function buildViewGraph(input) {
   const { now, people, graph: graph2, commits = [] } = input;
   const nodes = /* @__PURE__ */ new Map();
-  const node = (id, context) => {
+  const node = (id) => {
     let found = nodes.get(id);
     if (!found) {
       const { path, symbol } = splitNodeId(id);
@@ -5931,43 +5930,34 @@ function buildViewGraph(input) {
         lines: info ? [info.startLine, info.endLine] : null,
         missing: Boolean(symbol) && symbol !== TOP_LEVEL && graph2 !== null && !info,
         lights: [],
-        decisions: 0,
-        context
+        decisions: 0
       };
       nodes.set(id, found);
-    } else if (!context) found.context = false;
+    }
     return found;
   };
   people.forEach((person, index2) => {
     for (const light of person.lights) {
       const active = light.kind === "edit" && person.online && light.touchedAt > 0 && now - light.touchedAt < ACTIVE_WINDOW_MS;
       for (const id of light.symbols?.length ? light.symbols.map((symbol) => nodeId(light.path, symbol)) : [light.path]) {
-        const lights = node(id, false).lights;
+        const lights = node(id).lights;
         const mine = lights.find((l) => l.person === index2);
         if (!mine) lights.push({ person: index2, kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
         else if (mine.kind === "intent" && light.kind === "edit") Object.assign(mine, { kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
       }
     }
   });
-  for (const decision of input.decisions) node(decision.node, false).decisions++;
-  for (const id of input.focus) node(id, false);
+  for (const id of input.focus) node(id);
+  const drawn = new Set([...nodes.values()].map((n) => n.path));
+  for (const decision of input.decisions) if (drawn.has(splitNodeId(decision.node).path)) node(decision.node).decisions++;
   const isHere = (mine, theirs) => people[mine.person]?.own === true && theirs.commit !== void 0 && commits.includes(theirs.commit);
   const overlaps = findOverlaps(nodes.values(), graph2, (a, b) => a.commit !== void 0 && a.commit === b.commit || isHere(a, b) || isHere(b, a));
   const overlapping = new Set(overlaps.flatMap((o) => o.ids));
   const weight = (n) => n.lights.some((l) => l.active) ? 0 : n.lights.some((l) => l.kind === "edit") ? 1 : n.lights.length ? 2 : 3;
   const focused = new Set(input.focus);
   const seeds = [...nodes.values()].sort((a, b) => Number(focused.has(b.id)) - Number(focused.has(a.id)) || Number(overlapping.has(b.id)) - Number(overlapping.has(a.id)) || weight(a) - weight(b) || a.id.localeCompare(b.id));
-  let hidden = Math.max(0, seeds.length - MAX_VIEW_NODES);
+  const hidden = Math.max(0, seeds.length - MAX_VIEW_NODES);
   for (const dropped of seeds.slice(MAX_VIEW_NODES)) nodes.delete(dropped.id);
-  if (graph2) {
-    for (const seed of seeds.slice(0, MAX_VIEW_NODES)) {
-      for (const other of [...graph2.uses(seed.id).slice(0, MAX_NEIGHBOURS), ...graph2.usedBy(seed.id).slice(0, MAX_NEIGHBOURS)]) {
-        if (nodes.has(other)) continue;
-        if (nodes.size >= MAX_VIEW_NODES) hidden++;
-        else node(other, true);
-      }
-    }
-  }
   const list = [...nodes.values()];
   const index = new Map(list.map((n, i) => [n.id, i]));
   const edges = /* @__PURE__ */ new Map();

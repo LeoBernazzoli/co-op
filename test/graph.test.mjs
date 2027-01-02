@@ -322,7 +322,7 @@ test('decisions are told once each, a few at a time, with one framing line in th
   assert.equal(noteDecisions(s, hits, NOW), undefined);
 });
 
-test('the picture holds what is lit or decided, and what is one step away from it', async () => {
+test('the picture holds what people change or plan to change, and how it is linked (#1034)', async () => {
   const { buildViewGraph, MAX_VIEW_NODES } = await import('../packages/daemon/src/view.ts');
   const uses = { 'src/App.tsx#App': ['src/Toolbar.tsx#Toolbar'], 'src/Toolbar.tsx#Toolbar': ['src/Button.tsx#Button', 'src/util.ts#cx'], 'docs/guide.md': [] };
   const graph = {
@@ -338,28 +338,32 @@ test('the picture holds what is lit or decided, and what is one step away from i
     person('alice', true, [light('src/Button.tsx', 'intent', ['Button']), light('src/Button.tsx', 'edit', ['Button', 'Ghost']), light('docs/guide.md', 'edit')]),
     person('carol', false, [light('src/Button.tsx', 'edit', ['Button'])]),
   ];
-  const decision = { id: 'd1', node: 'src/App.tsx#App', text: 'x', author: 'alice', authorClientId: 'c', commit: '', at: NOW };
-  const view = buildViewGraph({ now: NOW, people, decisions: [decision], focus: [], graph });
+  const decision = (node) => ({ id: node, node, text: 'x', author: 'alice', authorClientId: 'c', commit: '', at: NOW });
+  const decisions = [decision('src/App.tsx#App'), decision('src/Toolbar.tsx')];
+  const view = buildViewGraph({ now: NOW, people, decisions, focus: [], graph });
   const byId = new Map(view.nodes.map((n) => [n.id, n]));
 
-  assert.deepEqual([...byId.keys()].sort(), ['docs/guide.md', 'src/App.tsx#App', 'src/Button.tsx#Button', 'src/Button.tsx#Ghost', 'src/Toolbar.tsx#Toolbar', 'src/util.ts#cx']);
+  assert.deepEqual([...byId.keys()].sort(), ['docs/guide.md', 'src/Button.tsx#Button', 'src/Button.tsx#Ghost', 'src/Toolbar.tsx', 'src/Toolbar.tsx#Toolbar'], 'not what they use, nor a file that only has a decision');
   const button = byId.get('src/Button.tsx#Button');
   assert.deepEqual(button.lights.map((l) => [people[l.person].id, l.kind, l.active]), [['alice', 'edit', true], ['carol', 'edit', false]], 'an edit wins over an intent; offline is not active');
-  assert.deepEqual([button.kind, button.lines, button.missing, button.context], ['function', [3, 9], false, false]);
+  assert.deepEqual([button.kind, button.lines, button.missing], ['function', [3, 9], false]);
   assert.equal(byId.get('src/Button.tsx#Ghost').missing, true, 'named by a light, not declared here');
-  assert.equal(byId.get('src/util.ts#cx').context, true, 'only a neighbour');
-  assert.equal(byId.get('src/App.tsx#App').decisions, 1);
-  assert.equal(byId.get('src/App.tsx#App').context, false, 'a decision is a reason to be in the picture');
+  assert.equal(byId.get('src/Toolbar.tsx').decisions, 1);
   assert.equal(byId.get('docs/guide.md').kind, 'file');
 
-  const edges = view.edges.map(([a, b]) => `${view.nodes[a].id} > ${view.nodes[b].id}`).sort();
-  assert.deepEqual(edges, ['src/App.tsx#App > src/Toolbar.tsx#Toolbar', 'src/Toolbar.tsx#Toolbar > src/Button.tsx#Button', 'src/Toolbar.tsx#Toolbar > src/util.ts#cx']);
+  const edges = (v) => v.edges.map(([a, b]) => `${v.nodes[a].id} > ${v.nodes[b].id}`).sort();
+  assert.deepEqual(edges(view), ['src/Toolbar.tsx#Toolbar > src/Button.tsx#Button']);
   assert.equal(view.hidden, 0);
+
+  // Brought in by hand: the file comes with its links and what was decided in it.
+  const asked = buildViewGraph({ now: NOW, people, decisions, focus: ['src/App.tsx#App'], graph });
+  assert.equal(asked.nodes.find((n) => n.id === 'src/App.tsx#App').decisions, 1);
+  assert.deepEqual(edges(asked), ['src/App.tsx#App > src/Toolbar.tsx#Toolbar', 'src/Toolbar.tsx#Toolbar > src/Button.tsx#Button']);
 
   // Without a graph: the same lights, per file or per named declaration, and no links.
   const flat = buildViewGraph({ now: NOW, people, decisions: [], focus: [], graph: null });
   assert.equal(flat.edges.length, 0);
-  assert.ok(flat.nodes.every((n) => !n.context && !n.missing));
+  assert.ok(flat.nodes.every((n) => !n.missing));
 
   // A full picture says how much it left out, and keeps what is being changed now.
   const crowd = person('dave', true, Array.from({ length: MAX_VIEW_NODES + 10 }, (_, i) => light(`old/f${i}.txt`, 'edit', null, NOW - 3 * 3_600_000)));

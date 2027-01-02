@@ -50,8 +50,6 @@ export interface ViewNode {
   /** At most one per person: an edit wins over an intent. */
   lights: ViewLight[];
   decisions: number;
-  /** In the picture only because it is one step away from a node that has lights or decisions. */
-  context: boolean;
 }
 
 /** Two people or more on the same code, or on code that uses each other's; at least one of them changes it. */
@@ -77,7 +75,6 @@ export interface ViewGraph {
 
 export const MAX_VIEW_NODES = 140;
 const MAX_OVERLAPS = 100;
-const MAX_NEIGHBOURS = 6;
 
 /** By the rule of the stop: a whole file overlaps all that is in it, a class its members. And over a link, when both ends are lit. A commit both have is no overlap. */
 function findOverlaps(nodes: Iterable<ViewNode>, graph: GraphLookup | null, sameCommit: (a: ViewLight, b: ViewLight) => boolean): ViewOverlap[] {
@@ -130,7 +127,7 @@ export function buildViewGraph(input: { now: number; people: ViewPerson[]; decis
   const { now, people, graph, commits = [] } = input;
   const nodes = new Map<string, ViewNode>();
 
-  const node = (id: string, context: boolean): ViewNode => {
+  const node = (id: string): ViewNode => {
     let found = nodes.get(id);
     if (!found) {
       const { path, symbol } = splitNodeId(id);
@@ -144,10 +141,9 @@ export function buildViewGraph(input: { now: number; people: ViewPerson[]; decis
         missing: Boolean(symbol) && symbol !== TOP_LEVEL && graph !== null && !info,
         lights: [],
         decisions: 0,
-        context,
       };
       nodes.set(id, found);
-    } else if (!context) found.context = false;
+    }
     return found;
   };
 
@@ -155,15 +151,17 @@ export function buildViewGraph(input: { now: number; people: ViewPerson[]; decis
     for (const light of person.lights) {
       const active = light.kind === 'edit' && person.online && light.touchedAt > 0 && now - light.touchedAt < ACTIVE_WINDOW_MS;
       for (const id of light.symbols?.length ? light.symbols.map((symbol) => nodeId(light.path, symbol)) : [light.path]) {
-        const lights = node(id, false).lights;
+        const lights = node(id).lights;
         const mine = lights.find((l) => l.person === index);
         if (!mine) lights.push({ person: index, kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
         else if (mine.kind === 'intent' && light.kind === 'edit') Object.assign(mine, { kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
       }
     }
   });
-  for (const decision of input.decisions) node(decision.node, false).decisions++;
-  for (const id of input.focus) node(id, false);
+  for (const id of input.focus) node(id);
+  // A decision alone draws no file: the page lists them all.
+  const drawn = new Set([...nodes.values()].map((n) => n.path));
+  for (const decision of input.decisions) if (drawn.has(splitNodeId(decision.node).path)) node(decision.node).decisions++;
 
   /** Whether `mine` is this checkout's, and the teammate's change a commit this branch has too. */
   const isHere = (mine: ViewLight, theirs: ViewLight) => people[mine.person]?.own === true && theirs.commit !== undefined && commits.includes(theirs.commit);
@@ -174,18 +172,8 @@ export function buildViewGraph(input: { now: number; people: ViewPerson[]; decis
   const weight = (n: ViewNode) => (n.lights.some((l) => l.active) ? 0 : n.lights.some((l) => l.kind === 'edit') ? 1 : n.lights.length ? 2 : 3);
   const focused = new Set(input.focus);
   const seeds = [...nodes.values()].sort((a, b) => Number(focused.has(b.id)) - Number(focused.has(a.id)) || Number(overlapping.has(b.id)) - Number(overlapping.has(a.id)) || weight(a) - weight(b) || a.id.localeCompare(b.id));
-  let hidden = Math.max(0, seeds.length - MAX_VIEW_NODES);
+  const hidden = Math.max(0, seeds.length - MAX_VIEW_NODES);
   for (const dropped of seeds.slice(MAX_VIEW_NODES)) nodes.delete(dropped.id);
-
-  if (graph) {
-    for (const seed of seeds.slice(0, MAX_VIEW_NODES)) {
-      for (const other of [...graph.uses(seed.id).slice(0, MAX_NEIGHBOURS), ...graph.usedBy(seed.id).slice(0, MAX_NEIGHBOURS)]) {
-        if (nodes.has(other)) continue;
-        if (nodes.size >= MAX_VIEW_NODES) hidden++;
-        else node(other, true);
-      }
-    }
-  }
 
   const list = [...nodes.values()];
   const index = new Map(list.map((n, i) => [n.id, i]));
