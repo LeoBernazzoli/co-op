@@ -234,6 +234,8 @@ What is the same for all of them but Claude Code:
 
 A [new version](https://github.com/LeoBernazzoli/co-op/releases) changes nothing until you ask for it. Update the relay first, then people in any order: the [README](../README.md#update-or-remove-it) has the commands for the relay and for Claude Code.
 
+**If the relay runs in a container:** use the commands in [The relay in a container](#the-relay-in-a-container) instead of the service command from the README.
+
 - **Codex:** quit it, then `codex plugin marketplace upgrade coop && codex plugin add coop@coop`. Start it again and trust the hooks once more in `/hooks`.
 - **The other agents:** their [sections](#which-agent-does-what) say how to update and how to remove co-op.
 - **Your `coop` script is from before 2.0.** Replace it with the one in your agent's setup prompt, which also tells co-op which agent you use.
@@ -1795,6 +1797,16 @@ docker compose -f deploy/compose.yml exec relay coop-server invite maya --repo g
 ```
 
 The invite then says `wss://relay.example.com`. The relay itself is not reachable from outside, only through Caddy. Both containers come back after a restart, and the database is in the volume `coop_board`. To see that the relay works: `docker compose -f deploy/compose.yml ps` says `healthy` for it while it answers `/health`, and `caddy` starts only once it does.
+
+To update a relay that already runs in a container, pull the newer source and rebuild it in place:
+
+```bash
+cd <the co-op clone>
+git pull
+docker compose -f deploy/compose.yml up -d --build
+```
+
+Compose reuses the existing `coop_board` volume, so the invited people, decisions and the rest of the database stay. `docker compose -f deploy/compose.yml exec relay coop-server people` names the same people before and after the update. `docker compose -f deploy/compose.yml logs relay` shows the new version in its `coop-server <version> listening on` line.
 
 - **The log:** `docker compose -f deploy/compose.yml logs relay`. It warns about plain WebSocket all the same, since the relay cannot know that it is behind Caddy.
 - **The image alone:** `docker build -f deploy/Dockerfile -t coop-relay .` makes it. It listens on 7667, keeps its database in `/data`, and lets in only people who were invited. Set another port and the certificate through the environment (`COOP_PORT`, `COOP_TLS_CERT` and `COOP_TLS_KEY`), since the check behind `healthy` does not see options given to `coop-server`.

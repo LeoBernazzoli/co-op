@@ -210,6 +210,8 @@ The relay first, on its machine:
 cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install
 ```
 
+If the relay runs in a container, use the commands in [The relay in a container](docs/guide.md#the-relay-in-a-container) instead of the service command above.
+
 On Windows, run this in Git Bash without the last command, `install`, and then [update the relay's task](docs/guide.md#on-each-system).
 
 Then each person runs these and starts Claude Code again ([other agents](docs/guide.md#updating-going-back-and-removing)):
