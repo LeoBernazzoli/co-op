@@ -6669,6 +6669,11 @@ function usesOf2(root, java, info2) {
       if (type) use(type);
       if (node.type !== "generic_name") return;
     }
+    if (!java && node.type === "qualified_name" && parent.type === "is_expression" && parent.childForFieldName("right")?.id === node.id) {
+      const qualifier = node.childForFieldName("qualifier");
+      const name2 = node.childForFieldName("name");
+      if (qualifier && name2?.type === "identifier" && typeAt(qualifier)) member(qualifier, name2.text);
+    }
     if (!java && node.type === "identifier" && (parent.type === "constant_pattern" || /^(is|as)_expression$/.test(parent.type) && parent.childForFieldName("right")?.id === node.id)) {
       const type = typeAt(node);
       if (parent.type === "constant_pattern") wild(node.text);
