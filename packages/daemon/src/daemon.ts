@@ -1595,7 +1595,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** The checkout to take code from: the one that is online and changed `path` (any file, without one). Or why there is none, or no telling which. */
   const checkoutFrom = (from: string, path?: string): Presence | string => {
-    const changed = (peer: Presence) => peer.lights.some((light) => light.kind === 'edit' && (!path || light.path === path));
+    const changed = (peer: Presence) => changesOf(peer).some((light) => light.kind === 'edit' && (!path || light.path === path));
     const named = from ? called(from) : [...peers.values()].filter(changed);
     if (named.length === 0) return from ? nobodyCalled(from) : `no teammate has unmerged changes to ${path}`;
     const forms = (those: Presence[]) => [...new Set(those.map((peer) => shellName(fromName(peer))))].sort();
@@ -1607,7 +1607,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         ? `${have}; say which: --from ${forms(ready).join(' | ')}`
         : `${have} on a branch called ${ready[0]?.branch}, and coop cannot tell them apart: ask them to rename the branch of one`;
     }
-    return [...named].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(b.online) - Number(a.online))[0] as Presence;
+    return [...named].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(isPassed(a)) - Number(isPassed(b)) || Number(b.online) - Number(a.online))[0] as Presence;
   };
 
   /** A conflict that ended, in a file that is undone here too: made again on both sides it is news, whether or not a session was told that it ended. In the middle of a rebase the file is only away. */
@@ -2386,12 +2386,25 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** Whether a teammate's change is a commit this branch has too, or had before an amend or a rebase: the copy here is made from it. */
   const isHere = (light: Light): boolean => light.commit !== undefined && (ownCommits.commits.includes(light.commit) || made.commits.has(light.commit) || mainCommits.commits.has(light.commit));
+  /**
+   * Whether another clone, on the same branch, has the newest commit of this one and went on from it: what the branch is by now is there. Of two at one commit, one stands for both.
+   * Not when that one cannot be asked for its files, and not of a checkout that this branch is built on.
+   */
+  const isPassed = (peer: Presence): boolean => {
+    const ahead = (one: Presence): boolean => {
+      const at = one.commits?.indexOf(peer.commits?.[0] ?? '') ?? -1;
+      return at > 0 || (at === 0 && one.clientId < peer.clientId);
+    };
+    return [...peers.values()].some((one) => one.branch === peer.branch && one.online && one.code && ahead(one)) && !stack.adopted(own.branch).some((item) => item.from === peer.clientId);
+  };
+  /** What counts of a teammate's changes: of such a clone, only what is on its disk and in no commit. */
+  const changesOf = (peer: Presence): Light[] => (isPassed(peer) ? peer.lights.filter((light) => !light.commit) : peer.lights);
   /** The board without what is on main by now, until its author fetches: a commit both branches have is unmerged all the same. */
   const unmerged = (): Presence[] => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
   /** What others are doing to a file. The session's own plan, made in another checkout, is not others'. */
   const hitsOf = (path: string, now: number, s: LocalSession): Hit[] => {
     // Of a large or a binary file, and of one their checkout never sends, `coop show` gives nothing: no message sends the agent there (#448, #479).
-    const hits = hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id));
+    const hits = hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && !(hit.light.commit && isPassed(hit.peer)) && hit.light.by !== planner(s.id));
     const mine = hits.length ? readOwn(path) : { text: '' };
     const unread = ({ peer }: Hit): boolean => 'error' in mine || Buffer.byteLength(mine.text ?? '') > LIMITS.maxCodeBytes || NEVER_SENT.test(theirVersions.get(`${peer.clientId}|${path}`)?.reply.error ?? '');
     return hits.map((hit) => (unread(hit) ? { ...hit, peer: { ...hit.peer, code: false } } : hit));
@@ -2413,7 +2426,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // and when theirs moves the one who built on it is told.
     const taken = new Set(stack.adopted(own.branch).flatMap((item) => within(item.path).map((on) => `${on.clientId}|${item.path}`)));
     for (const peer of peers.values()) {
-      for (const light of peer.lights) {
+      for (const light of changesOf(peer)) {
         if (light.kind !== 'edit' || light.path === path || isHere(light) || taken.has(`${peer.clientId}|${light.path}`)) continue;
         const theirs = (light.symbols ?? []).filter((name) => name !== TOP_LEVEL);
         for (const relation of relations) {
@@ -3146,7 +3159,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
-      if (light) found.push({ peer, light });
+      if (light && !(light.commit && isPassed(peer))) found.push({ peer, light });
     }
     found.sort((a, b) => b.light.touchedAt - a.light.touchedAt);
     return found.length <= max ? found : onTurn(path, found);
@@ -3909,7 +3922,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const gone = new Set(ownGone);
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
-      for (const light of peer.lights) {
+      for (const light of changesOf(peer)) {
         if (light.kind !== 'edit' || light.path === edit?.path) continue;
         sources.add(light.path);
         if (theirVersions.get(`${peer.clientId}|${light.path}`)?.reply.status === 'deleted') gone.add(light.path);
@@ -4125,7 +4138,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
       if (apart && (!mine.size || isAtWork(peer))) continue;
-      for (const light of peer.lights) {
+      for (const light of changesOf(peer)) {
         if (light.kind !== 'edit' || (apart && !graph?.isSupported(light.path)) || settled(peer, light)) continue;
         files.push({ peer, light, apart, rank: (apart ? 3 : 0) + (matters(light.path) ? 0 : mayUse(light.path) ? 1 : 2) });
       }
@@ -4242,7 +4255,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const graph = code;
     if (!graph || !path.endsWith('.go')) return [];
     const near = [...peers.values()].flatMap((peer) =>
-      peer.online && peer.code ? peer.lights.filter((light) => light.kind === 'edit' && light.path !== path && light.path.endsWith('.go') && packageFolder(light.path) === packageFolder(path) && light.touchedAt <= since && !unsafeToWrite(light.path)).map((light) => ({ peer, light })) : [],
+      peer.online && peer.code ? changesOf(peer).filter((light) => light.kind === 'edit' && light.path !== path && light.path.endsWith('.go') && packageFolder(light.path) === packageFolder(path) && light.touchedAt <= since && !unsafeToWrite(light.path)).map((light) => ({ peer, light })) : [],
     );
     if (!near.length) return [];
     const look = async (): Promise<Clash[]> => {
