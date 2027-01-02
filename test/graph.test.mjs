@@ -4597,3 +4597,32 @@ test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an anno
   for (const type of ['tuple[Order, str]', 'tuple[str, Order]', 'dict[str, Order]', 'Annotated[Order, 1]', 'list[tuple[Order, ...]]']) assert.deepEqual(await many(type), [], `${type}: its elements`);
   assert.deepEqual(await use('def pay(order: Annotated[Order, 1]):\n    return order.note'), [], 'another field');
 });
+
+test('Go: a part of a list, and what append gives, have elements of the same type', async (t) => {
+  const level = 'package stock\n\ntype Level struct{ OnHand int }\n\ntype Other struct{ OnHand int }\n\nfunc Load() []Level { return nil }\n';
+  const sort = 'package app\n\nimport "shop/stock"\n\ntype shelf struct{ levels []stock.Level }\n';
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': level, 'app/sort.go': sort };
+  const use = (code) => told(t, files, { 'stock/level.go': level.replace('OnHand int', 'Count int') }, 'app/sort.go', `${sort}\n${code}\n`);
+  for (const code of [
+    // As today.
+    'func f(ls []stock.Level) { for _, l := range ls { _ = l.OnHand } }',
+
+    'func f(ls []stock.Level) { for _, l := range ls[1:] { _ = l.OnHand } }',
+    'func f(ls []stock.Level) { _ = ls[1:][0].OnHand }',
+    'func f(ls []stock.Level) { rest := ls[:2]; _ = rest[0].OnHand }',
+    'func (s shelf) f() { for _, l := range s.levels[1:] { _ = l.OnHand } }',
+    'func f() { for _, l := range stock.Load()[1:] { _ = l.OnHand } }',
+    'func f(ls []stock.Level) { all := append(ls, ls...); _ = all[0].OnHand }',
+    'func f(ls []stock.Level) { for _, l := range append(ls, ls...) { _ = l.OnHand } }',
+  ]) assert.deepEqual(await use(code), ['Level.OnHand'], code);
+
+  for (const code of [
+    // A part of a list is a list: it has no such field itself, and one variable is the index.
+    'func f(ls []stock.Level) { _ = ls[1:].OnHand }',
+    'func f(ls []stock.Level) { for l := range ls[1:] { _ = l.OnHand } }',
+    'func f(ls []stock.Other) { _ = ls[1:][0].OnHand }',
+    // Another append than the one of the language.
+    'func f(ls []stock.Level, append func(a, b []stock.Level) []stock.Other) { _ = append(ls, ls)[0].OnHand }',
+    'func f(ls []stock.Level) { _ = append(ls, ls)[0].OnHand }\nfunc append(a, b []stock.Level) []stock.Other { return nil }',
+  ]) assert.deepEqual(await use(code), [], code);
+});

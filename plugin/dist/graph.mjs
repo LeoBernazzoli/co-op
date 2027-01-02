@@ -5081,6 +5081,18 @@ function extractGo(root, check) {
   let memberRefs = /* @__PURE__ */ new Set();
   let scopes = [];
   const aliases = [];
+  const topNames = /* @__PURE__ */ new Set();
+  for (const statement of named(root)) {
+    if (statement.type === "function_declaration") {
+      const name2 = statement.childForFieldName("name")?.text;
+      if (name2) topNames.add(name2);
+    } else if (statement.type === "type_declaration" || statement.type === "const_declaration" || statement.type === "var_declaration") {
+      for (const spec of statement.descendantsOfType(["type_spec", "type_alias", "const_spec", "var_spec"])) {
+        const direct = spec && (spec.parent?.id === statement.id || spec.parent?.type.endsWith("_spec_list") && spec.parent.parent?.id === statement.id);
+        if (spec && direct) for (const name2 of field(spec, "name")) topNames.add(name2.text);
+      }
+    }
+  }
   const lookup = (name2) => {
     for (let i2 = scopes.length - 1; i2 >= 0; i2--) {
       const value = scopes[i2].get(name2);
@@ -5139,6 +5151,8 @@ function extractGo(root, check) {
         return typed(node.childForFieldName("type")?.text);
       case "index_expression":
         return elementOf(valueOf(node.childForFieldName("operand")));
+      case "slice_expression":
+        return valueOf(node.childForFieldName("operand"));
       case "selector_expression": {
         const operand = node.childForFieldName("operand");
         const name2 = node.childForFieldName("field")?.text ?? "";
@@ -5148,6 +5162,7 @@ function extractGo(root, check) {
       case "call_expression": {
         const callee = node.childForFieldName("function");
         if (callee?.type === "identifier" && (callee.text === "new" || callee.text === "make") && lookup(callee.text) === void 0) return typed(named(node.childForFieldName("arguments"))[0]?.text);
+        if (callee?.type === "identifier" && callee.text === "append" && lookup(callee.text) === void 0 && !topNames.has("append")) return valueOf(named(node.childForFieldName("arguments"))[0]);
         if (callee?.type !== "identifier" && callee?.type !== "selector_expression") return null;
         return callee.type === "identifier" && lookup(callee.text) !== void 0 ? null : step(valueOf(callee), "()");
       }

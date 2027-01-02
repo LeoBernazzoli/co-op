@@ -81,6 +81,19 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   let scopes: Map<string, Value | null>[] = [];
   /** `switch x := v.(type)`, by the depth of its scope. */
   const aliases: (string | undefined)[] = [];
+  /** Names declared at package level, which are no predeclared name: `func append(...)`. */
+  const topNames = new Set<string>();
+  for (const statement of named(root)) {
+    if (statement.type === 'function_declaration') {
+      const name = statement.childForFieldName('name')?.text;
+      if (name) topNames.add(name);
+    } else if (statement.type === 'type_declaration' || statement.type === 'const_declaration' || statement.type === 'var_declaration') {
+      for (const spec of statement.descendantsOfType(['type_spec', 'type_alias', 'const_spec', 'var_spec'])) {
+        const direct = spec && (spec.parent?.id === statement.id || (spec.parent?.type.endsWith('_spec_list') && spec.parent.parent?.id === statement.id));
+        if (spec && direct) for (const name of field(spec, 'name')) topNames.add(name.text);
+      }
+    }
+  }
 
   /** Undefined when nothing in this file's functions binds it: it is the package's, an import, or predeclared. */
   const lookup = (name: string): Value | null | undefined => {
@@ -146,6 +159,8 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
         return typed(node.childForFieldName('type')?.text);
       case 'index_expression':
         return elementOf(valueOf(node.childForFieldName('operand')));
+      case 'slice_expression':
+        return valueOf(node.childForFieldName('operand'));
       case 'selector_expression': {
         const operand = node.childForFieldName('operand');
         const name = node.childForFieldName('field')?.text ?? '';
@@ -155,6 +170,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       case 'call_expression': {
         const callee = node.childForFieldName('function');
         if (callee?.type === 'identifier' && (callee.text === 'new' || callee.text === 'make') && lookup(callee.text) === undefined) return typed(named(node.childForFieldName('arguments'))[0]?.text);
+        if (callee?.type === 'identifier' && callee.text === 'append' && lookup(callee.text) === undefined && !topNames.has('append')) return valueOf(named(node.childForFieldName('arguments'))[0]);
         if (callee?.type !== 'identifier' && callee?.type !== 'selector_expression') return null;
         return callee.type === 'identifier' && lookup(callee.text) !== undefined ? null : step(valueOf(callee), '()');
       }
