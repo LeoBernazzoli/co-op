@@ -6927,6 +6927,53 @@ function withPlainTypeArguments(source, parser) {
   }
   return out2 + source.slice(done);
 }
+function withParenthesizedOptionalTuples(source, parser, failed) {
+  if (!failed) return source;
+  const texts = failed.rootNode.descendantsOfType(["comment", "string_fragment", "regex", "regex_pattern", "jsx_text"]).map((node) => [node.startIndex, node.endIndex]).sort((left, right) => left[0] - right[0]);
+  const edits = [];
+  const prefix = "type _ = _";
+  let textIndex = 0;
+  for (const { index } of source.matchAll(/(?<=[\p{L}\p{N}_$)\]])</gu)) {
+    while (textIndex < texts.length && texts[textIndex][1] <= index) textIndex++;
+    if (textIndex < texts.length && texts[textIndex][0] <= index) continue;
+    const end = typeArgumentsEnd(source, index);
+    if (end < 0) continue;
+    const call = /\s*\(/uy;
+    call.lastIndex = end;
+    if (!call.test(source)) continue;
+    const text = source.slice(index, end);
+    if (!text.includes("?") || !text.includes("[")) continue;
+    const argsTree = parser.parse(`${prefix}${text}`, null, { progressCallback: ({ hasError }) => hasError });
+    if (!argsTree) {
+      parser.reset();
+      continue;
+    }
+    try {
+      if (argsTree.rootNode.hasError) continue;
+      const args2 = argsTree.rootNode.descendantsOfType("type_arguments")[0];
+      if (!args2) continue;
+      for (const tuple of args2.descendantsOfType("tuple_type")) {
+        const elements = named2(tuple).filter((child) => !child.type.endsWith("comment"));
+        if (elements.length !== 1 || elements[0].type !== "optional_type") continue;
+        const optional = elements[0];
+        const type = optional.namedChildren.find((child) => child !== null && !child.type.endsWith("comment"));
+        if (!type || type.type === "parenthesized_type") continue;
+        const open = index + type.startIndex - prefix.length;
+        const close = index + optional.endIndex - 1 - prefix.length;
+        if (source[close] !== "?") continue;
+        edits.push({ at: open, text: "(" }, { at: close, text: ")" });
+      }
+    } finally {
+      argsTree.delete();
+    }
+  }
+  if (!edits.length) return source;
+  let out2 = source;
+  for (const edit of edits.sort((left, right) => right.at - left.at)) {
+    out2 = out2.slice(0, edit.at) + edit.text + out2.slice(edit.at);
+  }
+  return out2;
+}
 var IMPORT_TYPE_PARTS = /\/\/.*|\/\*[^]*?(?:\*\/|$)|\b(?:keyof|readonly)(?=\s+import\()|\bimport\(\s*(?:'[^'\n]*'|"[^"\n]*")\s*\)((?:\s*\.\s*[\p{L}\p{N}_$]+)+)(?:(?=\[)|(<)(?!\s*>))|'[^'\n]*'|"[^"\n]*"|`[^`]*(?:`|$)|=>|[<,]\s*>|[<>()[\]{}]/gu;
 function withPlainImportTypes(source) {
   const open = [];
@@ -7119,13 +7166,14 @@ function withPlainUsing(source) {
   }
   return out2;
 }
-function readable(source, grammar, parser) {
+function readable(source, grammar, parser, failed = null) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
   if (grammar === "python") return withoutDefaults(withoutLazy(source));
   if (grammar === "java") return withoutUnsupportedJava(source);
   if (grammar === "rust") return readableRust(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
-  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *")))), parser);
+  const tuples = withParenthesizedOptionalTuples(source, parser, failed);
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(tuples.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *")))), parser);
 }
 var COMMENT = { start: /\/\*/g, end: "*/" };
 var RAW_STRING = { start: /r#+(?=")/g, end: '"#' };
@@ -7171,7 +7219,7 @@ function loadExtractor() {
       const read = (text2) => {
         const tree2 = parse(text2);
         if (tree2 && !tree2.rootNode.hasError) return tree2;
-        const again = readable(text2, grammar, parser);
+        const again = readable(text2, grammar, parser, tree2);
         if (again === text2) return tree2;
         tree2?.delete();
         return parse(again);
