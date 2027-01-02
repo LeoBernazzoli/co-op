@@ -6368,6 +6368,11 @@ function usesOf2(root, java, info2) {
       if (type) use(type);
       if (node.type !== "generic_name") return;
     }
+    if (!java && node.type === "identifier" && (parent.type === "constant_pattern" || /^(is|as)_expression$/.test(parent.type) && parent.childForFieldName("right")?.id === node.id)) {
+      const type = typeAt(node);
+      if (type) use(type);
+      return;
+    }
     if (java && node.type === "switch_label") {
       const expression = parent.parent?.parent;
       const selector = expression?.type === "switch_expression" ? expression.childForFieldName("condition") : null;
