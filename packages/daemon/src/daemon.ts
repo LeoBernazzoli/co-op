@@ -3779,7 +3779,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const runTrials = async (path: string, afterOwnEdit: LocalSession | false = false, atOnce = afterOwnEdit !== false): Promise<void> => {
     // Gone since the last look: when it was moved here, only a new one says where to (#627).
     if (!existsSync(join(repo.root, path)) && !ownGone.has(path) && !hidden.has(path)) await rescan();
-    const [on, index] = [branchOnDisk(repo.gitDir), indexStamp()];
+    const [on, index] = [branchOnDisk(repo.gitDir), indexStamp(repo.gitDir)];
     const mine = readOwn(path);
     // One that stays empty is tried a little later, or at once when a hook waits for it: its agent has written it.
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
@@ -3811,7 +3811,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       await markTaken(path, peer, trial);
       // Another branch was checked out meanwhile: this is about the one that was left (#338), or half of that: git writes the files first (#343).
-      if (branchOnDisk(repo.gitDir) !== on || gitWrites() || indexStamp() !== index) return queueTrial(path);
+      if (branchOnDisk(repo.gitDir) !== on || gitWrites() || indexStamp(repo.gitDir) !== index) return queueTrial(path);
       // As this branch started from it: undone, or another branch was checked out since the last scan. That does not end the conflict (#322).
       if (toldTrial.has(key) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === undefined) moving.delete(key);
