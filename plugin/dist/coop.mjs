@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+1807fe2d42" : "dev";
+var BUILD = true ? "2.0.9+c6c70d098b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8482,6 +8482,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const left = lines(theirs);
     return lines(text2).some((line) => !left.includes(line) || !left.splice(left.indexOf(line), 1));
   };
+  const packageFor = async (peer, source) => {
+    const light = source.endsWith(".py") && peer.lights.length < LIMITS.maxLights && peer.lights.find((one) => one.kind === "edit" && one.path === source.replace(/\.py$/, "/__init__.py"));
+    const reply2 = light ? await theirVersion(peer, light) : null;
+    return !reply2?.ok || reply2.truncated || reply2.status === "deleted" || dirname3(reply2.path) !== source.slice(0, -".py".length) || /\b(globals|locals|vars)\(\)|\bsys\.modules\b|\bexec\(/.test(reply2.text) ? null : reply2;
+  };
   const findBrokenImports = async (deadline, edit) => {
     const graph2 = code;
     if (!graph2) return [];
@@ -8557,6 +8562,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
             if (!mine.has(source) && (imports.length ? ++asked2 : ++bare) > (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version3 = theirVersion(peer, light).then(async (reply2) => {
               if (!reply2.ok || reply2.truncated || reply2.status === "added" || reply2.path !== source) return null;
+              const instead = reply2.status === "deleted" && !mine.has(source) ? await packageFor(peer, source) : null;
+              if (instead) reply2 = instead;
               if (reply2.status === "deleted" && !movesFreely(source)) return { was: local, reply: reply2 };
               if (mine.has(source)) return null;
               const was = reply2.base === ownBase ? local : reply2.base ? await fileAt(repo.root, reply2.base, source) : null;
@@ -8571,11 +8578,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
               if (!found2) return [];
               const { reply: reply2 } = found2;
               let [was, there] = [found2.was, reply2.text];
+              const isModule = (name) => reply2.path !== source && [".", "/"].some((end) => peer.lights.some(({ path }) => path.startsWith(`${dirname3(reply2.path)}/${name}${end}`)));
               const told = (names2) => names2.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-              const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...await comesAfter(peer) ? { follows: true } : {} };
+              const how = { consumer, source: reply2.path, peer, adoptable: canAdoptFrom(peer, reply2.path), ...await comesAfter(peer) ? { follows: true } : {} };
               const against = async (uses2, as, path = consumer) => {
                 const { missing, gained } = await misfit(graph2, { path, text: as }, source, was, there, dropped(reply2) ? uses2.filter((item) => item.index) : uses2, peer, deadline);
-                return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
+                return [{ ...how, missing: told(missing).filter((name) => !isModule(name)) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               const without = async (hits2, as, version4, path = consumer) => {
                 const still = hits2.length && version4 !== null && !light.commit && isAtWork(peer) ? await against(graph2.imports(path, version4).get(source) ?? [], version4, path) : [];
