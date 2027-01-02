@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+fa1a67464a" : "dev";
+var BUILD = true ? "2.0.9+bb54bc8140" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1452,6 +1452,13 @@ function isLocal(address) {
     return false;
   }
 }
+var ofSystem = (ask) => {
+  try {
+    return ask();
+  } catch {
+    return "";
+  }
+};
 function readJson(path) {
   try {
     const bytes = readFileSync3(path);
@@ -1477,7 +1484,8 @@ var NOT_IN_OWN_FILE = { server: "server_url", serverUrl: "server_url", teamToken
 var NOT_IN_REPOSITORY_FILE = { server_url: "server", serverUrl: "server", share_code: "shareCode" };
 var misnamed = (file, names, where) => Object.entries(names).flatMap(([wrong, right]) => file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []);
 function ownFile(server) {
-  const file = readJson(join3(homedir(), ".coop", "config.json"));
+  const home = ofSystem(homedir);
+  const file = home ? readJson(join3(home, ".coop", "config.json")) : {};
   const read = (key2) => String(file?.[key2] ?? "").trim() || void 0;
   const named2 = inviteOf(read("team_token"))?.address ?? read("server_url");
   const counts = named2 && (!server || server === named2);
@@ -1506,7 +1514,7 @@ async function resolveConfig(repo) {
   const address = personal ?? (typeof shared2.server === "string" ? shared2.server.trim() : "");
   const broken = invite ? !invite.secret || invite.address.includes("#") : token && (!address || /^wss?:\/\//.test(token));
   const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes("#") ? personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY : broken ? INVITE_NOT_WHOLE : token ? personal ? null : TOKEN_NOT_FOR_REPOSITORY : problem ?? (personal ? null : !file ? REPOSITORY_FILE_NOT_VALID : address && !isLocal(address) ? RELAY_NOT_CONFIRMED : null);
-  const user = sanitizeUser(env("COOP_USER") ?? setting("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(userInfo().username) || "someone";
+  const user = sanitizeUser(env("COOP_USER") ?? setting("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(ofSystem(() => userInfo().username)) || "someone";
   const share = env("COOP_SHARE_CODE") ?? setting("share_code");
   const teamAsks = share === void 0 && shared2.shareCode === true;
   const teamShares = teamAsks && Boolean(personal) && await sharedOnMain(repo.root);
@@ -1731,7 +1739,8 @@ function betweenDeclarations(info, before, after) {
 // packages/daemon/src/daemon.ts
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash6, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync6, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { accessSync as accessSync2, appendFileSync, constants as constants2, existsSync as existsSync6, lstatSync as lstatSync3, mkdirSync as mkdirSync6, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { tmpdir as tmpdir3 } from "node:os";
 import { basename as basename2, dirname as dirname3, extname, join as join10 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -6185,6 +6194,12 @@ function isAlive(pid) {
 }
 async function runDaemon(repo, origin) {
   makeStateDir(repo);
+  try {
+    mkdirSync6(tmpdir3(), { recursive: true });
+    accessSync2(tmpdir3(), constants2.W_OK);
+  } catch {
+    process.env[process.platform === "win32" ? "TEMP" : "TMPDIR"] = stateDir(repo);
+  }
   const unlock = () => {
     if (startingPid(repo) === process.pid) rmSync6(lockPath(repo), { force: true });
   };

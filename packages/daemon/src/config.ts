@@ -82,6 +82,15 @@ function isLocal(address: string): boolean {
   }
 }
 
+/** '' when the system does not know: in a container started for a user id of its own, that id has no name, and without HOME no home folder. */
+const ofSystem = (ask: () => string): string => {
+  try {
+    return ask();
+  } catch {
+    return '';
+  }
+};
+
 /** Empty when there is no such file, null when it cannot be read as settings. Some Windows editors and PowerShell 5.1 put a byte order mark first, and PowerShell writes UTF-16LE. */
 function readJson(path: string): Record<string, unknown> | null {
   try {
@@ -127,7 +136,8 @@ const misnamed = (file: Record<string, unknown> | null, names: Record<string, st
  * a repository's `.coop.json` gives. A setting switched off in it counts for every relay, and a file that cannot be read may hold one.
  */
 function ownFile(server: string | undefined): { own: (key: string) => string | undefined; ignores: (key: string) => boolean; problem: string | null; unknown: string[] } {
-  const file = readJson(join(homedir(), '.coop', 'config.json'));
+  const home = ofSystem(homedir);
+  const file = home ? readJson(join(home, '.coop', 'config.json')) : {};
   const read = (key: string) => String(file?.[key] ?? '').trim() || undefined;
   const named = inviteOf(read('team_token'))?.address ?? read('server_url');
   const counts = named && (!server || server === named);
@@ -168,7 +178,7 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
   const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes('#') ? (personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY) : broken ? INVITE_NOT_WHOLE : token ? (personal ? null : TOKEN_NOT_FOR_REPOSITORY) : (problem ?? (personal ? null : !file ? REPOSITORY_FILE_NOT_VALID : address && !isLocal(address) ? RELAY_NOT_CONFIRMED : null));
   const user =
     sanitizeUser(env('COOP_USER') ?? setting('display_name') ?? (await gitUserName(repo.root)) ?? '') ||
-    sanitizeUser(userInfo().username) ||
+    sanitizeUser(ofSystem(() => userInfo().username)) ||
     'someone';
   const share = env('COOP_SHARE_CODE') ?? setting('share_code');
   const teamAsks = share === undefined && shared.shareCode === true;
