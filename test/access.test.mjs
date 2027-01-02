@@ -1385,7 +1385,6 @@ test('#1131: the relay names an IPv6 address in its log as one can write it in a
   assert.match(output, /listening on ws:\/\/\[::1\]:\d+ \(this machine only: for teammates on your network, start it with --host 0\.0\.0\.0\)\n/);
 });
 
-
 test('an option that the relay does not have is named, and the help with it', async (t) => {
   const { command } = folder(t);
   // As today.

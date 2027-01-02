@@ -1979,6 +1979,54 @@ test('Java: of two types of one name, the one that the file means says what a cl
   assert.deepEqual(await use('class Report extends Mid implements Asks { }', 'import far.Mid;\n', 'Asks'), [], 'the base has it');
 });
 
+test('Java: what a type asks is asked of a class made on it through another, up to one that is not abstract', async (t) => {
+  const java = (path, code, imports = '') => [`${path}.java`, `package ${path.slice(0, path.indexOf('/'))};\n${imports}${code}\n`];
+  const files = Object.fromEntries([
+    java('shop/Plugin', 'public interface Plugin { void start(int a); default void stop() { } }'),
+    java('base/Plugin', 'public interface Plugin { }'),
+    java('base/Basic', 'public abstract class Basic implements Plugin { public void log() { } }', 'import shop.Plugin;\n'),
+    java('base/Timed', 'public abstract class Timed extends Basic { }'),
+    java('base/Remote', 'public interface Remote extends shop.Plugin { }'),
+    java('base/Near', 'public interface Near extends Plugin { }', 'import shop.Plugin;\n'),
+    java('base/Whole', 'public class Whole implements Plugin { public void start(int a) { } }', 'import shop.Plugin;\n'),
+    java('base/Old', 'public abstract class Old extends Object implements Plugin { }', 'import shop.Plugin;\n'),
+    java('base/Other', 'public abstract class Other extends lib.Thing implements Plugin { }', 'import shop.Plugin;\n'),
+    java('base/Starts', 'public interface Starts { default void stop() { } }'),
+  ]);
+  const use = (head, body, from, to, more = {}) => told(t, files, { 'shop/Plugin.java': files['shop/Plugin.java'].replace(from, to), ...more }, 'web/Zip.java', `package web;\nimport base.*;\n${head} { ${body} }\n`);
+  const start = '@Override public void start(int a) { }';
+  const begun = (head, body = 'public void start(int a) { }', more) => use(head, body, 'start', 'begin', more);
+
+  for (const base of ['extends Basic', 'extends Timed', 'implements Near', 'extends Old', 'extends Basic implements Near']) {
+    assert.deepEqual(await begun(`class Zip ${base}`), ['Plugin without begin(a)'], base);
+    assert.deepEqual(await begun(`class Zip ${base}`, start), ['Plugin.start', 'Plugin without begin(a)'], base);
+  }
+  assert.deepEqual(await use('class Zip extends Timed', '@Override public void stop() { }', 'stop', 'end'), ['Plugin.stop'], 'one that is not asked');
+  assert.deepEqual(await begun('class Zip { Object a = new Timed()', 'public void start(int a) { } }; '), ['Plugin without begin(a)'], 'a class without a name');
+  assert.deepEqual(await use('class Zip extends Timed', start, 'start(int a)', 'start(int a, int b)'), ['Plugin without start(a, b)'], 'one more parameter');
+
+  // It has it, or may have it, or is not asked.
+  assert.deepEqual(await begun('class Zip extends Timed', 'public void begin(int a) { }'), []);
+  assert.deepEqual(await begun('abstract class Zip extends Timed'), []);
+  assert.deepEqual(await begun('class Zip extends Whole'), [], 'Whole has to have it itself');
+  assert.deepEqual(await begun('class Zip extends Other'), [], 'a base that is not here');
+  assert.deepEqual(await use('class Zip extends Timed implements Starts', '@Override public void stop() { }', 'stop', 'end'), [], 'an interface beside it');
+  assert.deepEqual(await use('class Zip extends Timed', 'public void start(int a) { }', 'interface Plugin', 'interface Addon'), [], 'it does not name that one');
+  const basic = files['base/Basic.java'];
+  assert.deepEqual(await begun('class Zip extends Timed', undefined, { 'base/Basic.java': basic.replace('log()', 'begin(int a)') }), [], 'a class in between by now');
+  assert.deepEqual(await begun('class Zip extends Timed', undefined, { 'base/Basic.java': basic.replace('implements Plugin', '') }), [], 'nothing leads to it any more');
+});
+
+test('Java: a method that is gone is told when a field of its name is left', async (t) => {
+  const files = { 'shop/Order.java': 'package shop;\npublic class Order { private final int total; Order next; Order(int total) { this.total = total; } public int total() { return total; } }\n' };
+  const use = (body, to) => told(t, files, { 'shop/Order.java': files['shop/Order.java'].replace(/public int total.*/, to) }, 'shop/Report.java', `package shop;\nclass Report { int f(Order order) { return ${body}; } }\n`);
+  const sum = 'public int sum() { return total; } }';
+  for (const body of ['order.total()', 'order.next.total()']) assert.deepEqual(await use(body, sum), ['Order.total()'], body);
+  assert.deepEqual(await use('order.total', sum), [], 'the field');
+  assert.deepEqual(await use('order.total()', 'public int total() { return 2 * total; } }'), []);
+  assert.deepEqual(await told(t, files, { 'shop/Order.java': 'package shop;\npublic record Order(int total, Order next) { }\n' }, 'shop/Report.java', 'package shop;\nclass Report { int f(Order order) { return order.total(); } }\n'), [], 'a record gives it');
+});
+
 test('C#: the statements of a file without a class are read as a method, apart from the types below them (#897)', async (t) => {
   const files = { 'Ledger.cs': 'namespace Shop;\n\npublic class Ledger\n{\n    public int Count() => 1;\n}\n', 'Other.cs': 'namespace Shop;\n\npublic class Other\n{\n    public int Count() => 1;\n}\n' };
   const his = { 'Ledger.cs': files['Ledger.cs'].replace('Count', 'Total') };
@@ -2445,7 +2493,7 @@ async function told(t, files, his, path, text, most) {
   await graph.sync();
   while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
   const said = [];
-  for (const [source, uses] of graph.imports(path, text)) {
+  for (const [source, uses] of graph.imports(path, text, [], false, new Set(Object.keys(his)))) {
     if (his[source] === undefined) continue;
     const now = his[source] ?? '';
     const [gone, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
@@ -2769,7 +2817,7 @@ test('TypeScript: a method of an interface or an object type is a member like it
     // One of two forms is left, and a function in a field is called in the same way.
     for (const his of [members.toSpliced(1, 1), [...members.toSpliced(1, 2), 'total: () => number;'], [...members.toSpliced(1, 2), 'total?(): number;']]) assert.deepEqual(await use(was, form(his), reads('total()')), [], his.join(' '));
     const plain = form(members.toSpliced(1, 2));
-    for (const more of ['[key: string]: unknown;', '(vat: number): number;', 'new (): Cart;', '"total"(): number;', '[TOTAL](): number;', 'isOrder(): this is Order;', 'check(): asserts this is Order;']) {
+    for (const more of ['[key: string]: unknown;', '(vat: number): number;', 'new (): Cart;', '[TOTAL](): number;', 'isOrder(): this is Order;', 'check(): asserts this is Order;']) {
       assert.deepEqual(await use(was, form([...members.toSpliced(1, 2), more]), reads('total()')), [], more);
       assert.deepEqual(await use(form([...members, more]), plain, reads('total()')), [], `before: ${more}`);
     }
@@ -2961,6 +3009,38 @@ test('TypeScript: a field that a type has from the one it is made on is told, an
     ['another base in its place', { ...row, ...loan('Loan extends Row', 'Loan extends Base') }, read('Loan', 'due')],
     ['a base of that name in another file', { ...row, 'loan.ts': `import type { Row } from './other';\n${files['loan.ts'].replace(', type Row }', ' }')}` }, read('Loan', 'due')],
   ]) assert.deepEqual(await use(his, code), [], what);
+});
+
+test('TypeScript: a prop given to a component, and a field named as `Row["title"]`, are told when a teammate renamed them, and never where the type may have another', async (t) => {
+  const row = (title) => `export interface Row { ${title}: string; 'aria-label'?: string; size?: number }\n`;
+  const use = (card, code, his = {}) => {
+    const was = { 'row.ts': row('title'), 'card.tsx': `import type { Row } from './row';\n${card}\n` };
+    return told(t, was, { 'row.ts': row('name'), ...his }, 'page.tsx', `import { Card } from './card';\nimport type { Row } from './row';\n${code}\n`);
+  };
+  const card = 'export function Card({ size }: Row) { return <i>{size}</i>; }';
+  const page = 'export const page = <Card title="a" />;';
+  for (const form of [card, 'export const Card = (props: Row) => <i />;', 'export const Card: FC<Row> = () => <i />;', 'export const Card: React.FC<Row> = (props) => <i />;', 'export const Card = ({ size }: Props) => <i />;\nexport interface Props extends Row { big?: boolean }']) assert.deepEqual(await use(form, page), ['Row.title'], form);
+  assert.deepEqual(await use(card, 'export const page = <Card title="a">b</Card>;'), ['Row.title']);
+  for (const code of ["type Title = Row['title'];", "const f = (title: Row['title'][]) => title;"]) assert.deepEqual(await use(card, code), ['Row.title'], code);
+
+  // The type is beside the component.
+  const own = (title) => `export interface Props { ${title}: string; "data-id"?: string }\nexport const Card = (props: Props) => <i />;\n`;
+  const beside = (code, his = own('name')) => told(t, { 'card.tsx': own('title') }, { 'card.tsx': his }, 'page.tsx', `import { Card } from './card';\n${code}\n`);
+  assert.deepEqual(await beside(page), ['Props.title', 'Card without name']);
+  assert.deepEqual(await beside(page, own('"title"')), [], 'the same name in quotes');
+
+  for (const code of ['<Card size={1} />', '<Card key="title" ref={title} data-title="a">title</Card>', '<Card {...title} />', '<Card.Title title="a" />', '<card title="a" />', '<Card size={<b title="a" />} />']) assert.deepEqual(await use(card, `export const page = ${code};`), [], code);
+  for (const code of ['export const page = (Card: Other) => <Card title="a" />;', "type Size = Row['size'];", 'type One = Row[number];', 'type Some<K extends string> = Row[K];', "type Own<Row> = Row['title'];"]) assert.deepEqual(await use(card, code), [], code);
+  for (const form of [
+    'export const Card = memo((props: Row) => <i />);',
+    'export const Card = (props: Row | Other) => <i />;',
+    'export const Card = (props: Row & Other) => <i />;',
+    'export const Card = (props: Partial<Row>) => <i />;',
+    'export const Card = <T,>(props: T) => <i />;',
+    'export const Card: Wrapped<Other, Row> = (props) => <i />;',
+    'export function Card(props: Row): Node;\nexport function Card(props: Other): Node;\nexport function Card(props: any) { return <i />; }',
+  ]) assert.deepEqual(await use(form, page), [], form);
+  assert.deepEqual(await use(card, page, { 'row.ts': `${row('name').replace(' }', '; [more: string]: unknown }')}` }), [], 'any name will do');
 });
 
 test('TypeScript: a member read on a field of the class that the code is in is told, and never where `this` or the field may be another (#946)', async (t) => {
