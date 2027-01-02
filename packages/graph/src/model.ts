@@ -133,6 +133,8 @@ export type Check = 'imports' | 'exports' | 'names';
 
 export interface FileInfo {
   symbols: SymbolInfo[];
+  /** TypeScript: its calls of `describe`, `it` and `test` with a plain title. `name` is a digest: it is sent, and a title is text of the code. */
+  tests?: (SymbolInfo & { title: string })[];
   imports: ImportInfo[];
   reexports: ReExportInfo[];
   /** The local symbol that is the default export, if it is one. */
@@ -187,6 +189,19 @@ export interface FileInfo {
 
 /** Where a change falls when it is outside every declaration: imports, top-level statements. */
 export const TOP_LEVEL = '(top level)';
+
+/** Whether a name is one of `FileInfo.tests`: `test 3f9a1c`, in a describe `test 3f9a1c.77ab01`. */
+export const isTestName = (name: string): boolean => /^test [0-9a-f]{6}/.test(name);
+
+/** `symbolsAt` with the tests as declarations, and those next to the lines: git conflicts where one of two people adds a test and the other changes the next one. */
+export function testsAt(info: FileInfo, ranges: readonly (readonly [number, number])[]): string[] {
+  const { tests = [] } = info;
+  const beside = tests.filter((test) => ranges.some(([first, last]) => (test.startLine > last && test.startLine <= last + 2) || (test.endLine < first && test.endLine >= first - 2)));
+  return [...new Set([...symbolsAt({ ...info, symbols: [...info.symbols, ...tests] }, ranges, Infinity), ...beside.map((test) => test.name)])];
+}
+
+/** A light's names as they are meant: `(top level)` comes first when only its tests are there, for older versions, which know no tests. */
+export const meant = (names: string[]): string[] => (names[0] === TOP_LEVEL && names.length > 1 ? names.slice(1) : names);
 
 /** `path#Symbol`, the id a symbol has on every machine. A bare path is the file itself. */
 export const nodeId = (path: string, symbol?: string): string => (symbol ? `${path}#${symbol}` : path);

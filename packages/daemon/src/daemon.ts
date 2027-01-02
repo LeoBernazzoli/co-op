@@ -38,7 +38,7 @@ import {
 } from '@coop/protocol';
 import { ping, proofOf, readState, startingPid, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
-import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap, type ImportInfo } from '@coop/graph/model';
+import { TOP_LEVEL, isTestName, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap, type ImportInfo } from '@coop/graph/model';
 import { besideScript, byNamespace, holdsModule, movesFreely, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LocalGraph, loadAliases } from './codegraph.ts';
 import {
@@ -143,6 +143,7 @@ import {
   fromName,
   personName,
   quoted,
+  readable,
   safeName,
   sameName,
   shellName,
@@ -2393,13 +2394,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const isHere = (light: Light): boolean => light.commit !== undefined && (ownCommits.commits.includes(light.commit) || made.commits.has(light.commit) || mainCommits.commits.has(light.commit));
   /** The board without what is on main by now, until its author fetches: a commit both branches have is unmerged all the same. */
   const unmerged = (): Presence[] => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
+  /** A light to be read here, its tests by their titles. */
+  const readLight = (light: Light, brief = false): Light => (light.symbols?.some(isTestName) ? { ...light, symbols: readable(light.symbols, code?.code.file(light.path)?.tests, brief) } : light);
   /** What others are doing to a file. The session's own plan, made in another checkout, is not others'. */
   const hitsOf = (path: string, now: number, s: LocalSession): Hit[] => {
     // Of a large or a binary file, and of one their checkout never sends, `coop show` gives nothing: no message sends the agent there (#448, #479).
     const hits = hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id));
     const mine = hits.length ? readOwn(path) : { text: '' };
     const unread = ({ peer }: Hit): boolean => 'error' in mine || Buffer.byteLength(mine.text ?? '') > LIMITS.maxCodeBytes || NEVER_SENT.test(theirVersions.get(`${peer.clientId}|${path}`)?.reply.error ?? '');
-    return hits.map((hit) => (unread(hit) ? { ...hit, peer: { ...hit.peer, code: false } } : hit));
+    return hits.map((hit) => ({ ...hit, ...(unread(hit) && { peer: { ...hit.peer, code: false } }), said: readLight(hit.light, true).symbols }));
   };
 
   /** Files this checkout's plan names that other checkouts are changing or plan to change. */
@@ -2420,7 +2423,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const peer of peers.values()) {
       for (const light of peer.lights) {
         if (light.kind !== 'edit' || light.path === path || isHere(light) || taken.has(`${peer.clientId}|${light.path}`)) continue;
-        const theirs = (light.symbols ?? []).filter((name) => name !== TOP_LEVEL);
+        const theirs = (light.symbols ?? []).filter((name) => name !== TOP_LEVEL && !isTestName(name));
         for (const relation of relations) {
           if (theirs.length === 0) {
             // They could not name what they changed: any use of that file counts.
@@ -2486,7 +2489,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Who is told to build on this checkout is not one to build on, but for what they deleted (#910).
       const follows = ({ peer }: Hit) => !!forecasts.get(peer.clientId)?.rewrite && notices.some((n) => n.id.startsWith(`trial|${peer.clientId}|`) && isTheirs(n));
       const adoptable = new Set(hits.filter((hit) => !follows(hit) && canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
-      const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
+      const names = hits.some(({ light }) => light.symbols?.some(isTestName)) && code?.editTargets(tool, call, path, true);
+      const tests = names ? { names, said: readable(names, code?.code.file(path)?.tests, true) } : undefined;
+      const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn, tests });
       if (decision.deny) {
         // What the stop just said is not said again when the edit goes through as it is. 0 for what it called not known yet, also when an earlier stop knew it (#353).
         for (const [peerClientId, forecast] of forecasts) {
@@ -5439,9 +5444,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     ...link(),
     relayVersion,
     now: serverNow(),
-    own: own.lights,
+    own: own.lights.map((light) => readLight(light)),
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
-    peers: unmerged(),
+    peers: unmerged().map((peer) => ({ ...peer, lights: peer.lights.map((light) => readLight(light)) })),
     mergeOrder: orderHere(),
     plans: [...plans.values()],
     notes: noteHistory,
@@ -5459,7 +5464,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const add = (light: Light, who: { user: string; branch: string; online: boolean; own: boolean }) => {
       if (light.path !== path) return;
       if (symbol && light.symbols?.length && !light.symbols.some((name) => symbolsOverlap(name, symbol))) return;
-      found.push({ ...who, kind: light.kind, touchedAt: lastChange(light), symbols: light.symbols ?? [] });
+      found.push({ ...who, kind: light.kind, touchedAt: lastChange(light), symbols: readLight(light).symbols ?? [] });
     };
     for (const light of own.lights) add(light, { user: ownName() ?? 'you', branch: own.branch, online: true, own: true });
     for (const peer of unmerged()) for (const light of peer.lights) add(light, { user: peer.user, branch: peer.branch, online: peer.online, own: false });

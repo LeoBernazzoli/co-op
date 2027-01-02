@@ -1,4 +1,5 @@
 // packages/graph/src/extract.ts
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join } from "node:path";
@@ -7041,6 +7042,17 @@ function exportInto(node, info2, localExports) {
     info2.reexports.push({ exported: name2 ?? "*", imported: "*", from });
   }
 }
+function testsInto(statement, info2, around = "test ", titles = "") {
+  const call = statement.type === "expression_statement" ? named2(statement)[0] : void 0;
+  const called = call?.childForFieldName("function");
+  if (!called || !/^(identifier|member_expression)$/.test(called.type) || !/^(describe|it|test)(\.\w+)*$/.test(called.text)) return;
+  const [title, ...rest] = named2(call.childForFieldName("arguments"));
+  if (!title || !/^(string|template_string)$/.test(title.type) || title.text.includes("${")) return;
+  const path = `${titles}\0${title.text.slice(1, -1)}`;
+  const name2 = around + createHash("sha1").update(path).digest("hex").slice(0, 6);
+  (info2.tests ??= []).push({ name: name2, title: title.text.slice(1, -1).replace(/\s+/g, " "), kind: "function", startLine: statement.startPosition.row + 1, endLine: statement.endPosition.row + 1, exported: false, refs: [], memberRefs: [] });
+  if (name2.length < 100) for (const part of rest) for (const inner of named2(part.childForFieldName("body") ?? part)) testsInto(inner, info2, `${name2}.`, path);
+}
 function extract(root, check) {
   const info2 = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === "exports") info2.namedExports = /* @__PURE__ */ new Map();
@@ -7060,7 +7072,10 @@ function extract(root, check) {
     else if (statement.type === "expression_statement") {
       const inner = named2(statement)[0];
       if (inner && (inner.type === "internal_module" || inner.type === "module")) declare(inner, statement, info2, false);
-      else references(statement, info2);
+      else {
+        references(statement, info2);
+        if (!check) testsInto(statement, info2);
+      }
     } else declare(statement, statement, info2, false);
   }
   for (const [local, exported] of localExports) {

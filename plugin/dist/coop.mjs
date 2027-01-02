@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+8bf0d1e871" : "dev";
+var BUILD = true ? "2.0.9+c3e4d301e1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1686,6 +1686,13 @@ async function ensureDaemon(repo, options) {
 // packages/graph/src/model.ts
 var shapeOf = (label) => label.replace(/\((.*)\)$/s, (_, params) => `/${params ? params.split(", ").length : 0}`);
 var TOP_LEVEL = "(top level)";
+var isTestName = (name) => /^test [0-9a-f]{6}/.test(name);
+function testsAt(info, ranges) {
+  const { tests = [] } = info;
+  const beside = tests.filter((test) => ranges.some(([first, last]) => test.startLine > last && test.startLine <= last + 2 || test.endLine < first && test.endLine >= first - 2));
+  return [.../* @__PURE__ */ new Set([...symbolsAt({ ...info, symbols: [...info.symbols, ...tests] }, ranges, Infinity), ...beside.map((test) => test.name)])];
+}
+var meant = (names) => names[0] === TOP_LEVEL && names.length > 1 ? names.slice(1) : names;
 var nodeId = (path, symbol) => symbol ? `${path}#${symbol}` : path;
 function splitNodeId(id) {
   const hash = id.indexOf("#", id.lastIndexOf("/") + 1);
@@ -3556,25 +3563,28 @@ var LocalGraph = class _LocalGraph {
       for (const name of outermost(current)) names.add(name);
       if (names.size === 0) names.add(TOP_LEVEL);
     } else {
-      if (current) for (const name of symbolsAt(current, hunks.newRanges, LIMITS.maxSymbols)) names.add(name);
+      if (current) for (const name of testsAt(current, hunks.newRanges)) names.add(name);
       if (current && hunks.added.some(([first, last]) => betweenDeclarations(current, first - 1, last + 1))) names.add(TOP_LEVEL);
       if (base && hunks.oldRanges.length > 0) {
         const before = await this.baseVersion(base, path);
-        if (before) for (const name of symbolsAt(before, hunks.oldRanges, LIMITS.maxSymbols)) names.add(name);
+        if (before) for (const name of testsAt(before, hunks.oldRanges)) names.add(name);
         else if (!current) return void 0;
       }
     }
     if (names.size === 0) return void 0;
-    const ordered = [...names].filter((name) => name !== TOP_LEVEL);
-    if (names.has(TOP_LEVEL)) ordered.push(TOP_LEVEL);
+    const ordered = [...names].filter((name) => name !== TOP_LEVEL && !isTestName(name));
+    const tests = [...names].filter(isTestName);
+    if (tests.length && ordered.length + tests.length + 1 < LIMITS.maxSymbols) return names.has(TOP_LEVEL) ? [...ordered, ...tests, TOP_LEVEL] : [TOP_LEVEL, ...ordered, ...tests];
+    if (names.has(TOP_LEVEL) || tests.length) ordered.push(TOP_LEVEL);
     return ordered.slice(0, LIMITS.maxSymbols);
   }
   /**
    * Which declarations an edit is about to touch: where the text an Edit replaces is in the
    * file as it is now, or what a Write leaves different in it. Null when that cannot be told
    * (a notebook, a text that is not there or not known): the whole file is then assumed.
+   * `tests`: name these too, to compare with a light that does.
    */
-  editTargets(tool, input, path) {
+  editTargets(tool, input, path, tests = false) {
     if (!this.supported(path)) return null;
     const edits = tool === "Edit" ? [{ old: input.old_string, now: input.new_string, all: input.replace_all }] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits.map((edit) => ({ old: edit?.old_string, now: edit?.new_string, all: edit?.replace_all })) : [];
     const known = Array.isArray(input.lines) ? input.lines : [];
@@ -3638,7 +3648,8 @@ var LocalGraph = class _LocalGraph {
       ranges.push([start + 1, old.length - end]);
     }
     if (ranges.some(([first, last]) => last - first > MAX_LINES_PER_RANGE)) return null;
-    const names = symbolsAt(info, ranges.map(([first, last]) => last < first ? [last, first] : [first, last]), Infinity);
+    const touched = ranges.map(([first, last]) => last < first ? [last, first] : [first, last]);
+    const names = tests ? testsAt(info, touched) : symbolsAt(info, touched, Infinity);
     if (!names.includes(TOP_LEVEL) && (top || ranges.some(([first, last]) => last < first && betweenDeclarations(info, last, first)))) names.push(TOP_LEVEL);
     return names;
   }
@@ -3842,7 +3853,7 @@ function hitsOn(path, peers, now) {
   return hits.sort((a, b) => changedAt(b.light) - changedAt(a.light));
 }
 var key = (kind, path, hit) => `${kind}|${path}|${hit.peer.clientId}`;
-var named = (path, hit) => `named|${path}|${hit.peer.clientId}|${hit.light.symbols}`;
+var named = (path, hit) => `named|${path}|${hit.peer.clientId}|${hit.said ?? hit.light.symbols}`;
 var MAX_NAMES_SHOWN = 8;
 var MAX_HITS_SHOWN = 4;
 function closest(hits, tried = /* @__PURE__ */ new Map()) {
@@ -3854,6 +3865,18 @@ function closest(hits, tried = /* @__PURE__ */ new Map()) {
 function nameList(symbols) {
   const shown = symbols.slice(0, MAX_NAMES_SHOWN).map((name) => name === TOP_LEVEL ? "imports and top-level code" : asCode(name));
   return shown.join(", ") + (symbols.length > shown.length ? ` and ${symbols.length - shown.length} more` : "");
+}
+function readable(names, here, brief = false) {
+  const tests = names.filter((name) => isTestName(name) && !names.some((other) => other.startsWith(`${name}.`)));
+  if (!tests.length) return names;
+  const rest = meant(names).filter((name) => !isTestName(name));
+  if (brief && rest.includes(TOP_LEVEL)) return [...rest.slice(0, -1), "tests and top-level code"];
+  if (brief && tests.length > 1) return [...rest, "tests"];
+  const said = tests.map((name) => {
+    const title = here?.find((one) => one.name === name)?.title;
+    return title === void 0 ? "a test" : `test ${quoted(brief && title.length > 17 ? `${title.slice(0, 16)}\u2026` : title)}`;
+  });
+  return [.../* @__PURE__ */ new Set([...rest, ...said])];
 }
 function sameSpot(targets, light) {
   if (!targets?.length || !light.symbols?.length || light.symbols.length >= LIMITS.maxSymbols) return true;
@@ -3910,15 +3933,16 @@ function mergeOrder(checkouts) {
 }
 function describe(hit, now, session, stop2 = false) {
   const { peer, light } = hit;
+  const names = hit.said ?? light.symbols;
   const told = `task|${peer.clientId}|${peer.what}`;
   const task = peer.what && !session?.seen.has(stop2 ? `stop-${told}` : told) ? `; their task, in their words: ${quoted(peer.what)}` : "";
   if (task) session?.seen.add(told);
   if (task && stop2) session?.seen.add(`stop-${told}`);
   if (light.kind === "intent") {
-    const what = light.symbols?.length ? `${nameList(light.symbols)} here` : "it";
+    const what = names?.length ? `${nameList(names)} here` : "it";
     return `${peer.user} (branch ${peer.branch || "unknown"}) plans to change ${what}${task}; their plan: coop plan ${shellName(peer.user)}`;
   }
-  const areas = light.symbols?.length ? `; changing: ${nameList(light.symbols)}` : light.areas.length ? `; areas touched: ${light.areas.map(asCode).join(", ")}` : "";
+  const areas = names?.length ? `; changing: ${nameList(names)}` : light.areas.length ? `; areas touched: ${light.areas.map(asCode).join(", ")}` : "";
   return `${who(peer, light, now)}${areas}${task}`;
 }
 function who(peer, light, now) {
@@ -3958,16 +3982,18 @@ function gateEdit(session, path, hits, now, targets = null, {
   editKey,
   adoptable = /* @__PURE__ */ new Set(),
   builtOn = /* @__PURE__ */ new Set(),
-  at = path
+  at = path,
+  tests
 } = { forecasts: /* @__PURE__ */ new Map(), editKey: "" }) {
   const forecast = (hit) => hit.light.kind === "edit" ? forecasts.get(hit.peer.clientId) : void 0;
   const pair = (hit) => `${path}|${hit.peer.clientId}`;
   const tight = (hit) => `tight|${pair(hit)}|${forecast(hit)?.theirs.join("\n")}`;
   const retryKey = (hit) => `gate|${pair(hit)}|${editKey}`;
   const gateKey = (hit) => forecast(hit) ? retryKey(hit) : key("gate", path, hit);
+  const meets = ({ light }) => tests && light.symbols?.some(isTestName) ? sameSpot(tests.names, { ...light, symbols: meant(light.symbols) }) : sameSpot(targets, light);
   const stops = (hit) => {
     const measured2 = forecast(hit);
-    return measured2 ? measured2.after > measured2.before : hit.active && sameSpot(targets, hit.light);
+    return measured2 ? measured2.after > measured2.before : hit.active && meets(hit);
   };
   const importsOnly = !!targets?.length && targets.every((target) => target === TOP_LEVEL);
   const sameLines = (hit) => {
@@ -4086,7 +4112,7 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   }
   const overlapWith = [];
   for (const hit of hits) {
-    if (!forecasts.get(hit.peer.clientId) && !sameSpot(targets, hit.light)) continue;
+    if (!forecasts.get(hit.peer.clientId) && !meets(hit)) continue;
     if (!session.pendingAck.delete(pair(hit))) continue;
     const measuredNow = forecasts.get(hit.peer.clientId);
     if (!measuredNow || measuredNow.after > measuredNow.before) overlapWith.push(hit.peer.clientId);
@@ -4095,7 +4121,7 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   for (const hit of unseen) session.seen.add(key("note", path, hit));
   const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId) || (forecast(hit)?.after ?? 0) > 0);
   const tried = quiet.map(forecast).filter((f) => f !== void 0);
-  const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : "";
+  const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(tests?.said ?? targets)}, a different part.` : "";
   const once2 = [...new Set(tried.flatMap((f) => f.once ?? []))].join(" and ");
   const merges = tried.length && quiet.every((hit) => hit.light.kind === "intent" || forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length) ? ` A trial merge says this edit, as written, merges with their version${once2 && ` once ${once2}`}.` : "";
   const still = tried.filter((f) => f.after > 0 && !f.unsure);
@@ -6002,7 +6028,7 @@ function buildViewGraph(input) {
         symbol,
         kind: info?.kind ?? (!symbol ? "file" : symbol === TOP_LEVEL ? "top" : "unknown"),
         lines: info ? [info.startLine, info.endLine] : null,
-        missing: Boolean(symbol) && symbol !== TOP_LEVEL && graph2 !== null && !info,
+        missing: Boolean(symbol) && symbol !== TOP_LEVEL && !symbol.startsWith("test ") && graph2 !== null && !info,
         lights: [],
         decisions: 0,
         context
@@ -6014,7 +6040,7 @@ function buildViewGraph(input) {
   people.forEach((person, index2) => {
     for (const light of person.lights) {
       const active = light.kind === "edit" && person.online && light.touchedAt > 0 && now - changedAt(light) < ACTIVE_WINDOW_MS;
-      for (const id of light.symbols?.length ? light.symbols.map((symbol) => nodeId(light.path, symbol)) : [light.path]) {
+      for (const id of light.symbols?.length ? light.symbols.map((symbol) => nodeId(light.path, symbol.replace(/\//g, "\u2215"))) : [light.path]) {
         const lights = node(id, false).lights;
         const mine = lights.find((l) => l.person === index2);
         if (!mine) lights.push({ person: index2, kind: light.kind, touchedAt: changedAt(light), active, commit: light.commit });
@@ -7435,11 +7461,12 @@ ${state2}`;
   };
   const isHere = (light) => light.commit !== void 0 && (ownCommits.commits.includes(light.commit) || made.commits.has(light.commit) || mainCommits.commits.has(light.commit));
   const unmerged2 = () => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
+  const readLight = (light, brief = false) => light.symbols?.some(isTestName) ? { ...light, symbols: readable(light.symbols, code?.code.file(light.path)?.tests, brief) } : light;
   const hitsOf = (path, now, s) => {
     const hits = hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id));
     const mine = hits.length ? readOwn(path) : { text: "" };
     const unread = ({ peer }) => "error" in mine || Buffer.byteLength(mine.text ?? "") > LIMITS.maxCodeBytes || NEVER_SENT.test(theirVersions.get(`${peer.clientId}|${path}`)?.reply.error ?? "");
-    return hits.map((hit) => unread(hit) ? { ...hit, peer: { ...hit.peer, code: false } } : hit);
+    return hits.map((hit) => ({ ...hit, ...unread(hit) && { peer: { ...hit.peer, code: false } }, said: readLight(hit.light, true).symbols }));
   };
   const planOverlaps = (now, s) => (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOf(node, now, s) })).filter((o) => o.hits.length > 0);
   const nearHits = (path, targets) => {
@@ -7450,7 +7477,7 @@ ${state2}`;
     for (const peer of peers.values()) {
       for (const light of peer.lights) {
         if (light.kind !== "edit" || light.path === path || isHere(light) || taken2.has(`${peer.clientId}|${light.path}`)) continue;
-        const theirs = (light.symbols ?? []).filter((name) => name !== TOP_LEVEL);
+        const theirs = (light.symbols ?? []).filter((name) => name !== TOP_LEVEL && !isTestName(name));
         for (const relation of relations) {
           if (theirs.length === 0) {
             if ([...relation.uses].some((id) => splitNodeId(id).path === light.path)) hits.push({ peer, light, mine: relation.symbol, theirs: "", relation: "uses" });
@@ -7500,7 +7527,9 @@ ${state2}`;
       const unchanged = !own.lights.some((light) => light.kind === "edit" && light.path === path);
       const follows2 = ({ peer }) => !!forecasts.get(peer.clientId)?.rewrite && notices.some((n) => n.id.startsWith(`trial|${peer.clientId}|`) && isTheirs(n));
       const adoptable = new Set(hits.filter((hit) => !follows2(hit) && canAdoptFrom(peers.get(hit.peer.clientId) ?? hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
-      const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
+      const names = hits.some(({ light }) => light.symbols?.some(isTestName)) && code?.editTargets(tool, call, path, true);
+      const tests = names ? { names, said: readable(names, code?.code.file(path)?.tests, true) } : void 0;
+      const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn, tests });
       if (decision.deny) {
         for (const [peerClientId, forecast] of forecasts) {
           const said = !forecast.unsure || decision.deny.includes("This edit conflicts at merge time");
@@ -9816,9 +9845,9 @@ ${toLf(theirs.text)}
     ...link(),
     relayVersion,
     now: serverNow(),
-    own: own.lights,
+    own: own.lights.map((light) => readLight(light)),
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
-    peers: unmerged2(),
+    peers: unmerged2().map((peer) => ({ ...peer, lights: peer.lights.map((light) => readLight(light)) })),
     mergeOrder: orderHere(),
     plans: [...plans.values()],
     notes: noteHistory,
@@ -9834,7 +9863,7 @@ ${toLf(theirs.text)}
     const add = (light, who3) => {
       if (light.path !== path) return;
       if (symbol && light.symbols?.length && !light.symbols.some((name) => symbolsOverlap(name, symbol))) return;
-      found.push({ ...who3, kind: light.kind, touchedAt: changedAt(light), symbols: light.symbols ?? [] });
+      found.push({ ...who3, kind: light.kind, touchedAt: changedAt(light), symbols: readLight(light).symbols ?? [] });
     };
     for (const light of own.lights) add(light, { user: ownName() ?? "you", branch: own.branch, online: true, own: true });
     for (const peer of unmerged2()) for (const light of peer.lights) add(light, { user: peer.user, branch: peer.branch, online: peer.online, own: false });

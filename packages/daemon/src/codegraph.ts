@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
-import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt } from '@coop/graph/model';
+import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, isTestName, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt, testsAt } from '@coop/graph/model';
 import { byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
@@ -1511,17 +1511,20 @@ export class LocalGraph {
       for (const name of outermost(current)) names.add(name);
       if (names.size === 0) names.add(TOP_LEVEL);
     } else {
-      if (current) for (const name of symbolsAt(current, hunks.newRanges, LIMITS.maxSymbols)) names.add(name);
+      if (current) for (const name of testsAt(current, hunks.newRanges)) names.add(name);
       if (current && hunks.added.some(([first, last]) => betweenDeclarations(current, first - 1, last + 1))) names.add(TOP_LEVEL);
       if (base && hunks.oldRanges.length > 0) {
         const before = await this.baseVersion(base, path);
-        if (before) for (const name of symbolsAt(before, hunks.oldRanges, LIMITS.maxSymbols)) names.add(name);
+        if (before) for (const name of testsAt(before, hunks.oldRanges)) names.add(name);
         else if (!current) return undefined;
       }
     }
     if (names.size === 0) return undefined;
-    const ordered = [...names].filter((name) => name !== TOP_LEVEL);
-    if (names.has(TOP_LEVEL)) ordered.push(TOP_LEVEL);
+    const ordered = [...names].filter((name) => name !== TOP_LEVEL && !isTestName(name));
+    const tests = [...names].filter(isTestName);
+    // Too many to name: as an older version, which has `(top level)` for them all. It is there in any case, for the older ones: see `meant`.
+    if (tests.length && ordered.length + tests.length + 1 < LIMITS.maxSymbols) return names.has(TOP_LEVEL) ? [...ordered, ...tests, TOP_LEVEL] : [TOP_LEVEL, ...ordered, ...tests];
+    if (names.has(TOP_LEVEL) || tests.length) ordered.push(TOP_LEVEL);
     return ordered.slice(0, LIMITS.maxSymbols);
   }
 
@@ -1529,8 +1532,9 @@ export class LocalGraph {
    * Which declarations an edit is about to touch: where the text an Edit replaces is in the
    * file as it is now, or what a Write leaves different in it. Null when that cannot be told
    * (a notebook, a text that is not there or not known): the whole file is then assumed.
+   * `tests`: name these too, to compare with a light that does.
    */
-  editTargets(tool: string, input: Record<string, unknown>, path: string): string[] | null {
+  editTargets(tool: string, input: Record<string, unknown>, path: string, tests = false): string[] | null {
     if (!this.supported(path)) return null;
     const edits: { old: unknown; now: unknown; all: unknown }[] =
       tool === 'Edit'
@@ -1610,7 +1614,8 @@ export class LocalGraph {
     if (ranges.some(([first, last]) => last - first > MAX_LINES_PER_RANGE)) return null;
     // A range that ends before it starts is an insertion. It counts as a change to the lines around it: a decorator belongs to the
     // one below. No declaration is on line 0.
-    const names = symbolsAt(info, ranges.map(([first, last]) => (last < first ? [last, first] : [first, last])), Infinity);
+    const touched = ranges.map(([first, last]): [number, number] => (last < first ? [last, first] : [first, last]));
+    const names = tests ? testsAt(info, touched) : symbolsAt(info, touched, Infinity);
     if (!names.includes(TOP_LEVEL) && (top || ranges.some(([first, last]) => last < first && betweenDeclarations(info, last, first)))) names.push(TOP_LEVEL);
     // All of them: one left out would let through an edit of what a teammate is changing.
     return names;
