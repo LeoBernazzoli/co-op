@@ -81,6 +81,8 @@ export interface ImportInfo {
   /** Java, C#: the namespaces it can be in for this file. */
   spaces?: string[];
   heir?: Heir;
+  /** Rust: the modules of a file's `use module::*` lines when it has two or more, one of which brings the name; `LocalGraph.imports` says which, and leaves the others here. */
+  globs?: string[];
   /** Rust, on the way to `via`: as in `Use`, where a method's step has its `()` with it, and `?` and `await` are steps. */
   steps?: string[];
   /** Java, C#: the type it was used on, which had it from the one it is asked of. */

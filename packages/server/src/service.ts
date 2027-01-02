@@ -85,16 +85,24 @@ ${command.map((part) => `    ${string(part)}`).join('\n')}
 const isWildcard = (host: string): boolean => host === '0.0.0.0' || host === '::';
 
 /** Where teammates reach the relay: as given, else worked out from this machine's network. Undefined when it cannot be. */
-export function addressOf(settings: ServiceSettings): string | undefined {
+export function addressOf(settings: ServiceSettings, interfaces: typeof networkInterfaces = networkInterfaces): string | undefined {
   if (settings.address) return settings.address;
   // A certificate names a host, which only the person knows.
   if (!settings.host || settings['tls-cert']) return undefined;
-  // Not the networks that containers and virtual machines have on this machine only.
-  const found = Object.entries(networkInterfaces())
-    .filter(([name]) => !/^(docker|br-|veth|virbr|bridge|vmnet|vboxnet|podman|cni)/.test(name))
-    .flatMap(([, addresses]) => addresses ?? [])
-    .find((one) => one.family === 'IPv4' && !one.internal && !one.address.startsWith('169.254.'));
-  const host = isWildcard(settings.host) ? found?.address : settings.host;
+  let host: string | undefined = settings.host;
+  if (isWildcard(host)) {
+    let list: ReturnType<typeof networkInterfaces>;
+    try {
+      list = interfaces();
+    } catch {
+      return undefined;
+    }
+    // Not the networks that containers and virtual machines have on this machine only.
+    host = Object.entries(list)
+      .filter(([name]) => !/^(docker|br-|veth|virbr|bridge|vmnet|vboxnet|podman|cni)/.test(name))
+      .flatMap(([, addresses]) => addresses ?? [])
+      .find((one) => one.family === 'IPv4' && !one.internal && !one.address.startsWith('169.254.'))?.address;
+  }
   return host && `ws://${host.includes(':') ? `[${host}]` : host}:${settings.port}`;
 }
 

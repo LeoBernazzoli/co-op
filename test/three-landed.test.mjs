@@ -37,7 +37,8 @@ test('of a file with a git filter that an earlier co-op took, the branch on top 
   await w.write(bob, HELP, 'export const masked = true\n');
   await w.adopt(alice, '--all', '--from', 'bob');
   writeFileSync(join(alice.clone, '.git/info/attributes'), `${HELP} filter=mask\n`);
-  const before = Date.now();
+  // Linux gives a file the time of its last tick, a few milliseconds behind the clock.
+  const before = Date.now() - 100;
   rmSync(join(alice.clone, HELP));
   await w.write(alice, NOTE, 'export const note = 2\n');
   await waitFor(async () => (await carol.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === HELP && l.touchedAt >= before)), { what: "alice's deletion" });
@@ -246,7 +247,8 @@ test('an edit of lines that a newer main changed is stopped as that, and not as 
   assert.equal(await edit('four', 'load(tax)', 'load(7)'), '', 'as the stop said: it merges with main and with hers');
 
   // Once she has rewritten main's line herself it is her work that collides, with main merged or not.
-  const before = Date.now();
+  // As above.
+  const before = Date.now() - 100;
   await w.write(alice, FLOW, taxed.replace('load(tax)', 'load(tax, rate)'));
   await git(carol.clone, 'fetch', '-q', 'origin');
   for (const [dev, from] of [[bob, 'load(tax)'], [carol, 'load()']]) {

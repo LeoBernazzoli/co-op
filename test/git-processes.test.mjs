@@ -976,7 +976,7 @@ test("a look tells of a submodule's commit at once, and leaves the submodule's i
   await git(alice, 'add', '.gitmodules', 'vendor');
   await git(alice, 'commit', '-qm', 'vendor');
   mkdirSync(join(alice, '.git/coop'));
-  await git(vendor, 'commit', '-q', '--allow-empty', '-m', 'next');
+  await git(vendor, '-c', 'user.name=alice', '-c', 'user.email=alice@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'next');
   // git would write the time of this file in the index.
   utimesSync(join(vendor, 'a.txt'), 1, 1);
   const index = () => (({ ino, mtimeMs }) => [ino, mtimeMs])(statSync(join(vendor, '.git/index')));

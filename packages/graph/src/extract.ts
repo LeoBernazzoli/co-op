@@ -909,7 +909,21 @@ function pythonTargets(assignment: Node): string[] {
   return names;
 }
 
-/** Whether an import is in a `try` that goes on without it: `except ImportError:`. With `then`, also whether it is what is done instead. `known`: what each clause and `try` said, asked once for all the imports in it. */
+/** The exceptions that catch an import that fails. */
+const IMPORT_FAILS = /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/;
+
+/** Whether a `with` goes on when an import in it fails, or wants it to: `suppress(ImportError)`, `pytest.raises(ImportError)`. */
+function suppressesImport(statement: Node): boolean {
+  return named(statement).filter((part) => part.type === 'with_clause').flatMap(named).some((item) => {
+    const value = item.childForFieldName('value');
+    const call = value?.type === 'as_pattern' ? named(value)[0] : value;
+    if (call?.type !== 'call' || !/^((contextlib\.)?suppress|(pytest\.)?raises|self\.assertRaises)$/.test(call.childForFieldName('function')?.text ?? '')) return false;
+    const given = call.childForFieldName('arguments');
+    return !!given && named(given).some((part) => !['keyword_argument', 'string', 'comment'].includes(part.type) && IMPORT_FAILS.test(part.text));
+  });
+}
+
+/** Whether an import is in a `try` that goes on without it (`except ImportError:`), or in such a `with`. With `then`, also whether it is what is done instead. `known`: what each clause and `try` said, asked once for all the imports in it. */
 function isHandled(node: Node, known: Map<number, boolean>, then = false): boolean {
   const once = (at: Node, ask: () => boolean): boolean => {
     if (!known.has(at.id)) known.set(at.id, ask());
@@ -918,10 +932,11 @@ function isHandled(node: Node, known: Map<number, boolean>, then = false): boole
   let child = node;
   for (let at = node.parent; at && at.type !== 'function_definition'; child = at, at = at.parent) {
     if (then && at.type === 'except_clause' && once(at, () => /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text))) return true;
+    if (at.type === 'with_statement' && once(at, () => suppressesImport(at))) return true;
     if (at.type !== 'try_statement' || at.childForFieldName('body')?.id !== child.id) continue;
     const goesOn = (clause: Node): boolean => {
       const caught = named(clause).filter((part) => part.type !== 'block' && part.type !== 'comment');
-      return !caught.length || caught.some((part) => /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/.test(part.text));
+      return !caught.length || caught.some((part) => IMPORT_FAILS.test(part.text));
     };
     if (once(at, () => named(at).some((clause) => clause.type === 'except_clause' && goesOn(clause)))) return true;
   }
