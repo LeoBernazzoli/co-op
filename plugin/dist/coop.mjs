@@ -426,6 +426,16 @@ function rebasedBranch(gitDir) {
   }
   return null;
 }
+async function stillToCome(root, gitDir) {
+  let todo;
+  try {
+    todo = readFileSync2(join2(gitDir, "rebase-merge", "git-rebase-todo"), "utf8");
+  } catch {
+    return [];
+  }
+  const commits = [...todo.matchAll(/^(?:p|pick|r|reword|e|edit|s|squash|f|fixup)(?: -[cC])? ([0-9a-f]+)/gm)].map(([, commit]) => commit);
+  return commits.length ? splitNul(await tryGit(root, ["show", "--format=", "--name-only", "--no-renames", "-z", ...commits])) : [];
+}
 var headAsked = { at: "", name: "" };
 function branchOnDisk(gitDir) {
   try {
@@ -1473,7 +1483,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+31b035eb29" : "dev";
+var BUILD = true ? "2.0.9+84463ac354" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5846,6 +5856,7 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
   const carriedFrom = /* @__PURE__ */ new Map();
   const lower = /* @__PURE__ */ new Map();
   const waits = /* @__PURE__ */ new Map();
+  const mayChange = (owner, path) => isDetached(owner.branch) || owner.lights.length >= LIMITS.maxLights || owner.lights.some((light) => light.kind === "edit" && light.path === path);
   const deletions = [];
   const shareOf = (item, atFork, versions, atTarget) => {
     const last2 = item.role === "taken" && stack.recorded(branch).find((entry) => entry.path === item.path && entry.hash !== item.hash && entry.before.some((old) => old.hash === item.hash && old.baseHash === item.baseHash));
@@ -6005,11 +6016,13 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
       if (count2 > 0) await put(versions[count2 - 1]);
       const file = files.at(-1);
       if (file && text2 === GONE && atTarget !== null && atHead === null) deletions.push({ item, file });
+      const owner = checkout.peers.get(item.from);
+      if (file && text2 !== GONE && item.branch !== "" && owner?.branch === item.branch && !mayChange(owner, item.path)) file.gone = true;
     }
   }
   const back = deletions.filter(({ item }) => {
     const owner = checkout.peers.get(item.from);
-    if (owner && (isDetached(owner.branch) || owner.lights.length >= LIMITS.maxLights || owner.lights.some((light) => light.kind === "edit" && light.path === item.path))) return false;
+    if (owner && mayChange(owner, item.path)) return false;
     return landed.some((one) => one.from === item.from) || item.branch !== "" && owner?.branch === item.branch;
   });
   for (const { file } of back) file.back = true;
@@ -6972,12 +6985,13 @@ ${state2}`;
       for (const light of filtered2 ? unsettled : fresh) delete light.symbols;
       if (unsettled.length) lookSoon();
       const switched = branch !== own.branch;
+      const rebased = own.rebasing !== null && !rebasing;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       asTaken = unchanged;
       ownGone = gone;
       scannedAt = started;
       forgetEnded();
-      for (const { path } of changed) queueTrial(path);
+      for (const { path } of rebased ? lights : changed) queueTrial(path);
       queueMoved();
       if (switched) for (const peer of peers.values()) {
         noteBuilder(peer);
@@ -8121,6 +8135,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     if (unseen && existsSync6(join10(repo.root, request2.path))) return send({ error: `${me} told git to leave their ${request2.path} alone (git update-index): coop never sends it` });
     if (unmerged2) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
+    const toCome = await stillToCome(repo.root, repo.gitDir);
+    if (toCome.includes(request2.path) || toCome.length && request2.want === "adopt") return send({ error: `${me} is in the middle of a rebase, and ${toCome.includes(request2.path) ? "a part of that file" : "a part of their work"} is not there yet: try again when it is done` });
     const base = fork ?? "";
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request2.path) : null;
     if (emptied && (before !== null || basename2(request2.path) !== "__init__.py")) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
@@ -8723,6 +8739,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const [on, index] = [branchOnDisk(repo.gitDir), indexStamp(repo.gitDir)];
     const mine = readOwn(path);
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
+    if ((await stillToCome(repo.root, repo.gitDir)).includes(path)) return;
     const start = startOf(path);
     const untried = (peer, why) => {
       const key3 = `${peer.clientId}|${path}`;
@@ -9260,6 +9277,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (at !== path && (mine.text === null || next === null)) return;
     const start = startOf(path);
     const half = sleep2(TRIAL_WAIT_MS / 2).then(() => void 0);
+    const toCome = (await stillToCome(repo.root, repo.gitDir)).includes(at);
     const unsure = await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
@@ -9283,13 +9301,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const text2 = `
 ${toLf(theirs.text)}
 `;
+          const open = toCome ? before.conflicts.length : 0;
           const shown = beside.length && beside.every((conflict) => text2.includes(["", ...conflict.theirs, ""].join("\n"))) ? beside : added;
           forecasts.set(peer.clientId, {
             from: digest(mine.text ?? "\0"),
             to: digest(next ?? "\0"),
-            before: conflictCount(before),
-            after: beside.length ? before.conflicts.length + beside.length : conflictCount(after),
-            ...beside.length ? { count: conflictCount(after) } : {},
+            before: conflictCount(before) - open,
+            after: (beside.length ? before.conflicts.length + beside.length : conflictCount(after)) - open,
+            ...beside.length ? { count: conflictCount(after) - open } : {},
             // One of main's is not told from hers once git has made one of both.
             mains: mainsIn(beside.length ? before : after),
             once: onceOf(after),
@@ -9358,11 +9377,12 @@ ${toLf(theirs.text)}
     const paths = own.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
     const until = Date.now() + 6 * CODE_TIMEOUT_MS;
+    const toCome = await stillToCome(repo.root, repo.gitDir);
     for (const path of paths) {
       const start = startOf(path);
       const cut = (lines) => lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES - 1), `... (${lines.length - MAX_CHECK_LINES + 1} more lines)`] : lines;
       const check = async ({ peer, light }) => {
-        const mine = readOwn(path);
+        const mine = toCome.includes(path) ? { error: "not all there yet: first finish the rebase that is under way" } : readOwn(path);
         const theirs = "error" in mine ? null : await theirVersion(peer, light);
         if ("error" in mine || !theirs?.ok) {
           return { path, user: fromName(peer), error: "error" in mine ? `your ${safeName(path)} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] };
@@ -11844,12 +11864,16 @@ async function restack2(args) {
   const nowhere = absent.length ? [
     `${absent.slice(0, MAX_FILES_SHOWN).join(", ")}${absent.length > MAX_FILES_SHOWN ? ` and ${absent.length - MAX_FILES_SHOWN} more` : ""}: not on ${r.onto} at all. If all of the branch it was taken from is merged, it was renamed or dropped there: move what you changed in it, and what uses it here, to where that code is now, then delete it and run coop adopt --drop <file>. If not, it comes with that merge.`
   ] : [];
+  const gone = r.files.filter((file) => file.gone && !(r.ok && file.absent));
+  const givenUp = gone.length ? [
+    `${gone.slice(0, MAX_FILES_SHOWN).map((file) => safeName(file.path)).join(", ")}${gone.length > MAX_FILES_SHOWN ? ` and ${gone.length - MAX_FILES_SHOWN} more` : ""}: as far as this checkout knows, ${[...new Set(gone.map((file) => personName(file.user)))].join(" and ")} no longer changes ${gone.length === 1 ? "it" : "them"}, and ${r.onto} does not have what you took. If it is merged by now: ${await fetchHere()} and run this again. If it was given up, it reaches ${r.onto} with your branch: take out what nothing here needs, then run coop adopt --drop <file>.`
+  ] : [];
   const back = r.files.filter((file) => file.back);
   const deletes = back.length ? [
     `Landing your branch deletes ${back.map((file) => safeName(file.path)).join(", ")} on ${r.onto}. You took that deletion or move from ${[...new Set(back.map((file) => personName(file.user)))].join(" and ")}, whose branch, as far as this checkout knows, does not have it any more or was merged without it. To keep what is on ${r.onto}: git checkout ${r.onto} -- ${back.map((file) => shellPath(file.path)).join(" ")} && git commit -m "keep what ${r.onto} has"`
   ] : [];
   if (r.ok) {
-    const waiting2 = r.files.filter((file) => file.role === "taken" && !file.landed && !file.absent && !file.back).length;
+    const waiting2 = r.files.filter((file) => file.role === "taken" && !file.landed && !file.absent && !file.back && !file.gone).length;
     console.log(
       [
         `coop: merged ${r.onto} into your branch (${(r.commit ?? "").slice(0, 10)}), on top of the versions that were shared:`,
@@ -11873,6 +11897,7 @@ async function restack2(args) {
         }),
         ...lacking,
         ...nowhere,
+        ...givenUp,
         ...deletes,
         ...r.undone.filter((file) => file.yours).map(({ path, user, kept }) => kept ? `${safeName(path)}: ${personName(user)} built on lines of yours and merged without them. The merge has them, because co-op cannot tell whether that was meant or git did it (a reset, a checkout). They are yours: keep them, or ask ${personName(user)}. git diff ${r.onto} -- ${shellPath(path)} shows them.` : `${safeName(path)}: lines of yours are not in the merge. ${r.onto} has most of the version that ${personName(user)} built on, without them: that branch was merged so, or an earlier pull request of yours, changed on its way. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
         ...r.moved.length ? [
@@ -11901,14 +11926,14 @@ async function restack2(args) {
   if (r.status === "waiting" && r.files.length) {
     const several = new Set(r.files.map((file) => file.user)).size > 1 ? " <user>" : "";
     const above = r.files.every((file) => file.role === "given");
-    lines.push(above ? `Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.` : `The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`);
+    if (above || !r.files.every((file) => file.role === "given" || file.gone)) lines.push(above ? `Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.` : `The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`);
     const named2 = r.conflicts.filter(({ count: count2 }) => count2).map(({ path, deleted }) => `${safeName(path)}${deleted === "there" ? ` (deleted on ${r.onto}: make your change where that code lives now, and delete the old file)` : ""}`);
     if (named2.length) lines.push(`That merge conflicts in ${named2.join(", ")}. Nobody else will solve it: do it in that merge, on your branch.`);
     const twice = r.conflicts.filter(({ count: count2 }) => !count2).map(({ path }) => safeName(path));
     if (twice.length) lines.push(`In ${twice.join(", ")} that merge leaves lines twice that your branch and ${r.onto} both have, without a conflict. Make it with git merge --no-commit ${r.onto}, and where that is the same code twice, take one copy out before you commit.`);
     lines.push(`If ${above ? "their" : "that"} work is on ${r.onto} in another shape, say so: ${landed}${several}.`);
     if (flags.has("--landed")) lines.push(...nowhere);
-    lines.push(...deletes);
+    lines.push(...givenUp, ...deletes);
   }
   if (r.status === "conflicts") {
     for (const conflict of r.conflicts) if (conflict.count) lines.push(`  ${safeName(conflict.path)}: ${count(conflict.count, "conflict")}`);

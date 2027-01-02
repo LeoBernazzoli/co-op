@@ -232,6 +232,18 @@ export function rebasedBranch(gitDir: string): string | null {
   return null;
 }
 
+/** The files changed by the commits that a rebase under way has still to make: until then what is on disk is not what the branch has of them. shortcut: not known of `git rebase --apply`. */
+export async function stillToCome(root: string, gitDir: string): Promise<string[]> {
+  let todo: string;
+  try {
+    todo = readFileSync(join(gitDir, 'rebase-merge', 'git-rebase-todo'), 'utf8');
+  } catch {
+    return [];
+  }
+  const commits = [...todo.matchAll(/^(?:p|pick|r|reword|e|edit|s|squash|f|fixup)(?: -[cC])? ([0-9a-f]+)/gm)].map(([, commit]) => commit as string);
+  return commits.length ? splitNul(await tryGit(root, ['show', '--format=', '--name-only', '--no-renames', '-z', ...commits])) : [];
+}
+
 /** What git said of HEAD in a repository in the reftable format, and the state of its references then. */
 let headAsked = { at: '', name: '' };
 
