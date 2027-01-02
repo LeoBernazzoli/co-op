@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+5e8be93cac" : "dev";
+var BUILD = true ? "2.0.9+850149cd62" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4479,6 +4479,9 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   if (report.whole === "deleted-here") {
     const said = `coop: you deleted ${path}, which ${user} is changing`;
     const from = `--from ${shellName(user)}`;
+    if (adopt2 === "theirs") {
+      return `${said}: ${atMerge} You are both at work now, and it is for ${user} to build on your version and move that change to where the code lives now: go on. Only if it still conflicts when the rest of your task is done, run \`coop adopt --all ${from}\` (the file stays deleted) and move it yourself.`;
+    }
     if (adopt2 !== "no") {
       return `${said}: ${atMerge} To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) where that code lives now in your files. Your branch is then merged after theirs: say so in your final answer.`;
     }
@@ -7210,7 +7213,8 @@ ${state2}`;
   };
   const isTheirs = (n) => {
     const { peer, path } = trialOf(n);
-    return !!n.goOn && !!peer && isCurrent(n) && isAtWork(peer) && !buildsOn(peer).some((on) => on.files.some((file) => file.path === path));
+    if (!n.goOn || !peer || !isCurrent(n) || !isAtWork(peer) || buildsOn(peer).some((on) => on.files.some((file) => file.path === path))) return false;
+    return toldTrial.get(trialKey(n))?.whole !== "deleted-here" || ![...toldTrial].some(([key3, { whole }]) => key3.startsWith(`${peer.clientId}|`) && whole !== "deleted-here");
   };
   const unheardBy = (s) => {
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !(n.at < s.began && endedKey(n)));
@@ -7270,10 +7274,10 @@ ${state2}`;
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
     const lines = [...new Set(fresh.filter((n) => !counted.has(n) && !older.has(n)).map((n) => {
       const { text: text2, again } = n;
-      if (!again) return text2;
       const goOn = !ending && isTheirs(n) ? n.goOn : void 0;
       if (goOn) (s.left ??= /* @__PURE__ */ new Set()).add(trialKey(n));
       else s.left?.delete(trialKey(n) ?? "");
+      if (!again) return goOn ?? text2;
       if (goOn && notices.some((other) => other.again && trialOf(other).path === trialOf(n).path && isCurrent(other) && !isTheirs(other))) return again.text;
       const state2 = goOn ? "left" : again.state;
       if (s.toldLast?.get(again.topic) === state2) return again.text;
@@ -8400,11 +8404,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const how = { between, main: main2, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit").map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
       const note = count2 === 0 && last && endsUntold(key3) ? void 0 : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
-      const goOn = onTop && !report.whole && clientId > peer.clientId && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: "theirs" }) : void 0;
+      const goesOn = report.whole ? report.whole === "deleted-here" && sharingOn(path).length === 1 : clientId > peer.clientId;
+      const goOn = onTop && goesOn && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: "theirs" }) : void 0;
       if (count2 === 0) toldTrial.delete(key3);
       else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2, places: places2, whole: report.whole, names });
       if (trial.at !== null) {
-        for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, "");
+        for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) {
+          for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, "");
+          if (n.goOn) n.goOn = n.goOn.replace(UNLESS_CARRIED, "");
+        }
       }
       if (note) {
         const prefix = `trial|${key3}|`;

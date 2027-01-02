@@ -2157,10 +2157,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return key && !toldTrial.has(key) ? key : null;
   };
 
-  /** Whether a conflict on lines that both wrote is for that teammate to solve at this moment: at work, and with a copy of the file that can be built on this one. */
+  /** Whether a conflict on lines that both wrote, or about a file deleted here, is for that teammate to solve at this moment: at work, and with a copy of the file that can be built on this one. */
   const isTheirs = (n: Notice): boolean => {
     const { peer, path } = trialOf(n);
-    return !!n.goOn && !!peer && isCurrent(n) && isAtWork(peer) && !buildsOn(peer).some((on) => on.files.some((file) => file.path === path));
+    if (!n.goOn || !peer || !isCurrent(n) || !isAtWork(peer) || buildsOn(peer).some((on) => on.files.some((file) => file.path === path))) return false;
+    // With another conflict between the two, this one can be told to build on them for that: not both at once.
+    return toldTrial.get(trialKey(n) as string)?.whole !== 'deleted-here' || ![...toldTrial].some(([key, { whole }]) => key.startsWith(`${peer.clientId}|`) && whole !== 'deleted-here');
   };
 
   /** The notices a session has yet to hear. That a conflict ended is news only to one that can have heard of it. */
@@ -2247,10 +2249,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       .filter((n) => !counted.has(n) && !older.has(n))
       .map((n) => {
         const { text, again } = n;
-        if (!again) return text;
         const goOn = !ending && isTheirs(n) ? n.goOn : undefined;
         if (goOn) (s.left ??= new Set()).add(trialKey(n) as string);
         else s.left?.delete(trialKey(n) ?? '');
+        if (!again) return goOn ?? text;
         // It is to undo that change for a third one: not to leave it as well.
         if (goOn && notices.some((other) => other.again && trialOf(other).path === trialOf(n).path && isCurrent(other) && !isTheirs(other))) return again.text;
         const state = goOn ? 'left' : again.state;
@@ -3743,12 +3745,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const how = { between, main, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit').map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
       const note = count === 0 && last && endsUntold(key) ? undefined : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? 'first' : 'no' });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: 'again' }) : note;
-      // Both hear of it, and one goes on: the one that `answerCode` lets the other build on when both take at once.
-      const goOn = onTop && !report.whole && clientId > peer.clientId && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: 'theirs' }) : undefined;
+      // Both hear of it, and one goes on: the one that `answerCode` lets the other build on when both take at once. Of a file deleted here, this one, since the other is told to build on that; what several changed is moved here at once.
+      const goesOn = report.whole ? report.whole === 'deleted-here' && sharingOn(path).length === 1 : clientId > peer.clientId;
+      const goOn = onTop && goesOn && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: 'theirs' }) : undefined;
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? (ours < count ? ours : undefined) : told?.ours, text, places, whole: report.whole, names });
       // Known by now: who has yet to hear of it hears it as it is.
-      if (trial.at !== null) for (const n of notices) if (n.id.startsWith(`trial|${key}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, '');
+      if (trial.at !== null) for (const n of notices) if (n.id.startsWith(`trial|${key}|`)) {
+        for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, '');
+        if (n.goOn) n.goOn = n.goOn.replace(UNLESS_CARRIED, '');
+      }
       if (note) {
         // Only the latest word about a file and a teammate is worth an agent's attention.
         const prefix = `trial|${key}|`;
