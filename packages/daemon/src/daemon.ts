@@ -4824,16 +4824,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const again = !trial.whole && !trial.ends && trial.conflicts.some((one) => !one.main && !one.taken) && !isLockFile(path) && (await isGenerated(path, mine.text ?? ''));
         return { path, user: fromName(peer), ...(again ? { way: `A tool writes ${safeName(path)}: ${generateAgain()}` } : {}), ...(trial.whole ? { whole: trial.whole } : {}), ...(trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}), conflicts: located(path, trial.conflicts).map((one) => ({ ...one, ours: cut(one.ours), theirs: cut(one.theirs) })), once: onceOf(trial), first: trial.ends ? noteEnds(path, fromName(peer), trial.ends) : conflictCount(trial) ? await fetchFirst(path, [peer]) : undefined };
       };
-      files.push(...(await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check))));
+      // Who cannot be asked is named as well: a merge that is not known is not a clean one (#1206). Not for what this branch or `main` has too, nor for what a finished CI run leaves: offline, on no branch.
+      const unasked = [...peers.values()].filter((peer) => (peer.online ? !peer.code : !isDetached(peer.branch))).flatMap((peer) => peer.lights.flatMap((light) => (light.kind === 'edit' && light.path === path && !isHere(light) && !(light.commit && isPassed(peer)) ? { peer, light } : [])));
+      const refused = async ({ peer }: { peer: Presence }): Promise<MergeCheckFile> => ({ path, user: fromName(peer), error: (await askCode(peer, path, '', 'text')).error, conflicts: [] });
+      const asked = ({ peer }: { peer: Presence }): boolean => !from || ids.has(peer.clientId);
+      files.push(...(await Promise.all([...sharingOn(path, Infinity).filter(asked).map(check), ...unasked.filter(asked).map(refused)])));
     }
     const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
     if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...(unlisted.size ? { clean: unlisted.size } : {}) };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : 'you have no unmerged changes', files };
-    const silent = [...peers.values()].filter((peer) => (!from || ids.has(peer.clientId)) && !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
     return {
-      note: silent.length
-        ? `${[...new Set(silent.map((peer) => peer.user))].join(', ')} changed the same files but did not switch on code sharing, so no merge can be tried`
-        : `${from ? `no checkout of ${from}'s that` : 'no teammate who'} is online has unmerged changes to the same files${[...peers.values()].map((peer) => amongCompared(peer.lights)).find(Boolean) ?? amongCompared(own.lights)}`,
+      note: `${from ? `no checkout of ${from}'s that` : 'no teammate who'} is online has unmerged changes to the same files${[...peers.values()].map((peer) => amongCompared(peer.lights)).find(Boolean) ?? amongCompared(own.lights)}`,
       files,
     };
   };
