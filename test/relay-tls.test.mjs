@@ -3,8 +3,8 @@
 // in fixed words why a checkout cannot reach a relay over TLS.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { connect as connectTcp } from 'node:net';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { connect as connectTcp, createServer as createTcpServer } from 'node:net';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { connect } from 'node:tls';
@@ -306,8 +306,41 @@ test('the relay stops at once, whatever connections are open that never became a
   }
 });
 
+test("#832: the container's check finds the relay on its port and with its certificate", { skip: !hasOpenssl && 'needs openssl' }, async () => {
+  const command = /^HEALTHCHECK .*\\\r?\n +CMD (.+?)\r?$/m.exec(readFileSync(new URL('../deploy/Dockerfile', import.meta.url), 'utf8'))[1];
+  assert.ok(command.includes('7667'), command);
+  /** Runs the check as Docker does, with the relay on `port`: named by COOP_PORT, or taken for the usual one, which may be in use here. */
+  const check = (port, named, tls) =>
+    run('sh', ['-c', named ? command : command.replace('7667', port)], {
+      env: { COOP_PORT: named ? String(port) : '', COOP_TLS_CERT: tls?.cert ?? '', COOP_TLS_KEY: tls?.key ?? '' },
+    });
+  const healthy = { code: 0, stdout: '', stderr: '' };
+  const unhealthy = { code: 1, stdout: '', stderr: '' };
+
+  // Takes the connection and never answers.
+  const sockets = [];
+  const silent = createTcpServer((socket) => sockets.push(socket.on('error', () => {})));
+  await new Promise((resolve) => silent.listen(0, '127.0.0.1', resolve));
+  try {
+    // The certificate is self-signed, and for another name.
+    for (const tls of [undefined, pki.elsewhere]) {
+      const checked = await startRelay(join(world.dir, 'checked'), TOKEN, { tls });
+      const all = (port) => Promise.all([check(port, false, tls), check(port, true, tls)]);
+      try {
+        assert.deepEqual(await all(checked.port), [healthy, healthy], `${checked.url} answers`);
+      } finally {
+        await checked.stop();
+      }
+      assert.deepEqual(await all(checked.port), [unhealthy, unhealthy], `${checked.url} is gone`);
+      assert.deepEqual(await all(silent.address().port), [unhealthy, unhealthy], `${checked.url} does not answer`);
+    }
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    silent.close();
+  }
+});
+
 test('a certificate without the rest of its chain is told from one that is not trusted', { skip: !hasOpenssl && 'needs openssl' }, async () => {
-  const { readFileSync } = await import('node:fs');
   const { createServer } = await import('node:tls');
   const { tlsProblem } = await import('../packages/daemon/src/relay.ts');
   const dir = join(world.dir, 'chain');

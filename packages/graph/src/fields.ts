@@ -945,6 +945,33 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     } else if (kind === 'try_statement' || kind === 'with_statement') {
       const parts = children(cursor.currentNode);
       if (parts.some((part) => /^(except|with)_clause$/.test(part.type) && /^[^:]*\bAttributeError\b/.test(part.text))) caught = Math.max(caught, parts.find((part) => part.type === 'block')?.endIndex ?? 0);
+    } else if (kind === 'match_statement') {
+      const node = cursor.currentNode;
+      const subjects = node.childrenForFieldName('subject');
+      const hasClass = (pattern: Node | null | undefined): boolean => {
+        if (!pattern) return false;
+        if (pattern.type === 'class_pattern') return true;
+        if (pattern.type === 'case_pattern' || pattern.type === 'as_pattern' || pattern.type === 'union_pattern') return children(pattern).some(hasClass);
+        return false;
+      };
+      const clauses = children(node.childForFieldName('body')).filter((part) => part.type === 'case_clause');
+      const onePattern = (clause: Node) => {
+        const patterns = children(clause).filter((part) => part.type === 'case_pattern');
+        return patterns.length === 1 && children(patterns[0]!).some(hasClass);
+      };
+      if (subjects.length === 1 && subjects[0] && clauses.some(onePattern)) {
+        here.names.set(`${subjects[0].text}?`, () => ({ item: imports[0]!, is: 'name' }));
+      }
+    } else if (kind === 'comparison_operator') {
+      const raw = cursor.currentNode.children.filter((child) => child && child.type !== 'comment' && child.type !== 'line_continuation');
+      for (const [i, part] of raw.entries()) {
+        if (!part || part.type !== 'call' || part.childForFieldName('function')?.text !== 'type') continue;
+        const adjacent = raw[i - 1]?.type === 'is' || raw[i - 1]?.type === '==' || raw[i + 1]?.type === 'is' || raw[i + 1]?.type === '==';
+        if (!adjacent) continue;
+        const list = part.childForFieldName('arguments');
+        const args = list?.type === 'argument_list' ? children(list) : [];
+        if (args.length === 1 && args[0]) here.names.set(`${args[0].text}?`, () => ({ item: imports[0]!, is: 'name' }));
+      }
     } else if (kind === 'call') {
       const node = cursor.currentNode;
       const callee = node.childForFieldName('function')?.text ?? '';

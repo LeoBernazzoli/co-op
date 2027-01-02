@@ -1083,7 +1083,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
   - It is a method of a dataclass or of a pydantic model: of these only the fields are compared.
   - The class has a `__new__`, `__getattr__` or `__slots__`, an `if` or a loop in its body, or it or its file makes attributes by code (`setattr()`, `__dict__`).
   - His version of the class still uses it on `self`, or something else in that file sets it (`loan.due = None`).
-  - Your code asks first (`hasattr()`, `getattr()` or `isinstance()` in the same function), or catches the `AttributeError`.
+  - Your code asks first (`hasattr()`, `getattr()`, `isinstance()`, `type() is` / `type() ==`, or `match` with a class pattern in the same function), or catches the `AttributeError`.
   - Its name starts with `_`.
 - A name that is assigned twice.
 - In a file with an `import *` or a `__getattr__` of the module: a class above the `import *`, every class when the file writes names by code (`globals()[name] = ...`, `setattr(sys.modules[__name__], ...)`), and a parameter that a function no longer has.
@@ -1743,7 +1743,7 @@ docker compose -f deploy/compose.yml exec relay coop-server invite maya --repo g
 The invite then says `wss://relay.example.com`. The relay itself is not reachable from outside, only through Caddy. Both containers come back after a restart, and the database is in the volume `coop_board`. To see that the relay works: `docker compose -f deploy/compose.yml ps` says `healthy` for it while it answers `/health`, and `caddy` starts only once it does.
 
 - **The log:** `docker compose -f deploy/compose.yml logs relay`. It warns about plain WebSocket all the same, since the relay cannot know that it is behind Caddy.
-- **The image alone:** `docker build -f deploy/Dockerfile -t coop-relay .` makes it. It listens on 7667, keeps its database in `/data`, and lets in only people who were invited.
+- **The image alone:** `docker build -f deploy/Dockerfile -t coop-relay .` makes it. It listens on 7667, keeps its database in `/data`, and lets in only people who were invited. Set another port and the certificate through the environment (`COOP_PORT`, `COOP_TLS_CERT` and `COOP_TLS_KEY`), since the check behind `healthy` does not see options given to `coop-server`.
 - **In Kubernetes:** a Service named `coop` sets `COOP_PORT` to a `tcp://` address, so start the relay with `--port 7667` (which wins over `COOP_PORT`), or set `enableServiceLinks: false` for the pod.
 
 ### Backup

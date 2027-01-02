@@ -4221,3 +4221,31 @@ test('Java: var between the parentheses of a try has the type of its value', asy
   ]) assert.deepEqual(await use(code), [], code);
   assert.deepEqual(await use('try (var ledger = Ledger.open()) { ledger.total(); }', 'due', 'owed'), []);
 });
+
+test('Python: what a name is can be asked first with match, or with type', async (t) => {
+  const order = 'class Order:\n    def total(self) -> int:\n        return 1\n\n\nclass Rush(Order):\n    def total(self) -> int:\n        return 2\n\n\nclass Bill:\n    def total(self) -> int:\n        return 3\n';
+  const files = { 'shop/__init__.py': '', 'shop/order.py': order };
+  const use = (body) => told(t, files, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/report.py', `from shop.order import Bill, Order, Rush\n\n\ndef show(order: Order, other: object):\n${body.split('\n').map((line) => `    ${line}`).join('\n')}\n`);
+  // As today.
+  assert.deepEqual(await use('return order.total()'), ['Order.total']);
+  assert.deepEqual(await use('if isinstance(order, Rush):\n    return order.total()'), []);
+
+  for (const pattern of ['Rush()', 'Rush() as rush', 'Bill() | Rush()', 'Rush(fee=fee)']) {
+    assert.deepEqual(await use(`match order:\n    case ${pattern}:\n        return order.total()`), [], pattern);
+  }
+  assert.deepEqual(await use('if type(order) is Rush:\n    return order.total()'), []);
+  assert.deepEqual(await use('return order.total() if type(order) == Rush else 0'), []);
+
+  // Nothing here asks what `order` is.
+  for (const body of [
+    'match order:\n    case 1:\n        return 0\n    case _:\n        return order.total()',
+    'match order:\n    case [Rush()]:\n        return order.total()',
+    'match order:\n    case {"k": Rush()}:\n        return order.total()',
+    'match order, other:\n    case _, Rush():\n        return order.total()',
+    'match other:\n    case Rush():\n        return order.total()',
+    'if type(order) is not Rush == True:\n    return order.total()',
+    'print(type(order).__name__)\nreturn order.total()',
+  ]) {
+    assert.deepEqual(await use(body), ['Order.total'], body);
+  }
+});
