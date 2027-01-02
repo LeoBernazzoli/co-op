@@ -314,3 +314,45 @@ test('coop plan says whose checkout a plan is from, when one person has two', as
   assert.doesNotMatch(one, /Round the total/);
   assert.match(await plan('cara:feat/cara'), /^cara's plan, .*Print the cart/m);
 });
+
+test('maya goes on with her branch in another clone: what the first one has committed is not stopped for, nor built on', posix, async (t) => {
+  const { maya1, maya2, bob } = await setup(t, { maya1: 'maya', maya2: 'maya', bob: 'bob' });
+  await maya1.hook('SessionStart');
+  await change(maya1, CART, 'five()', 'five(1)');
+  await git(maya1.clone, 'commit', '-qam', 'five has a number');
+  await git(maya2.clone, 'fetch', '-q', maya1.clone, 'feat/maya1');
+  await git(maya2.clone, 'checkout', '-q', '-B', 'feat/maya1', 'FETCH_HEAD');
+  for (const dev of [maya1, maya2, bob]) await dev.hook('SessionStart');
+  await board(bob, 2);
+  const commit = async (text) => {
+    writeFileSync(join(maya2.clone, CART), text);
+    await git(maya2.clone, 'commit', '-qam', 'and another');
+    await maya2.hook('PostToolUse', { tool: 'Bash' });
+    const head = (await git(maya2.clone, 'rev-parse', 'HEAD')).slice(0, 12);
+    await waitFor(async () => (await bob.who()).peers.some((peer) => peer.commits?.[0] === head), { timeoutMs: 20_000, what: 'her next commit' });
+  };
+
+  // At the same commit the two are one.
+  const shown = await bob.coop('show', CART, '--from', 'maya');
+  assert.match(shown.stdout, /five\(1\)/, shown.stderr);
+
+  await commit(FILES[CART]);
+  assert.equal(await stopped(bob, CART, 'five()', 'five(7)'), '', 'her branch leaves that line alone by now');
+  const none = await bob.coop('adopt', '--all', '--from', 'maya');
+  assert.match(none.stderr, /maya has no unmerged change that can be taken/, none.stdout);
+  assert.equal(readFileSync(join(bob.clone, CART), 'utf8'), FILES[CART]);
+
+  await commit(FILES[CART].replace('five()', 'five(3)'));
+  const stop = await stopped(bob, CART, 'five()', 'five(7)');
+  assert.match(stop, /five\(3\)/);
+  assert.doesNotMatch(stop, /five\(1\)/);
+
+  // What the first clone has on its disk alone is in no commit of the other one.
+  await change(maya1, 'src/other.ts', '1', '2');
+  await sees(bob, 'feat/maya1', 'src/other.ts');
+  assert.match(await stopped(bob, 'src/other.ts', '1', '3'), /x = 2/);
+  await maya1.coop('stop');
+  await board(bob, 1);
+  await runIt(bob, stop);
+  assert.match(readFileSync(join(bob.clone, CART), 'utf8'), /five\(3\)/);
+});

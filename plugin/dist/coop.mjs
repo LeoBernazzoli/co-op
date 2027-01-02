@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+551a582f19" : "dev";
+var BUILD = true ? "2.0.9+7f91e2d66a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6747,7 +6747,7 @@ ${state2}`;
     return peer?.as && on.branch ? `${peer.user}:${on.branch}` : fromName(peer ?? on);
   };
   const checkoutFrom = (from, path) => {
-    const changed = (peer) => peer.lights.some((light) => light.kind === "edit" && (!path || light.path === path));
+    const changed = (peer) => changesOf(peer).some((light) => light.kind === "edit" && (!path || light.path === path));
     const named3 = from ? called(from) : [...peers.values()].filter(changed);
     if (named3.length === 0) return from ? nobodyCalled(from) : `no teammate has unmerged changes to ${path}`;
     const forms = (those) => [...new Set(those.map((peer) => shellName(fromName(peer))))].sort();
@@ -6757,7 +6757,7 @@ ${state2}`;
       const have = `${ready[0]?.user} has ${ready.length} checkouts with unmerged changes${path ? ` to ${path}` : ""}`;
       return forms(ready).length > 1 ? `${have}; say which: --from ${forms(ready).join(" | ")}` : `${have} on a branch called ${ready[0]?.branch}, and coop cannot tell them apart: ask them to rename the branch of one`;
     }
-    return [...named3].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(b.online) - Number(a.online))[0];
+    return [...named3].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(isPassed(a)) - Number(isPassed(b)) || Number(b.online) - Number(a.online))[0];
   };
   const forgetEnded = () => {
     if (own.rebasing) return;
@@ -7348,9 +7348,17 @@ ${state2}`;
     return await trackedAs(repo.root, onDisk) ?? (known.includes(onDisk) ? onDisk : known[0]);
   };
   const isHere = (light) => light.commit !== void 0 && (ownCommits.commits.includes(light.commit) || made.commits.has(light.commit) || mainCommits.commits.has(light.commit));
+  const isPassed = (peer) => {
+    const ahead = (one) => {
+      const at = one.commits?.indexOf(peer.commits?.[0] ?? "") ?? -1;
+      return at > 0 || at === 0 && one.clientId < peer.clientId;
+    };
+    return [...peers.values()].some((one) => one.branch === peer.branch && one.online && one.code && ahead(one)) && !stack.adopted(own.branch).some((item) => item.from === peer.clientId);
+  };
+  const changesOf = (peer) => isPassed(peer) ? peer.lights.filter((light) => !light.commit) : peer.lights;
   const unmerged2 = () => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
   const hitsOf = (path, now, s) => {
-    const hits = hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id));
+    const hits = hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && !(hit.light.commit && isPassed(hit.peer)) && hit.light.by !== planner(s.id));
     const mine = hits.length ? readOwn(path) : { text: "" };
     const unread = ({ peer }) => "error" in mine || Buffer.byteLength(mine.text ?? "") > LIMITS.maxCodeBytes || NEVER_SENT.test(theirVersions.get(`${peer.clientId}|${path}`)?.reply.error ?? "");
     return hits.map((hit) => unread(hit) ? { ...hit, peer: { ...hit.peer, code: false } } : hit);
@@ -7362,7 +7370,7 @@ ${state2}`;
     const hits = [];
     const taken2 = new Set(stack.adopted(own.branch).flatMap((item) => within(item.path).map((on) => `${on.clientId}|${item.path}`)));
     for (const peer of peers.values()) {
-      for (const light of peer.lights) {
+      for (const light of changesOf(peer)) {
         if (light.kind !== "edit" || light.path === path || isHere(light) || taken2.has(`${peer.clientId}|${light.path}`)) continue;
         const theirs = (light.symbols ?? []).filter((name) => name !== TOP_LEVEL);
         for (const relation of relations) {
@@ -7938,7 +7946,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       const light = peer.lights.find((l) => l.kind === "edit" && l.path === path);
-      if (light) found.push({ peer, light });
+      if (light && !(light.commit && isPassed(peer))) found.push({ peer, light });
     }
     found.sort((a, b) => b.light.touchedAt - a.light.touchedAt);
     return found.length <= max ? found : onTurn(path, found);
@@ -8490,7 +8498,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const gone = new Set(ownGone);
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
-      for (const light of peer.lights) {
+      for (const light of changesOf(peer)) {
         if (light.kind !== "edit" || light.path === edit?.path) continue;
         sources.add(light.path);
         if (theirVersions.get(`${peer.clientId}|${light.path}`)?.reply.status === "deleted") gone.add(light.path);
@@ -8659,7 +8667,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
       if (apart && (!mine.size || isAtWork(peer))) continue;
-      for (const light of peer.lights) {
+      for (const light of changesOf(peer)) {
         if (light.kind !== "edit" || apart && !graph2?.isSupported(light.path) || settled(peer, light)) continue;
         files.push({ peer, light, apart, rank: (apart ? 3 : 0) + (matters(light.path) ? 0 : mayUse(light.path) ? 1 : 2) });
       }
@@ -8758,7 +8766,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const graph2 = code;
     if (!graph2 || !path.endsWith(".go")) return [];
     const near = [...peers.values()].flatMap(
-      (peer) => peer.online && peer.code ? peer.lights.filter((light) => light.kind === "edit" && light.path !== path && light.path.endsWith(".go") && packageFolder(light.path) === packageFolder(path) && light.touchedAt <= since && !unsafeToWrite(light.path)).map((light) => ({ peer, light })) : []
+      (peer) => peer.online && peer.code ? changesOf(peer).filter((light) => light.kind === "edit" && light.path !== path && light.path.endsWith(".go") && packageFolder(light.path) === packageFolder(path) && light.touchedAt <= since && !unsafeToWrite(light.path)).map((light) => ({ peer, light })) : []
     );
     if (!near.length) return [];
     const look2 = async () => {
