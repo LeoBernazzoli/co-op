@@ -463,6 +463,12 @@ export async function fetchMain(root: string): Promise<string> {
   return remote === 'origin' ? 'git fetch' : `git fetch ${remote}`;
 }
 
+/** The command that brings the commit of main a teammate's branch starts from: in a shallow clone a plain fetch brings only what came after the clone. */
+export async function fetchStart(root: string): Promise<string> {
+  const fetch = await fetchMain(root);
+  return (await tryGit(root, ['rev-parse', '--is-shallow-repository']))?.trim() === 'true' ? fetch.replace('fetch', 'fetch --unshallow') : fetch;
+}
+
 /** What `coop status` says of a checkout of a fork, whose daemon is on the board `key`; null when there is nothing to say. */
 export async function forkNote(root: string, key: string | null): Promise<string | null> {
   const [origin, upstream, project] = await Promise.all([remoteKey(root, 'origin'), remoteKey(root, 'upstream'), projectOf(root)]);
@@ -619,6 +625,8 @@ export const mainRef = async (root: string): Promise<string | null> => (await tr
 
 /** How long the paths on one command line may be together: Windows takes 32,767 characters for all of it. */
 const MAX_PATHS_LENGTH = 24_000;
+/** Not a name that git would not know again as an argument: one that is not UTF-8, or that git on macOS composes. */
+const staysItself = (name: string): boolean => !name.includes('\uFFFD') && name === name.normalize('NFC');
 /** `args` in as few parts as command lines hold. */
 function commandLines(args: string[]): string[][] {
   const lines: string[][] = [];
@@ -642,8 +650,7 @@ function commandLines(args: string[]): string[][] {
  */
 export async function changedFiles(root: string, base: string, among: string[] = []): Promise<{ files: string[]; gone: string[]; added: string[] } | null> {
   const names = among.join(' ');
-  // Not a name that git would not know again: one that is not UTF-8, or that git on macOS composes when it is an argument.
-  const paths = names.length > MAX_PATHS_LENGTH || names.includes('\uFFFD') || names !== names.normalize('NFC') ? [] : among;
+  const paths = names.length > MAX_PATHS_LENGTH || !staysItself(names) ? [] : among;
   const list = (...count: string[]) => tryGit(root, ['--literal-pathspecs', 'diff', '--raw', '--no-abbrev', ...count, '--no-renames', '-z', base, '--', ...paths]);
   const counts = await list('--numstat');
   // One file that git cannot read (no permission, a filter that is not installed) fails the count of all: listed without it.
@@ -698,22 +705,23 @@ export async function isIgnored(root: string, path: string): Promise<boolean | n
   return code === 0 ? true : code === 1 ? false : null;
 }
 
-let unmerged: Promise<string[]> | null = null;
-/** Whether a merge, rebase or cherry-pick left conflicts in `path` that are not resolved yet, by git's index: read once for all who ask before it is (#327). */
-export async function isUnmerged(root: string, path: string): Promise<boolean> {
-  unmerged ??= new Promise(setImmediate).then(() => {
-    unmerged = null;
-    return tryGit(root, ['ls-files', '--unmerged', '-z']).then(splitNul);
-  });
-  return (await unmerged).some((line) => line.slice(line.indexOf('\t') + 1) === path);
+/**
+ * What git's index says of those of `paths` that it has. `hidden`: git is told not to look at them on disk, by a sparse checkout that keeps them away
+ * or by hand (`git update-index --skip-worktree`, `--assume-unchanged`). `unmerged`: a merge, rebase or cherry-pick left conflicts in them that are not resolved yet. Null when git does not answer.
+ */
+async function indexFlags(root: string, paths: string[]): Promise<{ hidden: string[]; unmerged: string[] } | null> {
+  const asked = new Set(paths);
+  const ask = (part: string[]) => tryGit(root, ['--literal-pathspecs', 'ls-files', '-v', '--stage', '-z', '--', ...(part.every(staysItself) ? part : [])]);
+  const listed = await Promise.all(commandLines([...asked]).map(ask));
+  if (listed.includes(null)) return null;
+  const lines = listed.flatMap(splitNul).map((line) => ({ line, path: line.slice(line.indexOf('\t') + 1) })).filter(({ path }) => asked.has(path));
+  const those = (flag: RegExp) => lines.filter(({ line }) => flag.test(line)).map(({ path }) => path);
+  return { hidden: those(/^[Sa-z] /), unmerged: those(/^\S+ \d+ \w+ [1-3]\t/) };
 }
-
-/** Of files that are not on disk, those a sparse checkout keeps away: they are not deleted. Null when git does not answer. */
-export async function hiddenFiles(root: string, missing: string[]): Promise<string[] | null> {
-  if (!missing.length) return [];
-  const listed = await tryGit(root, ['--literal-pathspecs', 'ls-files', '-t', '-z', '--', ...missing]);
-  return listed === null ? null : splitNul(listed).filter((line) => line.startsWith('S ')).map((line) => line.slice(2));
-}
+const flagsOf = askTogether(indexFlags);
+export const isUnmerged = async (root: string, path: string): Promise<boolean> => (await flagsOf(root, path))?.unmerged.includes(path) ?? false;
+export const isHidden = async (root: string, path: string): Promise<boolean | null> => (await flagsOf(root, path))?.hidden.includes(path) ?? null;
+export const hiddenFiles = async (root: string, paths: string[]): Promise<string[] | null> => (await indexFlags(root, paths))?.hidden ?? null;
 
 /** Whether the rules of this checkout's sparse checkout leave `path` out, also one that git does not have yet: `git add` would refuse it. An older git (before 2.41) cannot say: false. */
 export async function outsideSparse(root: string, path: string): Promise<boolean> {

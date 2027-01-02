@@ -469,6 +469,19 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   const unsure = new Set<string>();
   /** What `import * as api` brings: followed as `const api = require('./api')` is, where nothing else in the file has the name. */
   const stars = new Set<ImportInfo>();
+  /** The modules of `import('./a').then(...)` that no other import of the file names: only the names read on them are an import. */
+  const modules: ImportInfo[] = [];
+  /** The whole module that `import('./a')` gives, as `import * as a` binds it. */
+  const moduleOf = (from: string): ImportInfo => {
+    const local = `import ${from}`;
+    let item = byName.get(local);
+    if (!item) {
+      item = { local, imported: '*', from };
+      byName.set(local, item);
+      modules.push(item);
+    }
+    return item;
+  };
   /** What `spared` gave, by its node: the expression around it comes first. */
   const without = new Set<number>();
   /** How deep the outermost node around is that may not run. */
@@ -606,6 +619,16 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
           } else if (slots.includes(0)) elements.set(arrow.id, element);
         }
       }
+      // `import('./a').then((m) => m.f)`: the callback is called with the module, as `const { f } = await import('./a')` is.
+      const then = (args?.namedChildren ?? []).find((child) => child && child.type !== 'comment');
+      const from = method === 'then' ? literalImport(callee?.childForFieldName('object')) : null;
+      if (from && /^(arrow_function|function_expression)$/.test(then?.type ?? '')) {
+        const whole = moduleOf(from);
+        const parameter = then!.childForFieldName('parameter');
+        const first = then!.childForFieldName('parameters')?.namedChildren.find((child) => child && child.type !== 'comment');
+        if (parameter) elements.set(then!.id, { item: whole, array: false });
+        else if (first) elements.set(first.id, { item: whole, array: false });
+      }
       const known = args?.namedChildren.filter(valueOf);
       const check = (callee?.childForFieldName('property') ?? callee)?.text ?? '';
       if (known?.length && check !== 'isArray' && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known.forEach(narrow);
@@ -644,9 +667,10 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   }
   for (const { local } of stars) if (bound.has(local)) unsure.add(local);
   const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
-  for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), (item.spared = item.members);
-  for (const { local, from, fields } of imports.filter((item) => item.imported === '*' && !unsure.has(item.local))) {
-    for (const name of new Set(fields)) if (!unsure.has(`${local}.${name}`)) imports.push({ local, imported: name, from });
+  for (const item of supplied.size ? [...imports, ...modules] : []) if (supplied.has(item.from)) unsure.add(item.local), (item.spared = item.members);
+  for (const { local, from, fields } of [...imports, ...modules].filter((item) => item.imported === '*' && !unsure.has(item.local))) {
+    // No identifier has a space: what a `require()` or `import()` of the whole module is called stays apart from its names.
+    for (const name of new Set(fields)) if (!unsure.has(`${local}.${name}`)) imports.push({ local: local.includes(' ') ? `import ${from} ${name}` : local, imported: name, from });
   }
   return direct;
 }
@@ -677,6 +701,15 @@ function inType(node: Node): boolean {
   return false;
 }
 const isChained = (node: Node): boolean => node.children.some((child) => child?.type === '?.' || child?.type === 'optional_chain');
+
+/** The module of `import('./a')` with a literal path and nothing else: the object of a `.then`. */
+function literalImport(node: Node | null | undefined): string | null {
+  if (node?.type !== 'call_expression' || node.childForFieldName('function')?.type !== 'import') return null;
+  const parts = (node.childForFieldName('arguments')?.namedChildren ?? []).filter((child) => child && child.type !== 'comment');
+  const [argument, more] = parts;
+  if (argument?.type !== 'string' || more) return null;
+  return (argument.namedChildren.find((child) => child?.type === 'string_fragment')?.text ?? argument.text.slice(1, -1)) || null;
+}
 const SPARES = new Set(['call_expression', 'member_expression', 'subscript_expression', 'binary_expression', 'ternary_expression', 'unary_expression', 'parenthesized_expression', 'assignment_expression']);
 
 /** Whether what runs hangs on the answer of this call: a check may have any name. */
@@ -860,8 +893,8 @@ export function pythonMembers(definition: Node): Set<string> | null {
   return names && new Set([...[...names].map((name) => name.replace('()', '')), ...[...definition.text.matchAll(/\bself\.([\p{L}\p{N}_]+)/gu)].map(([, name]) => `${name}?`)]);
 }
 
-/** The parameters of a function; null when `*args` or `**kwargs` take what is given, or part of them cannot be read. */
-export function pythonSignature(definition: Node): Signature | null {
+/** The parameters of a function, of a method without `self`; null when `*args` or `**kwargs` take what is given, or part of them cannot be read. */
+export function pythonSignature(definition: Node, isMethod = false): Signature | null {
   const args: NonNullable<Signature['args']> = [];
   let by: 'name' | undefined;
   for (const param of children(definition.childForFieldName('parameters'))) {
@@ -871,7 +904,24 @@ export function pythonSignature(definition: Node): Signature | null {
     else if (name?.type !== 'identifier') return null;
     else args.push({ name: name.text, needed: !param.childForFieldName('value'), ...(by && { by }) });
   }
+  if (isMethod) args.shift();
   return { params: args.filter((arg) => arg.needed && arg.by !== 'name').map((arg) => arg.name), props: null, args };
+}
+
+/** What a call of a class asks for: what its own `__init__` takes. Null when a base gives it that, or something else may take the call. */
+export function pythonConstructor(definition: Node): Signature | null {
+  const bases = children(definition.childForFieldName('superclasses'));
+  // `Status(1)` looks a member up, and a metaclass may answer the call itself.
+  if (bases.some((base) => /(Enum|Flag)$/.test(base.text) || (base.type === 'keyword_argument' && !/=\s*(abc\.)?ABCMeta$/.test(base.text)))) return null;
+  const made: Node[] = [];
+  for (const statement of children(definition.childForFieldName('body'))) {
+    const method = statement.type === 'function_definition' ? statement.childForFieldName('name')?.text : undefined;
+    if (method === '__init__') made.push(statement);
+    // Not the one that a docstring shows.
+    else if (method ? method === '__new__' : statement.type !== 'class_definition' && statement.firstNamedChild?.type !== 'string' && /\bdef\s+__(init|new)__|\b__(init|new)__\s*=/.test(statement.text)) return null;
+  }
+  if (made.length === 1) return pythonSignature(made[0]!, true);
+  return made.length || bases.length ? null : { params: [], props: null, args: [] };
 }
 
 /** An import itself (`name`), a value of an imported class (`one`), or a collection of such values (`many`). */

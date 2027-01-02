@@ -4406,6 +4406,17 @@ function importedFields(root, imports) {
   const returns = [];
   const unsure = /* @__PURE__ */ new Set();
   const stars = /* @__PURE__ */ new Set();
+  const modules = [];
+  const moduleOf = (from) => {
+    const local = `import ${from}`;
+    let item = byName.get(local);
+    if (!item) {
+      item = { local, imported: "*", from };
+      byName.set(local, item);
+      modules.push(item);
+    }
+    return item;
+  };
   const without = /* @__PURE__ */ new Set();
   let maybe = 0;
   let filled = false;
@@ -4533,6 +4544,15 @@ function importedFields(root, imports) {
           } else if (slots.includes(0)) elements.set(arrow.id, element);
         }
       }
+      const then = (args2?.namedChildren ?? []).find((child) => child && child.type !== "comment");
+      const from = method === "then" ? literalImport(callee?.childForFieldName("object")) : null;
+      if (from && /^(arrow_function|function_expression)$/.test(then?.type ?? "")) {
+        const whole = moduleOf(from);
+        const parameter = then.childForFieldName("parameter");
+        const first = then.childForFieldName("parameters")?.namedChildren.find((child) => child && child.type !== "comment");
+        if (parameter) elements.set(then.id, { item: whole, array: false });
+        else if (first) elements.set(first.id, { item: whole, array: false });
+      }
       const known2 = args2?.namedChildren.filter(valueOf);
       const check = (callee?.childForFieldName("property") ?? callee)?.text ?? "";
       if (known2?.length && check !== "isArray" && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known2.forEach(narrow);
@@ -4570,9 +4590,9 @@ function importedFields(root, imports) {
   }
   for (const { local } of stars) if (bound.has(local)) unsure.add(local);
   const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
-  for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), item.spared = item.members;
-  for (const { local, from, fields } of imports.filter((item) => item.imported === "*" && !unsure.has(item.local))) {
-    for (const name2 of new Set(fields)) if (!unsure.has(`${local}.${name2}`)) imports.push({ local, imported: name2, from });
+  for (const item of supplied.size ? [...imports, ...modules] : []) if (supplied.has(item.from)) unsure.add(item.local), item.spared = item.members;
+  for (const { local, from, fields } of [...imports, ...modules].filter((item) => item.imported === "*" && !unsure.has(item.local))) {
+    for (const name2 of new Set(fields)) if (!unsure.has(`${local}.${name2}`)) imports.push({ local: local.includes(" ") ? `import ${from} ${name2}` : local, imported: name2, from });
   }
   return direct;
 }
@@ -4597,6 +4617,13 @@ function inType(node) {
   return false;
 }
 var isChained = (node) => node.children.some((child) => child?.type === "?." || child?.type === "optional_chain");
+function literalImport(node) {
+  if (node?.type !== "call_expression" || node.childForFieldName("function")?.type !== "import") return null;
+  const parts2 = (node.childForFieldName("arguments")?.namedChildren ?? []).filter((child) => child && child.type !== "comment");
+  const [argument, more] = parts2;
+  if (argument?.type !== "string" || more) return null;
+  return (argument.namedChildren.find((child) => child?.type === "string_fragment")?.text ?? argument.text.slice(1, -1)) || null;
+}
 var SPARES = /* @__PURE__ */ new Set(["call_expression", "member_expression", "subscript_expression", "binary_expression", "ternary_expression", "unary_expression", "parenthesized_expression", "assignment_expression"]);
 var decides = (node) => {
   const up = node.parent;
@@ -4733,7 +4760,7 @@ function pythonMembers(definition) {
   const names = pythonFields(definition, [], false, false, true);
   return names && /* @__PURE__ */ new Set([...[...names].map((name2) => name2.replace("()", "")), ...[...definition.text.matchAll(/\bself\.([\p{L}\p{N}_]+)/gu)].map(([, name2]) => `${name2}?`)]);
 }
-function pythonSignature(definition) {
+function pythonSignature(definition, isMethod = false) {
   const args2 = [];
   let by;
   for (const param of children(definition.childForFieldName("parameters"))) {
@@ -4743,7 +4770,20 @@ function pythonSignature(definition) {
     else if (name2?.type !== "identifier") return null;
     else args2.push({ name: name2.text, needed: !param.childForFieldName("value"), ...by && { by } });
   }
+  if (isMethod) args2.shift();
   return { params: args2.filter((arg) => arg.needed && arg.by !== "name").map((arg) => arg.name), props: null, args: args2 };
+}
+function pythonConstructor(definition) {
+  const bases = children(definition.childForFieldName("superclasses"));
+  if (bases.some((base) => /(Enum|Flag)$/.test(base.text) || base.type === "keyword_argument" && !/=\s*(abc\.)?ABCMeta$/.test(base.text))) return null;
+  const made = [];
+  for (const statement of children(definition.childForFieldName("body"))) {
+    const method = statement.type === "function_definition" ? statement.childForFieldName("name")?.text : void 0;
+    if (method === "__init__") made.push(statement);
+    else if (method ? method === "__new__" : statement.type !== "class_definition" && statement.firstNamedChild?.type !== "string" && /\bdef\s+__(init|new)__|\b__(init|new)__\s*=/.test(statement.text)) return null;
+  }
+  if (made.length === 1) return pythonSignature(made[0], true);
+  return made.length || bases.length ? null : { params: [], props: null, args: [] };
 }
 var PYTHON_SCOPES = /* @__PURE__ */ new Set(["function_definition", "class_definition", "lambda", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"]);
 var PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|Sequence|Iterable|Iterator|Collection)$/;
@@ -5019,6 +5059,18 @@ function goType(text) {
   const found = one ?? many ?? channel;
   return found && { of: found[1] ?? "", name: found[2], many: !one, ...channel && { channel: true } };
 }
+function parametersOf(list) {
+  const all = named(list).map((parameter) => ({ parameter, names: field(parameter, "name").map((name2) => name2.text) }));
+  if (!all.some(({ names }) => names.length)) return all;
+  let first = [];
+  return all.flatMap(({ parameter, names }) => {
+    const type = names.length ? null : parameter.childForFieldName("type");
+    if (type?.type === "type_identifier") return first.push(type.text), [];
+    names.unshift(...first);
+    first = [];
+    return [{ parameter, names }];
+  });
+}
 var MAX_STEPS = 6;
 function extractGo(root, check) {
   const info2 = { ...emptyInfo(), open: [] };
@@ -5117,10 +5169,10 @@ function extractGo(root, check) {
   };
   const bindParameters = (list) => {
     if (list?.type !== "parameter_list") return;
-    for (const parameter of named(list)) {
+    for (const { parameter, names } of parametersOf(list)) {
       const type = parameter.childForFieldName("type")?.text;
       const value = typed(parameter.type === "variadic_parameter_declaration" ? `[]${type}` : type);
-      for (const name2 of field(parameter, "name")) bind(name2.text, value);
+      for (const name2 of names) bind(name2, value);
     }
   };
   const bindTypeParameters = (node) => {
@@ -5213,6 +5265,9 @@ function extractGo(root, check) {
           bindTypeParameters(node);
           for (const part of [node.childForFieldName("type_parameters"), node.childForFieldName("type")]) if (part) visit(part);
         });
+      case "parameter_list":
+        for (const { parameter } of parametersOf(node)) visit(parameter);
+        return;
       case "parameter_declaration":
       case "variadic_parameter_declaration":
       case "type_parameter_declaration": {
@@ -5303,13 +5358,12 @@ function extractGo(root, check) {
   };
   const result = (node) => {
     const given = node.childForFieldName("result");
-    return own(node, given?.type === "parameter_list" ? named(given)[0]?.childForFieldName("type")?.text : given?.text);
+    return own(node, given?.type === "parameter_list" ? parametersOf(given)[0]?.parameter.childForFieldName("type")?.text : given?.text);
   };
   const asks = (node) => {
     const params = [];
-    for (const parameter of named(node.childForFieldName("parameters"))) {
+    for (const { parameter, names } of parametersOf(node.childForFieldName("parameters"))) {
       if (parameter.type !== "parameter_declaration") return { params, props: null, max: Infinity };
-      const names = field(parameter, "name").map((name2) => name2.text);
       for (const name2 of names.length ? names : ["_"]) params.push(name2 === "_" ? `argument ${params.length + 1}` : name2);
     }
     return { params, props: null, max: params.length };
@@ -7177,6 +7231,16 @@ function pythonTargets(assignment) {
   for (let node = assignment; node?.type === "assignment"; node = node.childForFieldName("right")) names.push(...targetNames(node.childForFieldName("left")));
   return names;
 }
+var IMPORT_FAILS = /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/;
+function suppressesImport(statement) {
+  return named2(statement).filter((part) => part.type === "with_clause").flatMap(named2).some((item) => {
+    const value = item.childForFieldName("value");
+    const call = value?.type === "as_pattern" ? named2(value)[0] : value;
+    if (call?.type !== "call" || !/^((contextlib\.)?suppress|(pytest\.)?raises|self\.assertRaises)$/.test(call.childForFieldName("function")?.text ?? "")) return false;
+    const given = call.childForFieldName("arguments");
+    return !!given && named2(given).some((part) => !["keyword_argument", "string", "comment"].includes(part.type) && IMPORT_FAILS.test(part.text));
+  });
+}
 function isHandled(node, known, then = false) {
   const once = (at, ask) => {
     if (!known.has(at.id)) known.set(at.id, ask());
@@ -7185,10 +7249,11 @@ function isHandled(node, known, then = false) {
   let child = node;
   for (let at = node.parent; at && at.type !== "function_definition"; child = at, at = at.parent) {
     if (then && at.type === "except_clause" && once(at, () => /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text))) return true;
+    if (at.type === "with_statement" && once(at, () => suppressesImport(at))) return true;
     if (at.type !== "try_statement" || at.childForFieldName("body")?.id !== child.id) continue;
     const goesOn = (clause) => {
       const caught = named2(clause).filter((part) => part.type !== "block" && part.type !== "comment");
-      return !caught.length || caught.some((part) => /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/.test(part.text));
+      return !caught.length || caught.some((part) => IMPORT_FAILS.test(part.text));
     };
     if (once(at, () => named2(at).some((clause) => clause.type === "except_clause" && goesOn(clause)))) return true;
   }
@@ -7275,7 +7340,7 @@ function extractPython(root, check) {
         if (owner) continue;
         const decorators = named2(statement).filter((child) => child.type === "decorator");
         if (!top || !check) bind(name2);
-        else if (kind === "class") bind(name2, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null, info2.classes && !decorators.length ? pythonMembers(node) : null);
+        else if (kind === "class") bind(name2, pythonFields(node, decorators, false, !decorators.length && isModel(node)), decorators.length ? null : pythonConstructor(node), !decorators.length && isEnum(node) ? pythonEnum(node) : null, info2.classes && !decorators.length ? pythonMembers(node) : null);
         else bind(name2, null, decorators.length ? null : pythonSignature(node));
         const body2 = node.childForFieldName("body");
         if (top && kind === "class" && body2) visit(body2, name2, true);
@@ -7306,6 +7371,7 @@ function extractPython(root, check) {
   visit(root, null, true);
   for (const name2 of [...info2.namedExports?.keys() ?? []].slice(0, above)) {
     info2.namedExports?.set(name2, null);
+    info2.signatures?.delete(name2);
     info2.enums?.delete(name2);
     info2.classes?.delete(name2);
   }

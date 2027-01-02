@@ -13,7 +13,7 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
 import { Language, Parser, type Node, type Tree } from 'web-tree-sitter';
-import { classMembers, commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, objectKeys, pythonEnum, pythonFields, pythonMembers, pythonSignature, repeated, signatures } from './fields.ts';
+import { classMembers, commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, objectKeys, pythonConstructor, pythonEnum, pythonFields, pythonMembers, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
@@ -891,7 +891,21 @@ function pythonTargets(assignment: Node): string[] {
   return names;
 }
 
-/** Whether an import is in a `try` that goes on without it: `except ImportError:`. With `then`, also whether it is what is done instead. `known`: what each clause and `try` said, asked once for all the imports in it. */
+/** The exceptions that catch an import that fails. */
+const IMPORT_FAILS = /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/;
+
+/** Whether a `with` goes on when an import in it fails, or wants it to: `suppress(ImportError)`, `pytest.raises(ImportError)`. */
+function suppressesImport(statement: Node): boolean {
+  return named(statement).filter((part) => part.type === 'with_clause').flatMap(named).some((item) => {
+    const value = item.childForFieldName('value');
+    const call = value?.type === 'as_pattern' ? named(value)[0] : value;
+    if (call?.type !== 'call' || !/^((contextlib\.)?suppress|(pytest\.)?raises|self\.assertRaises)$/.test(call.childForFieldName('function')?.text ?? '')) return false;
+    const given = call.childForFieldName('arguments');
+    return !!given && named(given).some((part) => !['keyword_argument', 'string', 'comment'].includes(part.type) && IMPORT_FAILS.test(part.text));
+  });
+}
+
+/** Whether an import is in a `try` that goes on without it (`except ImportError:`), or in such a `with`. With `then`, also whether it is what is done instead. `known`: what each clause and `try` said, asked once for all the imports in it. */
 function isHandled(node: Node, known: Map<number, boolean>, then = false): boolean {
   const once = (at: Node, ask: () => boolean): boolean => {
     if (!known.has(at.id)) known.set(at.id, ask());
@@ -900,10 +914,11 @@ function isHandled(node: Node, known: Map<number, boolean>, then = false): boole
   let child = node;
   for (let at = node.parent; at && at.type !== 'function_definition'; child = at, at = at.parent) {
     if (then && at.type === 'except_clause' && once(at, () => /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text))) return true;
+    if (at.type === 'with_statement' && once(at, () => suppressesImport(at))) return true;
     if (at.type !== 'try_statement' || at.childForFieldName('body')?.id !== child.id) continue;
     const goesOn = (clause: Node): boolean => {
       const caught = named(clause).filter((part) => part.type !== 'block' && part.type !== 'comment');
-      return !caught.length || caught.some((part) => /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/.test(part.text));
+      return !caught.length || caught.some((part) => IMPORT_FAILS.test(part.text));
     };
     if (once(at, () => named(at).some((clause) => clause.type === 'except_clause' && goesOn(clause)))) return true;
   }
@@ -1006,7 +1021,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
         if (owner) continue;
         const decorators = named(statement).filter((child) => child.type === 'decorator');
         if (!top || !check) bind(name);
-        else if (kind === 'class') bind(name, pythonFields(node, decorators, false, !decorators.length && isModel(node)), null, !decorators.length && isEnum(node) ? pythonEnum(node) : null, info.classes && !decorators.length ? pythonMembers(node) : null);
+        else if (kind === 'class') bind(name, pythonFields(node, decorators, false, !decorators.length && isModel(node)), decorators.length ? null : pythonConstructor(node), !decorators.length && isEnum(node) ? pythonEnum(node) : null, info.classes && !decorators.length ? pythonMembers(node) : null);
         else bind(name, null, decorators.length ? null : pythonSignature(node));
         const body = node.childForFieldName('body');
         if (top && kind === 'class' && body) visit(body, name, true);
@@ -1039,6 +1054,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
   // Each class among them may be one that it brings.
   for (const name of [...(info.namedExports?.keys() ?? [])].slice(0, above)) {
     info.namedExports?.set(name, null);
+    info.signatures?.delete(name);
     info.enums?.delete(name);
     info.classes?.delete(name);
   }

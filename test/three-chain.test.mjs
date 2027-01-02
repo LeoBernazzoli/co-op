@@ -169,7 +169,8 @@ test('an agent held at its end for a file that did not fit, that took their vers
   assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).code, 1);
   assert.doesNotMatch(await ends(), HELD, 'nor for who could not take it');
 
-  await w.write(alice, LIST, third('thirdOfBob'));
+  // As she took it: the file leaves the board, so there is nothing for bob to see.
+  writeFileSync(join(alice.clone, LIST), third('thirdOfBob'));
   await w.adopt(alice, '--all', '--from', 'bob');
   await w.write(alice, LIST, third('thirdOfBob2_alice'));
   assert.doesNotMatch(await ends(), HELD, 'it fits');

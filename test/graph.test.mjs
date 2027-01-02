@@ -596,7 +596,8 @@ def again(a, b): pass
   assert.deepEqual(shape('Plain'), ['x']);
   for (const name of ['Early', 'Child', 'Decorated', 'Dynamic', 'Made', 'Compat', 'Bare', 'Branch', 'Either', 'Twice']) assert.equal(shape(name), null, name);
   const args = [{ name: 'loan', needed: true, by: 'place' }, { name: 'item', needed: true, by: 'place' }, { name: 'today', needed: false }, { name: 'note', needed: true, by: 'name' }];
-  assert.deepEqual([...api.signatures], [['fee', { params: ['loan', 'item'], props: null, args }], ['load', { params: ['path'], props: null, args: [{ name: 'path', needed: true }] }]]);
+  assert.deepEqual([...api.signatures].filter(([name]) => /^[A-Z]/.test(name)).map(([name, { params }]) => [name, ...params]), [['Plain'], ['Dynamic'], ['Made', 'x'], ['Bare'], ['Branch']]);
+  assert.deepEqual([...api.signatures].filter(([name]) => !/^[A-Z]/.test(name)), [['fee', { params: ['loan', 'item'], props: null, args }], ['load', { params: ['path'], props: null, args: [{ name: 'path', needed: true }] }]]);
 });
 
 test('Python: fields are tied to values of an imported class, calls to an imported function (#107)', () => {
@@ -677,8 +678,29 @@ test('Python: a call is held against the changed parameters by position and by n
     ['order, urgent=False', '@click.command()\ndef place(order): pass\n', 'place(1, urgent=True)'],
     ['order, urgent=False', '@overload\ndef place(order: int): ...\n@overload\ndef place(order: str): ...\ndef place(order, rush=False): pass\n', 'place(1, urgent=True)'],
     ['order, urgent=False', 'def place(order): pass\nplace = wrap(place)\n', 'place(1, urgent=True)'],
-    // A class is called through what its bases, metaclass and decorators make of it.
-    ['class place:\n    def __init__(self, order, urgent): pass\n', 'class place:\n    def __init__(self, order, rush): pass\n', 'place(1, urgent=True)'],
+    // A class, by the `__init__` of its own; one without it and without a base takes nothing.
+    ['class place:\n    def __init__(self, order, urgent): pass\n', 'class place:\n    def __init__(self, order, rush): pass\n', 'place(1, urgent=True)', 'place(urgent=)', 'place without rush'],
+    ['class place(Base):\n    def __init__(self, order): pass\n', 'class place(Base):\n    """As:\n    def __init__(self, order)"""\n    def __init__(self, order, *, rush): pass\n', 'place(1)', 'place without rush'],
+    ['class place(metaclass=ABCMeta):\n    def __init__(self, order, urgent=False): pass\n', 'class place(metaclass=ABCMeta):\n    def __init__(self, order): pass\n', 'place(1, True)', 'place(order, urgent)'],
+    ['class place:\n    rate = 1\n', 'class place:\n    def __init__(self, order): pass\n', 'place()', 'place without order'],
+    ['class place:\n    def __init__(self, order): pass\n', 'class place:\n    rate = 1\n', 'place(1)', 'place(order)'],
+    ['order', 'class place:\n    def __init__(self, order, rush): pass\n', 'place(1)', 'place without rush'],
+    ['class place:\n    def __init__(self, order): pass\n', 'class place:\n    def __init__(self, /, order, rush=False): pass\n', 'place(order=1)'],
+    // What a base, a metaclass, a decorator or other code makes of the call is not known.
+    ...[
+      'class place(Base):\n    rate = 1\n',
+      'class place(metaclass=Once):\n    def __init__(self, order, rush): pass\n',
+      'class place(str, enum.Enum):\n    def __init__(self, order, rush): pass\n',
+      '@dataclass\nclass place:\n    order: int\n    rush: bool\n',
+      'class place:\n    def __new__(cls, *given): pass\n    def __init__(self, order, rush): pass\n',
+      'class place:\n    @inject\n    def __init__(self, order, rush): pass\n',
+      'class place:\n    if FAST:\n        def __init__(self, order): pass\n    else:\n        def __init__(self, order, rush): pass\n',
+      'class place:\n    __init__ = made\n',
+      'class place:\n    def __init__(self, order, rush): pass\nplace.__init__ = made\n',
+      'class place:\n    def __init__(self, *given): pass\n',
+      'class place:\n    def __init__(*given): pass\n',
+      'class place:\n    def __init__(self, order, rush): pass\nfrom .more import *\n',
+    ].map((now) => ['class place:\n    def __init__(self, order): pass\n', now, 'place(1)']),
     // Wrong before the change too.
     ['order', 'order, rush', 'place(1, urgent=True)'],
     ['order, urgent', 'order, urgent, rush', 'place(urgent=True)'],
@@ -861,7 +883,7 @@ test('require() and import() with a literal path are imports; anything else is i
   assert.deepEqual(js.usedBy('lib/b.ts#one'), ['main.js#direct']);
   assert.deepEqual(
     extract('main.js', files['main.js'], 'imports').imports.map((i) => `${i.local}=${i.imported}@${i.from}`),
-    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a', 'import ./lib/b default=default@./lib/b'],
+    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a', 'import ./lib/a f=f@./lib/a', 'import ./lib/b default=default@./lib/b'],
   );
   for (const value of ["require('./lib/a')", "import('./lib/a')"]) {
     const info = extract('m.js', `export const f = ${value};\n`, 'exports');
@@ -1357,6 +1379,34 @@ test('Go: what a file uses, by scope and by type; silent where the syntax does n
   assert.deepEqual([...api.signatures].map(([name, { params, shape }]) => [name, shape ? [...shape.required] : params]), [['T', ['A', 'B']], ['F', ['a', 'b', 'argument 3']], ['T.M', ['x']], ['G', ['argument 1', 'argument 2']]]);
   assert.deepEqual([...api.signatures.values()].map(({ max }) => max), [undefined, Infinity, 1, 2]);
   assert.deepEqual(extract('a.go', 'package a\ntype A struct { io.Reader }\ntype B = C\ntype D C\ntype E interface { F; G() }\ntype H int\ntype I []C\n').open, ['A', 'B', 'D', 'E']);
+});
+
+test('Go: with ten names or more of one type, the first are names as well (#1069)', async (t) => {
+  const used = (code) => extract('use.go', `package shop\n\n${code}\n`, 'imports').uses.map((u) => [u.name, ...(u.steps ?? [])].join(' '));
+  for (const count of [9, 10, 40]) {
+    const all = Array.from({ length: count }, (_, i) => `a${i}`);
+    const list = all.join(', ');
+    for (const code of [
+      `func f(${list} Box) { _ = a0 }`,
+      `func f(x string, ${list} Box, more ...int) { _ = a0 }`,
+      `func f() (${list} Box) { a0 = 1; return }`,
+      `type F func(${list} Box)`,
+      `type I interface { F(${list} Box) }`,
+      `var f = func(/* of one size */ ${list} Box) { _ = a0 }`,
+      `type S struct { ${list} Box }`,
+      `var ${list} Box`,
+      `func f[${list} Box]() { var _ a0 }`,
+    ]) assert.deepEqual(used(code), ['Box'], `${count}: ${code}`);
+    assert.deepEqual(used(`func f(${list} *Box) { a0.Open() }`), ['Box', 'Box.Open'], 'the first has the type too');
+    assert.deepEqual(used(`func f(${list}) {}`), all, 'types alone are types');
+    const api = extract('a.go', `package shop\nfunc F(${list.replace('a1,', '_,')} int) (${list} *Box) { return }\n`, 'exports');
+    assert.deepEqual(api.signatures.get('F'), { params: all.with(1, 'argument 2'), props: null, max: count });
+    assert.equal(api.symbols[0].result, '*Box');
+  }
+  const files = { 'go.mod': 'module shop\n', 'stock.go': 'package shop\n\nfunc low() int { return 1 }\n' };
+  const run = (body) => told(t, files, { 'stock.go': files['stock.go'].replace('low', 'least') }, 'sum.go', `package shop\n\nfunc sum(low, b, c, d, e, f, g, h, i, j int) int { return ${body} }\n\nfunc half() int { return 2 }\n`);
+  assert.deepEqual(await run('low + j'), []);
+  assert.deepEqual(await run('low + j }\n\nfunc twice() int { return low()'), ['low']);
 });
 
 test('Go: members of values received from channels (#898)', async (t) => {
@@ -2251,7 +2301,12 @@ async function told(t, files, his, path, text, most) {
   for (const [source, uses] of graph.imports(path, text)) {
     if (his[source] === undefined) continue;
     const now = his[source] ?? '';
-    const [removed, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
+    const [gone, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
+    // As the daemon does: a file with an `export *` may have the name from there.
+    const versions = async (file) => [his[file] ?? files[file]].filter((text) => text !== undefined);
+    const isGiven = async (name) => graph.isOpen(source, now) && uses.some((item) => item.imported === name) && (await graph.gives({ path: source, name }, versions, Object.keys(his)));
+    const given = await Promise.all(gone.map(isGiven));
+    const removed = gone.filter((_, i) => !given[i]);
     const settled = (names, asks) => (/\.(java|cs|rs)$/.test(source) ? graph.settled(path, text, source, names, uses, new Map(Object.entries(his)), new Set(), asks) : names);
     said.push(...settled(removed), ...settled([...gained.keys()], gained).map((name) => `${name} without ${gained.get(name)}`));
   }
@@ -3248,12 +3303,15 @@ def f(order: Order, line: Line, mail: Mail):
   assert.deepEqual(ask(bases), []);
 });
 
-test('TypeScript: what is in a type is told also when its file has an `export *`, a name that is gone is not (#1033)', async (t) => {
+test('TypeScript: what is in a type is told also when its file has an `export *`, and a name that is gone unless it may come from there (#1033)', async (t) => {
   const shop = "export * from './base';\nexport enum Status { Paid }\nexport class Cart { total() { return 1; } }\nexport interface Line { price: number }\n";
   const use = "import { Status, Cart, Line } from './shop';\nexport const f = (cart: Cart, line: Line) => [Status.Paid, cart.total(), line.price];\nexport const line: Line = { price: 1 };\n";
-  const ask = (now) => told(t, { 'base.ts': 'export const a = 1;\n', 'shop.ts': shop }, { 'shop.ts': now }, 'use.ts', use);
+  const ask = (now, base = 'export const a = 1;\n') => told(t, { 'base.ts': 'export const a = 1;\n', 'shop.ts': shop }, { 'shop.ts': now, 'base.ts': base }, 'use.ts', use);
   assert.deepEqual((await ask(shop.replace('Paid', 'Settled').replace('total', 'sum').replace('price:', 'cost?:'))).sort(), ['Cart.total', 'Line.price', 'Status.Paid']);
-  for (const now of [shop, shop.replaceAll(/\b(Status|Cart|Line)\b/g, '$1s'), "export * from './base';\n"]) assert.deepEqual(await ask(now), [], now);
+  assert.deepEqual(await ask(shop), []);
+  for (const now of [shop.replaceAll(/\b(Status|Cart|Line)\b/g, '$1s'), "export * from './base';\n"]) assert.deepEqual(await ask(now), ['Status', 'Cart', 'Line'], now);
+  assert.deepEqual(await ask("export * from './base';\n", shop.replace(/^.*\n/, '').replace('enum Status', 'enum State')), ['Status']);
+  for (const more of ["export * from 'some-package';\n", "export * from './not-here';\n", 'exports.more = 1;\n']) assert.deepEqual(await ask(`export * from './base';\n${more}`), [], more);
 });
 
 test('TypeScript, JavaScript: a lone & in the text of a component, or `export type *`, does not hide the file', async (t) => {
@@ -4505,6 +4563,43 @@ test('Java: a method that a class has from its base class is told when it is cal
   ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
 });
 
+test("TypeScript, JavaScript: a name used in import('./map').then(...) is told when a teammate removed it", async (t) => {
+  const map = 'export function Map() {}\nexport default 1;\n';
+  const files = { 'src/map.tsx': map, 'src/other.tsx': map, 'src/page.tsx': '' };
+  const use = (code) => told(t, files, { 'src/map.tsx': map.replace('Map', 'WorldMap') }, 'src/page.tsx', `${code}\n`);
+  for (const code of [
+    "export const Page = lazy(() => import('./map').then((m) => ({ default: m.Map })));",
+    "export const Page = lazy(() => import('./map').then(({ Map }) => ({ default: Map })));",
+    "export const Page = lazy(() => import('./map').then(({ Map: Inner }) => ({ default: Inner })));",
+    "export const Page = dynamic(() => import('./map').then((module) => module.Map), { ssr: false });",
+    "export const routes = [{ path: 'map', loadComponent: () => import('./map').then(m => m.Map) }];",
+    "export const open = () => import('./map').then(async (m) => { await m.Map(); });",
+    "export const open = () => import('./map').then(function (m) { return m.Map(); });",
+    "export const open = () =>\n  import('./map')\n    // the large one\n    .then((m) => m.Map())\n    .catch(() => null);",
+    "export const open = (rows) => import('./map').then((m) => rows.map((row) => m.Map(row)));",
+  ]) assert.deepEqual(await use(code), ['Map'], code);
+  for (const code of [
+    // The code works without it.
+    "export const open = () => import('./map').then((m) => m.Map?.());",
+    "export const open = () => import('./map').then((m) => m.Map ?? null);",
+    "export const open = () => import('./map').then((m) => { if (m.Map) return 1; });",
+    "export const open = () => import('./map').then(({ Map = null }) => Map);",
+    // Another `m`, another `Map`, or another module.
+    "export const open = (rows) => import('./map').then((m) => rows.map((m) => m.Map));",
+    "export const open = (rows) => import('./map').then((m) => { for (const m of rows) m.Map(); });",
+    "export const open = (row) => import('./map').then((m) => row.m.Map);",
+    "export const open = (m) => import('./map').then(() => m.Map);",
+    "export const open = () => import('./map').then((m) => m.default).then((m) => m.Map);",
+    "export const open = () => import('./map').catch((m) => m.Map);",
+    "export const open = () => import('./other').then((m) => m.Map);",
+    "export const open = () => fetch('./map').then((m) => m.Map);",
+    "export const open = (Map) => import('./map').then((m) => m[Map]);",
+    "export const open = () => import('./map').then((m) => m.default);",
+    "export const open = () => import('./map').then(show);",
+    "vi.mock('./map', () => ({ Map: vi.fn() }));\nexport const open = () => import('./map').then((m) => m.Map());",
+  ]) assert.deepEqual(await use(code), [], code);
+});
+
 test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an annotation say the type of a value', async (t) => {
   const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
   const use = (body) => told(t, { 'shop/__init__.py': '', 'shop/order.py': order }, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/routes.py', `import typing\nfrom typing import Annotated, Literal, Optional, Tuple\n\nfrom .order import Order\n\n\n${body}\n`);
@@ -4521,4 +4616,36 @@ test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an anno
   for (const type of ['Annotated[str, Order]', 'Annotated[dict[str, Order], 1]', 'Annotated[list[Order], 1]', 'tuple[Order, ...]', 'type[Order]', 'Literal["Order"]']) assert.deepEqual(await one(type), [], type);
   for (const type of ['tuple[Order, str]', 'tuple[str, Order]', 'dict[str, Order]', 'Annotated[Order, 1]', 'list[tuple[Order, ...]]']) assert.deepEqual(await many(type), [], `${type}: its elements`);
   assert.deepEqual(await use('def pay(order: Annotated[Order, 1]):\n    return order.note'), [], 'another field');
+});
+
+test('Python: an import in `with suppress(ImportError)` is no break, nor one that a test wants to fail', async (t) => {
+  const files = { 'shop/fast.py': 'def total():\n    return 1\n' };
+  const use = (code) => told(t, files, { 'shop/fast.py': 'def sum_up():\n    return 1\n' }, 'shop/cart.py', `${code}\n`);
+  const inside = (head) => `${head}\n    from .fast import total`;
+  for (const head of [
+    'with suppress(ImportError):',
+    'with contextlib.suppress(ImportError):',
+    'with contextlib.suppress(ImportError, AttributeError):',
+    'with suppress(\n    AttributeError,\n    ModuleNotFoundError,\n):',
+    'with suppress(Exception):',
+    'with pytest.raises(ImportError):',
+    'with pytest.raises(ImportError, match="total"):',
+    'with lock, suppress(ImportError):',
+    'with pytest.raises((ValueError, ImportError)) as error:',
+  ]) assert.deepEqual(await use(inside(head)), [], head);
+  assert.deepEqual(await use('class TestFast:\n    def test_gone(self):\n        with self.assertRaises(ImportError):\n            from .fast import total'), []);
+  assert.deepEqual(await use('with suppress(ImportError):\n    if fast:\n        from .fast import total'), []);
+  // A file that is gone is the same.
+  const modules = (code) => extract('shop/cart.py', `${code}\n`, 'imports').modules.map((item) => item.from);
+  assert.deepEqual(modules(`${inside('with suppress(ImportError):')}\nfrom .tax import rate`), ['./tax']);
+
+  for (const code of [
+    'from .fast import total',
+    inside('with suppress(ValueError):'),
+    inside('with suppress(ValueError):  # not an ImportError'),
+    inside('with open("ImportError.txt") as file:'),
+    inside('with pytest.raises(ValueError, match="ImportError"):'),
+    'with suppress(ImportError):\n    import fastjson\nfrom .fast import total',
+    'with suppress(ImportError):\n    import fastjson\n\ndef f():\n    from .fast import total',
+  ]) assert.deepEqual(await use(code), ['total'], code);
 });

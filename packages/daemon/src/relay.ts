@@ -26,8 +26,8 @@ const LIVENESS: Liveness = { pingAfterMs: 20_000, pongWithinMs: 10_000, openWith
 
 export interface RelayHandlers {
   onMessage(message: ServerMessage): void;
-  /** The connection was up and is now lost: whatever we knew about peers is stale. */
-  onDown(): void;
+  /** The connection was up and is now lost: whatever we knew about peers is stale. `replaced`: another daemon came with this checkout's id. */
+  onDown(replaced: boolean): void;
   log(line: string): void;
 }
 
@@ -67,6 +67,8 @@ export const RELAY_NOT_CONFIRMED =
 export const REPOSITORY_FILE_NOT_VALID = "this repository's .coop.json is not valid JSON, or cannot be read: nothing in it counts, and coop adopt is off until it is fixed";
 export const INVITE_NOT_WHOLE = "an invite is set but it is not whole: paste the entire line, ws://...#... (a team token needs the relay's address too)";
 export const FILE_NOT_VALID = '~/.coop/config.json is not valid JSON, or cannot be read: it must look like { "team_token": "ws://...#...", "share_code": true }';
+/** Of a note or a decision, when nothing tells whether the relay has it. Run again it goes out with the same id, which every relay takes once. */
+export const NO_ANSWER = 'the relay did not answer in time, and may have done it all the same: run the same command again in a moment, nothing is done twice';
 export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY, RELAY_NOT_CONFIRMED, REPOSITORY_FILE_NOT_VALID, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
 
 /**
@@ -258,7 +260,7 @@ export class Relay {
           const token = this.hello.t === 'hello' ? this.hello.token : '';
           this.problem =
             message.code === 'auth' && !token
-              ? 'no invite or team token is set'
+              ? 'no invite or team token is set for it'
               : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? 'for a reason of its own (in the log: git rev-parse --git-path coop/daemon.log says where it is)'}`;
         }
         this.handlers.log(`relay: refused (${message.code}): ${message.message}`);
@@ -266,7 +268,7 @@ export class Relay {
       this.handlers.onMessage(message);
     });
 
-    const down = (silent = false) => {
+    const down = (silent = false, replaced = false) => {
       clearTimeout(opening);
       if (this.socket !== socket) return;
       this.socket = null;
@@ -287,7 +289,7 @@ export class Relay {
       }
       if (wasConnected) {
         this.handlers.log(silent ? 'relay: no answer to a ping, dropping the link' : 'relay: connection lost');
-        this.handlers.onDown();
+        this.handlers.onDown(replaced);
       }
       this.retryLater(refused);
     };
@@ -299,7 +301,7 @@ export class Relay {
         // Already closing.
       }
     };
-    socket.addEventListener('close', () => down());
+    socket.addEventListener('close', ({ code }) => down(false, code === 4002));
     let closing = false;
     socket.addEventListener('error', () => {
       // Closing a socket that failed to connect fires 'error' again: close it once.
