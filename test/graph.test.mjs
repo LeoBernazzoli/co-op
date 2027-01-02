@@ -5228,3 +5228,27 @@ test('an import of a built file by its path leads to what it is built from (#103
   assert.equal(resolve('test/a.test.ts', '../dist/esm/a.js', ['src/a.ts', 'src/esm/a.ts']), 'src/esm/a.ts', 'a folder of the sources with that name');
   assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
 });
+
+test('a declaration is found with the end of its path, when one file only has it (#1210)', () => {
+  const files = {
+    'src/cart.ts': 'export function total() {}\n',
+    'src/pay.ts': 'export function pay() {}\n',
+    'web/pay.ts': 'export function pay() {}\n',
+    'index.ts': 'export const a = 1;\n',
+    'src/index.ts': 'export const b = 1;\n',
+  };
+  const code = new CodeGraph();
+  code.setUniverse(Object.keys(files));
+  for (const [path, source] of Object.entries(files)) code.set(path, extract(path, source));
+  // As today.
+  assert.deepEqual(code.find('cart.ts'), ['src/cart.ts']);
+  assert.deepEqual(code.find('src/cart.ts#total'), ['src/cart.ts#total']);
+
+  assert.deepEqual(code.find('cart.ts#total'), ['src/cart.ts#total']);
+  assert.deepEqual(code.find('./cart.ts#total'), ['src/cart.ts#total']);
+
+  assert.deepEqual(code.find('cart.ts#tax'), [], 'it declares no such thing');
+  assert.deepEqual(code.find('pay.ts#pay'), [], 'two files end that way');
+  assert.deepEqual(code.find('index.ts#a'), ['index.ts#a']);
+  assert.deepEqual(code.find('index.ts#b'), [], 'index.ts is a file of its own, without a b');
+});
