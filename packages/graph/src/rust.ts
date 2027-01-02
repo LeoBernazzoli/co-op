@@ -331,6 +331,14 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     const path = /^[\w:\s]+(<.*>)?$/s.test(boxed) ? pathOf(boxed.replace(/<.*/s, '')) : null;
     return path && path.findIndex(capital) === path.length - 1 ? path : null;
   };
+  /** A list value in `names`: `Vec<Level>`, `[Level]`, `[Level; 3]`, each with any `&` or `&mut`. A `Vec` the file declares or brings itself is not a list. */
+  const listPath = (text: string | undefined): string[] | null => {
+    const bare = (text ?? '').replace(/^(&\s*('\w+\s*)?(mut\s+)?)+/, '').trim();
+    const inner = /^Vec<(.*)>$/s.exec(bare)?.[1] ?? /^\[(.*)\]$/s.exec(bare)?.[1];
+    const element = inner?.replace(/;\s*[^;]+$/, '').trim();
+    const path = inner === undefined || own.has('Vec') || locals.has('Vec') || !element || /[<,\[\]]/.test(element) ? null : typePath(element);
+    return path && [...path, '>', '[]'];
+  };
 
   /** The path of the type a name has, and after a `>` the steps that lead from it to the value. */
   type Names = Map<string, string[] | null>;
@@ -363,7 +371,7 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
       const pattern = node.childForFieldName('pattern') ?? node.childForFieldName('name');
       const value = node.childForFieldName('value');
       const type = node.childForFieldName('type');
-      if (pattern?.type === 'identifier') bind(names, pattern.text, type ? typePath(type.text) : valueOf(value));
+      if (pattern?.type === 'identifier') bind(names, pattern.text, type ? typePath(type.text) ?? listPath(type.text) : valueOf(value));
       else if (!bindWrapped(names, pattern, value)) unknown(names, pattern);
     } else if (node.type === 'let_condition') {
       const pattern = node.childForFieldName('pattern');
@@ -371,8 +379,13 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     } else if (node.type === 'match_pattern') {
       const match = node.parent?.parent?.parent;
       if (match?.type !== 'match_expression' || !bindWrapped(names, named(node)[0], match.childForFieldName('value'))) unknown(names, node);
-    } else if (/^(closure_parameters|for_expression|function_item)$/.test(node.type)) {
-      const part = node.type === 'function_item' ? node.childForFieldName('name') : (node.childForFieldName('pattern') ?? (node.type === 'closure_parameters' ? node : null));
+    } else if (node.type === 'for_expression') {
+      const list = valueOf(node.childForFieldName('value'));
+      const pattern = node.childForFieldName('pattern');
+      if (list?.slice(-2).join() === '>,[]' && pattern?.type === 'identifier') bind(names, pattern.text, list.slice(0, -2));
+      else unknown(names, pattern);
+    } else if (/^(closure_parameters|function_item)$/.test(node.type)) {
+      const part = node.type === 'function_item' ? node.childForFieldName('name') : node;
       unknown(names, part);
     }
     for (const child of named(node)) collect(child, names);
@@ -408,13 +421,19 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     switch (node?.type) {
       case 'field_expression': {
         const [value, name] = [node.childForFieldName('value'), node.childForFieldName('field')?.text ?? ''];
-        return value?.type === 'self' ? (fields.get(self)?.get(name) ?? null) : step(valueOf(value), name);
+        if (value?.type === 'self') return fields.get(self)?.get(name) ?? null;
+        const from = valueOf(value);
+        // The list itself is not what a loop gives.
+        return from?.slice(-2).join() === '>,[]' ? null : step(from, name);
       }
       case 'call_expression': {
         const called = node.childForFieldName('function');
         if (called?.type === 'field_expression') {
           const [value, name] = [called.childForFieldName('value'), `${called.childForFieldName('field')?.text}()`];
-          return value?.type === 'self' ? (given.get(`${self}.${name}`) ?? null) : step(valueOf(value), name);
+          if (value?.type === 'self') return given.get(`${self}.${name}`) ?? null;
+          const from = valueOf(value);
+          // A list lends its elements to `iter()`, `iter_mut()` and `into_iter()`.
+          return from?.slice(-2).join() === '>,[]' ? (/^(iter|iter_mut|into_iter)\(\)$/.test(name) && !named(node.childForFieldName('arguments')).length ? from : null) : step(from, name);
         }
         if (called?.type === 'identifier') return names.has(called.text) ? null : own.has(called.text) ? (given.get(`${called.text}()`) ?? null) : step(brought(called.text) ?? null, '()');
         const path = called?.type === 'scoped_identifier' && /^[\w:\s]+$/.test(called.text) ? pathOf(called.text) : null;
@@ -471,8 +490,10 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     } else if (node.type === 'field_expression') {
       const type = valueOf(node.childForFieldName('value'));
       const name = node.childForFieldName('field');
+      // A list is not what a loop over it gives; its own members are no use of its elements.
+      const isList = type?.slice(-2).join() === '>,[]';
       // A method takes `self` too.
-      if (type && name?.type === 'field_identifier') use(type, name.text, args === undefined ? undefined : args + 1);
+      if (type && !isList && name?.type === 'field_identifier') use(type, name.text, args === undefined ? undefined : args + 1);
     } else if (node.type === 'struct_expression' || node.type === 'struct_pattern') {
       const type = typePath(node.childForFieldName(node.type === 'struct_expression' ? 'name' : 'type')?.text);
       const parts = node.type === 'struct_expression' ? named(node.childForFieldName('body')) : named(node);
