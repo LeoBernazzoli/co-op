@@ -977,6 +977,9 @@ interface Scope {
   parent: Scope | null;
   /** The names of a class body are not seen from its methods. */
   isClass: boolean;
+  /** True for a method's first parameter, false for another binding of self. */
+  self?: boolean;
+  annotations?: Set<string>;
 }
 
 const PYTHON_SCOPES = new Set(['function_definition', 'class_definition', 'lambda', 'list_comprehension', 'set_comprehension', 'dictionary_comprehension', 'generator_expression']);
@@ -1014,6 +1017,7 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
   const top: Scope = { names: new Map(), parent: null, isClass: false };
   let scope = top;
   const bind = (name: string | undefined, value: (() => Typed | null) | null = null, where = scope) => {
+    if (name === 'self') where.self = false;
     if (name) where.names.set(name, where.names.has(name) ? null : value);
   };
   /** As written in the code: `import a.b` is used as `a.b.name`. */
@@ -1076,6 +1080,20 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     return item?.is === 'one' ? { item: item.item, is: 'many' } : null;
   };
   const annotated = (node: Node | null | undefined, from: Scope): Typed | null => node ? typeOf(node.text, from, 0) : null;
+  /** Follow one step from self. Class bodies do not inherit fields from the module. */
+  const selfField = (node: Node, from: Scope): Typed | null => {
+    const object = node.childForFieldName('object');
+    if (object?.type !== 'identifier' || object.text !== 'self') return null;
+    const field = node.childForFieldName('attribute')?.text;
+    if (!field || lookup(`self.${field}?`, from)) return null;
+    for (let at: Scope | null = from; at; at = at.parent) {
+      if (at.isClass || at.self === false) return null;
+      if (at.self && at.parent) {
+        return at.parent.annotations?.has(field) ? lookup(field, at.parent) : null;
+      }
+    }
+    return null;
+  };
   const later: (() => void)[] = [];
   /** Up to where an `AttributeError` is caught. */
   let caught = 0;
@@ -1087,11 +1105,17 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     if (PYTHON_SCOPES.has(kind)) scope = { names: new Map(), parent: scope, isClass: kind === 'class_definition' };
     const here = scope;
     if (kind === 'parameters' || kind === 'lambda_parameters') {
-      for (const param of children(cursor.currentNode)) {
+      const params = children(cursor.currentNode);
+      for (const param of params) {
         const name = param.childForFieldName('name') ?? (param.type === 'identifier' ? param : param.firstNamedChild);
         const type = param.childForFieldName('type');
         if (name?.type === 'identifier') bind(name.text, type && (() => annotated(type, here)));
         else bind(name?.firstNamedChild?.text);
+        if (kind === 'parameters' && here.parent?.isClass && param === params[0] && name?.text === 'self') {
+          const definition = cursor.currentNode.parent?.parent;
+          here.self = definition?.type !== 'decorated_definition' || !children(definition).some((part) =>
+            part.type === 'decorator' && /^(?:builtins\.)?(?:staticmethod|classmethod)$/.test(part.firstNamedChild?.text ?? ''));
+        }
       }
     } else if (kind === 'assignment' || kind === 'augmented_assignment' || kind === 'for_statement' || kind === 'for_in_clause') {
       const node = cursor.currentNode;
@@ -1102,16 +1126,18 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
         if (left && left.type !== 'attribute') for (const id of left.descendantsOfType('identifier')) bind(id?.text);
       } else if (kind === 'assignment') {
         const type = node.childForFieldName('type');
-        if (type) bind(left.text, () => annotated(type, here));
-        else if (right?.type === 'call') {
+        if (type) {
+          if (here.isClass) (here.annotations ??= new Set()).add(left.text);
+          bind(left.text, () => annotated(type, here));
+        } else if (right?.type === 'call') {
           bind(left.text, () => {
             const item = imported(right.childForFieldName('function')?.text ?? '', here);
             return item && { item, is: 'one' };
           });
         } else bind(left.text);
-      } else if (kind !== 'augmented_assignment' && right?.type === 'identifier') {
+      } else if (kind !== 'augmented_assignment' && (right?.type === 'identifier' || right?.type === 'attribute')) {
         bind(left.text, () => {
-          const list = lookup(right.text, here);
+          const list = right.type === 'identifier' ? lookup(right.text, here) : selfField(right, here);
           return list?.is === 'many' ? { item: list.item, is: 'one' } : null;
         });
       } else bind(left.text);
@@ -1125,10 +1151,10 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
       const node = cursor.currentNode;
       const object = node.childForFieldName('object');
       const field = node.childForFieldName('attribute')?.text;
-      if (object?.type === 'identifier' && field) {
+      if ((object?.type === 'identifier' || object?.type === 'attribute') && field) {
         const isNeeded = node.startIndex >= caught && !field.startsWith('_');
         later.push(() => {
-          const value = lookup(object.text, here);
+          const value = object.type === 'identifier' ? lookup(object.text, here) : selfField(object, here);
           if (isNeeded && value && value.is !== 'many' && !lookup(`${object.text}?`, here) && !lookup(`${value.item.local}?`, here)) (value.item.reads ??= []).push(field);
           if (value?.is === 'one') (value.item.fields ??= []).push(field);
           else if (value?.is === 'name') {

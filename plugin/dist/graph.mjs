@@ -4852,6 +4852,7 @@ function importedPythonFields(root, imports) {
   const top = { names: /* @__PURE__ */ new Map(), parent: null, isClass: false };
   let scope = top;
   const bind = (name2, value = null, where = scope) => {
+    if (name2 === "self") where.self = false;
     if (name2) where.names.set(name2, where.names.has(name2) ? null : value);
   };
   const byName = /* @__PURE__ */ new Map();
@@ -4908,6 +4909,19 @@ function importedPythonFields(root, imports) {
     return item?.is === "one" ? { item: item.item, is: "many" } : null;
   };
   const annotated = (node, from) => node ? typeOf(node.text, from, 0) : null;
+  const selfField = (node, from) => {
+    const object = node.childForFieldName("object");
+    if (object?.type !== "identifier" || object.text !== "self") return null;
+    const field2 = node.childForFieldName("attribute")?.text;
+    if (!field2 || lookup(`self.${field2}?`, from)) return null;
+    for (let at = from; at; at = at.parent) {
+      if (at.isClass || at.self === false) return null;
+      if (at.self && at.parent) {
+        return at.parent.annotations?.has(field2) ? lookup(field2, at.parent) : null;
+      }
+    }
+    return null;
+  };
   const later = [];
   let caught = 0;
   const cursor = root.walk();
@@ -4918,11 +4932,16 @@ function importedPythonFields(root, imports) {
     if (PYTHON_SCOPES.has(kind)) scope = { names: /* @__PURE__ */ new Map(), parent: scope, isClass: kind === "class_definition" };
     const here = scope;
     if (kind === "parameters" || kind === "lambda_parameters") {
-      for (const param of children(cursor.currentNode)) {
+      const params = children(cursor.currentNode);
+      for (const param of params) {
         const name2 = param.childForFieldName("name") ?? (param.type === "identifier" ? param : param.firstNamedChild);
         const type = param.childForFieldName("type");
         if (name2?.type === "identifier") bind(name2.text, type && (() => annotated(type, here)));
         else bind(name2?.firstNamedChild?.text);
+        if (kind === "parameters" && here.parent?.isClass && param === params[0] && name2?.text === "self") {
+          const definition = cursor.currentNode.parent?.parent;
+          here.self = definition?.type !== "decorated_definition" || !children(definition).some((part) => part.type === "decorator" && /^(?:builtins\.)?(?:staticmethod|classmethod)$/.test(part.firstNamedChild?.text ?? ""));
+        }
       }
     } else if (kind === "assignment" || kind === "augmented_assignment" || kind === "for_statement" || kind === "for_in_clause") {
       const node = cursor.currentNode;
@@ -4932,16 +4951,18 @@ function importedPythonFields(root, imports) {
         if (left && left.type !== "attribute") for (const id of left.descendantsOfType("identifier")) bind(id?.text);
       } else if (kind === "assignment") {
         const type = node.childForFieldName("type");
-        if (type) bind(left.text, () => annotated(type, here));
-        else if (right?.type === "call") {
+        if (type) {
+          if (here.isClass) (here.annotations ??= /* @__PURE__ */ new Set()).add(left.text);
+          bind(left.text, () => annotated(type, here));
+        } else if (right?.type === "call") {
           bind(left.text, () => {
             const item = imported(right.childForFieldName("function")?.text ?? "", here);
             return item && { item, is: "one" };
           });
         } else bind(left.text);
-      } else if (kind !== "augmented_assignment" && right?.type === "identifier") {
+      } else if (kind !== "augmented_assignment" && (right?.type === "identifier" || right?.type === "attribute")) {
         bind(left.text, () => {
-          const list = lookup(right.text, here);
+          const list = right.type === "identifier" ? lookup(right.text, here) : selfField(right, here);
           return list?.is === "many" ? { item: list.item, is: "one" } : null;
         });
       } else bind(left.text);
@@ -4955,10 +4976,10 @@ function importedPythonFields(root, imports) {
       const node = cursor.currentNode;
       const object = node.childForFieldName("object");
       const field2 = node.childForFieldName("attribute")?.text;
-      if (object?.type === "identifier" && field2) {
+      if ((object?.type === "identifier" || object?.type === "attribute") && field2) {
         const isNeeded2 = node.startIndex >= caught && !field2.startsWith("_");
         later.push(() => {
-          const value = lookup(object.text, here);
+          const value = object.type === "identifier" ? lookup(object.text, here) : selfField(object, here);
           if (isNeeded2 && value && value.is !== "many" && !lookup(`${object.text}?`, here) && !lookup(`${value.item.local}?`, here)) (value.item.reads ??= []).push(field2);
           if (value?.is === "one") (value.item.fields ??= []).push(field2);
           else if (value?.is === "name") {

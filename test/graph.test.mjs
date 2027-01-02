@@ -3958,7 +3958,7 @@ test('what one daemon read of the code is not parsed again by the next, in anoth
   const dir = mkdtempSync(join(tmpdir(), 'coop-shared-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const [main, tree] = [join(dir, 'main'), join(dir, 'tree')];
-  const git = (...args) => execFileSync('git', ['-C', main, '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', ...args]);
+  const git = (...args) => execFileSync('git', ['-C', main, '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', '-c', 'core.autocrlf=false', ...args]);
   mkdirSync(main);
   git('init', '-q');
   const names = Array.from({ length: 120 }, (_, i) => `f${i}.ts`);
@@ -3980,10 +3980,12 @@ test('what one daemon read of the code is not parsed again by the next, in anoth
   // First in a worktree, in whose clone co-op never ran.
   const own = join(main, '.git/worktrees/tree/coop');
   mkdirSync(own);
-  // In a clone of another user it leaves nothing: the next one parses all.
-  const user = process.getuid && t.mock.method(process, 'getuid', () => -1);
-  await start(tree, dirname(own));
-  user?.mock.restore();
+  // In a clone of another user it leaves nothing: the next one parses all. Windows does not tell whose it is.
+  if (process.getuid) {
+    const user = t.mock.method(process, 'getuid', () => -1);
+    await start(tree, dirname(own));
+    user.mock.restore();
+  }
   const first = await start(tree, dirname(own));
   assert.equal(first.parsed.length, 122);
   assert.notDeepEqual(first.read[120].symbols, first.read[121].symbols);
@@ -4991,6 +4993,42 @@ test("TypeScript, JavaScript: a name used in import('./map').then(...) is told w
     "export const open = () => import('./map').then(show);",
     "vi.mock('./map', () => ({ Map: vi.fn() }));\nexport const open = () => import('./map').then((m) => m.Map());",
   ]) assert.deepEqual(await use(code), [], code);
+});
+
+test('Python: a field read on self.order is told, where the class body gives order its type', async (t) => {
+  const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
+  const files = { 'shop/__init__.py': '', 'shop/order.py': order, 'shop/other.py': 'class Other:\n    total: int\n' };
+  const use = (text) => told(t, files, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/mail.py', `from .order import Order\nfrom .other import Other\n\n\n${text}\n`);
+  const mail = (body, line, decorator = '') => `class Mail:\n    ${body}\n\n    ${decorator ? decorator + '\n    ' : ''}def text(self):\n        ${line}`;
+  // As today.
+  assert.deepEqual(await use('def text(order: Order):\n    return order.total'), ['Order.total']);
+  for (const text of [
+    mail('order: Order', 'return self.order.total'),
+    mail('order: Order', 'return self.order.total', '@property'),
+    mail('order: Order | None = None', 'return self.order.total'),
+    mail('order: Order', 'return [self.order.total + n for n in range(3)]'),
+    mail('orders: list[Order]', 'return sum(one.total for one in self.orders)'),
+    mail('orders: list[Order]', 'for one in self.orders:\n            print(one.total)'),
+    `@dataclass\n${mail('order: Order', 'return self.order.total')}`,
+  ]) assert.deepEqual(await use(text), ['Order.total'], text);
+  // Another type, or one that the text does not tell.
+  for (const text of [
+    mail('order: Other', 'return self.order.total'),
+    mail('order = None', 'return self.order.total'),
+    mail('order = Order()', 'return self.order.total'),
+    mail('order: Order', 'return [self.order.total for self in others]'),
+    mail('order: Order', 'self = other\n        return self.order.total'),
+    mail('order: Order', 'return self.order.total', '@staticmethod'),
+    mail('order: Order', 'return self.order.total', '@classmethod'),
+    mail('order: Order', 'return self.order.total', '@outer\n    @staticmethod'),
+    mail('order: Order', 'return self.order.note'),
+    mail('order: Order', 'return self.order.parent.total'),
+    mail('orders: list[Order]', 'return self.orders.total'),
+    mail('order: Order', 'return self.order.total if hasattr(self.order, "total") else 0'),
+    mail('order: Order\n\n    @property\n    def order(self): ...', 'return self.order.total'),
+    mail('order: Order', 'class Line:\n            def text(self):\n                return self.order.total'),
+    `order: Order = load()\n\n\n${mail('size: int', 'return self.order.total')}`,
+  ]) assert.deepEqual(await use(text), [], text);
 });
 
 test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an annotation say the type of a value', async (t) => {
