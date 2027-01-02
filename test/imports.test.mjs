@@ -281,6 +281,33 @@ test('a Python import of a function a teammate no longer has is named', async (t
   assert.match(message, /coop show pkg\/fmt\.py --from bob --diff/);
 });
 
+test('Python: of a module that became a package, a name its __init__.py does not pass on is told, and none that it may give (#1069)', async (t) => {
+  const code = 'class Cart:\n    pass\n\n\ndef total():\n    return 1\n';
+  const told = { cart: 'from .core import Cart\n', empty: '' };
+  const quiet = {
+    passed: 'try:\n    from .fast import Cart, total\nexcept ImportError:\n    from .core import Cart, total\n',
+    star: 'from .core import *\n',
+    lazy: "import lazy_loader\n\n__getattr__, __dir__, __all__ = lazy_loader.attach(__name__, ['core'])\n",
+    byname: "from . import core\n\nfor name in ['Cart', 'total']:\n    globals()[name] = getattr(core, name)\n",
+    handed: 'from .lazy import lazy_import\n\nlazy_import(globals(), {})\n',
+    module: 'from .core import Cart\n',
+  };
+  const all = Object.entries({ ...told, ...quiet });
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, { 'shop/__init__.py': '', ...Object.fromEntries(all.map(([name]) => [`shop/${name}.py`, code])) });
+  const his = { 'shop/module/total.py': 'x = 1\n', ...Object.fromEntries(all.flatMap(([name, init]) => [[`shop/${name}.py`, null], [`shop/${name}/__init__.py`, init], [`shop/${name}/core.py`, code]])) };
+  await put(bob, his);
+  await sees(alice, his);
+  const hers = Object.fromEntries(all.map(([name]) => [`use_${name}.py`, `from shop.${name} import Cart, total\n\nprint(Cart(), total())\n`]));
+  hers['use_core.py'] = 'from shop.cart import Cart, core\nimport shop.empty\n\ntry:\n    from shop.empty import total\nexcept ImportError:\n    total = core.total\n';
+  for (const [name] of Object.entries(quiet)) assert.equal(await propose(`use_${name}.py`, hers[`use_${name}.py`]), '', name);
+  assert.equal(await propose('use_core.py', hers['use_core.py']), '');
+  assert.match(await propose('use_cart.py', hers['use_cart.py']), /use_cart\.py uses `total`, which bob's unmerged shop\/cart\/__init__\.py no longer has\..*coop show shop\/cart\/__init__\.py --from bob --diff/);
+  assert.match(await propose('use_empty.py', hers['use_empty.py']), /use_empty\.py uses `Cart`, `total`, which bob's unmerged shop\/empty\/__init__\.py no longer has/);
+  await put(alice, hers);
+  const { reason } = (await alice.hook('Stop')).json;
+  assert.deepEqual(reason.match(/use_\w+\.py/g), ['use_cart.py', 'use_empty.py']);
+});
+
 test('a Python call by keyword of a function a teammate changed is told, by the name it lost and the one it needs (#115)', async (t) => {
   const { alice, bob, propose } = await setup(t);
   writeFileSync(join(bob.clone, 'pkg/fmt.py'), 'def kind_label(value, *, lang):\n    return str(value)\n\ndef title(x, short=False):\n    return x\n');

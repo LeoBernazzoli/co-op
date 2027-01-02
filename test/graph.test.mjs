@@ -1381,6 +1381,34 @@ test('Go: what a file uses, by scope and by type; silent where the syntax does n
   assert.deepEqual(extract('a.go', 'package a\ntype A struct { io.Reader }\ntype B = C\ntype D C\ntype E interface { F; G() }\ntype H int\ntype I []C\n').open, ['A', 'B', 'D', 'E']);
 });
 
+test('Go: with ten names or more of one type, the first are names as well (#1069)', async (t) => {
+  const used = (code) => extract('use.go', `package shop\n\n${code}\n`, 'imports').uses.map((u) => [u.name, ...(u.steps ?? [])].join(' '));
+  for (const count of [9, 10, 40]) {
+    const all = Array.from({ length: count }, (_, i) => `a${i}`);
+    const list = all.join(', ');
+    for (const code of [
+      `func f(${list} Box) { _ = a0 }`,
+      `func f(x string, ${list} Box, more ...int) { _ = a0 }`,
+      `func f() (${list} Box) { a0 = 1; return }`,
+      `type F func(${list} Box)`,
+      `type I interface { F(${list} Box) }`,
+      `var f = func(/* of one size */ ${list} Box) { _ = a0 }`,
+      `type S struct { ${list} Box }`,
+      `var ${list} Box`,
+      `func f[${list} Box]() { var _ a0 }`,
+    ]) assert.deepEqual(used(code), ['Box'], `${count}: ${code}`);
+    assert.deepEqual(used(`func f(${list} *Box) { a0.Open() }`), ['Box', 'Box.Open'], 'the first has the type too');
+    assert.deepEqual(used(`func f(${list}) {}`), all, 'types alone are types');
+    const api = extract('a.go', `package shop\nfunc F(${list.replace('a1,', '_,')} int) (${list} *Box) { return }\n`, 'exports');
+    assert.deepEqual(api.signatures.get('F'), { params: all.with(1, 'argument 2'), props: null, max: count });
+    assert.equal(api.symbols[0].result, '*Box');
+  }
+  const files = { 'go.mod': 'module shop\n', 'stock.go': 'package shop\n\nfunc low() int { return 1 }\n' };
+  const run = (body) => told(t, files, { 'stock.go': files['stock.go'].replace('low', 'least') }, 'sum.go', `package shop\n\nfunc sum(low, b, c, d, e, f, g, h, i, j int) int { return ${body} }\n\nfunc half() int { return 2 }\n`);
+  assert.deepEqual(await run('low + j'), []);
+  assert.deepEqual(await run('low + j }\n\nfunc twice() int { return low()'), ['low']);
+});
+
 test('Go: members of values received from channels (#898)', async (t) => {
   const job = 'package shop\n\ntype Job struct { ID int }\nfunc (j Job) Run() {}\n';
   const files = {

@@ -3929,6 +3929,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return lines(text).some((line) => !left.includes(line) || !left.splice(left.indexOf(line), 1));
   };
 
+  /** Of a `cart.py` they deleted, the `cart/__init__.py` of theirs that its importers get instead, where its text says all that it gives. */
+  const packageFor = async (peer: Presence, source: string): Promise<CodeReply | null> => {
+    const light = source.endsWith('.py') && peer.lights.length < LIMITS.maxLights && peer.lights.find((one) => one.kind === 'edit' && one.path === source.replace(/\.py$/, '/__init__.py'));
+    const reply = light ? await theirVersion(peer, light) : null;
+    // `lazy_import(globals(), ...)` may give it any name.
+    return !reply?.ok || reply.truncated || reply.status === 'deleted' || dirname(reply.path) !== source.slice(0, -'.py'.length) || /\b(globals|locals|vars)\(\)|\bsys\.modules\b|\bexec\(/.test(reply.text) ? null : reply;
+  };
+
   /**
    * A clean text merge can still remove a name this edit needs. Check the
    * proposed text first, then recent consumers in case the rename came later.
@@ -4020,6 +4028,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             if (!mine.has(source) && (imports.length ? ++asked : ++bare) > (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version = theirVersion(peer, light).then(async (reply) => {
               if (!reply.ok || reply.truncated || reply.status === 'added' || reply.path !== source) return null;
+              const instead = reply.status === 'deleted' && !mine.has(source) ? await packageFor(peer, source) : null;
+              if (instead) reply = instead;
               if (reply.status === 'deleted' && !movesFreely(source)) return { was: local, reply };
               // When both branches edit the provider, neither copy alone tells us its merged exports.
               if (mine.has(source)) return null;
@@ -4036,12 +4046,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               if (!found) return [];
               const { reply } = found;
               let [was, there] = [found.was, reply.text];
+              // `from shop.cart import total` may be the module cart/total.py by now.
+              const isModule = (name: string) => reply.path !== source && ['.', '/'].some((end) => peer.lights.some(({ path }) => path.startsWith(`${dirname(reply.path)}/${name}${end}`)));
               const told = (names: string[]) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-              const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...((await comesAfter(peer)) ? { follows: true as const } : {}) };
+              const how = { consumer, source: reply.path, peer, adoptable: canAdoptFrom(peer, reply.path), ...((await comesAfter(peer)) ? { follows: true as const } : {}) };
               // Where a name is free to be in another file, `settled` looks for it. Of one that is gone, `lookFor` tells all but what comes through an index.
               const against = async (uses: ImportInfo[], as: string, path = consumer): Promise<BrokenImport[]> => {
                 const { missing, gained } = await misfit(graph, { path, text: as }, source, was, there, dropped(reply) ? uses.filter((item) => item.index) : uses, peer, deadline);
-                return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
+                return [{ ...how, missing: told(missing).filter((name) => !isModule(name)) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               /** Without what their own `version` of the file has on the same lines while they are at work and have not committed `source`: a rename goes through the callers one by one, and those are theirs to bring up to date. */
               const without = async (hits: BrokenImport[], as: string, version: string | null, path = consumer): Promise<BrokenImport[]> => {

@@ -4997,6 +4997,18 @@ function goType(text) {
   const found = one ?? many ?? channel;
   return found && { of: found[1] ?? "", name: found[2], many: !one, ...channel && { channel: true } };
 }
+function parametersOf(list) {
+  const all = named(list).map((parameter) => ({ parameter, names: field(parameter, "name").map((name2) => name2.text) }));
+  if (!all.some(({ names }) => names.length)) return all;
+  let first = [];
+  return all.flatMap(({ parameter, names }) => {
+    const type = names.length ? null : parameter.childForFieldName("type");
+    if (type?.type === "type_identifier") return first.push(type.text), [];
+    names.unshift(...first);
+    first = [];
+    return [{ parameter, names }];
+  });
+}
 var MAX_STEPS = 6;
 function extractGo(root, check) {
   const info2 = { ...emptyInfo(), open: [] };
@@ -5095,10 +5107,10 @@ function extractGo(root, check) {
   };
   const bindParameters = (list) => {
     if (list?.type !== "parameter_list") return;
-    for (const parameter of named(list)) {
+    for (const { parameter, names } of parametersOf(list)) {
       const type = parameter.childForFieldName("type")?.text;
       const value = typed(parameter.type === "variadic_parameter_declaration" ? `[]${type}` : type);
-      for (const name2 of field(parameter, "name")) bind(name2.text, value);
+      for (const name2 of names) bind(name2, value);
     }
   };
   const bindTypeParameters = (node) => {
@@ -5191,6 +5203,9 @@ function extractGo(root, check) {
           bindTypeParameters(node);
           for (const part of [node.childForFieldName("type_parameters"), node.childForFieldName("type")]) if (part) visit(part);
         });
+      case "parameter_list":
+        for (const { parameter } of parametersOf(node)) visit(parameter);
+        return;
       case "parameter_declaration":
       case "variadic_parameter_declaration":
       case "type_parameter_declaration": {
@@ -5281,13 +5296,12 @@ function extractGo(root, check) {
   };
   const result = (node) => {
     const given = node.childForFieldName("result");
-    return own(node, given?.type === "parameter_list" ? named(given)[0]?.childForFieldName("type")?.text : given?.text);
+    return own(node, given?.type === "parameter_list" ? parametersOf(given)[0]?.parameter.childForFieldName("type")?.text : given?.text);
   };
   const asks = (node) => {
     const params = [];
-    for (const parameter of named(node.childForFieldName("parameters"))) {
+    for (const { parameter, names } of parametersOf(node.childForFieldName("parameters"))) {
       if (parameter.type !== "parameter_declaration") return { params, props: null, max: Infinity };
-      const names = field(parameter, "name").map((name2) => name2.text);
       for (const name2 of names.length ? names : ["_"]) params.push(name2 === "_" ? `argument ${params.length + 1}` : name2);
     }
     return { params, props: null, max: params.length };
