@@ -108,6 +108,7 @@ import { applyTaskCall, createdTaskId, isPlanFile, mentionedFiles, planTitle, ta
 import {
   branchName,
   buildsOn,
+  MAX_NOTES_SHOWN,
   describeNotes,
   gateEdit,
   gatePlan,
@@ -190,6 +191,8 @@ const MAX_SAME_NEWS = 4;
 /** The most files a session is told about one by one within FILES_TOLD_MS, besides those it just edited; the others are counted, by teammate. */
 const MAX_FILES_TOLD = 4;
 const FILES_TOLD_MS = 5 * 60_000;
+/** The most notes a session is given in full within that time; the others are counted. */
+const MAX_NOTES_TOLD = 10;
 /** How often the whole repository is looked at again for the code graph, besides when HEAD moves. */
 const GRAPH_SYNC_MS = 5 * 60_000;
 const MAX_GRAPH_LIST = 40;
@@ -603,6 +606,8 @@ interface LocalSession extends SessionState {
   followup?: string;
   /** When it was last told of a file by itself: see MAX_FILES_TOLD. */
   filesTold?: number[];
+  /** And given a note: see MAX_NOTES_TOLD. */
+  notesTold?: number[];
   /** See `Notice.again`: the state each topic was last told in. */
   toldLast?: Map<string, string>;
   /** What it last heard of a trial: `Notice.tried`, the state by what it is of. */
@@ -2276,7 +2281,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // Teammates' notes are given once: to the session, which outlives its subagents and answers to the user, and to one that works here.
     if (inbox.length > 0 && !s.isSubagent && !visiting) {
       const now = serverNow();
-      lines.push(describeNotes(inbox, now));
+      const given = (s.notesTold ?? []).filter((at) => at > Date.now() - FILES_TOLD_MS);
+      const room = Math.min(MAX_NOTES_SHOWN, MAX_NOTES_TOLD - given.length);
+      s.notesTold = [...given, ...inbox.slice(0, room).map(() => Date.now())];
+      lines.push(describeNotes(inbox, now, room));
       // The relay takes 200 at a time.
       for (let i = 0; i < inbox.length; i += 200) relay?.send({ t: 'ack', ids: inbox.slice(i, i + 200).map((note) => note.id) });
       for (const note of inbox) {

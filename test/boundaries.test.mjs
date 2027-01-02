@@ -292,6 +292,20 @@ test('the path of a file taken from a teammate is in quotes where it has a space
   }
 });
 
+test('of many notes in a few minutes an agent is given ten, and the number of the others', async () => {
+  const session = 'notes';
+  const given = [];
+  let sent = 0;
+  for (const size of [5, 4, 2]) { // the relay takes twelve an hour from one checkout
+    for (let i = 0; i < size; i++) send({ t: 'note', id: `many-${String(++sent).padStart(5, '0')}`, to: 'alice', about: '', text: `Number ${sent}.` });
+    await waitFor(async () => (await alice.who()).notes.some((note) => note.text === `Number ${sent}.`), { what: 'the notes' });
+    given.push(context(await alice.hook('PostToolUse', { session, tool: 'Bash', toolInput: { command: 'ls' } })));
+  }
+  assert.deepEqual(given.map((said) => said.match(/"Number/g)?.length ?? 0), [5, 4, 1]);
+  assert.match(given[2], /^coop: and 1 more note, not shown here: coop msg inbox$/m);
+  assert.match((await alice.coop('msg', 'inbox')).stdout, /"Number 10\."/);
+});
+
 test('an invite in a prompt, a plan or a task list goes on without its secret, and is not kept with it', async () => {
   const secret = 'not-a-real-secret'.padEnd(43, '_');
   const line = `set up co-op with wss://relay.example.com:7667#${secret}`;

@@ -514,7 +514,8 @@ It is told the files, what is wrong with each, and the way out. That is to run `
 
 A note is information and not an instruction. The agent finishes its own user's task and says at the end what it chose.
 
-- **More than five notes waited.** The agent gets the newest five, those to its own user before those to everyone, and how many more there are (`coop msg inbox`).
+- **More than five notes waited.** The agent gets the newest five, those to its own user before those to everyone, and how many more there are (`coop msg inbox`). Of more than ten in five minutes it gets the number only.
+- **Many decisions apply to one file.** The agent is told three at a time and nine in all, then only that there are more (`coop decisions <path>`).
 - **The first decision of a session** comes with [what to do](#decisions) when a change goes against one.
 
 #### When a pushed branch waits for its review
