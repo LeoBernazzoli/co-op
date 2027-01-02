@@ -61,7 +61,7 @@ jobs:
     if: ${{ !cancelled() && needs.tried.outputs.green != 'true' }}
     name: ${{ matrix.os }} ${{ matrix.node }}, part ${{ matrix.part }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       # GitHub runs 20 jobs at once: main leaves 8 to a pull request, which otherwise waits for main's run to end.

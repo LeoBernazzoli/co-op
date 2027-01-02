@@ -5188,7 +5188,6 @@ function extractGo(root, check) {
     const bare = (child) => child?.type === "pointer_type" ? named(child)[0] : child;
     const struct = type.type === "struct_type" ? type : many ? bare(named(type).find((child) => ["struct_type", "pointer_type"].includes(child.type))) : void 0;
     if (struct?.type !== "struct_type") return null;
-    if (!struct) return null;
     const fields = /* @__PURE__ */ new Map();
     for (const member of named(named(struct)[0])) {
       if (member.type !== "field_declaration") continue;
@@ -5200,8 +5199,8 @@ function extractGo(root, check) {
     return { of: "", name: "", many, ...sequence && { sequence }, fields, steps: [] };
   };
   const step = (value, to) => {
-    if (!value) return null;
-    if (value.fields) return value.many ? null : value.fields.get(to) ?? null;
+    if (!value || value.many) return null;
+    if (value.fields) return value.fields.get(to) ?? null;
     return value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
   };
   const elementOf = (value) => value?.channel ? null : value?.many ? { ...value, many: false } : step(value, "[]");
@@ -6512,6 +6511,10 @@ function usesOf2(root, java, info2) {
         const object = called?.childForFieldName(java ? "object" : "expression");
         const method = `${(name2?.type === "generic_name" ? named(name2)[0] : name2)?.text}()`;
         if (!/^(method_invocation|member_access_expression|identifier)$/.test(called?.type ?? "")) return null;
+        if (java && name2?.text === "verify") {
+          const imported = object?.type === "identifier" ? object.text === "Mockito" && lookup("Mockito") === void 0 && info2.imports.some((item) => item.local === "Mockito" && item.imported === "Mockito" && item.from === "org.mockito") : !object && !locals.has("verify") && !scopes.some((scope) => scope.fields.has("verify") || scope.fields.has("verify()")) && info2.imports.some((item) => item.from === "org.mockito" && (item.local === "verify" && item.imported === "Mockito.verify" || item.local === "*" && item.imported === "Mockito"));
+          if (imported) return typeOf(named(node.childForFieldName("arguments"))[0]);
+        }
         return object && object.text !== "this" ? step(object, method) : (object ? scopes[0]?.fields.get(method)?.type : lookup(method)) ?? null;
       }
       case "await_expression": {
@@ -7755,24 +7758,36 @@ var CodeGraph = class {
     const named3 = new Set([...found].filter((id) => splitNodeId(id).symbol).map((id) => splitNodeId(id).path));
     return [...found].filter((id) => splitNodeId(id).symbol || !named3.has(id)).sort();
   }
+  /** A partial path, when it names exactly one file. */
+  uniqueFile(tail) {
+    if (!tail) return null;
+    const files = [...this.entries.keys()].filter((path) => path.endsWith(`/${tail}`));
+    return files.length === 1 ? files[0] ?? null : null;
+  }
   /** Node ids for a file path, a `path#Symbol`, or a bare symbol or member name. */
   find(query, limit = 20) {
     this.refresh();
     const q = query.trim().replace(/^\.\//, "");
     if (!q) return [];
-    if (splitNodeId(q).symbol) return this.symbol(q) ? [q] : [];
+    const { path, symbol } = splitNodeId(q);
+    if (symbol) {
+      const resolved = this.entries.has(path) ? path : this.uniqueFile(path);
+      if (!resolved) return [];
+      const id = nodeId(resolved, symbol);
+      return this.symbol(id) ? [id] : [];
+    }
     if (this.entries.has(q)) return [q];
     const found = [];
-    for (const [path, entry] of this.entries) {
+    for (const [entryPath, entry] of this.entries) {
       for (const name2 of entry.top.keys()) {
         if (name2 !== q && !name2.endsWith(`.${q}`)) continue;
-        found.push(nodeId(path, name2));
+        found.push(nodeId(entryPath, name2));
         if (found.length >= limit) return found;
       }
     }
     if (found.length === 0) {
-      const files = [...this.entries.keys()].filter((path) => path.endsWith(`/${q}`));
-      if (files.length === 1 && files[0]) return [files[0]];
+      const file = this.uniqueFile(q);
+      if (file) return [file];
     }
     return found;
   }

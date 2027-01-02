@@ -139,7 +139,6 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     const bare = (child: Node | undefined): Node | undefined => (child?.type === 'pointer_type' ? named(child)[0] : child);
     const struct = type.type === 'struct_type' ? type : many ? bare(named(type).find((child) => ['struct_type', 'pointer_type'].includes(child.type))) : undefined;
     if (struct?.type !== 'struct_type') return null;
-    if (!struct) return null;
     const fields = new Map<string, Value | null>();
     for (const member of named(named(struct)[0])) {
       if (member.type !== 'field_declaration') continue;
@@ -151,8 +150,8 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     return { of: '', name: '', many, ...(sequence && { sequence }), fields, steps: [] };
   };
   const step = (value: Value | null | undefined, to: string): Value | null => {
-    if (!value) return null;
-    if (value.fields) return value.many ? null : (value.fields.get(to) ?? null);
+    if (!value || value.many) return null;
+    if (value.fields) return value.fields.get(to) ?? null;
     return value.steps.length < MAX_STEPS ? { ...value, steps: [...value.steps, to] } : null;
   };
   /** Of a type with a name, its declaration tells (`type Levels []Level`): that is a step. */
