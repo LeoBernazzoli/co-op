@@ -601,6 +601,70 @@ test('a scan leaves the index alone, and files only written again as they were a
   assert.deepEqual(await changedFiles(alice, base), { files: ['a.txt', 'announced', 'bin2', 'empty', 'gone', 'mode', moved, 'same.txt'], gone: ['gone', 'same.txt'], added: ['announced', 'empty', moved] });
 });
 
+test('a file with another time than git has of it, as most in a new worktree, is read once and not at every look', async (t) => {
+  const world = await makeWorld({ [FILE]: START, 'src/b.ts': START, '.gitattributes': '*.ts filter=seen\n' }, ['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  const [log, index, copy, file] = [join(world.dir, 'log'), join(alice, '.git/index'), join(alice, '.git/coop/scan.index'), join(alice, FILE)];
+  const base = await baseCommit(alice);
+  // git runs this for each file it reads, and the hook whenever an index is written.
+  const say = (what) => `echo ${what} >> '${log.replaceAll('\\', '/')}'`;
+  await git(alice, 'config', 'filter.seen.clean', `${say('read')}; cat`);
+  mkdirSync(join(alice, '.git/hooks'), { recursive: true });
+  writeFileSync(join(alice, '.git/hooks/post-index-change'), `#!/bin/sh\n${say('hook')}\n`, { mode: 0o755 });
+  mkdirSync(join(alice, '.git/coop'));
+  for (const name of [FILE, 'src/b.ts']) utimesSync(join(alice, name), 1, 1);
+  const said = () => readFileSync(log, 'utf8').trim().split('\n');
+  const look = async () => {
+    await treeStatus(alice);
+    return (await changedFiles(alice, base)).files;
+  };
+  const written = () => (({ ino, mtimeMs }) => [ino, mtimeMs])(statSync(index));
+  /** A look with a new copy of the index: until it is there a look uses git's own. */
+  const settled = async () => {
+    await waitFor(() => !existsSync(`${copy}.new`), { what: 'the end of an earlier copy' });
+    rmSync(copy, { force: true });
+    await waitFor(async () => (await look(), existsSync(copy)), { what: 'the copy' });
+    return look();
+  };
+  const once = async () => {
+    const before = written();
+    assert.deepEqual(await settled(), []);
+    const reads = said().length;
+    assert.deepEqual(await look(), []);
+    assert.deepEqual(said(), Array(reads).fill('read'));
+    assert.deepEqual(written(), before, "git's own index was not written");
+  };
+  await once();
+  // Here git has the right time of the files, in an index that is no newer than they are: git reads them again then too.
+  await gitResult(alice, ['-c', 'core.hooksPath=.git/coop', 'update-index', '--refresh']);
+  utimesSync(index, 1, 1);
+  await once();
+  writeFileSync(file, START.replace('return 1', 'return 5'));
+  assert.deepEqual(await look(), [FILE]);
+  // What git is told counts at the next look, and so does that the copy is gone.
+  writeFileSync(join(alice, 'src/new.ts'), START);
+  await git(alice, 'add', 'src/new.ts');
+  assert.deepEqual(await look(), [FILE, 'src/new.ts']);
+  assert.deepEqual(await settled(), [FILE, 'src/new.ts']);
+  rmSync(copy);
+  assert.deepEqual(await look(), [FILE, 'src/new.ts']);
+  await waitFor(() => existsSync(copy), { what: 'another copy' });
+  rmSync(copy);
+  utimesSync(index, Date.now() / 1000 + 60, Date.now() / 1000 + 60);
+  assert.deepEqual(await look(), [FILE, 'src/new.ts']);
+  assert.ok(!existsSync(copy) && !existsSync(`${copy}.new`), 'no copy that is as old as the files');
+
+  // Changed in the very second in which git wrote its index, with the same size: only the time of the index says that the text has to be looked at.
+  await git(alice, 'config', 'core.trustctime', 'false');
+  await git(alice, 'config', 'core.checkStat', 'minimal');
+  await git(alice, 'commit', '-qam', 'work');
+  const { mtimeMs } = statSync(file);
+  writeFileSync(file, START);
+  for (const path of [file, index]) utimesSync(path, mtimeMs / 1000, mtimeMs / 1000);
+  assert.deepEqual(await settled(), ['src/new.ts']);
+});
+
 test('the git behind Apple’s launcher is used directly, and when it is gone the launcher is back', { skip: process.platform !== 'darwin' }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'coop-git-'));
   const before = { PATH: process.env.PATH, GIT_EXEC_PATH: process.env.GIT_EXEC_PATH };
@@ -728,7 +792,7 @@ test('coop adopt --all starts no git for each file once it is written (#352), an
   const { files } = JSON.parse((await alice.coop('adopt', '--all', '--from', 'bob', '--json')).stdout);
   assert.deepEqual(files.map((file) => [file.path, file.state]), names.toSorted().map((name) => [name, 'taken']));
   for (const [i, name] of names.entries()) assert.equal(readFileSync(join(alice.clone, name), 'utf8'), START.replace('return 1', `return ${i}0`));
-  assert.deepEqual(['ls-tree', 'update-index', 'show'].map(count), [1, 1, 0], started().join('\n'));
+  assert.deepEqual(['ls-tree', 'update-index --add', 'show'].map(count), [1, 1, 0], started().join('\n'));
 
   writeFileSync(join(alice.clone, names[0]), START.replace('return 1', 'return 00').replace('return 2', 'return 3'));
   for (const { clone } of [alice, bob]) await git(clone, 'commit', '-qam', 'work');
