@@ -1279,6 +1279,11 @@ export class LocalGraph {
     return false;
   }
 
+  /** Whether a file with this text gives names that it does not write: `export * from './a'`. */
+  isOpen(path: string, text: string): boolean {
+    return this.inspect(path, text, 'exports')?.namedExports?.has('*') === true;
+  }
+
   /** The file that an index has names `from` in the merge: of one that is gone another may have the place (`ui.ts`, now `ui/index.ts`). */
   private async leadsTo(path: string, from: string, versions: (path: string) => Promise<string[] | null>, among: Set<string>): Promise<string | null> {
     const next = this.graph.resolve(path, from, among, true);
@@ -1324,7 +1329,8 @@ export class LocalGraph {
       // `export { default } from './Row'` may be a default export of the file itself now.
       if (imported === 'default' || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
-        if (!isOpen && (!indirect || index)) missing.add(imported);
+        // Its `export *` may give it now: `gives` is asked before it is told.
+        if ((!isOpen || /\.[cm]?[jt]sx?$/.test(path)) && (!indirect || index)) missing.add(imported);
         // In JavaScript a class also has what its code gives it: `this.total = 0`.
       } else if (!/\.[cm]?jsx?$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
