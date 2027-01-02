@@ -260,7 +260,7 @@ test("a teammate's words stay in their quotes, in what an agent is told and in w
   board();
 });
 
-test('an invite in a prompt, a plan or a task list goes on without its secret, and is not kept with it', async () => {
+test('an invite in a prompt, a plan, a task list, a note or a decision goes on without its secret, and is not kept with it', async () => {
   const secret = 'not-a-real-secret'.padEnd(43, '_');
   const line = `set up co-op with wss://relay.example.com:7667#${secret}`;
   const session = 'invited';
@@ -272,6 +272,10 @@ test('an invite in a prompt, a plan or a task list goes on without its secret, a
   await sent((plan) => plan.tasks[0]?.text.endsWith(':7667#…'), 'the task list');
   await alice.hook('PostToolUse', { session, tool: 'TaskCreate', toolInput: { subject: `One: ${line}` }, toolResponse: { task: { id: '1' } } });
   await sent((plan) => /^One: .*#…$/.test(plan.tasks[0]?.text), 'the task');
+  await alice.coop('msg', 'send', 'mallory', line);
+  await waitFor(() => got.some((message) => message.t === 'note' && message.note.text.endsWith(':7667#…')), { what: 'the note' });
+  await alice.coop('decide', 'src/a.ts', line);
+  await waitFor(() => got.some((message) => message.t === 'decision' && message.decision.text.endsWith(':7667#…')), { what: 'the decision' });
   assert.ok(!JSON.stringify(got).includes(secret), 'a teammate got it');
   const state = join(alice.clone, '.git/coop');
   for (const file of ['memory.json', 'daemon.log']) assert.ok(!readFileSync(join(state, file), 'utf8').includes(secret), file);
@@ -283,8 +287,10 @@ test('an invite is known in a text with line breaks in it, as in the settings, a
   for (const pasted of [secret, `${start}\n${end}`, `${start}\r\n  ${end}`, `${start} ${end}`, `\n${secret}`, `${secret.slice(0, 9)}\n${secret.slice(9, 30)}\n${secret.slice(30)}`]) {
     assert.equal(withoutSecret(`use wss://relay.example.com:7667#${pasted} now`), 'use wss://relay.example.com:7667#… now', JSON.stringify(pasted));
   }
+  for (const before of ['wss%3A%2F%2Frelay.example.com%3A7667%23', 'export COOP_TOKEN=', "$env:COOP_TOKEN = '", 'setx COOP_TOKEN ', '{ "team_token": "']) assert.equal(withoutSecret(`${before}${secret}'`), `${before}…'`);
+  assert.equal(withoutSecret(`commit ${secret}`), `commit ${secret}`, 'alone it can be any id');
   // Each has 43 letters after its #, and then a word ends.
-  for (const text of ['# Restructuring authentication middleware review', 'The C# code of the cart and the page that shows all totals in it']) assert.equal(withoutSecret(text), text);
+  for (const text of ['# Restructuring authentication middleware review', '## Internationalization infrastructure overhauls', 'The C# code of the cart and the page that shows all totals in it']) assert.equal(withoutSecret(text), text);
 });
 
 test('what does not show is taken out of text from teammates, and what is read stays', () => {

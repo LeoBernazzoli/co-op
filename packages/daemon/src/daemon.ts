@@ -1970,7 +1970,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const recordDecision = async (query: string, text: string): Promise<DecideResult> => {
     const long = tooLong(text, LIMITS.maxDecisionLength);
     if (long) return { ok: false, error: long };
-    const body = text.trim();
+    const body = withoutSecret(text).trim();
     if (!body) return { ok: false, error: 'say what was decided' };
     const { node, error } = await resolveNode(query);
     if (!node) return { ok: false, error };
@@ -2076,7 +2076,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       };
       const timer = setTimeout(() => done({ ok: false, online: 0, error: 'the relay did not answer' }), SEND_TIMEOUT_MS);
       awaitingSent.set(id, done);
-      if (!relay?.send({ t: 'note', id, to: asSent(to), about, text })) done({ ok: false, online: 0, error: 'not connected to the relay' });
+      if (!relay?.send({ t: 'note', id, to: asSent(to), about, text: withoutSecret(text) })) done({ ok: false, online: 0, error: 'not connected to the relay' });
     });
   };
 
