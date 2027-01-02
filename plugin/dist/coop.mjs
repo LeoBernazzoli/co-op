@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+4cd9ec3809" : "dev";
+var BUILD = true ? "2.0.9+f189e13ef7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5623,8 +5623,8 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
     const kept = stack.versions(item.under, item.baseHash);
     let movedHere = kept && item.role === "given" && item.fork && item.fork !== fork ? await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork) : null;
     const before = atFork === null && atTarget === null && atHead === null && item.fork && item.fork !== fork ? await fileAt(repo.root, item.fork, item.path) : null;
-    if (item.role === "taken" && item.hash !== GONE_HASH && atTarget === null && (atFork ?? before) !== null) {
-      const pair = before !== null ? [item.fork, fork] : [checkout.ownBase ?? fork, theirs];
+    if (item.hash !== GONE_HASH && atTarget === null && (atFork ?? before) !== null) {
+      const pair = before !== null ? [item.fork, fork] : [item.role === "given" ? head : checkout.ownBase ?? fork, theirs];
       if (!names.has(pair.join())) names.set(pair.join(), movedBetween(repo.root, ...pair));
       const newName = (await names.get(pair.join()))?.get(item.path);
       const now = newName && before !== null ? await fileAt(repo.root, fork, newName) : null;

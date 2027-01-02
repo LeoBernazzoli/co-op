@@ -313,7 +313,7 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
   const movedOn = new Set<string>();
   const undone: RestackResult['undone'] = [];
   const missing: RestackResult['missing'] = [];
-  /** The files taken that the target has under another name, and that name. */
+  /** The shared files that the target has under another name, and that name. */
   const movedTo = new Map<string, string>();
   /** Those that this branch has under that name too: main brought it in a merge before this one. */
   const movedBefore = new Set<string>();
@@ -359,9 +359,9 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     let movedHere = kept && item.role === 'given' && item.fork && item.fork !== fork ? await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork) : null;
     // Main moved it, and that came in here before theirs landed.
     const before = atFork === null && atTarget === null && atHead === null && item.fork && item.fork !== fork ? await fileAt(repo.root, item.fork, item.path) : null;
-    if (item.role === 'taken' && item.hash !== GONE_HASH && atTarget === null && (atFork ?? before) !== null) {
-      // Else paired as in the merge to come, from a commit with the version taken in it: from the fork, a file that was mostly rewritten is another one.
-      const pair: [string, string] = before !== null ? [item.fork, fork] : [checkout.ownBase ?? fork, theirs];
+    if (item.hash !== GONE_HASH && atTarget === null && (atFork ?? before) !== null) {
+      // Else paired as in the merge to come, from a commit with the version shared in it: from the fork, a file that was mostly rewritten is another one.
+      const pair: [string, string] = before !== null ? [item.fork, fork] : [item.role === 'given' ? head : (checkout.ownBase ?? fork), theirs];
       if (!names.has(pair.join())) names.set(pair.join(), movedBetween(repo.root, ...pair));
       const newName = (await names.get(pair.join()))?.get(item.path);
       const now = newName && before !== null ? await fileAt(repo.root, fork, newName) : null;

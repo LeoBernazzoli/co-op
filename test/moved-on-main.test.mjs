@@ -214,7 +214,7 @@ test('in a partial clone: a file moved as it was is found, and nothing is downlo
 });
 
 /** Alice builds on bob's file, his branch lands, and main has the file in another folder: moved by somebody, or by him in review. */
-async function movedAfter(t, { inReview = false, bobs = BOB, alices = ALICE } = {}) {
+async function movedAfter(t, { inReview = false, bobs = BOB, alices = ALICE, lands = 'bob' } = {}) {
   const w = await built(t, ['alice', 'bob']);
   const { alice, bob } = w;
   const moved = 'lib/flow.ts';
@@ -229,7 +229,7 @@ async function movedAfter(t, { inReview = false, bobs = BOB, alices = ALICE } = 
   if (alices !== bobs) await w.write(alice, FLOW, alices);
   await w.commit(alice);
   if (inReview) await move(bob.clone).then(() => w.commit(bob));
-  await w.land(bob, []);
+  await w.land(w[lands], []);
   if (!inReview) {
     await move(w.seed);
     await git(w.seed, 'commit', '-qm', 'the lib folder');
@@ -292,6 +292,19 @@ for (const landed of [false, true]) {
     assert.deepEqual(await w.stack(alice), {}, 'she waits for nothing');
   });
 }
+
+test('coop restack: the branch that was built on, when the other one landed first and main then moved the file, keeps what it changed since (#1073)', async (t) => {
+  const w = await movedAfter(t, { lands: 'alice' });
+  const { bob } = w;
+  const since = (text) => text.replace('  openStore(options)\n', '  openStore(options, readOnly)\n');
+  await w.write(bob, FLOW, since(BOB));
+  await w.commit(bob);
+  await git(bob.clone, 'fetch', '-q');
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.deepEqual(result.files.map((file) => [file.path, file.role, file.landed]), [[FLOW, 'given', true], [NOTE, 'given', true]]);
+  assert.deepEqual([w.read(bob, w.moved), existsSync(join(bob.clone, FLOW)), result.moved, result.undone], [since(ALICE), false, [], []]);
+});
 
 test('a plain merge of a main that moved the file ends what was built on it', async (t) => {
   // Little of it is his: git pairs the two names in a merge that knows nothing of his version.
