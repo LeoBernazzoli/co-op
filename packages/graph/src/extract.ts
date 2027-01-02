@@ -7,16 +7,17 @@
  * trade for a relevance filter, where a rare false "these two are related" costs
  * one line of context and a missed one costs a merge conflict.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
 import { Language, Parser, type Node, type Tree } from 'web-tree-sitter';
-import { classMembers, commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, objectKeys, pythonConstructor, pythonEnum, pythonFields, pythonMembers, pythonSignature, repeated, signatures } from './fields.ts';
+import { classMembers, commonNames, declaredFields, enumMembers, freeNames, importedFields, importedPythonFields, objectKeys, pythonConstructor, pythonEnum, pythonFields, pythonMembers, pythonSignature, repeated, signatures, withParents } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
-import { pythonModule } from './resolve.ts';
+import { COMPONENT, pythonModule } from './resolve.ts';
 import { extractRust } from './rust.ts';
 import { MAX_REFS, MAX_TOGETHER } from './syntax.ts';
 import { extractTypes } from './types.ts';
@@ -33,6 +34,8 @@ const GRAMMARS: Record<string, Grammar> = {
   '.js': 'tsx',
   '.mjs': 'tsx',
   '.cjs': 'tsx',
+  '.vue': 'typescript',
+  '.svelte': 'typescript',
   '.py': 'python',
   '.go': 'go',
   '.java': 'java',
@@ -49,6 +52,38 @@ const PACKAGES: Record<Grammar, string> = {
   c_sharp: 'tree-sitter-c-sharp',
   rust: 'tree-sitter-rust',
 };
+
+/**
+ * The code of a Vue or Svelte file: what its `<script>` parts say, each on the lines it has there, and where they are. A part starts a line
+ * and is in no comment or other part: an example in `<docs>` is not code. The first `</script` ends it, as in a browser.
+ */
+function scriptsOf(source: string): { code: string; lines: [number, number][]; grammar: Grammar } {
+  const lineAt = (offset: number): number => source.slice(0, offset).split('\n').length;
+  const ends = new Map([...source.matchAll(/^<\/([\w:.-]+)/gm)].map((end) => [end[1], end.index]));
+  const starts = /<!--|^<([a-z][\w:.-]*)/gim;
+  const lines: [number, number][] = [];
+  let [code, line, grammar]: [string, number, Grammar] = ['', 1, 'typescript'];
+  for (let start = starts.exec(source); start; start = starts.exec(source)) {
+    const name = start[1];
+    if (name?.toLowerCase() === 'script') {
+      const tag = /^(?:"[^"]*"|'[^']*'|[^>"'])*>/.exec(source.slice(starts.lastIndex))?.[0] ?? '';
+      const from = starts.lastIndex + tag.length;
+      const length = tag.endsWith('/>') ? 0 : source.slice(from).search(/<\/script/i);
+      if (!tag || length < 0) break;
+      if (!/\slang=["']?(ts|typescript)\b/i.test(tag)) grammar = 'tsx';
+      const src = /\ssrc=("[^"\n]+"|'[^'\n]+')/.exec(tag)?.[1];
+      code += '\n'.repeat(lineAt(from) - line) + (src ? `export * from ${src};` : '') + source.slice(from, from + length);
+      line = lineAt(from + length);
+      lines.push([lineAt(start.index), line]);
+      starts.lastIndex = from + length;
+    } else if (!name || (ends.get(name) ?? 0) > start.index) {
+      const end = source.indexOf(name ? `\n</${name}` : '-->', start.index);
+      if (end < 0) break;
+      starts.lastIndex = end;
+    }
+  }
+  return { code, lines, grammar };
+}
 
 const grammarOf = (path: string): Grammar | undefined => GRAMMARS[extname(path).toLowerCase()];
 
@@ -470,8 +505,9 @@ export async function loadGrammars(paths: Iterable<string>): Promise<boolean> {
 export function loadExtractor(): Promise<Extractor> {
   loading ??= (async () => {
     await Parser.init({ locateFile: () => wasm('web-tree-sitter.wasm', 'web-tree-sitter') });
-    return (path, source, check) => {
-      const grammar = grammarOf(path);
+    return (path, text, check) => {
+      const component = COMPONENT.test(path) ? scriptsOf(text) : null;
+      const [source, grammar] = component ? [component.code, component.grammar] : [text, grammarOf(path)];
       const parser = grammar && parsers.get(grammar);
       if (!parser) return null;
       const start = process.cpuUsage();
@@ -505,7 +541,15 @@ export function loadExtractor(): Promise<Extractor> {
         if (grammar === 'go') return extractGo(tree.rootNode, check);
         if (grammar === 'java' || grammar === 'c_sharp') return extractTypes(tree.rootNode, grammar, check);
         if (grammar === 'rust') return extractRust(tree.rootNode, check);
-        return grammar === 'python' ? extractPython(tree.rootNode, check) : extract(tree.rootNode, check);
+        const info = grammar === 'python' ? extractPython(tree.rootNode, check) : extract(tree.rootNode, check);
+        if (component) {
+          info.scripts = component.lines;
+          // Nobody writes it: the file is its own default export.
+          info.namedExports?.set('default', null);
+          // Two parts may each have a name, and Vue takes the same import twice.
+          info.repeated = component.lines.length > 1 ? [] : info.repeated?.filter((name) => !info.imports.some((item) => item.local === name));
+        }
+        return info;
       } finally {
         tree.delete();
       }
@@ -782,6 +826,20 @@ function exportInto(node: Node, info: FileInfo, localExports: LocalExports): voi
   }
 }
 
+/** The test that a statement is, and those in it. `it.each` and a title made at run time name none. */
+function testsInto(statement: Node, info: FileInfo, around = 'test ', titles = ''): void {
+  const call = statement.type === 'expression_statement' ? named(statement)[0] : undefined;
+  const called = call?.childForFieldName('function');
+  if (!called || !/^(identifier|member_expression)$/.test(called.type) || !/^(describe|it|test)(\.\w+)*$/.test(called.text)) return;
+  const [title, ...rest] = named(call!.childForFieldName('arguments')!);
+  if (!title || !/^(string|template_string)$/.test(title.type) || title.text.includes('${')) return;
+  const path = `${titles}\0${title.text.slice(1, -1)}`;
+  const name = around + createHash('sha1').update(path).digest('hex').slice(0, 6);
+  (info.tests ??= []).push({ name, title: title.text.slice(1, -1).replace(/\s+/g, ' '), kind: 'function', startLine: statement.startPosition.row + 1, endLine: statement.endPosition.row + 1, exported: false, refs: [], memberRefs: [] });
+  // A name has a limit: what is deeper is its describe's.
+  if (name.length < 100) for (const part of rest) for (const inner of named(part.childForFieldName('body') ?? part)) testsInto(inner, info, `${name}.`, path);
+}
+
 function extract(root: Node, check?: Check): FileInfo {
   const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === 'exports') info.namedExports = new Map();
@@ -803,7 +861,10 @@ function extract(root: Node, check?: Check): FileInfo {
       const inner = named(statement)[0];
       if (inner && (inner.type === 'internal_module' || inner.type === 'module')) declare(inner, statement, info, false);
       // `require('./setup')`, `import('./a').then(...)` at the top level: used by the file.
-      else references(statement, info);
+      else {
+        references(statement, info);
+        if (!check) testsInto(statement, info);
+      }
     } else declare(statement, statement, info, false);
   }
   for (const [local, exported] of localExports) {
@@ -848,18 +909,23 @@ function extract(root: Node, check?: Check): FileInfo {
   }
   if (check === 'names') Object.assign(info, freeNames(root));
   if (info.namedExports) {
-    const shapes = declaredFields(root);
-    const asked = signatures(root, shapes);
+    const classes = classMembers(root);
+    const kin = withParents(new Map([...declaredFields(root), ...classes]));
+    const asked = signatures(root, kin);
     const enums = enumMembers(root);
     const objects = objectKeys(root);
-    const classes = classMembers(root);
+    info.kin = new Map();
     info.signatures = new Map();
     info.enums = new Map();
     for (const name of info.namedExports.keys()) {
       const local = Object.hasOwn(info.exportAliases, name) ? info.exportAliases[name]! : name;
-      const members = enums.get(local) ?? classes.get(local)?.statics ?? objects.get(local);
+      const own = classes.get(local);
+      const members = enums.get(local) ?? (own?.of.length ? null : own?.statics) ?? objects.get(local);
       if (members) info.enums.set(name, members);
-      info.namedExports.set(name, (classes.has(local) ? classes.get(local)?.fields : shapes.get(local)) ?? null);
+      const type = kin.get(local);
+      info.namedExports.set(name, type?.of.length === 0 ? type.fields : null);
+      const from = (parent: string) => info.imports.find((item) => item.local === parent);
+      if (type?.of.length) info.kin.set(name, { fields: type.fields, of: type.of.map((parent) => `${from(parent)?.imported} ${from(parent)?.from}`) });
       const signature = asked.get(local);
       if (signature) info.signatures.set(name, signature);
     }
@@ -891,7 +957,21 @@ function pythonTargets(assignment: Node): string[] {
   return names;
 }
 
-/** Whether an import is in a `try` that goes on without it: `except ImportError:`. With `then`, also whether it is what is done instead. `known`: what each clause and `try` said, asked once for all the imports in it. */
+/** The exceptions that catch an import that fails. */
+const IMPORT_FAILS = /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/;
+
+/** Whether a `with` goes on when an import in it fails, or wants it to: `suppress(ImportError)`, `pytest.raises(ImportError)`. */
+function suppressesImport(statement: Node): boolean {
+  return named(statement).filter((part) => part.type === 'with_clause').flatMap(named).some((item) => {
+    const value = item.childForFieldName('value');
+    const call = value?.type === 'as_pattern' ? named(value)[0] : value;
+    if (call?.type !== 'call' || !/^((contextlib\.)?suppress|(pytest\.)?raises|self\.assertRaises)$/.test(call.childForFieldName('function')?.text ?? '')) return false;
+    const given = call.childForFieldName('arguments');
+    return !!given && named(given).some((part) => !['keyword_argument', 'string', 'comment'].includes(part.type) && IMPORT_FAILS.test(part.text));
+  });
+}
+
+/** Whether an import is in a `try` that goes on without it (`except ImportError:`), or in such a `with`. With `then`, also whether it is what is done instead. `known`: what each clause and `try` said, asked once for all the imports in it. */
 function isHandled(node: Node, known: Map<number, boolean>, then = false): boolean {
   const once = (at: Node, ask: () => boolean): boolean => {
     if (!known.has(at.id)) known.set(at.id, ask());
@@ -900,10 +980,11 @@ function isHandled(node: Node, known: Map<number, boolean>, then = false): boole
   let child = node;
   for (let at = node.parent; at && at.type !== 'function_definition'; child = at, at = at.parent) {
     if (then && at.type === 'except_clause' && once(at, () => /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text))) return true;
+    if (at.type === 'with_statement' && once(at, () => suppressesImport(at))) return true;
     if (at.type !== 'try_statement' || at.childForFieldName('body')?.id !== child.id) continue;
     const goesOn = (clause: Node): boolean => {
       const caught = named(clause).filter((part) => part.type !== 'block' && part.type !== 'comment');
-      return !caught.length || caught.some((part) => /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/.test(part.text));
+      return !caught.length || caught.some((part) => IMPORT_FAILS.test(part.text));
     };
     if (once(at, () => named(at).some((clause) => clause.type === 'except_clause' && goesOn(clause)))) return true;
   }

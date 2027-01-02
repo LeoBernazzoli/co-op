@@ -44,6 +44,8 @@ export interface Use {
   /** C#: its first name may also be a property from a base: `typeImports` tells. */
   bare?: true;
   heir?: Heir;
+  /** Java: the interfaces beside the base it is asked of, and for a method written alone the types of `import static shop.Tools.*`: it may be one of theirs. */
+  beside?: string[];
 }
 
 /** Java, C#, Rust: a type of the file that has to have what the type it is made on asks for: a class of an interface, an `impl` of a trait. */
@@ -84,18 +86,32 @@ export interface ImportInfo {
   /** Java, C#: the namespaces it can be in for this file. */
   spaces?: string[];
   heir?: Heir;
+  /** Rust: the modules of a file's `use module::*` lines when it has two or more, one of which brings the name; `LocalGraph.imports` says which, and leaves the others here. */
+  globs?: string[];
   /** Rust, on the way to `via`: as in `Use`, where a method's step has its `()` with it, and `?` and `await` are steps. */
   steps?: string[];
   /** Java, C#: the type it was used on, which had it from the one it is asked of. */
   through?: string;
+  /** As in `Use`. */
+  beside?: string[];
   /** `imported` is a member of a type that these declarations lead to, as long as each holds or returns that `result`. */
   via?: { path: string; name: string; result: string }[];
+  /** TypeScript: the type it was used on and those that one is made on, each with its own `of` here: any of them may have a field. */
+  kin?: { path: string; symbol: string; of: string }[];
+}
+
+/** TypeScript: what a type has, and those of other files that it is made on, `extends Row` or `Row & { ... }`, as `Row ./row`. */
+export interface Kin {
+  fields: Set<string>;
+  of: string[];
 }
 
 /** Only for an import check: a value of an imported type written out whole, with no spread. */
 export interface Literal {
-  /** TypeScript: the fields that lead to it from a value of the type, `[]` for an element: `['quote', 'lines', '[]']`. */
+  /** TypeScript: the fields that lead to it from a value of the type, `[]` for an element: `['quote', 'lines', '[]']`. From a function or a class: `(0)` is its first argument, `()` what it gives. */
   at: string[];
+  /** These are read there: it may have others. */
+  part?: true;
   /** The fields it gives; in Go how many, when they are given without their names. */
   gives: string[] | number;
 }
@@ -136,8 +152,12 @@ export type Check = 'imports' | 'exports' | 'names';
 
 export interface FileInfo {
   symbols: SymbolInfo[];
+  /** TypeScript: its calls of `describe`, `it` and `test` with a plain title. `name` is a digest: it is sent, and a title is text of the code. */
+  tests?: (SymbolInfo & { title: string })[];
   imports: ImportInfo[];
   reexports: ReExportInfo[];
+  /** Vue, Svelte: the lines of each `<script>` part, its tags too. Nothing else of the file is read. */
+  scripts?: [number, number][];
   /** The local symbol that is the default export, if it is one. */
   defaultExport: string | null;
   /** exported name -> local symbol, for `export { a as b }`. */
@@ -168,6 +188,8 @@ export interface FileInfo {
   modules?: { from: string; names: string[] }[];
   /** Only for an export check. `?`: there may be others that are not here. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field, or one of a TypeScript class that only the class can use. */
   namedExports?: Map<string, Set<string> | null>;
+  /** TypeScript, only for an export check: the exported types that are made on those of other files. In `namedExports` their fields are unknown. */
+  kin?: Map<string, Kin>;
   /** TypeScript, Python, only for an export check: the exported enums of which every member is known. In TypeScript also the classes, with their static members, and the constants that are an object, with its keys. */
   enums?: Map<string, Set<string>>;
   /** Python, only for an export check: the classes of which every method and attribute is known. `name?`: a method of it uses `self.name`, so it may have it. */
@@ -190,6 +212,19 @@ export interface FileInfo {
 
 /** Where a change falls when it is outside every declaration: imports, top-level statements. */
 export const TOP_LEVEL = '(top level)';
+
+/** Whether a name is one of `FileInfo.tests`: `test 3f9a1c`, in a describe `test 3f9a1c.77ab01`. */
+export const isTestName = (name: string): boolean => /^test [0-9a-f]{6}/.test(name);
+
+/** `symbolsAt` with the tests as declarations, and those next to the lines: git conflicts where one of two people adds a test and the other changes the next one. */
+export function testsAt(info: FileInfo, ranges: readonly (readonly [number, number])[]): string[] {
+  const { tests = [] } = info;
+  const beside = tests.filter((test) => ranges.some(([first, last]) => (test.startLine > last && test.startLine <= last + 2) || (test.endLine < first && test.endLine >= first - 2)));
+  return [...new Set([...symbolsAt({ ...info, symbols: [...info.symbols, ...tests] }, ranges, Infinity), ...beside.map((test) => test.name)])];
+}
+
+/** A light's names as they are meant: `(top level)` comes first when only its tests are there, for older versions, which know no tests. */
+export const meant = (names: string[]): string[] => (names[0] === TOP_LEVEL && names.length > 1 ? names.slice(1) : names);
 
 /** `path#Symbol`, the id a symbol has on every machine. A bare path is the file itself. */
 export const nodeId = (path: string, symbol?: string): string => (symbol ? `${path}#${symbol}` : path);
@@ -219,12 +254,15 @@ export function outermost(info: FileInfo): string[] {
 /** Two symbol names denote overlapping code: the same one, or a class and one of its members. */
 export const symbolsOverlap = (a: string, b: string): boolean => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
 
+/** Whether all these lines are in a part of the file that is read. */
+export const isRead = ({ scripts }: FileInfo, first: number, last = first): boolean => !scripts || scripts.some(([from, to]) => from <= first && last <= to);
+
 /** `symbolsAt` looks no further into a range. */
 export const MAX_LINES_PER_RANGE = 5000;
 
 /**
  * The innermost symbol on each line of the given ranges (1-based, inclusive).
- * A change inside a method names the method, not its class.
+ * A change inside a method names the method, not its class. A line that is not read has no name.
  */
 export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, number])[], limit = 24): string[] {
   const found = new Set<string>();
@@ -239,7 +277,7 @@ export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, nu
         // `const { a, b } = c`: a change of it may be one of either.
         else if (wider === 0 && !symbol.name.includes('.')) best.push(symbol);
       }
-      if (!best.length) found.add(TOP_LEVEL);
+      if (!best.length && isRead(info, line)) found.add(TOP_LEVEL);
       for (const symbol of best) found.add(symbol.name);
     }
   }
@@ -254,5 +292,5 @@ export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, nu
  */
 export function betweenDeclarations(info: FileInfo, before: number, after: number): boolean {
   const [above = '', below = ''] = [before, after].map((line) => rootSymbol(symbolsAt(info, [[line, line]])[0] ?? ''));
-  return above !== below;
+  return above !== '' && below !== '' && above !== below;
 }

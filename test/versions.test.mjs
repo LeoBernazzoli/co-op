@@ -48,6 +48,14 @@ for (const older of ['alice', 'bob']) {
     assert.match(denied(await editing(alice)), /bob/);
 
     if (older === 'bob') {
+      // What he types next is not another task for her: 1.4.1 sends each "yes" in the place of it.
+      const hers = async (bobs) => {
+        await bob.hook('UserPromptSubmit', { prompt: bobs });
+        await waitFor(async () => (await alice.who()).peers[0]?.what === bobs, { what: `"${bobs}"` });
+        return (await alice.hook('UserPromptSubmit', { prompt: 'go on' })).json?.hookSpecificOutput?.additionalContext ?? '';
+      };
+      assert.match(await hers('Save everything'), /"Save everything"/);
+      assert.equal(await hers('yes'), '');
       // A session that still runs 1.4.1 in a checkout whose daemon is this build's.
       const daemon = () => JSON.parse(readFileSync(join(alice.clone, '.git', 'coop', 'daemon.json'), 'utf8'));
       const before = daemon();

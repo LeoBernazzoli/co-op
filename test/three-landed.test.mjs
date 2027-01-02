@@ -37,7 +37,8 @@ test('of a file with a git filter that an earlier co-op took, the branch on top 
   await w.write(bob, HELP, 'export const masked = true\n');
   await w.adopt(alice, '--all', '--from', 'bob');
   writeFileSync(join(alice.clone, '.git/info/attributes'), `${HELP} filter=mask\n`);
-  const before = Date.now();
+  // Linux gives a file the time of its last tick, a few milliseconds behind the clock.
+  const before = Date.now() - 100;
   rmSync(join(alice.clone, HELP));
   await w.write(alice, NOTE, 'export const note = 2\n');
   await waitFor(async () => (await carol.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === HELP && l.touchedAt >= before)), { what: "alice's deletion" });
@@ -246,7 +247,8 @@ test('an edit of lines that a newer main changed is stopped as that, and not as 
   assert.equal(await edit('four', 'load(tax)', 'load(7)'), '', 'as the stop said: it merges with main and with hers');
 
   // Once she has rewritten main's line herself it is her work that collides, with main merged or not.
-  const before = Date.now();
+  // As above.
+  const before = Date.now() - 100;
   await w.write(alice, FLOW, taxed.replace('load(tax)', 'load(tax, rate)'));
   await git(carol.clone, 'fetch', '-q', 'origin');
   for (const [dev, from] of [[bob, 'load(tax)'], [carol, 'load()']]) {
@@ -398,6 +400,11 @@ test('in a shallow clone, which no fetch brings the start of an older branch, a 
   await git(clone, 'checkout', '-q', '-b', 'feat/bob');
   const bob = (w.devs.bob = developer('bob', clone, w.relay, TOKEN, { COOP_SHARE_CODE: 'true' }));
   await bob.hook('SessionStart');
+  await w.write(alice, LIST, FILES[LIST].replace('third', 'hers'));
+  await waitFor(async () => (await bob.who()).peers.some((p) => p.lights.some((l) => l.path === LIST)), { what: "alice's change" });
+  const stop = (await bob.hook('PreToolUse', { tool: 'Edit', file: LIST, toolInput: { old_string: 'third', new_string: 'his' } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+  assert.match(stop, /^coop: first run `git fetch --unshallow`, then `git merge origin\/main`/);
+  await w.write(alice, LIST, FILES[LIST]);
   await w.write(bob, FLOW, FILES[FLOW].replace('load()', 'load(tax)'));
   await w.commit(bob);
   await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(rate)'));
@@ -414,6 +421,32 @@ test('in a shallow clone, which no fetch brings the start of an older branch, a 
   await w.write(bob, FLOW, FILES[FLOW]);
   const { code, stderr } = await adopt();
   assert.equal(code, 0, stderr);
+});
+
+test('a fetch that does not bring the commit a teammate\'s branch starts from, as the merge commit that CI makes of a pull request, is asked for once (#1144)', async (t) => {
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob']);
+  await git(alice.clone, 'commit', '-q', '--allow-empty', '-m', 'only here');
+  await git(alice.clone, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  await w.write(alice, LIST, FILES[LIST].replace('third', 'hers'));
+  await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(rate)'));
+  const edit = async (session) => (await bob.hook('PreToolUse', { session, tool: 'Edit', file: LIST, toolInput: { old_string: 'third', new_string: 'his' } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+  assert.match(await edit('one'), /^coop: first run `git fetch`, then `git merge origin\/main`/);
+  await w.write(bob, FLOW, FILES[FLOW].replace('load()', 'load(tax)'));
+  await w.commit(bob);
+  const check = async () => (await bob.coop('merge-check', FLOW)).stdout;
+  await waitFor(async () => (await check()).includes(FIRST), { what: 'the advice to fetch' });
+  // Of another branch alone: that says nothing of main.
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:other');
+  await git(bob.clone, 'fetch', '-q', 'origin', 'other');
+  assert.ok((await check()).includes(FIRST));
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  assert.match(await check(), /1 conflict\n/);
+  assert.ok(!(await check()).includes(FIRST), await check());
+  // `coop adopt` needs that commit too.
+  const stop = await edit('two');
+  assert.match(stop, /^coop: stop before editing[^]*alice[^]*their version is not one to build on here/);
+  assert.doesNotMatch(stop, /coop adopt/);
+  assert.match((await bob.coop('adopt', '--all', '--from', 'alice')).stderr, /cannot find a common base/);
 });
 
 test('work of which most lines are on their main, but not in that place, not all of it or no longer, still conflicts with what they made of it (#409)', async (t) => {

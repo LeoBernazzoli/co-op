@@ -294,8 +294,8 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
   const starred = globs.some((path) => path.some(capital));
   const own = new Set([...unclear, ...info.symbols.flatMap(({ name }) => (starred || !name.includes('.') ? [name.slice(name.lastIndexOf('.') + 1)] : []))]);
   for (const node of root.descendantsOfType(['type_parameter', 'const_parameter'])) own.add(node?.childForFieldName('name')?.text ?? '');
-  /** The module that a name without a path can only come from, by the one `use module::*`. With two of them, or the variants of an enum, it may be another's. */
-  const glob = globs.length === 1 && !/^(std|core|alloc)$/.test(globs[0]![0] ?? '') && !globs[0]!.some(capital) ? globs[0] : undefined;
+  /** The module that a name without a path can only come from, by the one `use module::*`; `*` when there are more. With one of the standard library, or the variants of an enum, it may be from there. */
+  const glob = globs.some((path) => /^(std|core|alloc)$/.test(path[0] ?? '') || path.some(capital)) ? undefined : globs.length > 1 ? ['*'] : globs[0];
   if (glob) {
     // Declared further in, by a macro, or as a crate: it is nearer than what the `*` brings.
     for (const node of root.descendantsOfType([...Object.keys(ITEMS), 'extern_crate_declaration'])) own.add((node?.childForFieldName('alias') ?? node?.childForFieldName('name'))?.text ?? '');
@@ -457,9 +457,9 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     const args = called?.type === 'call_expression' && called.childForFieldName('function')?.startIndex === node.startIndex && called.childForFieldName('function')?.endIndex === (parent.type === 'generic_function' ? parent : node).endIndex ? named(called.childForFieldName('arguments')).filter((arg) => arg.type !== 'attribute_item').length : undefined;
     if (node.type === 'scoped_identifier' || node.type === 'scoped_type_identifier') {
       const path = pathOf(node.text);
-      const type = path && /^[\w:]+$/.test(path.join('::')) ? path.findIndex(capital) : -1;
+      const type = path && /^[\w:*]+$/.test(path.join('::')) ? path.findIndex(capital) : -1;
       if (path && type >= 0) use(path.slice(0, type + 1)), path[type + 1] && use(path.slice(0, type + 1), path[type + 1], path.length === type + 2 ? args : undefined);
-      else if (path && /^[\w:]+$/.test(path.join('::'))) use(path, undefined, args);
+      else if (path && /^[\w:*]+$/.test(path.join('::'))) use(path, undefined, args);
       return;
     }
     if ((node.type === 'identifier' && !names.has(node.text)) || node.type === 'type_identifier') {
@@ -485,5 +485,5 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, uncle
     ({ names, self } = outer);
   };
   for (const child of named(root)) visit(child, root);
-  info.imports = [...info.imports.filter((item) => item.local !== '*' && item.imported !== '*' && !item.local.includes('::')), ...found.values(), ...heirs];
+  info.imports = [...info.imports.filter((item) => item.local !== '*' && item.imported !== '*' && !item.local.includes('::')), ...[...found.values(), ...heirs].map((item) => (item.from === '*' ? { ...item, globs: globs.map((path) => path.join('::')) } : item))];
 }

@@ -137,6 +137,70 @@ function boardOf(repo: string): string {
   return board;
 }
 
+const MOVED_ROOMS = 'CREATE TABLE IF NOT EXISTS moved_room (room TEXT PRIMARY KEY)';
+
+/** The relay sees the board and its invites change together, even when it is running. */
+export function moveRepo(db: DatabaseSync, oldAddress: string, newAddress: string): { from: string; to: string } {
+  const from = boardOf(oldAddress);
+  const to = boardOf(newAddress);
+  const source = roomFor(from);
+  const destination = roomFor(to);
+  if (source === destination) throw new Error('the two addresses name the same repository');
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // An invite can exist before the first start creates the board tables.
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map((row) => row.name));
+    let found = false;
+    if (tables.has('access')) {
+      const accounts = db.prepare(`
+        UPDATE access SET repos = (
+          SELECT json_group_array(DISTINCT CASE value WHEN ? THEN ? ELSE value END) FROM json_each(repos)
+        ) WHERE EXISTS (SELECT 1 FROM json_each(repos) WHERE value = ?)
+        RETURNING removed
+      `).all(from, to, from);
+      found = accounts.some((row) => !row.removed);
+    }
+
+    const byCheckout = ['presence', 'plan', 'left_board'];
+    const byId = ['note', 'decision'];
+    // If a checkout has already reached the destination, keep its work there.
+    for (const table of byCheckout) {
+      if (!tables.has(table)) continue;
+      const duplicates = db.prepare(`DELETE FROM ${table} WHERE room = ? AND client_id IN (SELECT client_id FROM ${table} WHERE room = ?)`).run(source, destination);
+      // The old sockets are going away. A checkout is online again when it connects at the new address.
+      const moved = table === 'presence'
+        ? db.prepare('UPDATE presence SET room = ?, online = 0, updated_at = CASE WHEN online THEN ? ELSE updated_at END WHERE room = ?').run(destination, Date.now(), source)
+        : db.prepare(`UPDATE ${table} SET room = ? WHERE room = ?`).run(destination, source);
+      if (duplicates.changes || moved.changes) found = true;
+    }
+    // Note and decision ids are unique across rooms. Delivery receipts and checkout owners use those ids or client ids alone.
+    for (const table of byId) {
+      if (tables.has(table) && db.prepare(`UPDATE ${table} SET room = ? WHERE room = ?`).run(destination, source).changes) found = true;
+    }
+    if (!found) throw new Error(`no board or invite for ${from}`);
+
+    // A team token normally opens any address. Keep the old one closed, but allow moving back.
+    db.exec(MOVED_ROOMS);
+    db.prepare('DELETE FROM moved_room WHERE room = ?').run(destination);
+    db.prepare('INSERT INTO moved_room (room) VALUES (?)').run(source);
+    // A socket can still write between the move and the relay's next access check.
+    // Block those inserts in SQLite itself, including the insert side of an upsert.
+    for (const table of [...byCheckout, ...byId]) {
+      if (tables.has(table)) {
+        db.exec(`CREATE TRIGGER IF NOT EXISTS moved_${table} BEFORE INSERT ON ${table}
+          WHEN EXISTS (SELECT 1 FROM moved_room WHERE room = NEW.room)
+          BEGIN SELECT RAISE(ABORT, 'repository has moved'); END`);
+      }
+    }
+    db.exec('COMMIT');
+    return { from, to };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 /** The secret in what a client presents: the secret alone, or the whole line `invite` printed. */
 export const secretHash = (token: string): string =>
   createHash('sha256').update(token.trim().slice(token.trim().lastIndexOf('#') + 1)).digest('hex');
@@ -160,6 +224,7 @@ export class People {
   constructor(db: DatabaseSync) {
     this.db = db;
     db.exec(`
+      ${MOVED_ROOMS};
       -- A removed access stays as a row: its secret is told from an unknown one, and a relay that had people never opens to everyone.
       CREATE TABLE IF NOT EXISTS access (
         name_key TEXT PRIMARY KEY,
@@ -179,10 +244,20 @@ export class People {
     this.changed();
   }
 
+  moved(room: string): boolean {
+    return this.db.prepare('SELECT 1 FROM moved_room WHERE room = ?').get(room) !== undefined;
+  }
+
+  private currentBoard(repo: string): string {
+    const board = boardOf(repo);
+    if (this.moved(roomFor(board))) throw new Error(`${board} has moved: use the new repository address`);
+    return board;
+  }
+
   /** Makes an access and returns its secret, which is kept nowhere. */
   invite(rawName: string, rawRepos: string[]): { name: string; repos: string[]; secret: string } {
     const name = personName(rawName);
-    const repos = [...new Set(rawRepos.map(boardOf))];
+    const repos = [...new Set(rawRepos.map((repo) => this.currentBoard(repo)))];
     if (repos.length === 0) throw new Error('say which repository it opens: --repo <url>, once for each');
     const secret = randomBytes(32).toString('base64url');
     const { changes } = this.db
@@ -199,7 +274,7 @@ export class People {
 
   /** Adds repositories to a person's access, whose secret stays. Null when nobody has that name. */
   allow(rawName: string, rawRepos: string[]): { name: string; repos: string[] } | null {
-    const added = rawRepos.map(boardOf);
+    const added = rawRepos.map((repo) => this.currentBoard(repo));
     if (added.length === 0) throw new Error('say which repository to add: --repo <url>, once for each');
     // One statement: two of these commands at the same time both count.
     const row = this.db

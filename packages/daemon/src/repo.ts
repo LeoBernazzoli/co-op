@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export interface Repo {
@@ -32,7 +32,11 @@ export function findRepo(start: string): Repo | null {
     const dotGit = join(dir, '.git');
     try {
       const stat = statSync(dotGit);
-      if (stat.isDirectory()) return { root: dir, gitDir: dotGit };
+      // Without a HEAD it is no repository to git either: an empty `.git` in `/tmp` took all that is below it (#1105). The link that HEAD was once may point to nothing.
+      if (stat.isDirectory()) {
+        lstatSync(join(dotGit, 'HEAD'));
+        return { root: dir, gitDir: dotGit };
+      }
       if (stat.isFile()) {
         // Worktrees and submodules: `.git` is a file pointing at the real git directory.
         const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));

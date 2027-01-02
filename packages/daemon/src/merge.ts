@@ -5,6 +5,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstat, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
@@ -174,7 +175,7 @@ export async function mergeFile(mine: string, base: string, theirs: string, flag
   return { conflicts, merged: same.back(merged) };
 }
 
-/** Folders of merges under way: they hold teammates' unmerged code, so none outlives the daemon (#177). */
+/** Folders of merges and comparisons under way: they hold teammates' unmerged code, so none outlives the daemon (#177). */
 const underWay = new Map<string, AbortController>();
 process.on('exit', () => {
   // Twice: the write that git was in when it was killed can still end, and leave the folder there (#483).
@@ -193,17 +194,27 @@ process.on('exit', () => {
   }
 });
 
-const workFolder = (): string => {
+export const workFolder = (): string => {
   // The one of the session that started the daemon may have been deleted since.
   mkdirSync(tmpdir(), { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), 'coop-merge-'));
   underWay.set(dir, new AbortController());
   return dir;
 };
-const dropFolder = (dir: string): void => {
+export const dropFolder = (dir: string): void => {
   rmSync(dir, { recursive: true, force: true });
   underWay.delete(dir);
 };
+
+/** Those of a daemon that was killed, which no exit cleared. One of the last hour can be another checkout's, in use. */
+export async function dropLeftFolders(): Promise<void> {
+  for (const name of await readdir(tmpdir()).catch(() => [])) {
+    if (!/^coop-(merge|delta)-\w{6}$/.test(name)) continue;
+    const dir = join(tmpdir(), name);
+    const made = await lstat(dir).catch(() => null);
+    if (made && Date.now() - made.mtimeMs > 3_600_000) await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
 
 /** As `git merge` aligns two texts; its own default is another. git before 2.44 cannot be told, and is asked without from then on. */
 let aligned = ['--diff-algorithm=histogram'];
@@ -504,16 +515,17 @@ const MAX_JOINED_BYTES = 24 * 1024 * 1024;
  * Two branches with all they changed, merged by git itself (#297): what it takes for a file moved, and where a change to that file goes,
  * follow from every file of both and from the settings and attributes of this repository, and are not guessed. Nothing is written to the
  * repository: the commits are in a folder that goes with the merge. Undefined when git cannot say, as before 2.38.
+ * `start`: what both are built on, when that is no commit of this repository: their `files` have each of its files too.
  */
-export function mergeBranches(root: string, ours: Branch, theirs: Branch): Promise<Together | undefined> {
+export function mergeBranches(root: string, ours: Branch, theirs: Branch, start?: Branch): Promise<Together | undefined> {
   const hash = createHash('sha1').update(root);
-  for (const { parents, files } of [ours, theirs]) {
+  for (const { parents, files } of [ours, theirs, ...(start ? [start] : [])]) {
     hash.update(JSON.stringify([parents, files.size]));
     for (const [path, text] of files) hash.update(JSON.stringify([path, text?.length])).update(text ?? '');
   }
   const key = hash.digest('base64url');
   const bytes = [...ours.files.values(), ...theirs.files.values()].reduce((sum, text) => sum + (text?.length ?? 0), 0);
-  const asked = joined.get(key)?.asked ?? joinInTurn(bytes, () => joinBranches(root, ours, theirs));
+  const asked = joined.get(key)?.asked ?? joinInTurn(bytes, () => joinBranches(root, ours, theirs, start));
   joined.delete(key);
   let held = bytes;
   for (const [old, one] of [...joined].reverse()) if ((held += one.bytes) > MAX_JOINED_BYTES) joined.delete(old);
@@ -535,12 +547,13 @@ async function gitFolders(root: string): Promise<string[]> {
 /** Whether this is a git that `GIT_ATTR_SOURCE` makes crash in `merge-tree`: 2.41 and 2.42 (#772). Asked once. */
 let crashes: Promise<boolean> | undefined;
 
-async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise<Together | undefined> {
+async function joinBranches(root: string, ours: Branch, theirs: Branch, start?: Branch): Promise<Together | undefined> {
   const crlf = [...ours.files, ...theirs.files].filter(([, text]) => text?.includes('\r\n')).map(([path]) => `${ours.parents[0]}:${path}`);
   // On Windows a checkout has CRLF where git stores LF, unless it stores CRLF too.
   if (crlf.length && !(await filesAt(root, crlf))?.some((text) => text?.includes('\r\n'))) {
-    [ours, theirs] = [ours, theirs].map((branch) => ({ ...branch, files: new Map([...branch.files].map(([path, text]) => [path, text?.replace(/\r\n/g, '\n') ?? null])) })) as [Branch, Branch];
+    [ours, theirs, start] = [ours, theirs, start].map((branch) => branch && { ...branch, files: new Map([...branch.files].map(([path, text]) => [path, text?.replace(/\r\n/g, '\n') ?? null])) }) as [Branch, Branch, Branch?];
   }
+  if (start) [ours, theirs] = [ours, theirs].map((branch) => ({ ...branch, parents: [...branch.parents, 'refs/heads/start'] })) as [Branch, Branch];
   const dir = workFolder();
   const signal = underWay.get(dir)?.signal;
   try {
@@ -562,7 +575,7 @@ async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise
       // First what is gone: a folder may be where a file was.
       [...files].filter(([, text]) => text === null).map(([path]) => `D ${JSON.stringify(path)}\n`).join('') +
       [...files].map(([path, text]) => (text === null ? '' : `M 100644 inline ${JSON.stringify(path)}\ndata ${Buffer.byteLength(text)}\n${text}\n`)).join('');
-    const commits = { ours, theirs, ...(marked.length ? { oursMarked, theirsMarked } : {}) };
+    const commits = { ...(start ? { start } : {}), ours, theirs, ...(marked.length ? { oursMarked, theirsMarked } : {}) };
     const written = await gitResult(root, ['-c', 'fastimport.unpackLimit=0', '-c', 'core.fsync=none', '-c', `core.hooksPath=${dir}`, 'fast-import', '--quiet'], { signal, env: { GIT_DIR: dir }, input: Object.entries(commits).map(([name, branch]) => commit(name, branch)).join('') });
     if (written.code !== 0) return undefined;
     // As in a trial of one file, no program of the developer's is run: neither a merge driver nor a hook.

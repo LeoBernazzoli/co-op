@@ -16,8 +16,8 @@ const FILES = { [A]: fn('one') + fn('two') + fn('three'), [B]: fn('b1') + fn('b2
 const LINE = 'one() {\n  const a = 1;';
 const HERS = 'one() {\n  const a = 111;';
 
-/** An edit is asked about once here: a teammate's checkout that takes longer than the usual 5 s to answer, on a slow machine, is waited for. */
-const SLOW = { COOP_CODE_TIMEOUT_MS: '20000', COOP_TRIAL_WAIT_MS: '20000' };
+/** An edit is asked about once here: on a slow or busy machine a teammate's checkout, a daemon that starts, and a trial merge take longer than their usual limits. */
+const SLOW = { COOP_CODE_TIMEOUT_MS: '20000', COOP_TRIAL_WAIT_MS: '20000', COOP_DAEMON_START_MS: '30000' };
 
 async function start(t, { share = true, files = FILES, env = {} } = {}) {
   const world = await makeWorld(files, ['alice', 'bob']);
@@ -32,9 +32,14 @@ async function start(t, { share = true, files = FILES, env = {} } = {}) {
   for (const dev of devs) {
     await dev.hook('SessionStart');
     await waitFor(async () => {
-      const { connected, graph } = await dev.who();
-      return connected && graph.available && !graph.indexing;
-    }, { timeoutMs: 20_000, what: `${dev.name} on the board` });
+      try {
+        const { connected, graph } = await dev.who();
+        return connected && graph.available && !graph.indexing;
+      } catch {
+        // A machine under load can take longer than the wait it gave the daemon: ask again.
+        return false;
+      }
+    }, { timeoutMs: 60_000, what: `${dev.name} on the board` });
   }
   return { world, alice: devs[0], bob: devs[1] };
 }
@@ -175,7 +180,7 @@ for (const share of [true, false]) {
   });
 }
 
-test('in a repository in the reftable format an amend and the branch are seen as in any other (#461)', async (t) => {
+test('in a repository in the reftable format an amend, a reset and the branch are seen as in any other (#461)', async (t) => {
   process.env.GIT_DEFAULT_REF_FORMAT = 'reftable';
   const { alice, bob } = await start(t, { share: false }).finally(() => delete process.env.GIT_DEFAULT_REF_FORMAT);
   if ((await run('git', ['rev-parse', '--show-ref-format'], { cwd: alice.clone })).stdout.trim() !== 'reftable') return t.skip('this git cannot make one');
@@ -183,6 +188,11 @@ test('in a repository in the reftable format an amend and the branch are seen as
   await commit(alice);
   await push(alice);
   await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  await settled(bob, alice);
+  assert.equal(await stopped(bob, A, 'a = 111', 'a = 112'), false, 'he has it');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/main');
+  assert.equal(await stopped(bob, A, LINE, LINE.replace('1;', '7;')), true, 'not any more, before co-op looked again');
   await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
   put(alice, A, 'a = 111', 'a = 112');
   await git(alice.clone, 'commit', '-qa', '--amend', '--no-edit');

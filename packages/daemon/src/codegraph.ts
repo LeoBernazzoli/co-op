@@ -8,18 +8,24 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, posix } from 'node:path';
-import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
-import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt } from '@coop/graph/model';
-import { byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, posix } from 'node:path';
+import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Kin, Signature, SymbolInfo } from '@coop/graph';
+import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, isRead, isTestName, listElement, nodeId, outermost, rootSymbol, shapeOf, splitNodeId, symbolsAt, testsAt } from '@coop/graph/model';
+import { COMPONENT, byNamespace, holdsModule, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
-import { fileAt, knownFiles, type FileHunks } from './git.ts';
+import { BUILD } from './config.ts';
+import { fileAt, knownFiles, statOf, type FileHunks } from './git.ts';
 import { inMerge, lineEnds, type Together } from './merge.ts';
-import type { Repo } from './repo.ts';
+import { stateDir, type Repo } from './repo.ts';
 
 const MAX_FILES = 8000;
 const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_BASE_VERSIONS = 400;
+/** So many files parsed anew are worth writing down what all of them say for the next daemon. */
+const MIN_ANEW = 100;
+/** Of a sha1 in base64url. */
+const HASH_LENGTH = 27;
 /** `coop adopt --all` looks at up to 200 files again and again, each as it uses others and as it is used. */
 const MAX_CHECKED = 512;
 /** How long one slice of background indexing may keep the daemon busy. */
@@ -63,6 +69,24 @@ function parseLooseJson(text: string): unknown {
   return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
 }
 
+/** What `loadAliases` looked at, also where nothing was, and when each was written. */
+let looked = new Map<string, string>();
+
+const stampOf = (path: string): string => {
+  const stat = statOf(path);
+  return `${stat?.mtimeMs}:${stat?.size}`;
+};
+
+/** Where a file is that says how imports resolve. Its time is taken before it is read: a change in between counts as one. */
+function noted(root: string, file: string): string {
+  const path = join(root, file);
+  looked.set(path, stampOf(path));
+  return path;
+}
+
+/** The listed files by whose names alone `loadAliases` says something else. */
+const SAYS_ALIASES = /\.(json|py)$|(^|\/)(pnpm-workspace\.yaml|go\.mod|Cargo\.toml|pyproject\.toml)$/;
+
 interface Options {
   baseUrl?: string;
   paths?: Record<string, unknown>;
@@ -90,7 +114,7 @@ function pathFrom(dir: string, configDir: string, path: string): string {
  * shortcut: `extends` naming a package that is not in the repository (`@tsconfig/node22`) is skipped, read node_modules when one with `paths` shows up.
  */
 function readOptions(root: string, file: string, shared: Shared, configDir = posix.dirname(file), depth = 0): Options {
-  const config = parseLooseJson(readFileSync(join(root, file), 'utf8')) as { extends?: unknown; references?: { path?: unknown }[]; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
+  const config = parseLooseJson(readFileSync(noted(root, file), 'utf8')) as { extends?: unknown; references?: { path?: unknown }[]; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
   const dir = posix.dirname(file);
   const merged: Options = {};
   for (const parent of [config.extends].flat()) {
@@ -126,7 +150,7 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
       const nuxtDir = posix.join(dir, '.nuxt');
       for (const file of says(options) ? [] : (options.references ?? [])) {
         const refDir = posix.dirname(file);
-        if (!file.endsWith('.json') || (refDir !== dirName && refDir !== nuxtDir) || !existsSync(join(root, file))) continue;
+        if (!file.endsWith('.json') || (refDir !== dirName && refDir !== nuxtDir) || !existsSync(noted(root, file))) continue;
         const beside = readOptions(root, file, shared);
         if (!says(beside)) continue;
         options = beside;
@@ -148,7 +172,7 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
 /** Null: none there, or gone since it was listed. */
 function textOf(root: string, file: string): string | null {
   try {
-    return readFileSync(join(root, file), 'utf8');
+    return readFileSync(noted(root, file), 'utf8');
   } catch {
     return null;
   }
@@ -286,7 +310,7 @@ function ownImports(all: Manifests): NonNullable<Aliases['imports']> {
 function goModules(root: string, files: readonly string[]): GoModule[] {
   const read = (file: string): string => {
     try {
-      return readFileSync(join(root, file), 'utf8').replace(/\/\/.*/g, '');
+      return readFileSync(noted(root, file), 'utf8').replace(/\/\/.*/g, '');
     } catch {
       return '';
     }
@@ -296,7 +320,7 @@ function goModules(root: string, files: readonly string[]): GoModule[] {
   const nameOf = (dir: string): string | undefined => /^\s*module\s+["`]?([^\s"`]+)/m.exec(mods.get(dir) ?? '')?.[1];
   const replaced = (dir: string, text: string): [string, string][] =>
     // With a vendor folder it is the copy in there that is built.
-    existsSync(join(root, dir, 'vendor/modules.txt')) ? [] : [...text.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1] as string, posix.join(dir, match[2] as string)]);
+    existsSync(noted(root, posix.join(dir, 'vendor/modules.txt'))) ? [] : [...text.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1] as string, posix.join(dir, match[2] as string)]);
   return dirs.map((dir) => {
     const name = nameOf(dir);
     const sees: [string, string][] = name ? [[name, dir]] : [];
@@ -322,7 +346,7 @@ function crates(root: string, files: readonly string[]): [string, string][] {
   return files.filter((file) => /(^|\/)Cargo\.toml$/.test(file)).flatMap((file): [string, string][] => {
     let text = '';
     try {
-      text = readFileSync(join(root, file), 'utf8');
+      text = readFileSync(noted(root, file), 'utf8');
     } catch {
       // Gone since it was listed.
     }
@@ -392,6 +416,7 @@ function projects(files: readonly string[]): Record<string, string> {
  * `theirs`: files that only a teammate has, which may be of a Python project that is not here yet.
  */
 export function loadAliases(root: string, files: readonly string[] = [], theirs: Iterable<string> = []): Aliases {
+  looked = new Map();
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
   const nested: [string, Aliases][] = [];
   const all = manifests(root, files);
@@ -413,6 +438,8 @@ const TRAIT_NAMES = new Set('default clone clone_from clone_into eq ne lt le gt 
 
 /** Those with no other function than these and the ones an `impl` writes. */
 const PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
+
+const isType = (symbol: SymbolInfo): boolean => /^(class|interface|enum|type)$/.test(symbol.kind);
 
 /** Java, C#: the members a type has from one that is in no repository, without a word of them in the text. */
 const GIVEN: Record<string, string> = {
@@ -473,14 +500,40 @@ const OUTSIDE_GO = /(^|\/)(testdata\/|[._])/;
 const goPlatform = (path: string): string =>
   /((_(aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|plan9|solaris|wasip1|windows))?(_(386|amd64|arm|arm64|loong64|mips|mipsle|mips64|mips64le|ppc64|ppc64le|riscv64|s390x|wasm))?)(_test)?\.go$/.exec(path)?.[1] ?? '';
 
+/** TypeScript: the one type that a field, an argument or a result of `symbol` is declared with, and where it is from. */
+const typeOf = (info: FileInfo | null, symbol: string, step: string): { name: string; array?: string; from?: ImportInfo; result: string } => {
+  const text = info?.signatures?.get(symbol)?.shape?.types?.get(step) ?? '';
+  const [, name = '', array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(text.replace(/^Promise<(.*)>$/s, '$1').replace(/\s*\|\s*(null|undefined)\b/g, '')) ?? [];
+  const from = info?.imports.find((item) => item.local === name);
+  return { name, array, from, result: `${text} ${from?.imported} ${from?.from}` };
+};
+
+/** What the file itself says of a type of it. */
+const kinOf = (info: FileInfo | null, name: string): Kin | undefined => {
+  const fields = info?.namedExports?.get(name);
+  return fields ? { fields, of: [] } : info?.kin?.get(name);
+};
+
+/** The fields read on values of an import, or given by those written out. */
+const fieldsOf = ({ fields = [], literals = [] }: ImportInfo): string[] => [...fields, ...literals.flatMap(({ at, gives }) => (at.length || typeof gives === 'number' ? [] : gives))];
+
 export class LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   private known: string[] = [];
+  /** What the aliases of the graph were made of: they are made again once it is another. */
+  private aliased: { listed: string; looked: Map<string, string> } | null = null;
   /** Whether every file was read once. Until then, what is not in the graph may only be unread. */
   complete = false;
   private stats = new Map<string, string>();
   private queue: string[] = [];
   private pumping = false;
+  /** By path, what was read of its text as it is now and as it was before, by their hashes: after a switch of branch often comes the one back. */
+  private versions = new Map<string, { hash: string; info: FileInfo | null }[]>();
+  /**
+   * Until every file was read once: `known`, what the last daemon that read them all, maybe of another worktree, had of each text, by the hash of its
+   * path and the text; `lines`, the same of this one; `anew`, how many it had to parse. To parse 3,000 files takes three seconds of processor time.
+   */
+  private start: { known: Map<string, string>; lines: string[]; anew: number } | null = { known: new Map(), lines: [], anew: 0 };
   private total = 0;
   private leftOut = 0;
   private baseVersions = new Map<string, FileInfo | null>();
@@ -579,54 +632,116 @@ export class LocalGraph {
     };
     const others = new Set(also);
     const objects = new Set<string>();
+    const types = new Map<string, ReturnType<LocalGraph['typeAt']>>();
+    // A component is JavaScript unless its script says otherwise.
+    const language = !COMPONENT.test(path) ? path : /^<script\b[^>]*\slang=["']?(ts|typescript)\b/im.test(text) ? '.ts' : '.js';
     const items = [...(this.inspect(path, text, 'imports')?.imports ?? [])];
     for (const item of items) {
       // Of a default import only what its signature asks is compared: nobody is asked about one that is not called or drawn.
-      if (item.imported === '*' || (item.imported === 'default' && !item.jsx && !item.calls) || (!item.local && !passed)) continue;
-      const source = item.index ? this.graph.origin(item.index.path, rootSymbol(item.index.name)).path : this.graph.resolveImport(path, item);
-      // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
-      const module = `${item.from}/${item.imported}`;
-      if (path.endsWith('.py') && this.graph.resolve(path, module)) {
-        // With `from .sub import sub` there it is that object: what follows its dot is not of the file.
-        if (source && this.graph.origin(source, item.imported).symbol) objects.add(module);
-        continue;
+      if (item.imported === '*' || (item.imported === 'default' && !item.jsx && !item.calls && !item.literals) || (!item.local && !passed)) continue;
+      const sources = item.index ? this.graph.origins(item.index.path, rootSymbol(item.index.name)).map((o) => o.path) : this.graph.resolveImports(path, item);
+      for (const source of sources) {
+        // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
+        const module = `${item.from}/${item.imported}`;
+        if (path.endsWith('.py') && this.graph.resolve(path, module)) {
+          // With `from .sub import sub` there it is that object: what follows its dot is not of the file.
+          if (source && this.graph.origin(source, item.imported).symbol) objects.add(module);
+          continue;
+        }
+        if (!source || source === path || objects.has(item.from)) continue;
+        add(source, item);
+        // `from models import Loan`, where models/__init__.py has it from models/loan.py: its fields are declared there.
+        const origins = this.graph.origins(source, item.imported);
+        const origin = origins[0] ?? { path: source, symbol: '' };
+        const passes = item.indirect && !item.index ? [] : (this.graph.file(source)?.reexports ?? []);
+        // `ui.Button`, where the index has `export * as ui from './ui'`.
+        const isSpace = origin.path !== source && passes.some((one) => one.imported === '*' && one.exported === item.imported);
+        for (const name of isSpace ? new Set(item.members) : []) if (!item.spared?.includes(name)) items.push({ local: item.local, imported: name, from: item.from, indirect: true, index: { path: source, name: `${item.imported}.${name}` } });
+        const stars = passes.some((one) => one.exported === item.imported) ? [] : passes.filter((one) => one.exported === '*');
+        // One that is gone here already: any of `also` that the index leads to may have had it.
+        const behind = origins.some((o) => o.symbol) ? origins.filter((o) => o.symbol) : stars.flatMap((one) => {
+          const targets = this.graph.resolveAll(source, one.from, others);
+          return (targets.length ? targets : [source]).map((target) => ({ path: target, symbol: item.imported }));
+        });
+        for (const { path: at, symbol } of behind) {
+          if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...(stars[0] && { index: item.index ?? { path: source, name: item.imported } }) });
+        }
+        // JavaScript is free to give what nobody asks for.
+        for (const { at, gives, part } of /\.[cm]?jsx?$/.test(language) ? [] : (item.literals ?? [])) {
+          const key = `${origin.path}#${origin.symbol} ${at.join(' ')}`;
+          if (at.length && !types.has(key)) types.set(key, this.typeAt(origin, at));
+          const type = at.length ? types.get(key) : null;
+          if (!type?.symbol || type.path === path) continue;
+          add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, via: type.via, ...(part ? { fields: gives as string[] } : { literals: [{ at: [], gives }] }) });
+        }
       }
-      if (!source || source === path || objects.has(item.from)) continue;
-      add(source, item);
-      // `from models import Loan`, where models/__init__.py has it from models/loan.py: its fields are declared there.
-      const origin = this.graph.origin(source, item.imported);
-      const passes = item.indirect && !item.index ? [] : (this.graph.file(source)?.reexports ?? []);
-      // `ui.Button`, where the index has `export * as ui from './ui'`.
-      const isSpace = origin.path !== source && passes.some((one) => one.imported === '*' && one.exported === item.imported);
-      for (const name of isSpace ? new Set(item.members) : []) if (!item.spared?.includes(name)) items.push({ local: item.local, imported: name, from: item.from, indirect: true, index: { path: source, name: `${item.imported}.${name}` } });
-      const stars = passes.some((one) => one.exported === item.imported) ? [] : passes.filter((one) => one.exported === '*');
-      // One that is gone here already: any of `also` that the index leads to may have had it.
-      const behind = origin.symbol ? [origin] : stars.map((one) => ({ path: this.graph.resolve(source, one.from, others) ?? source, symbol: item.imported }));
-      for (const { path: at, symbol } of behind) {
-        if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...(stars[0] && { index: item.index ?? { path: source, name: item.imported } }) });
-      }
-      for (const { at, gives } of item.literals ?? []) {
-        const type = at.length ? this.typeAt(origin, at) : null;
-        if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
+    }
+    for (const [source, uses] of /\.[cm]?tsx?$/.test(language) ? [...result] : []) {
+      for (const [i, item] of [...uses].entries()) {
+        const fields = item.kin ? [] : fieldsOf(item);
+        const kin = fields.length ? this.family({ path: source, symbol: item.imported }) : [];
+        if (kin.length < 2) continue;
+        uses[i] = { ...item, kin };
+        for (const at of kin.slice(1)) if (at.path !== path) add(at.path, { local: item.local, imported: at.symbol, from: item.from, indirect: true, via: item.via, fields, kin });
       }
     }
     return result;
+  }
+
+  /** TypeScript: a type and those of other files that it is made on, as they are here. Empty when one of them is not known. */
+  private family(at: { path: string; symbol: string }, depth = 0): NonNullable<ImportInfo['kin']> {
+    const file = join(this.repo.root, at.path);
+    if (depth > 9 || !at.symbol || !/\.[cm]?tsx?$/.test(file) || !existsSync(file)) return [];
+    const text = readFileSync(file, 'utf8');
+    // Reading a large file takes a while: only one whose text may make the type on another.
+    if (!depth && !new RegExp(`\\b(?:interface|class)\\s+${at.symbol}\\b[^{]*\\bextends\\b|\\btype\\s+${at.symbol}\\b[^=]*=(?!\\s*\\{)|\\}\\s*&`).test(text)) return [];
+    const info = this.inspect(at.path, text, 'exports');
+    const own = kinOf(info, at.symbol);
+    const parents = (own?.of ?? []).map((parent) => {
+      const [name = '', from = ''] = parent.split(/ (.*)/s);
+      const source = this.graph.resolve(at.path, from);
+      return source ? this.family(this.graph.origin(source, name), depth + 1) : [];
+    });
+    return own && parents.every((list) => list.length) ? [{ ...at, of: own.of.join() }, ...parents.flat()] : [];
+  }
+
+  /** TypeScript: whether what was read on a type may still be in one that it is made on, in any of `versions`; also when one is made on others now. */
+  async inheritsField(source: string, name: string, uses: ImportInfo[], versions: (path: string) => Promise<string[] | null>): Promise<boolean> {
+    const [symbol = '', field = ''] = name.split('.');
+    const items = /\.[cm]?tsx?$/.test(source) ? uses.filter((item) => item.imported === symbol && fieldsOf(item).includes(field)) : [];
+    for (const { kin = [{ path: source, symbol, of: '' }] } of items) {
+      const gone = await Promise.all(kin.map(async (at) => {
+        const texts = await versions(at.path);
+        return !!texts?.length && texts.every((text) => {
+          const own = kinOf(this.inspect(at.path, text, 'exports'), at.symbol);
+          return own?.of.join() === at.of && !own.fields.has(field) && !own.fields.has(`${field}()`);
+        });
+      }));
+      if (!gone.includes(false)) return false;
+    }
+    return items.length > 0;
   }
 
   /** The names a file that is not in this checkout uses of the files here, by the file that declares them: as `imports`, with what a default import stands for. */
   uses(path: string, text: string, also: Iterable<string> = []): Map<string, string[]> {
     const result = new Map([...this.imports(path, text, also)].map(([source, items]): [string, string[]] => [source, items.map((item) => item.imported)]));
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
-      const source = item.imported === 'default' ? this.graph.resolveImport(path, item) : null;
-      const origin = source ? this.graph.origin(source, 'default') : null;
-      if (origin?.symbol) result.set(origin.path, [...(result.get(origin.path) ?? []), origin.symbol]);
+      const sources = item.imported === 'default' ? this.graph.resolveImports(path, item) : [];
+      for (const source of sources) {
+        for (const origin of this.graph.origins(source, 'default')) {
+          if (!origin.symbol) continue;
+          const existing = result.get(origin.path) ?? [];
+          if (!existing.includes(origin.symbol)) result.set(origin.path, [...existing, origin.symbol]);
+        }
+      }
     }
     return result;
   }
 
   /** TypeScript: the type of what is inside a value of the type `at`, by what the types on the way are declared with here. */
-  private typeAt(at: { path: string; symbol: string }, steps: string[]): { path: string; symbol: string } | null {
+  private typeAt(at: { path: string; symbol: string }, steps: string[]): { path: string; symbol: string; via: NonNullable<ImportInfo['via']> } | null {
     let many = false;
+    const via: NonNullable<ImportInfo['via']> = [];
     for (const step of steps) {
       if (step === '[]') {
         if (!many) return null;
@@ -635,14 +750,24 @@ export class LocalGraph {
       }
       if (many || !at.symbol || !existsSync(join(this.repo.root, at.path))) return null;
       const info = this.inspect(at.path, readFileSync(join(this.repo.root, at.path), 'utf8'), 'exports');
-      const [, name = '', array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? '') ?? [];
-      const from = info?.imports.find((item) => item.local === name);
+      const { name, array, from, result } = typeOf(info, at.symbol, step);
+      via.push({ path: at.path, name: `${at.symbol} ${step}`, result });
       const file = from ? this.graph.resolve(at.path, from.from) : at.path;
       if (!name || !file || (!from && !info?.symbols.some((symbol) => symbol.name === name))) return null;
       at = from ? this.graph.origin(file, from.imported) : { path: file, symbol: name };
       many = array !== undefined;
     }
-    return many ? null : at;
+    return many ? null : { ...at, via };
+  }
+
+  /** TypeScript: whether the types on the way to a value are written in every one of `versions` as they are here. */
+  async leads({ via = [] }: ImportInfo, versions: (path: string) => Promise<string[] | null>): Promise<boolean> {
+    for (const { path, name, result } of via) {
+      const [symbol = '', step = ''] = name.split(' ');
+      const texts = await versions(path);
+      if (!texts?.length || texts.some((text) => typeOf(this.inspect(path, text, 'exports'), symbol, step).result !== result)) return false;
+    }
+    return true;
   }
 
   /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
@@ -650,7 +775,15 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     const before = [...also].filter((file) => file.endsWith('.rs') && !this.graph.has(file));
     const among = before.length ? new Set([...this.known, ...before]) : undefined;
-    for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
+    for (let item of this.inspect(path, text, 'imports')?.imports ?? []) {
+      if (item.globs) {
+        // Of two or more `use module::*`, the one whose module has the name. `settled` asks the others again.
+        const files = item.globs.map((from) => this.graph.resolve(path, from, among));
+        const having = new Set(files.filter((file) => file && this.graph.origin(file, rootSymbol(item.imported)).symbol));
+        if (having.size !== 1) continue;
+        const isIt = (_: string, i: number) => having.has(files[i] as string | null);
+        item = { ...item, from: item.globs.find(isIt) as string, globs: item.globs.filter((from, i) => !isIt(from, i)) };
+      }
       const source = this.graph.resolve(path, item.from, among);
       if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`, among)) continue;
       const root = rootSymbol(item.imported);
@@ -680,7 +813,12 @@ export class LocalGraph {
       if (!inherited.has(name)) inherited.set(name, bases.flatMap(({ type, files }) => this.follow(files, type, [name]) ?? []).flatMap((at) => this.graph.symbol(nodeId(at.path, at.name)) ?? []));
       return inherited.get(name) as SymbolInfo[];
     };
-    for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
+    const own = new Set(info?.symbols.filter(isType).map((symbol) => symbol.name.split('.').at(-1)));
+    /** Java: another type that a use may be of; `?` for one of this file, or that one of its classes has from a base. */
+    const others = (types: string[]): string[] => types.map((type) => (own.has(rootSymbol(type)) || lent(rootSymbol(type)).some(isType) ? '?' : type));
+    for (const { name, calls, bare, steps, ...use } of info?.uses ?? []) {
+      const heir = use.heir && path.endsWith('.java') ? { ...use.heir, bases: others(use.heir.bases) } : use.heir;
+      const beside = use.beside && others(use.beside);
       const [first = '', ...rest] = name.split('.');
       const imported = [info!.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join('.');
       const root = rootSymbol(imported);
@@ -695,17 +833,17 @@ export class LocalGraph {
       }
       // A type inside one of those is nearer than one of the namespace; but what the file imports by name has to be there.
       const isImported = info!.imports.some((item) => item.local === first || rootSymbol(item.imported) === first);
-      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && /^(class|interface|enum|type)$/.test(symbol.kind))) continue;
+      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && isType(symbol))) continue;
       const dot = imported.lastIndexOf('.');
       const isMember = steps || (dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split('.').at(-1) !== imported.slice(dot + 1));
       if (isMember) {
         const at = this.follow(files, steps ? imported : imported.slice(0, dot), steps ?? [imported.slice(dot + 1)]);
-        if (at && at.path !== path) result.set(at.path, [...(result.get(at.path) ?? []), { local: first, imported: at.name, from: '', spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ''], calls, via: at.via, ...(at.through && { through: at.through }) }]);
+        if (at && at.path !== path) result.set(at.path, [...(result.get(at.path) ?? []), { local: first, imported: at.name, from: '', spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ''], calls, via: at.via, ...(at.through && { through: at.through }), ...(beside && { beside }) }]);
         if (steps) continue;
       }
       // One that is nowhere may have been in what changed here, in one of those namespaces.
       const lost = files.length ? [] : before.filter((file) => this.graph.file(file)?.symbols.some((symbol) => spaces.includes(symbol.namespace ?? '')) ?? true);
-      for (const source of files.length ? files : lost) result.set(source, [...(result.get(source) ?? []), { local: first, imported, from: '', spaces, calls, heir }]);
+      for (const source of files.length ? files : lost) result.set(source, [...(result.get(source) ?? []), { local: first, imported, from: '', spaces, calls, heir, ...(beside && { beside }) }]);
     }
     return result;
   }
@@ -996,6 +1134,8 @@ export class LocalGraph {
           const cut = from.lastIndexOf('::');
           return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
         };
+        // Another `use module::*` may bring the name too, now or after the merge.
+        uses = uses.filter((item) => !item.globs?.some((from) => stands(path, from, rootSymbol(item.imported))));
         return names.filter((name) => uses.some((item) => item.imported === name.replace(/\(.*/s, '') && leads(item)) && (asks || name.endsWith(')') || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported), variants)));
       }
       if (types) {
@@ -1075,11 +1215,31 @@ export class LocalGraph {
       return (found as FileInfo[]).filter((one) => declares(one, type));
     };
     const isInterface = (one: FileInfo, type: string): boolean => one.symbols.some((symbol) => symbol.name === type && symbol.kind === 'interface');
-    /** Whether `type` may have the member from a type it extends; any of that name will do. In C# a class does not lend those of its interfaces. */
-    const inherits = (one: FileInfo, type: string, lent = java || isInterface(one, type), depth = 0): boolean => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
-    const lends = (base: string, member: string, lent: boolean, depth = 0): boolean => {
-      const from = depth < 8 ? versions(base) : [];
-      if (from.length) return from.some((other) => ((lent || !isInterface(other, base)) && declares(other, `${base}.${member}`)) || (other.bases?.[base] ?? []).some((next) => lends(next, member, lent, depth + 1)));
+    /** Java: what `type` means where `from` declares `owner`, and its name there. None when that is not plain, of another repository, or of this file. */
+    const meant = (type: string, from: FileInfo, owner: string): [FileInfo[], string] => {
+      const [, space, short = type] = /^((?:[^\p{Lu}.][^.]*\.)+)(.+)$/u.exec(type) ?? [];
+      const root = rootSymbol(short);
+      const up = (name: string): string => name.slice(0, Math.max(0, name.lastIndexOf('.')));
+      for (let around = space ? '' : up(owner); around; around = up(around)) {
+        if (from.symbols.some((symbol) => symbol.name === `${around}.${root}` && isType(symbol))) return [[from], `${around}.${short}`];
+        // One that the type around it has from a base; a constructor there has the name of its type too.
+        const found = this.follow(this.graph.named(source, rootSymbol(owner)).filter((file) => versionsOf(file).includes(from)), around, [root]);
+        if (found && isType(this.graph.symbol(nodeId(found.path, found.name)) as SymbolInfo)) return [[], type];
+      }
+      const item = space ? { from: space.slice(0, -1), imported: root } : from.imports.find((one) => one.local === root);
+      const name = (item?.imported ?? root) + short.slice(root.length);
+      for (const place of item ? [item.from] : [...(from.sees ?? []), 'java.lang']) {
+        const all = versions(name).filter((one) => declares(one, name, new Set([place])));
+        if (all.length || declares(info, name, new Set([place]))) return [all, name];
+      }
+      return [[], name];
+    };
+    /** Whether `type` may have the member from a type it extends; in C# any of that name will do, and a class does not lend those of its interfaces. */
+    const inheritsMember = (one: FileInfo, type: string, lent = java || isInterface(one, type), depth = 0): boolean => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth, one, type));
+    const lends = (base: string, member: string, lent: boolean, depth = 0, from?: FileInfo, owner = ''): boolean => {
+      // One that this file declares is not among the versions, but another type of its name may be.
+      const [all, type] = depth < 8 ? (java && from ? meant(base, from, owner) : [declares(info, base) ? [] : versions(base), base]) : [[], base];
+      if (all.length) return all.some((other) => ((lent || !isInterface(other, type)) && declares(other, `${type}.${member}`)) || (other.bases?.[type] ?? []).some((next) => lends(next, member, lent, depth + 1, other, type)));
       if (Object.hasOwn(GIVEN, base)) return (GIVEN[base] as string).split(' ').includes(member);
       return lent || ENUMERABLE.test(base) || !/(^|\.)I\p{Lu}/u.test(base);
     };
@@ -1089,22 +1249,23 @@ export class LocalGraph {
     const held = asks && maker ? owner : name;
     const holding = versions(held).filter((one) => declares(one, held, spaces));
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
-    const heirs = uses.flatMap((item) => item.heir ?? []);
+    // What a type has to write, not the method it writes over one: that has `calls`.
+    const heirs = uses.flatMap((item) => (item.calls ? [] : (item.heir ?? [])));
     if (asks?.has(name) && heirs.length) {
-      const parts = (asks.get(name) as string[]).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ''), java))));
+      const parts = (asks.get(name) as string[]).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ''), java, 0, info))));
       asks.set(name, parts);
       return parts.length > 0;
     }
     if (others.flatMap(versionsOf).some((one) => one?.extensions?.includes(last))) return false;
     if (!owner) return true;
-    if (uses.every((item) => [...(item.through ? [item.through] : []), ...(item.heir?.bases ?? [])].some((base) => lends(base, last, java)))) return false;
+    if (uses.every((item) => (item.through && lends(item.through, last, java)) || [...(item.heir?.bases ?? []), ...(item.beside ?? [])].some((base) => lends(base, last, java, 0, info)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
     if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(splitNodeId(id).path)?.extensions?.includes(last))) return false;
     // A constructor is never one of another type, but a tool may write one more.
     // And a struct can always be made with nothing: `new Level()`.
     const bare = uses.some((item) => item.calls?.includes(0));
     if (maker) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === '?' || (bare && base === 'System.Nullable')));
-    return !owners.some((one) => inherits(one, owner));
+    return !owners.some((one) => inheritsMember(one, owner));
   }
 
   /** What `merged` has twice and neither of the `sides` it was made from (#202). */
@@ -1215,7 +1376,7 @@ export class LocalGraph {
     if (!gone.size && was === path) return found;
     const before = was === path ? gone : new Set([...this.known, ...changed]);
     // `./data` may lead to data.json, data.vue or data.ios.tsx, as a bundler is set, and `.data` to what data.pyx builds.
-    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix.extname(path))])) : undefined;
+    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, COMPONENT.test(path) ? '.ts' : posix.extname(path))])) : undefined;
     /** Where a path that is not relative starts may be set anew, or have moved with the file: what the path says of it is then at the end of another. */
     const elsewhere = (file: string, from: string) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|[^/]*configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || (other !== file && other.endsWith(`/${file}`.slice(Math.max(0, `/${file}`.lastIndexOf(`/${from}`))))));
     const isPackage = (file: string) => file.endsWith('/__init__.py') && [...(among ?? [])].some((other) => other.startsWith(file.slice(0, -'__init__.py'.length)));
@@ -1278,13 +1439,30 @@ export class LocalGraph {
       const [space, member] = name.split('.');
       if (member) {
         const from = info.reexports.find((one) => one.imported === '*' && one.exported === space)?.from;
-        const next = from ? await this.leadsTo(path, from, versions, among) : null;
-        if (!next || (await this.gives({ path: next, name: member }, versions, also, among))) return true;
+        const nexts = from ? await this.leadsTo(path, from, versions, among) : null;
+        if (nexts === null) return true;
+        let allHave = true;
+        for (const next of nexts) {
+          if (!(await this.gives({ path: next, name: member }, versions, also, among))) {
+            allHave = false;
+            break;
+          }
+        }
+        if (allHave) return true;
         continue;
       }
       for (const { exported, from } of info.reexports) {
-        const next = exported === '*' ? await this.leadsTo(path, from, versions, among) : undefined;
-        if (next === null || (next && (await this.gives({ path: next, name }, versions, also, among, seen)))) return true;
+        if (exported !== '*') continue;
+        const nexts = await this.leadsTo(path, from, versions, among);
+        if (nexts === null) return true;
+        let allHave = true;
+        for (const next of nexts) {
+          if (!(await this.gives({ path: next, name }, versions, also, among, seen))) {
+            allHave = false;
+            break;
+          }
+        }
+        if (allHave) return true;
       }
     }
     return false;
@@ -1295,11 +1473,17 @@ export class LocalGraph {
     return this.inspect(path, text, 'exports')?.namedExports?.has('*') === true;
   }
 
-  /** The file that an index has names `from` in the merge: of one that is gone another may have the place (`ui.ts`, now `ui/index.ts`). */
-  private async leadsTo(path: string, from: string, versions: (path: string) => Promise<string[] | null>, among: Set<string>): Promise<string | null> {
-    const next = this.graph.resolve(path, from, among, true);
-    if (!next || (await versions(next))?.join('') !== '') return next;
-    return this.graph.resolve(path, from, new Set([...among].filter((file) => file !== next)), true) ?? next;
+  /** The files that an index has names `from` in the merge: of one that is gone another may have the place (`ui.ts`, now `ui/index.ts`). */
+  private async leadsTo(path: string, from: string, versions: (path: string) => Promise<string[] | null>, among: Set<string>): Promise<string[] | null> {
+    const nexts = this.graph.resolveAll(path, from, among, true);
+    if (!nexts.length) return null;
+    const kept: string[] = [];
+    for (const next of nexts) {
+      if ((await versions(next))?.join('') !== '') kept.push(next);
+    }
+    if (kept.length) return kept;
+    const fallback = this.graph.resolveAll(path, from, new Set([...among].filter((file) => !nexts.includes(file))), true);
+    return fallback.length ? fallback : nexts;
   }
 
   /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name, but not what is in a type that both versions write themselves. */
@@ -1343,7 +1527,7 @@ export class LocalGraph {
         // Its `export *` may give it now: `gives` is asked before it is told.
         if ((!isOpen || /\.[cm]?[jt]sx?$/.test(path)) && (!indirect || index)) missing.add(imported);
         // In JavaScript a class also has what its code gives it: `this.total = 0`.
-      } else if (!/\.[cm]?jsx?$/.test(path)) {
+      } else if (!/\.([cm]?jsx?|vue|svelte)$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
         const [own, owns] = [was?.enums?.get(imported), now?.enums?.get(imported)];
@@ -1356,10 +1540,10 @@ export class LocalGraph {
           const quotes = (text: string): number => text.split(new RegExp(`(?:'${name}'|"${name}")`)).length;
           if (!beside.test(there) && quotes(there) <= quotes(here)) missing.add(`${imported}.${name}`);
         }
-        const oldFields = before.get(imported);
-        const newFields = after.get(imported);
+        const oldFields = kinOf(was, imported)?.fields;
+        const newFields = kinOf(now, imported)?.fields;
         if (!oldFields || !newFields) continue;
-        for (const key of [...fields, ...literals.flatMap(({ at, gives }) => (at.length || typeof gives === 'number' ? [] : gives))]) if (oldFields.has(key) && !newFields.has(key) && !newFields.has(`${key}()`)) missing.add(`${imported}.${key}`);
+        for (const key of fieldsOf({ fields, literals } as ImportInfo)) if (oldFields.has(key) && !newFields.has(key) && !newFields.has(`${key}()`)) missing.add(`${imported}.${key}`);
       }
     }
     return [...missing];
@@ -1420,27 +1604,41 @@ export class LocalGraph {
     return found;
   }
 
-  /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
-  async sync(): Promise<void> {
-    const known = await knownFiles(this.repo.root);
+  /** Look at the whole repository again: new and removed files, and anything changed behind our back. `untracked`: see `knownFiles`. */
+  async sync(untracked?: string[]): Promise<void> {
+    const known = await knownFiles(this.repo.root, untracked);
     this.known = known;
     const sources = known.filter(this.supported);
     const files = sources.slice(0, MAX_FILES);
     try {
       // What was looked at without its grammar, a first file in a new language, is looked at again.
-      if (await this.loadGrammars(sources)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
+      if (await this.loadGrammars(sources)) for (const seen of [this.stats, this.versions, this.baseVersions, this.checked]) seen.clear();
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
+    try {
+      const lines = this.start && !this.start.known.size ? (await readFile(this.shared, 'utf8')).split('\n') : [];
+      // Another build may read a file in another way, and without its last line the file is not whole.
+      if (lines.shift() === BUILD && lines.pop() === BUILD) for (const line of lines) this.start?.known.set(line.slice(0, HASH_LENGTH), line.slice(HASH_LENGTH));
+    } catch {
+      // None yet.
+    }
     // Those past the limit too: an import leads to them all the same. Not in Python, where what is in a file decides where its name leads.
     this.graph.setUniverse(sources.filter((path, i) => i < MAX_FILES || !path.endsWith('.py')));
-    this.graph.setAliases(loadAliases(this.repo.root, known));
+    // In a large repository they take 50 ms and more, and a hook waits for it after each commit and switch of branch.
+    const listed = known.filter((path) => SAYS_ALIASES.test(path)).join('\n');
+    if (listed !== this.aliased?.listed || [...this.aliased.looked].some(([path, stamp]) => stampOf(path) !== stamp)) {
+      this.graph.setAliases(loadAliases(this.repo.root, known));
+      // A copy: `inMovedPackage` notes what it reads too, and would hide a change.
+      this.aliased = { listed, looked: new Map(looked) };
+    }
     const present = new Set(files);
     for (const path of this.stats.keys()) {
       if (present.has(path)) continue;
       this.stats.delete(path);
       this.graph.delete(path);
     }
+    for (const path of this.versions.keys()) if (!present.has(path)) this.versions.delete(path);
     this.total = files.length;
     this.leftOut = sources.length - files.length;
     this.queue = files;
@@ -1456,8 +1654,32 @@ export class LocalGraph {
       if (this.queue.length > 0) return void setImmediate(slice);
       this.pumping = false;
       this.complete = true;
+      if (this.start && this.start.anew >= MIN_ANEW) void this.share(this.start.lines);
+      this.start = null;
     };
     setImmediate(slice);
+  }
+
+  /** In the git folder of the main clone, which all its worktrees have. */
+  private get shared(): string {
+    const { gitDir } = this.repo;
+    return join(basename(dirname(gitDir)) === 'worktrees' ? dirname(dirname(gitDir)) : gitDir, 'coop', 'graph.jsonl');
+  }
+
+  private async share(lines: string[]): Promise<void> {
+    // Another daemon may be reading the last one, or writing its own. The next one of this checkout removes what a killed one leaves.
+    const own = join(stateDir(this.repo), 'graph.jsonl.new');
+    try {
+      // In a clone of another user, as for root in a container, co-op could not start for that user once the folder is there.
+      if (process.getuid && statSync(dirname(dirname(this.shared))).uid !== process.getuid()) return;
+      // That folder alone: a clone that is being removed is not made again.
+      await mkdir(dirname(this.shared), { mode: 0o700 }).catch(() => {});
+      await writeFile(own, [BUILD, ...lines, BUILD].join('\n'), { mode: 0o600 });
+      await rename(own, this.shared);
+    } catch (error) {
+      this.log(`what the code says is not kept for the next daemon: ${String(error)}`);
+      await rm(own, { force: true }).catch(() => {});
+    }
   }
 
   /** Reads what an edit of `paths` is told about before the rest, until `until`: these files, those they import, then `others`. */
@@ -1486,6 +1708,7 @@ export class LocalGraph {
       signature = `${stat.mtimeMs}:${stat.size}`;
     } catch {
       this.stats.delete(path);
+      this.versions.delete(path);
       this.graph.delete(path);
       return;
     }
@@ -1493,13 +1716,27 @@ export class LocalGraph {
     this.stats.set(path, signature);
     let info: FileInfo | null = null;
     try {
-      info = this.extract(path, readFileSync(join(this.repo.root, path), 'utf8'));
+      const text = readFileSync(join(this.repo.root, path), 'utf8');
+      const hash = createHash('sha1').update(`${path}\0${text}`).digest('base64url');
+      const before = this.versions.get(path) ?? [];
+      const now = before.find((one) => one.hash === hash) ?? { hash, info: this.read(path, text, hash) };
+      this.versions.set(path, [now, ...before.filter((one) => one !== now)].slice(0, 2));
+      info = now.info;
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
-    // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
-    if (info) this.graph.set(path, JSON.parse(JSON.stringify(info)) as FileInfo);
+    if (info) this.graph.set(path, info);
     else this.graph.delete(path);
+  }
+
+  private read(path: string, text: string, hash: string): FileInfo | null {
+    const known = this.start?.known.get(hash);
+    const said = known ?? JSON.stringify(this.extract(path, text));
+    if (this.start && !known) this.start.anew++;
+    // Null: it could not be read, and another time it may.
+    if (said !== 'null') this.start?.lines.push(hash + said);
+    // A copy: V8 makes a long name a slice of the text it is from, and would keep the whole file in memory for it.
+    return JSON.parse(said) as FileInfo | null;
   }
 
   private async baseVersion(base: string, path: string): Promise<FileInfo | null> {
@@ -1532,28 +1769,32 @@ export class LocalGraph {
       // New and untracked: everything it declares.
       if (!current) return undefined;
       for (const name of outermost(current)) names.add(name);
-      if (names.size === 0) names.add(TOP_LEVEL);
+      if (names.size === 0 && current.scripts?.length !== 0) names.add(TOP_LEVEL);
     } else {
-      if (current) for (const name of symbolsAt(current, hunks.newRanges, LIMITS.maxSymbols)) names.add(name);
+      if (current) for (const name of testsAt(current, hunks.newRanges)) names.add(name);
       if (current && hunks.added.some(([first, last]) => betweenDeclarations(current, first - 1, last + 1))) names.add(TOP_LEVEL);
       if (base && hunks.oldRanges.length > 0) {
         const before = await this.baseVersion(base, path);
-        if (before) for (const name of symbolsAt(before, hunks.oldRanges, LIMITS.maxSymbols)) names.add(name);
+        if (before) for (const name of testsAt(before, hunks.oldRanges)) names.add(name);
         else if (!current) return undefined;
       }
     }
     if (names.size === 0) return undefined;
-    const ordered = [...names].filter((name) => name !== TOP_LEVEL);
-    if (names.has(TOP_LEVEL)) ordered.push(TOP_LEVEL);
+    const ordered = [...names].filter((name) => name !== TOP_LEVEL && !isTestName(name));
+    const tests = [...names].filter(isTestName);
+    // Too many to name: as an older version, which has `(top level)` for them all. It is there in any case, for the older ones: see `meant`.
+    if (tests.length && ordered.length + tests.length + 1 < LIMITS.maxSymbols) return names.has(TOP_LEVEL) ? [...ordered, ...tests, TOP_LEVEL] : [TOP_LEVEL, ...ordered, ...tests];
+    if (names.has(TOP_LEVEL) || tests.length) ordered.push(TOP_LEVEL);
     return ordered.slice(0, LIMITS.maxSymbols);
   }
 
   /**
    * Which declarations an edit is about to touch: where the text an Edit replaces is in the
    * file as it is now, or what a Write leaves different in it. Null when that cannot be told
-   * (a notebook, a text that is not there or not known): the whole file is then assumed.
+   * (a notebook, a text that is not there or not known): the whole file is then assumed. None when it is all in a part that is not read.
+   * `tests`: name these too, to compare with a light that does.
    */
-  editTargets(tool: string, input: Record<string, unknown>, path: string): string[] | null {
+  editTargets(tool: string, input: Record<string, unknown>, path: string, tests = false): string[] | null {
     if (!this.supported(path)) return null;
     const edits: { old: unknown; now: unknown; all: unknown }[] =
       tool === 'Edit'
@@ -1633,7 +1874,9 @@ export class LocalGraph {
     if (ranges.some(([first, last]) => last - first > MAX_LINES_PER_RANGE)) return null;
     // A range that ends before it starts is an insertion. It counts as a change to the lines around it: a decorator belongs to the
     // one below. No declaration is on line 0.
-    const names = symbolsAt(info, ranges.map(([first, last]) => (last < first ? [last, first] : [first, last])), Infinity);
+    const touched = ranges.map(([first, last]): [number, number] => (last < first ? [last, first] : [first, last]));
+    const names = tests ? testsAt(info, touched) : symbolsAt(info, touched, Infinity);
+    if (!touched.every(([first, last]) => isRead(info, first, last))) return names.length ? null : [];
     if (!names.includes(TOP_LEVEL) && (top || ranges.some(([first, last]) => last < first && betweenDeclarations(info, last, first)))) names.push(TOP_LEVEL);
     // All of them: one left out would let through an edit of what a teammate is changing.
     return names;

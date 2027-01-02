@@ -155,7 +155,8 @@ function spawnDaemon(repo: Repo, script: string, origin: Origin): ChildProcess {
   makeStateDir(repo);
   rmSync(stoppedPath(repo), { force: true });
   const out = openSync(logPath(repo), 'a', 0o600);
-  const child = spawn(process.execPath, [script, 'daemon', '--root', repo.root, '--origin', origin], {
+  // node keeps 30 MB for what is soon thrown away, in each of ten worktrees' daemons too: a tenth of it is no slower here.
+  const child = spawn(process.execPath, ['--max-semi-space-size=2', script, 'daemon', '--root', repo.root, '--origin', origin], {
     // Windows does not remove or rename a folder that a process works in.
     cwd: process.platform === 'win32' ? homedir() : repo.root,
     detached: true,
@@ -169,7 +170,7 @@ function spawnDaemon(repo: Repo, script: string, origin: Origin): ChildProcess {
   return child;
 }
 
-/** Replacements a session starting may make while it waits for its daemon (see below). */
+/** Replacements a caller may make while it waits for its daemon (see below). */
 const MAX_RESPAWNS = 2;
 
 /**
@@ -230,9 +231,9 @@ export async function ensureDaemon(
     if (found && (await fits(found))) return found.state;
     if (found && (await options.spares?.(found))) return null;
     if (failed && !found) return null;
-    if (!starting) continue;
+    if (!starting && !found) continue;
     // Between the stop above and the new daemon taking the checkout, a hook of another session open
-    // here, or a `coop` command, can find no daemon and start one with its own settings. That one is
+    // here, or a `coop` command, can find no daemon and start one with its own settings, or an older one. That one is
     // replaced too, a bounded number of times. One started by another session starting at the same
     // moment is not, unless its git is too old: of two sessions that start together with different settings, one has to win.
     // One that was here before, and was only slow to answer the first ping, did not start with us.

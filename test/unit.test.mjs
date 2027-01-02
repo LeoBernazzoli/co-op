@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
-import { applyTaskCall, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
-import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
+import { applyTaskCall, keepOut, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, gateWrote, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteStanding, noteTeam, readable, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -67,6 +67,11 @@ test('every way of writing one repository gives one board, without the credentia
     'git.acme.test/shop/widgets': ['ssh://git@git.acme.test:7999/shop/widgets.git', 'https://dana@git.acme.test/scm/SHOP/widgets.git'],
   };
   for (const [key, forms] of Object.entries(same)) for (const form of forms) assert.equal(normalizeRemote(form), key, form);
+  // A leading `scm/` is the path of a group or an owner on the hosts here, and the prefix of a Bitbucket Server elsewhere.
+  for (const host of ['gitlab.com', 'github.com', 'bitbucket.org', 'codeberg.org'])
+    for (const form of [`https://${host}/scm/team/repo.git`, `git@${host}:scm/team/repo.git`]) assert.equal(normalizeRemote(form), `${host}/scm/team/repo`, form);
+  assert.notEqual(roomFor('gitlab.com/scm/team/repo'), roomFor('gitlab.com/team/repo'));
+  assert.equal(normalizeRemote('https://dev.azure.com/scm/team/_git/repo'), 'dev.azure.com/scm/team/repo');
   assert.equal(normalizeRemote('git@work:Acme/widgets.git', 'ssh.github.com'), 'github.com/acme/widgets', 'an ssh alias');
   // A path on this machine is one spelling already, and its case may matter.
   assert.equal(normalizeRemote('/srv/Git/widgets.git'), '/srv/Git/widgets');
@@ -189,6 +194,39 @@ test('edit gate: deny once, then pass and report the overlap', () => {
   assert.deepEqual(second.overlapWith, ['client-alice']);
   const third = gateEdit(session, 'a.ts', hits, NOW);
   assert.deepEqual(third, { note: undefined, overlapWith: [] });
+});
+
+test('two edits of different tests pass, and with an older version on either side they meet as before', () => {
+  const [mine, hers] = ['test aaaaaa.111111', 'test aaaaaa.222222'];
+  const stopped = (symbols, tests) => Boolean(gateEdit(newSessionState(), 'a.test.ts', hitsOn('a.test.ts', [peer({}, { path: 'a.test.ts', symbols })], NOW), NOW, ['(top level)'], { forecasts: new Map(), editKey: '', tests: tests && { names: tests, said: [] } }).deny);
+  assert.equal(stopped(['(top level)', hers], [mine]), false);
+  assert.equal(stopped(['(top level)', mine], [mine]), true, 'the same test');
+  assert.equal(stopped(['(top level)', 'test aaaaaa'], [mine]), true, 'the describe around it');
+  assert.equal(stopped([hers, '(top level)'], [mine]), false, 'she changed other top-level code too');
+  assert.equal(stopped([hers, '(top level)'], [mine, '(top level)']), true, 'both did');
+  assert.equal(stopped(['(top level)'], [mine]), true, 'from an older version');
+  assert.equal(stopped(['(top level)', hers]), true, 'as an older version reads it');
+});
+
+test('of a change that a command made, different tests are different parts, and the same code is said only where both sides name it', () => {
+  const [mine, hers] = ['test aaaaaa.111111', 'test aaaaaa.222222'];
+  const note = (theirs, ours) => gateWrote(newSessionState(), 'a.test.ts', hitsOn('a.test.ts', [peer({}, { path: 'a.test.ts', symbols: theirs })], NOW), NOW, ours).note;
+  assert.doesNotMatch(note(['(top level)', hers], ['(top level)', mine]), /is now changed here/);
+  assert.match(note(['(top level)', mine], ['(top level)', mine]), /teammates are changing the same code too/);
+  assert.match(note(undefined, ['f']), /teammates are changing it too/);
+});
+
+test('a test is read by its title, and a note is no longer for it than without tests', () => {
+  const here = [{ name: 'test aaaaaa', title: 'list' }, { name: 'test aaaaaa.111111', title: 'sorts "all" of them by name' }];
+  const read = (names, brief) => readable(names, here, brief);
+  assert.deepEqual(read(['(top level)', 'f', 'test aaaaaa', 'test aaaaaa.111111']), ['f', 'test "sorts \'all\' of them by name"'], 'not the describe around it too');
+  assert.deepEqual(read(['test aaaaaa.222222', 'test bbbbbb', '(top level)']), ['(top level)', 'a test']);
+  assert.deepEqual(read(['f', '(top level)']), ['f', '(top level)']);
+  for (const names of [['(top level)', 'test aaaaaa.111111'], ['(top level)', 'test bbbbbb'], ['(top level)', 'test aaaaaa.111111', 'test bbbbbb'], ['test bbbbbb', '(top level)']]) {
+    const [said, ...more] = read(names, true);
+    assert.deepEqual(more, []);
+    assert.ok(`\`${said}\``.length <= 'imports and top-level code'.length && !/aaaaaa|bbbbbb/.test(said), said);
+  }
 });
 
 test('no message names `coop show` for a file whose name says it holds secrets: it is always refused', () => {
@@ -472,6 +510,15 @@ test('an invite loses its secret also with a sign of Markdown right after it, an
   for (const text of ['ws://localhost:7667', '_ws://relay.example.com:7667#_', 'ws://docs.example.com/a#how-it-works_', `ws://docs.example.com/a#${secret}_and-more`, `#${secret.slice(1)}_x`, `${secret}_`]) assert.equal(withoutSecret(text), text);
 });
 
+test('a secret of the own settings is taken out wherever it stands, unless it is as short as a word', () => {
+  keepOut(['acme', 'a+b/c=d(e)f.g*h[i', 'correct horse battery staple']);
+  try {
+    assert.equal(withoutSecret('acme: a+b/c=d(e)\n  f.g*h[i. Twice: correcthorse battery\nstaple, correct horse battery staple'), 'acme: …. Twice: …, …');
+  } finally {
+    keepOut([]);
+  }
+});
+
 test('the task tools, as a live session sent them (Claude Code 2.1.341)', () => {
   const tasks = new Map();
   const created = (id, subject) => ({ task: { id, subject, description: `${subject}, in more words.` } });
@@ -531,6 +578,17 @@ test('the team note names who is there once, capped and attributed, and its task
   const away = peer({ online: false, lights: files.slice(0, 1) });
   assert.match(noteTeam(newSessionState(), [away]), /- alice \(branch feat\/export\): unmerged changes in a\.ts when they went offline;/);
   assert.match(notePlan(newSessionState(), [{ path: 'a.ts', hits: hitsOn('a.ts', [away], NOW) }], NOW).note, /a\.ts: alice had unmerged changes/);
+});
+
+test('what still stands after a compaction stays one short text, however much it is', () => {
+  const side = (user, clash, blind = []) => ({ user, clash, blind });
+  assert.equal(noteStanding([side('alice', [])], []), undefined);
+  const five = noteStanding([side('alice', ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'])], ['alice']);
+  assert.match(five, /\n- not merging with alice's unmerged version: a\.ts, b\.ts, c\.ts, d\.ts and 1 more \(coop merge-check --from alice\)\n- this branch is built on unmerged work of alice, which is merged first \(coop stack\)\n/);
+  const many = noteStanding(['alice', 'bob', 'carol', 'dave', 'erin'].map((user) => side(user, ['src/a.ts'], ['src/b.ts'])), []);
+  assert.match(many, /\n- changed by alice too, where you were stopped once and went on: src\/b\.ts\n/);
+  assert.match(many, /\n- and more with others: coop who\n/);
+  for (const text of [five, many]) assert.ok(text.length < 450, `${text.length} characters`);
 });
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
