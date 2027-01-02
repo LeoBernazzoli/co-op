@@ -84,6 +84,7 @@ import {
   isIgnored,
   knownAt,
   knownFiles,
+  leftOut,
   isHidden,
   isUnmerged,
   mainRef,
@@ -1325,6 +1326,39 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (first && id === `${behindId()}|moved`) addNotice(id, noteMainMoved(first.path, mainMoved.now?.get(first.path) as string, fromName(first.peer), both.length - 1, mergeMain()));
   };
 
+  /** `changed`: what main changed from `from` to `tip`. `files`: those of them that are changed here too, each as it is here, and whether main has all of that. */
+  let squashed = { from: '', tip: '', changed: new Set<string>(), files: new Map<string, { text: string; all: boolean }>() };
+  let lookingForSquashed = Promise.resolve();
+  /**
+   * Work that was squashed onto a main that had changed the same file is not there as it is here. All of it is when main has each line added here, and none taken out,
+   * and a merge would change nothing there. One git for all files, and only when one of them or main changed. Where main changed the same lines since, git stops: they stay unmerged.
+   */
+  const lookForSquashed = async (from: string, tip: string, paths: string[]): Promise<void> => {
+    const last = squashed.from === from ? squashed : null;
+    // A partial clone would download the files.
+    const changed = last?.tip === tip ? last.changed : new Set((await leftOut(repo.root)) ? [] : (await gitResult(repo.root, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', from, tip])).stdout.split('\0'));
+    const files: typeof squashed.files = new Map();
+    const fresh: { path: string; text: string }[] = [];
+    for (const path of paths.filter((path) => changed.has(path))) {
+      const mine = readOwn(path);
+      if ('error' in mine || mine.text === null) continue;
+      const known = last?.files.get(path);
+      const text = textOf(mine);
+      if (last?.tip === tip && known?.text === text) files.set(path, known);
+      else files.set(path, { text, all: false }), fresh.push({ path, text: mine.text });
+    }
+    const [ours, main] = [new Map<string, string>(), new Map<string, string | null>()];
+    for await (const { path, text } of readTogether(repo.root, [from, tip], fresh)) {
+      const [before = null, now = null] = await Promise.all([from, tip].map((commit) => fileAt(repo.root, commit, path)));
+      if (landedScore(before, text, now) === 1) ours.set(path, text), main.set(path, now);
+    }
+    const merged = ours.size ? await mergeBranches(repo.root, { parents: [from], files: ours }, { parents: [tip], files: new Map() }) : undefined;
+    for (const [path, now] of main) if (merged && !merged.conflicts.has(path) && merged.files.get(path) === now) (files.get(path) as { all: boolean }).all = true;
+    const news = new Set([...files.keys(), ...(last?.files.keys() ?? [])]);
+    squashed = { from, tip, changed, files };
+    if ([...news].some((path) => !!files.get(path)?.all !== !!last?.files.get(path)?.all)) void rescan();
+  };
+
   /** What `pushedBranches` found, for the `refs` of a scan and the main branch then, `ref` at `tip` (#314). */
   let pushed: { refs: string; ref: string; tip: string; branches: PushedBranch[] } = { refs: '', ref: '', tip: '', branches: [] };
   const lookAtPushed = async (refs: string | null, { ref, tip }: { ref: string | null; tip: string | null }): Promise<void> => {
@@ -1406,11 +1440,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Beside the differences: the lights wait for both (#503). Until then nobody handles a failure, which would end the daemon.
       const reading = readCommits(fork, at, look);
       reading.catch(() => {});
-      // Nothing changed since the last scan, by git's own signs: neither did the differences.
-      const key = `${base}\n${trunk?.tip}\n${state}`;
-      const known = diffed?.key === key ? diffed : null;
-      // A file that is as main has it by now holds nothing unmerged, whatever this branch's history says: it was squashed, or main was rewritten.
       const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
+      // Of a main that moved on since, what was found holds until the next answer.
+      const landed = new Set(moved && squashed.from === fork ? [...squashed.files].flatMap(([path, { text, all }]) => (all && textOf(readOwn(path)) === text ? path : [])) : []);
+      // Nothing changed since the last scan, by git's own signs: neither did the differences.
+      const key = `${base}\n${trunk?.tip}\n${state}\n${[...landed]}`;
+      const known = diffed?.key === key ? diffed : null;
       let tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
       // One that is gone since the last look may have been moved after git said what is new, or got its new name in the index after git said what is gone,
       // as `git mv` does: if anything changed meanwhile both are asked again, or it would pass for deleted (#627).
@@ -1430,7 +1465,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Those that main had when this branch left it, and has no more.
       const away = known?.away ?? unlanded?.added.filter((path) => tracked?.files.includes(path) && !tracked.added.includes(path)) ?? [];
       const taken = stack.adopted(branch);
-      const mine = unlanded && new Set([...unlanded.files, ...untracked, ...taken.map((item) => item.path)]);
+      if (unlanded && fork && moved) {
+        const paths = unlanded.files.filter((path) => !taken.some((item) => item.path === path));
+        lookingForSquashed = lookingForSquashed.then(() => lookForSquashed(fork, moved, paths)).catch((error) => log(`could not look for landed work: ${String(error)}`));
+        // First on the board and then not, it would be tried by every teammate each time a session starts here.
+        if (branch !== own.branch) await lookingForSquashed;
+        if (branch !== own.branch && again > 0 && [...squashed.files.values()].filter(({ all }) => all).length > landed.size) return scanOnce(calm, again - 1);
+      }
+      // A file that is as main has it by now holds nothing unmerged, whatever this branch's history says: it was squashed, or main was rewritten.
+      const mine = unlanded && new Set([...unlanded.files.filter((path) => !landed.has(path)), ...untracked, ...taken.map((item) => item.path)]);
       // One that main has no more either stays when this branch moved it, and changed it there or to another place than main: to git that is one file, and without the old name nobody could tell (#623).
       const [left, there] = [tracked?.gone.filter((path) => mine && !mine.has(path)) ?? [], tracked?.added.filter((path) => mine?.has(path)) ?? []];
       if (base && left.length && there.length) for (const path of (await movedBetween(repo.root, base, null, [...left, ...there])).keys()) mine?.add(path);

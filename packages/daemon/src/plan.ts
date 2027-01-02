@@ -165,7 +165,17 @@ export function mentionedFiles(text: string, files: string[]): string[] {
   };
 
   // Backticked spans can name files with spaces, such as `my app/cart.ts`.
-  const rest = text.replace(/`([^`\n]+)`/g, (span, inner: string) => (found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? ' ' : span));
+  const rest = text.replace(/`([^`\n]+)`/g, (span, inner: string) => {
+    if (found.size >= LIMITS.maxPlanNodes) return span;
+    const token = inner.trim();
+    const root = token.replaceAll('\\', '/').replace(/^\.\//, '');
+    // A dotless name in a code span counts only for an exact file at the root, not a suffix such as bin/deploy.
+    if (!root.includes('.') && !root.includes('/') && exact.has(root)) {
+      found.add(root);
+      return ' ';
+    }
+    return tryToken(token) ? ' ' : span;
+  });
 
   // The text and the target of a Markdown link are two tokens.
   for (const raw of rest.replaceAll('](', ' ').match(/[^\s`]+/g) ?? []) {

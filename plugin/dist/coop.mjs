@@ -1081,8 +1081,9 @@ async function* readTogether(root, commits, items) {
   const most = Math.floor(MAX_TEXTS_AT / (commits.length + 1));
   for (let at = 0; at < items.length; at += most) {
     const some = items.slice(at, at + most);
-    const texts = await filesAt(root, some.flatMap(({ path }) => commits.map((commit) => `${commit}:${path}`)));
-    if (texts && !texts.some((text2) => text2?.includes("\uFFFD"))) for (const { path } of some) for (const commit of commits) knownAt(root, commit, path, texts.shift());
+    const unread = some.filter(({ path }) => commits.some((commit) => !textsAt.has(`${root}|${commit}|${path}`)));
+    const texts = await filesAt(root, unread.flatMap(({ path }) => commits.map((commit) => `${commit}:${path}`)));
+    if (texts && !texts.some((text2) => text2?.includes("\uFFFD"))) for (const { path } of unread) for (const commit of commits) knownAt(root, commit, path, texts.shift());
     yield* some;
   }
 }
@@ -1365,7 +1366,16 @@ function mentionedFiles(text2, files) {
     );
     return matchCandidate(unwrapped);
   };
-  const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? " " : span);
+  const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => {
+    if (found.size >= LIMITS.maxPlanNodes) return span;
+    const token = inner.trim();
+    const root = token.replaceAll("\\", "/").replace(/^\.\//, "");
+    if (!root.includes(".") && !root.includes("/") && exact.has(root)) {
+      found.add(root);
+      return " ";
+    }
+    return tryToken(token) ? " " : span;
+  });
   for (const raw of rest.replaceAll("](", " ").match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
     if (!tryToken(raw)) {
@@ -1656,7 +1666,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.1.0+cbcea3413b" : "dev";
+var BUILD = true ? "2.1.0+ce16bf6f0d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3380,11 +3390,13 @@ var LocalGraph = class _LocalGraph {
       wanted.get(key2).items.push({ local: own2 ? "" : folder, from: folder, ...item });
     };
     const dots = info.imports.filter((item) => item.local === ".").flatMap((item) => this.graph.resolve(path, item.from) ?? []);
-    const appendShadowed = info.uses.some((item) => item.builtinAppend) && (declared.has("append") || info.imports.some((item) => item.local === "append") || this.graph.filesOf(here).some((file) => file !== path && this.visible(path, info, file, this.graph.file(file), true) && this.graph.symbol(nodeId(file, "append"))));
+    const beside = (name) => this.graph.filesOf(here).some((file) => file !== path && this.visible(path, info, file, this.graph.file(file), true) && this.graph.symbol(nodeId(file, name)));
+    const appendShadowed = info.uses.some((item) => item.builtinAppend) && (declared.has("append") || info.imports.some((item) => item.local === "append") || beside("append"));
+    const brought = (name) => name.split(".").every((part) => new RegExp("^\\p{Lu}", "u").test(part)) && !declared.has(rootSymbol(name)) && !beside(rootSymbol(name));
     for (const { of, name, calls, literals, held, steps = [], builtinAppend } of info.uses) {
       if (builtinAppend && appendShadowed) continue;
       const folder = folderOf(of);
-      if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
+      if (dots.length && !of && !held && !steps.length && brought(name)) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
       if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
       else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {
@@ -7135,6 +7147,32 @@ async function runDaemon(repo, origin) {
     const [first] = both2;
     if (first && id === `${behindId()}|moved`) addNotice(id, noteMainMoved(first.path, mainMoved.now?.get(first.path), fromName(first.peer), both2.length - 1, mergeMain()));
   };
+  let squashed = { from: "", tip: "", changed: /* @__PURE__ */ new Set(), files: /* @__PURE__ */ new Map() };
+  let lookingForSquashed = Promise.resolve();
+  const lookForSquashed = async (from, tip, paths) => {
+    const last = squashed.from === from ? squashed : null;
+    const changed = last?.tip === tip ? last.changed : new Set(await leftOut(repo.root) ? [] : (await gitResult(repo.root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, tip])).stdout.split("\0"));
+    const files = /* @__PURE__ */ new Map();
+    const fresh = [];
+    for (const path of paths.filter((path2) => changed.has(path2))) {
+      const mine = readOwn(path);
+      if ("error" in mine || mine.text === null) continue;
+      const known = last?.files.get(path);
+      const text2 = textOf2(mine);
+      if (last?.tip === tip && known?.text === text2) files.set(path, known);
+      else files.set(path, { text: text2, all: false }), fresh.push({ path, text: mine.text });
+    }
+    const [ours, main2] = [/* @__PURE__ */ new Map(), /* @__PURE__ */ new Map()];
+    for await (const { path, text: text2 } of readTogether(repo.root, [from, tip], fresh)) {
+      const [before = null, now = null] = await Promise.all([from, tip].map((commit) => fileAt(repo.root, commit, path)));
+      if (landedScore(before, text2, now) === 1) ours.set(path, text2), main2.set(path, now);
+    }
+    const merged = ours.size ? await mergeBranches(repo.root, { parents: [from], files: ours }, { parents: [tip], files: /* @__PURE__ */ new Map() }) : void 0;
+    for (const [path, now] of main2) if (merged && !merged.conflicts.has(path) && merged.files.get(path) === now) files.get(path).all = true;
+    const news = /* @__PURE__ */ new Set([...files.keys(), ...last?.files.keys() ?? []]);
+    squashed = { from, tip, changed, files };
+    if ([...news].some((path) => !!files.get(path)?.all !== !!last?.files.get(path)?.all)) void rescan();
+  };
   let pushed = { refs: "", ref: "", tip: "", branches: [] };
   const lookAtPushed = async (refs, { ref, tip }) => {
     if (!refs || !ref || !tip || refs === pushed.refs && ref === pushed.ref) return;
@@ -7199,11 +7237,13 @@ async function runDaemon(repo, origin) {
       const reading = readCommits(fork, at, look2);
       reading.catch(() => {
       });
+      const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
+      const landed = new Set(moved && squashed.from === fork ? [...squashed.files].flatMap(([path, { text: text2, all }]) => all && textOf2(readOwn(path)) === text2 ? path : []) : []);
       const key3 = `${base}
 ${trunk?.tip}
-${state2}`;
+${state2}
+${[...landed]}`;
       const known = diffed?.key === key3 ? diffed : null;
-      const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
       let tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
       let [untracked, latest] = [listed2, state2];
       for (const settled = new Set(ownGone); base && tracked?.gone.some((path) => !settled.has(path)); ) {
@@ -7218,7 +7258,13 @@ ${state2}`;
       const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
       const away = known?.away ?? unlanded?.added.filter((path) => tracked?.files.includes(path) && !tracked.added.includes(path)) ?? [];
       const taken2 = stack.adopted(branch);
-      const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files, ...untracked, ...taken2.map((item) => item.path)]);
+      if (unlanded && fork && moved) {
+        const paths = unlanded.files.filter((path) => !taken2.some((item) => item.path === path));
+        lookingForSquashed = lookingForSquashed.then(() => lookForSquashed(fork, moved, paths)).catch((error) => log(`could not look for landed work: ${String(error)}`));
+        if (branch !== own2.branch) await lookingForSquashed;
+        if (branch !== own2.branch && again > 0 && [...squashed.files.values()].filter(({ all }) => all).length > landed.size) return scanOnce(calm, again - 1);
+      }
+      const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files.filter((path) => !landed.has(path)), ...untracked, ...taken2.map((item) => item.path)]);
       const [left, there] = [tracked?.gone.filter((path) => mine && !mine.has(path)) ?? [], tracked?.added.filter((path) => mine?.has(path)) ?? []];
       if (base && left.length && there.length) for (const path of (await movedBetween(repo.root, base, null, [...left, ...there])).keys()) mine?.add(path);
       const names = new Set(left.length ? untracked.map((path) => basename3(path)) : []);
@@ -11412,10 +11458,10 @@ Read the board:
   coop who [--json]                 Who is working where: every checkout's unmerged and planned files, and
                                     the order to merge branches in that are built on one another
   coop plan [user] [--full]         What the others intend to do: plans and task lists
-  coop graph <file|file#Symbol|Symbol>
+  coop graph <file|file#Symbol|Symbol> [--json]
                                     A declaration or a file in the code graph: what it uses, what uses it,
                                     and who is changing it or something next to it
-  coop decisions [file|file#Symbol|Symbol]
+  coop decisions [file|file#Symbol|Symbol] [--json]
                                     Choices already made about that code (the 20 newest when nothing is named)
   coop msg inbox                    Notes received from teammates
 
@@ -11423,25 +11469,26 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop show <file|file#Symbol> [--from <user>] [--diff] [--all]
                                     Their version, as it is on their disk right now, of a file they are
                                     changing or of one declaration in it. --diff: what they changed in it
-  coop merge-check [file] [--from <user>] [--exit-code]
+  coop merge-check [file] [--from <user>] [--exit-code] [--json]
                                     A trial merge of your changed files with theirs: where the two
                                     would conflict today, with both sides of each conflict
                                     --exit-code: ends with 0 (merges), 1 (conflict) or 2 (not known)
   --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
-  coop adopt <file>... --from <user> [--no-deps]
+  coop adopt <file>... --from <user> [--no-deps] [--json]
                                     Put their unmerged version of the files in your working tree, merged
                                     with what you changed in them, along with the files of theirs they
                                     import. Your branch then contains that work and is merged after theirs
-  coop adopt --all --from <user>    The same for the files they changed: when your code needs names their
+  coop adopt --all --from <user> [--json]
+                                    The same for the files they changed: when your code needs names their
                                     branch renames or removes, the callers they updated have to come too
-  coop adopt --drop <file>... | --drop --all
+  coop adopt --drop <file>... | --drop --all [--json]
                                     Stop treating files as theirs: they count as your own change again
   coop diff [--stat]                What this branch changes, without the teammate's work it is built on:
                                     your own change, to review alone
   coop stack [--json]               What this branch is built on, and whose branch is built on it
-  coop restack [--onto <ref>] [--landed [<user>]]
+  coop restack [--onto <ref>] [--landed [<user>]] [--json]
                                     Once the other branch is on main (commit and git fetch first): merge
                                     main into this branch on top of the versions that were shared, so that
                                     it merges without the conflicts a plain git merge would report
@@ -11449,7 +11496,8 @@ When both changes rewrite the same lines (one signature, markup one re-indents),
 Leave something for whoever works on that code next:
   coop decide <file|file#Symbol|Symbol> <text>
                                     Record a choice others must respect, and why. Not progress, not a to-do
-  coop decisions forget <id>        Withdraw one that no longer holds
+  coop decisions forget <id> [--json]
+                                    Withdraw one that no longer holds
 
 Talk (sparingly: read the board first):
   coop msg send <user|"@all"> <text> [--about <file>]

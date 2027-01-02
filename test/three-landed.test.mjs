@@ -510,6 +510,82 @@ test('a conflict that was told stands when they merge a newer main, though most 
   assert.match(await check(), /1 conflict\n/);
 });
 
+const [HIS_LINE, MAINS_LINE] = [['first,', 'firstOfAll,'], ['fifth,', 'fifthOfAll,']];
+/** Bob changes the first of the list and main the fifth; then his branch is squashed onto it. */
+const landBeside = async (w) => {
+  writeFileSync(join(w.seed, LIST), FILES[LIST].replace(...MAINS_LINE));
+  await push(w.seed, ['commit', '-qam', 'the fifth']);
+  await w.land(w.bob);
+};
+const ownLights = async (dev) => (await dev.who()).own.map((light) => light.path);
+
+test('his branch is squashed onto a main that had changed the same file: nothing of his is on the board any more, also when his co-op starts again', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  await w.write(bob, LIST, FILES[LIST].replace(...HIS_LINE));
+  await w.commit(bob);
+  await landBeside(w);
+  await waitFor(async () => !(await ownLights(bob)).length, { what: 'his file to leave the board' });
+  await waitFor(async () => !(await alice.who()).peers[0].lights.length, { what: 'alice to see that' });
+  await bob.stop();
+  await bob.hook('SessionStart');
+  assert.deepEqual(await ownLights(bob), [], 'not for a moment either');
+});
+
+test('his branch is squashed onto a main that had changed the same file: who is built on the one above is not kept for a conflict with it', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  const his = FILES[LIST].replace(...HIS_LINE);
+  await w.write(bob, LIST, his);
+  await w.commit(bob);
+  await w.adopt(alice, '--all', '--from', 'bob');
+  await w.write(alice, LIST, his.replace('firstOfAll,', 'firstOfAll(),'));
+  await w.commit(alice);
+  await w.adopt(carol, '--all', '--from', 'alice');
+  await w.write(carol, LIST, w.read(carol, LIST).replace('third,', 'thirdOfAll,'));
+  await w.commit(carol);
+  await landBeside(w);
+  await waitFor(async () => !(await ownLights(bob)).length, { what: 'his file to leave the board' });
+  assert.equal((await w.restack(alice)).status, 'done');
+  let told = '';
+  await waitFor(async () => /alice changed src\/list\.ts after you built on it/.test((told += await said(carol))), { what: "word of alice's restack" });
+  told += (await carol.hook('Stop')).stdout;
+  assert.doesNotMatch(told, /does not merge with bob's|would not merge/);
+  assert.doesNotMatch((await carol.coop('merge-check', LIST)).stdout, /bob's/);
+  await w.land(alice);
+  assert.equal((await w.restack(carol)).status, 'done');
+  await w.land(carol);
+  assert.equal(await w.onMain(LIST), FILES[LIST].replace(...MAINS_LINE).replace('first,', 'firstOfAll(),').replace('third,', 'thirdOfAll,'));
+});
+
+test('what main does not have of a file keeps it on the board: what he wrote after the squash, a squash that was reverted, lines that main only moved', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { bob } = w;
+  const his = FILES[LIST].replace(...HIS_LINE);
+  const shows = (files, what) => waitFor(async () => `${await ownLights(bob)}` === `${files}`, { what });
+  await w.write(bob, LIST, his);
+  await w.commit(bob);
+  await landBeside(w);
+  await shows([], 'his file to leave the board');
+  await w.write(bob, LIST, his.replace('third,', 'thirdOfAll,'));
+  await shows([LIST], 'what he wrote since');
+  writeFileSync(join(bob.clone, LIST), his);
+  await shows([], 'that to be taken back');
+  await push(w.seed, ['revert', '--no-edit', 'HEAD']);
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  await shows([LIST], 'the revert');
+  // He takes a line out, and main has it in another place: a merge changes nothing there, and the line stays. His change to the other file is there.
+  const flow = FILES[FLOW].replace('load()', 'load(tax)');
+  writeFileSync(join(bob.clone, LIST), FILES[LIST].replace('  second,\n', ''));
+  writeFileSync(join(bob.clone, FLOW), flow);
+  await shows([FLOW, LIST], 'both on the board');
+  writeFileSync(join(w.seed, LIST), FILES[LIST].replace('  second,\n', '').replace('  fifth,\n', '  fifth,\n  second,\n'));
+  writeFileSync(join(w.seed, FLOW), flow.replace('save()', 'save(1)'));
+  await push(w.seed, ['commit', '-qam', 'the second goes last']);
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  await shows([LIST], 'only the other file to leave the board');
+});
+
 test('what a commit made of a file is in a version only when the lines it added are', () => {
   assert.equal(carries(FILES[FLOW], BOB, ALICE), true);
   assert.equal(carries(FILES[FLOW], BOB, FILES[FLOW]), false);

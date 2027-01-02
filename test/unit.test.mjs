@@ -428,6 +428,31 @@ test('the files a plan names are found in prose, in code spans and in Markdown l
   assert.deepEqual(mentionedFiles('Change [the page](app/[id].tsx) and app/[id].tsx', files), ['app/[id].tsx']);
 });
 
+test('a plan that names `Dockerfile` or `Makefile` names that file (#1130)', () => {
+  const files = ['Dockerfile', 'Makefile', 'build', 'bin/deploy', 'src/cart.ts'];
+  const found = (text) => mentionedFiles(text, files);
+  assert.deepEqual(found('Change `src/cart.ts` first'), ['src/cart.ts']);
+  assert.deepEqual(found('Run `deploy` at the end'), [], 'a command, not bin/deploy');
+  assert.deepEqual(found('Then build the image'), [], 'a word of a sentence, not the file called build');
+  assert.deepEqual(found('Change Dockerfile and Makefile.'), []);
+  assert.deepEqual(found('Change `Dockerfile` first'), ['Dockerfile']);
+  assert.deepEqual(found('Change `./Dockerfile` first'), ['Dockerfile']);
+  assert.deepEqual(found('Change `.\\Dockerfile` first'), ['Dockerfile']);
+  assert.deepEqual(found('1. **`Makefile`**: a target for the image'), ['Makefile']);
+  assert.deepEqual(found('Change `Dockerfile`, `Makefile` and `src/cart.ts`'), ['Dockerfile', 'Makefile', 'src/cart.ts']);
+});
+
+test('a backticked dotless name must identify an exact top-level file (#1130)', () => {
+  const files = ['Dockerfile', 'web/Dockerfile', 'bin/deploy', 'src/cart.ts'];
+  const found = (text) => mentionedFiles(text, files);
+  assert.deepEqual(found('Change `web/Dockerfile` and bin/deploy.'), ['bin/deploy', 'web/Dockerfile']);
+  assert.deepEqual(found('Run `deploy` and change Dockerfile.'), []);
+  assert.deepEqual(found('Change `dockerfile` and `missing` first.'), []);
+  assert.deepEqual(found('Change `@Dockerfile` first.'), []);
+  assert.deepEqual(found('Change `Dockerfile` first.'), ['Dockerfile']);
+  assert.deepEqual(mentionedFiles('Change `Dockerfile` first.', ['web/Dockerfile']), []);
+});
+
 test('the files a plan names may contain spaces in code spans, accents, symbols or leading brackets (#880)', () => {
   const noSpace = [
     'app/routes/$postId.tsx',
@@ -682,4 +707,13 @@ test('shell examples avoid trailing comments that interactive zsh treats as argu
       for (const line of block.split(/\r?\n/)) assert.doesNotMatch(line, /\S\s+#/, file + ': ' + line);
     }
   }
+});
+
+test('the guide says how to update a relay that runs in a container', async () => {
+  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const section = (text, title) => text.split(`# ${title}\n`)[1].split(/\n#+ /)[0];
+  const guide = read('docs/guide.md');
+  assert.match(section(guide, 'The relay in a container'), /git pull[\s\S]*up -d --build/, 'the commands');
+  assert.match(section(guide, 'Updating, going back and removing'), /\(#the-relay-in-a-container\)/, 'where the guide speaks of updating');
+  assert.match(section(read('README.md'), 'Update or remove it'), /\(docs\/guide\.md#the-relay-in-a-container\)/, 'next to the command in the README');
 });
