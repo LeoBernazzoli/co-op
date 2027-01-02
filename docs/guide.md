@@ -1345,14 +1345,13 @@ An open page does not keep the checkout online. When no agent works in the check
 
 #### How to read the picture
 
-There is one card per file, one row per declaration, and an arrow for "uses". You are the black label, white on the dark page. Each teammate has a coloured mark: the first four are squares, the others are round.
+There is one card per file that somebody changes or plans to change, one row per declaration, and an arrow for "uses". The files where two people are on the same code come first. You are the black label, white on the dark page. Each teammate has a coloured mark: the first four are squares, the others are round.
 
 - A filled mark is a change. One with a frame around it is a change from the last 15 minutes.
 - A hollow mark is a plan.
 - An orange row is code that two of you are on, at least one of them changing it. Git may still merge it.
-- A thick arrow joins the code of two people, where one uses the other's and at least one is changing it.
+- An arrow joins the code of two people, where one uses the other's and at least one is changing it. The other arrows of a row show while you point at it or have it selected.
 - `◆` is a decision.
-- Declarations one step away from any of those are drawn too, greyed.
 - A declaration someone else added that your copy does not have is marked as such.
 
 #### What counts as an overlap

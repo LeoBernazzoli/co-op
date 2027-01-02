@@ -115,14 +115,13 @@ test('the state holds the people, the lit part of the graph, its links and the d
   const byId = new Map(s.nodes.map((n) => [n.id, n]));
   const button = byId.get(`${BUTTON}#Button`);
   const toolbar = byId.get(`${TOOLBAR}#Toolbar`);
-  const app = byId.get('src/App.tsx#App');
   assert.deepEqual(button.lights.map((l) => [s.people[l.person].user, l.kind, l.active]), [['alice', 'edit', true]]);
   assert.deepEqual(toolbar.lights.map((l) => [s.people[l.person].user, l.kind, l.active]), [['bob', 'edit', true]]);
-  assert.equal(app.decisions, 1);
+  assert.equal(s.nodes.length, 2, 'App has a decision and nobody on it');
   assert.equal(button.kind, 'function');
 
   const links = s.edges.map(([a, b]) => `${s.nodes[a].id} > ${s.nodes[b].id}`).sort();
-  assert.deepEqual(links, [`src/App.tsx#App > ${TOOLBAR}#Toolbar`, `${TOOLBAR}#Toolbar > ${BUTTON}#Button`]);
+  assert.deepEqual(links, [`${TOOLBAR}#Toolbar > ${BUTTON}#Button`]);
   assert.deepEqual(s.decisions.map((d) => [d.node, d.text, d.author]), [['src/App.tsx#App', 'App owns the state.', 'alice']]);
 });
 
@@ -131,7 +130,8 @@ test('a node can be asked into the picture by hand; an unknown name changes noth
   assert.ok(!(await state()).nodes.some((n) => n.path === 'README.md'));
   const asked = await state(`?focus=${encodeURIComponent('src/App.tsx')},NoSuchThing`);
   assert.ok(asked.nodes.some((n) => n.id === 'src/App.tsx' && n.kind === 'file'));
-  assert.equal(asked.nodes.length, before + 1);
+  assert.equal(asked.nodes.find((n) => n.id === 'src/App.tsx#App').decisions, 1, 'with what was decided in it');
+  assert.equal(asked.nodes.length, before + 2);
 });
 
 test('what changes on the board shows in the next answer', async () => {

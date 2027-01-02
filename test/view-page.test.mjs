@@ -11,7 +11,8 @@ class El {
   kids = [];
   style = {};
   dataset = {};
-  classList = { toggle() {} };
+  classes = new Set();
+  classList = { toggle: (name, on) => (on ? this.classes.add(name) : this.classes.delete(name)) };
   /** How often its content was written: what a screen reader reads out again, in a live region. */
   writes = 0;
   constructor(tag) { this.tag = tag; }
@@ -57,7 +58,7 @@ function open() {
   let next;
   const page = {
     document: {
-      getElementById: $, createElement: (tag) => new PageEl(tag), querySelectorAll: () => [],
+      getElementById: $, createElement: (tag) => new PageEl(tag), createElementNS: (_, tag) => new PageEl(tag), querySelectorAll: () => [],
       querySelector: (selector) => elements().find((el) => selector === `[data-key="${el.dataset.key}"]`),
       get activeElement() { return focused?.isConnected ? focused : null; },
       addEventListener() {}, hidden: false,
@@ -156,7 +157,7 @@ test('orange is for two people on the same code, not for one who uses what the o
   for (const line of PAGE.split('\n')) if (line.includes('var(--stop)')) assert.match(line, /^ *\.clash /);
   const { $, poll } = open();
   $('scroll').clientWidth = 1000;
-  const node = (id, ...who) => ({ id, path: id.split('#')[0], symbol: id.split('#')[1], kind: 'function', lines: [1, 2], missing: false, decisions: 0, context: false, lights: who.map((person) => ({ person, kind: 'edit', touchedAt: 1, active: true })) });
+  const node = (id, ...who) => ({ id, path: id.split('#')[0], symbol: id.split('#')[1], kind: 'function', lines: [1, 2], missing: false, decisions: 0, lights: who.map((person) => ({ person, kind: 'edit', touchedAt: 1, active: true })) });
   const nodes = [node('bar.ts#Bar', 0, 1), node('api.ts#load', 1)];
   await poll(board({
     people: [person('alice', { own: true }), person('bob')],
@@ -170,9 +171,28 @@ test('orange is for two people on the same code, not for one who uses what the o
   assert.match(orange('side')[0], /^Barbar\.ts/);
 });
 
+test('an arrow is drawn where two people meet, the others when one of their ends is pointed at; those files come first (#1034)', async () => {
+  const { $, poll } = open();
+  $('scroll').clientWidth = 1000;
+  const node = (id, ...who) => ({ id, path: id, symbol: null, kind: 'file', lines: null, missing: false, decisions: 0, lights: who.map((person) => ({ person, kind: 'edit', touchedAt: 1, active: true })) });
+  const nodes = [node('a.ts', 0), node('b.ts', 0), node('c.ts', 1), node('d.ts', 0, 1)];
+  await poll(board({
+    people: [person('alice', { own: true }), person('bob')], nodes, edges: [[0, 1], [0, 2]],
+    overlaps: [{ uses: false, ids: ['d.ts'], lights: nodes[3].lights }],
+  }));
+  const shown = () => $('edges').children.filter((el) => el.className !== 'head' && !el.classes.has('off')).length / 2;
+  assert.equal(shown(), 1, 'a.ts uses c.ts, which bob changes');
+  const rows = all($('stage')).filter((el) => el.dataset.key?.startsWith('row|'));
+  assert.deepEqual(rows.map((el) => el.dataset.key), ['row|d.ts', 'row|a.ts', 'row|b.ts', 'row|c.ts']);
+  rows[1].onpointerenter();
+  assert.equal(shown(), 2);
+  rows[1].onpointerleave();
+  assert.equal(shown(), 1);
+});
+
 test('the page marks capped Uses, Used by and Declares lists as 40+ and leaves short lists alone', async () => {
   const { $, page, poll, graph } = open();
-  const node = { id: 'src/many.ts', path: 'src/many.ts', symbol: null, kind: 'file', lines: null, missing: false, decisions: 0, context: false, lights: [] };
+  const node = { id: 'src/many.ts', path: 'src/many.ts', symbol: null, kind: 'file', lines: null, missing: false, decisions: 0, lights: [] };
   const report = (declares, uses, usedBy) => ({ node: {
     id: node.id, path: node.path, symbol: null, kind: 'file', lines: null, exported: false,
     declares: Array.from({ length: declares }, (_, i) => ({ name: `f${i}`, kind: 'function', lines: [1, 2], changing: [] })),
@@ -240,7 +260,7 @@ test('two checkouts of one person are told apart where the page says who is on w
   $('scroll').clientWidth = 1000;
   const people = [person('carol', { own: true }), person('alice'), person('bob'), person('bob', { id: 'bob-2', branch: 'fix/rounding' })];
   const lights = [0, 1, 2, 3].map((person) => ({ person, kind: 'edit', touchedAt: 1, active: true }));
-  const node = { id: 'cart.ts#total', path: 'cart.ts', symbol: 'total', kind: 'function', lines: [1, 2], missing: false, decisions: 0, context: false, lights };
+  const node = { id: 'cart.ts#total', path: 'cart.ts', symbol: 'total', kind: 'function', lines: [1, 2], missing: false, decisions: 0, lights };
   await poll(board({ people, nodes: [node], overlaps: [{ uses: false, ids: [node.id], lights }] }));
   for (const [id, cls] of [['stage', 'lt'], ['side', 'who']]) {
     const [you, alice, first, second] = all($(id)).filter((el) => el.className === cls).map((el) => el.textContent);
