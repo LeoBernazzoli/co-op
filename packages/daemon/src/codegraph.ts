@@ -684,7 +684,15 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     const before = [...also].filter((file) => file.endsWith('.rs') && !this.graph.has(file));
     const among = before.length ? new Set([...this.known, ...before]) : undefined;
-    for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
+    for (let item of this.inspect(path, text, 'imports')?.imports ?? []) {
+      if (item.globs) {
+        // Of two or more `use module::*`, the one whose module has the name. `settled` asks the others again.
+        const files = item.globs.map((from) => this.graph.resolve(path, from, among));
+        const having = new Set(files.filter((file) => file && this.graph.origin(file, rootSymbol(item.imported)).symbol));
+        if (having.size !== 1) continue;
+        const isIt = (_: string, i: number) => having.has(files[i] as string | null);
+        item = { ...item, from: item.globs.find(isIt) as string, globs: item.globs.filter((from, i) => !isIt(from, i)) };
+      }
       const source = this.graph.resolve(path, item.from, among);
       if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`, among)) continue;
       const root = rootSymbol(item.imported);
@@ -1019,6 +1027,8 @@ export class LocalGraph {
           const cut = from.lastIndexOf('::');
           return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
         };
+        // Another `use module::*` may bring the name too, now or after the merge.
+        uses = uses.filter((item) => !item.globs?.some((from) => stands(path, from, rootSymbol(item.imported))));
         return names.filter((name) => uses.some((item) => item.imported === name.replace(/\(.*/s, '') && leads(item)) && (asks || name.endsWith(')') || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported), variants)));
       }
       if (types) {
