@@ -513,12 +513,12 @@ test("a session's own plan is not told to it or its subagents in another worktre
   await waitFor(async () => (await mine.who()).own.length === 1, { what: 'the change in the worktree' });
   // The board of the main clone moves: its plan is now of a file changed here.
   await dana.hook('UserPromptSubmit', { session: 'planner', prompt: 'Go on' });
-  await planned(mine, 'Go on');
+  await planned(mine, 'Rework; then: Go on');
   assert.equal((await mine.hook('PostToolUse', { ...subagent, tool: 'Grep' })).stdout, '');
   assert.equal((await present(mine)).stdout, '', 'nor does its plan, written again there, meet the first');
   assert.match(context(await mine.hook('PostToolUse', { session: 'second', tool: 'Grep' })), /dana:feat\/dana plans to change src\/a\.ts, where you have unmerged changes/);
 
-  await planned(other, 'Go on');
+  await planned(other, 'Rework; then: Go on');
   // That the planning session looked into this worktree does not make its plan the one of the session here.
   await dana.hook('PreToolUse', { session: 'planner', tool: 'Read', absoluteFile: join(other.clone, 'src/c.ts') });
   assert.match(context(await other.hook('PreToolUse', { session: 'second', ...edit, file: 'src/c.ts' })), /plans to change it/);
