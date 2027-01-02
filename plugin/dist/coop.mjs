@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+fe0baea471" : "dev";
+var BUILD = true ? "2.0.9+d74b30d19c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3078,13 +3078,16 @@ var LocalGraph = class _LocalGraph {
     const has = (one, name2) => one.symbols.some((symbol) => symbol.name === name2);
     if (type === name) return uses.some((item) => item.imported === name && !stands(item));
     if (!this.complete) return false;
-    if (versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "type"))) return false;
+    const sole = versions.every(({ file, one }) => file !== source || has(one, type));
+    const its = versions.filter(({ file, one }) => file === source || !sole || !has(one, type));
+    if (its.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "type"))) return false;
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
-    if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) && !(one.variants?.some((each) => rootSymbol(each) === type) && variants().has(name)) || one.symbols.some((owner) => owner.kind === "interface" && has(one, `${owner.name}.${last}`)))) return false;
-    const traits = versions.flatMap(({ one }) => one.bases?.[type] ?? []).filter((trait) => !PLAIN_TRAITS.test(trait));
+    if (its.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) && !(one.variants?.some((each) => rootSymbol(each) === type) && variants().has(name)))) return false;
+    if (versions.some(({ one }) => one.symbols.some((owner) => owner.kind === "interface" && has(one, `${owner.name}.${last}`)))) return false;
+    const traits = its.flatMap(({ one }) => one.bases?.[type] ?? []).filter((trait) => !PLAIN_TRAITS.test(trait));
     const known = (trait) => versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === trait && symbol.kind === "interface")) || this.graph.find(trait, 200).some((id) => this.graph.symbol(id)?.kind === "interface");
     if (!traits.every(known)) return false;
-    const elsewhere = [`${type}.${last}`, `${type}.deref`].flatMap((name2) => this.graph.find(name2)).some((id) => !id.startsWith(`${source}#`));
+    const elsewhere = [`${type}.${last}`, `${type}.deref`].flatMap((name2) => this.graph.find(name2, 200)).some((id) => !id.startsWith(`${source}#`) && !(sole && this.graph.symbol(nodeId(splitNodeId(id).path, type))));
     return !elsewhere && !this.graph.find(last, 200).some((id) => this.graph.symbol(id.slice(0, id.lastIndexOf(".")))?.kind === "interface");
   }
   /** Java, C#: the same for one name. A type may be declared by another file by now, or a member come from a type it extends, from code a tool writes, or in C# from an extension method. */
@@ -3269,7 +3272,7 @@ var LocalGraph = class _LocalGraph {
     if (!texts) return true;
     for (const text2 of texts) {
       const info = this.inspect(path, text2, "exports");
-      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has("?") || /\bexports\b|\bexport =/.test(text2)) return true;
+      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has("?") || /\bexport =/.test(text2)) return true;
       const [space, member] = name.split(".");
       if (member) {
         const from = info.reexports.find((one) => one.imported === "*" && one.exported === space)?.from;
@@ -7097,8 +7100,8 @@ ${state2}`;
     for (const decision of decisions.values()) {
       if (s.seen.has(`decision|${decision.id}`)) continue;
       const at = splitNodeId(decision.node);
-      if (at.path === path) {
-        if (!at.symbol || !targets?.length || targets.some((target) => symbolsOverlap(target, at.symbol))) candidates.push({ decision, relation: "same", mine: "" });
+      if (at.path === path && (!at.symbol || !targets?.length || targets.some((target) => symbolsOverlap(target, at.symbol)))) {
+        candidates.push({ decision, relation: "same", mine: "" });
       } else if (at.symbol) {
         const root = nodeId(at.path, rootSymbol(at.symbol));
         const uses = relations.find((r) => r.uses.has(decision.node) || r.uses.has(root));
@@ -11477,6 +11480,7 @@ async function main() {
       return stop(args);
     case "version":
     case "--version":
+      parseArgs(args, [], [], 0);
       console.log(BUILD);
       return;
     case void 0:
