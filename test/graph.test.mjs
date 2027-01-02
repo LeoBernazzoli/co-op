@@ -2231,7 +2231,12 @@ async function told(t, files, his, path, text, most) {
   for (const [source, uses] of graph.imports(path, text)) {
     if (his[source] === undefined) continue;
     const now = his[source] ?? '';
-    const [removed, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
+    const [gone, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
+    // As the daemon does: a file with an `export *` may have the name from there.
+    const versions = async (file) => [his[file] ?? files[file]].filter((text) => text !== undefined);
+    const isGiven = async (name) => graph.isOpen(source, now) && uses.some((item) => item.imported === name) && (await graph.gives({ path: source, name }, versions, Object.keys(his)));
+    const given = await Promise.all(gone.map(isGiven));
+    const removed = gone.filter((_, i) => !given[i]);
     const settled = (names, asks) => (/\.(java|cs|rs)$/.test(source) ? graph.settled(path, text, source, names, uses, new Map(Object.entries(his)), new Set(), asks) : names);
     said.push(...settled(removed), ...settled([...gained.keys()], gained).map((name) => `${name} without ${gained.get(name)}`));
   }
@@ -3218,12 +3223,15 @@ def f(order: Order, line: Line, mail: Mail):
   assert.deepEqual(ask(bases), []);
 });
 
-test('TypeScript: what is in a type is told also when its file has an `export *`, a name that is gone is not (#1033)', async (t) => {
+test('TypeScript: what is in a type is told also when its file has an `export *`, and a name that is gone unless it may come from there (#1033)', async (t) => {
   const shop = "export * from './base';\nexport enum Status { Paid }\nexport class Cart { total() { return 1; } }\nexport interface Line { price: number }\n";
   const use = "import { Status, Cart, Line } from './shop';\nexport const f = (cart: Cart, line: Line) => [Status.Paid, cart.total(), line.price];\nexport const line: Line = { price: 1 };\n";
-  const ask = (now) => told(t, { 'base.ts': 'export const a = 1;\n', 'shop.ts': shop }, { 'shop.ts': now }, 'use.ts', use);
+  const ask = (now, base = 'export const a = 1;\n') => told(t, { 'base.ts': 'export const a = 1;\n', 'shop.ts': shop }, { 'shop.ts': now, 'base.ts': base }, 'use.ts', use);
   assert.deepEqual((await ask(shop.replace('Paid', 'Settled').replace('total', 'sum').replace('price:', 'cost?:'))).sort(), ['Cart.total', 'Line.price', 'Status.Paid']);
-  for (const now of [shop, shop.replaceAll(/\b(Status|Cart|Line)\b/g, '$1s'), "export * from './base';\n"]) assert.deepEqual(await ask(now), [], now);
+  assert.deepEqual(await ask(shop), []);
+  for (const now of [shop.replaceAll(/\b(Status|Cart|Line)\b/g, '$1s'), "export * from './base';\n"]) assert.deepEqual(await ask(now), ['Status', 'Cart', 'Line'], now);
+  assert.deepEqual(await ask("export * from './base';\n", shop.replace(/^.*\n/, '').replace('enum Status', 'enum State')), ['Status']);
+  for (const more of ["export * from 'some-package';\n", "export * from './not-here';\n", 'exports.more = 1;\n']) assert.deepEqual(await ask(`export * from './base';\n${more}`), [], more);
 });
 
 test('TypeScript, JavaScript: a lone & in the text of a component, or `export type *`, does not hide the file', async (t) => {
