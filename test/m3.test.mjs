@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
@@ -17,6 +18,7 @@ const CONSTS = 'src/consts.ts';
 const READER = 'src/reader.ts';
 const SHARED = 'src/shared.ts';
 const GAPS = ['inside', 'below', 'gone', 'imports', 'documented'].map((name) => `src/gap-${name}.ts`);
+const LIST = 'src/list.test.ts';
 const MANY_COUNT = 41;
 const MANY_NAMES = Array.from({ length: MANY_COUNT }, (_, i) => `f${i}`);
 
@@ -48,6 +50,7 @@ const FILES = {
   ])),
   [CONSTS]: 'export const A = 1;\nexport const B = 2;\nexport const C = 3;\n\nexport const D = 4;\n\nexport const E = 5;\n',
   ...Object.fromEntries(GAPS.map((file) => [file, `import './util';\n\nexport function one() {\n  return 1;\n}\n\n${file.includes('documented') ? '/** Two. */\n' : ''}export function two() {\n  return 2;\n}\n`])),
+  [LIST]: "import { expect, it } from 'vitest';\n\ndescribe('list', () => {\n  it('sorts by name', () => {\n    expect(1).toBe(1);\n  });\n\n  it('keeps stars first', () => {\n    expect(2).toBe(2);\n  });\n});\n\nit('is empty at first', () => {\n  expect(0).toBe(0);\n});\n",
   [LONG]: `export function first() {\n  return 1;\n}\n${'// more\n'.repeat(5200)}export function last() {\n  return 2;\n}\n`,
   [UTIL]: 'export function formatDate(d: Date): string {\n  return d.toISOString();\n}\n\nexport function other(n: number): number {\n  return n + 1;\n}\n',
 };
@@ -218,6 +221,34 @@ test('what an Edit adds below a blank line is next to the declaration under it, 
   assert.equal(await stopped('g-6', gone, '  return 1;\n}', `  return 1;\n}\n\n${his.trim()}`), false);
   assert.equal(await stopped('g-7', imports, "import './util';\n", `import './util';\n\n${his}`), false);
   assert.equal(await stopped('g-8', imports, "import './util';\n\nexport", `import './util';\n\n${his}\nexport`), true, 'the blank line is in the text it replaces');
+});
+
+test('two edits of different tests pass, and a test is read by its title, which is in nothing that is sent', async () => {
+  await edit(alice, LIST, 'toBe(1)', 'toBe(10)');
+  const light = await lightOf(bob, 'alice', LIST, (l) => l.symbols?.length > 0);
+  assert.deepEqual(light.symbols, ['test "sorts by name"']);
+  const other = await bob.hook('PreToolUse', about('t-1', LIST, 'toBe(2)'));
+  assert.equal(deny(other), false);
+  assert.match(context(other), /changing: `test "sorts by name"`.* You are editing `test "keeps stars first"`, a different part/);
+  const same = await bob.hook('PreToolUse', about('t-2', LIST, 'toBe(1)'));
+  assert.equal(deny(same), true);
+  const shown = [other.stdout, same.stdout, (await bob.coop('who')).stdout, (await alice.coop('who')).stdout, (await bob.coop('graph', LIST, '--json')).stdout];
+  for (const text of shown) assert.match(text, /sorts by name/);
+
+  // Both add one at the end of the file: git conflicts there.
+  await edit(alice, LIST, 'toBe(0);\n});\n', "toBe(0);\n});\n\nit('has a footer', () => {});\n");
+  await lightOf(bob, 'alice', LIST, (l) => l.symbols?.includes('a test'));
+  const added = (session, from) => bob.hook('PreToolUse', { session, tool: 'Edit', file: LIST, toolInput: { old_string: from, new_string: `${from}\n\nit('has a header', () => {});` } });
+  const both = await added('t-3', '  expect(0).toBe(0);\n});');
+  assert.equal(deny(both), true);
+  assert.match(reason(both), /changing: `tests and top-level code`/);
+
+  const db = new DatabaseSync(join(world.dir, 'relay.db'), { readOnly: true });
+  const sent = JSON.stringify(db.prepare('SELECT lights FROM presence').all());
+  db.close();
+  assert.match(sent, /test [0-9a-f]{6}\.[0-9a-f]{6}/);
+  assert.doesNotMatch(sent, /sorts by name|has a footer|stars first/);
+  for (const text of [...shown, both.stdout]) assert.doesNotMatch(text, /test [0-9a-f]{6}/);
 });
 
 test('a renamed function is named as it was and as it is', async () => {

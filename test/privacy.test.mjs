@@ -119,9 +119,9 @@ test('a plan shared before is taken back once a session starts with sharing plan
   assert.doesNotMatch(rows, /Quiet plan|Second plan|db\.py|help\.ts/);
 });
 
-test('of the session that wrote a plan a short digest is sent, and its id is in nothing that is (#463)', async (t) => {
+test('of the session that wrote a plan, and of a test, a short digest is sent: its id and its title are in nothing that is (#463, #1082)', async (t) => {
   const session = '6d0a3f52-93c1-4c7e-8f0b-2a1e5d7c9b84';
-  const own = await makeWorld({ 'src/a.ts': 'export const a = 1;\n' }, ['carol']);
+  const own = await makeWorld({ 'src/a.ts': 'export const a = 1;\n', 'src/b.test.ts': "describe('Payroll', () => {\n  it('pays Ada twice', () => {\n    expect(1).toBe(1);\n  });\n});\n" }, ['carol']);
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise((resolve) => wss.once('listening', resolve));
   const sent = [];
@@ -143,7 +143,15 @@ test('of the session that wrote a plan a short digest is sent, and its id is in 
   await waitFor(() => planned() && sent.some((text) => text.includes('"first"')), { what: 'the plan and its task to be sent' });
   assert.deepEqual(Object.keys(planned()).sort(), ['areas', 'by', 'kind', 'nodeId', 'path', 'touchedAt']);
   assert.match(planned().by, /^[\w-]{12}$/);
-  for (const text of sent) assert.ok(!text.includes(session) && !text.includes(session.slice(0, 8)), text);
+  assert.equal((await carol.coop('graph', 'src/b.test.ts')).code, 0);
+  writeFileSync(join(carol.clone, 'src/b.test.ts'), readFileSync(join(carol.clone, 'src/b.test.ts'), 'utf8').replace('toBe(1)', 'toBe(2)'));
+  await carol.hook('PostToolUse', { session, tool: 'Edit', file: 'src/b.test.ts' });
+  await carol.coop('decide', 'src/b.test.ts', 'Totals are in cents.');
+  const changed = () => sent.flatMap((text) => JSON.parse(text).lights ?? []).find((light) => light.path === 'src/b.test.ts' && light.symbols);
+  await waitFor(() => changed() && sent.some((text) => text.includes('in cents')), { what: 'the changed test and the decision to be sent' });
+  assert.equal(changed().symbols[0], '(top level)', 'for an older version, which knows no tests');
+  assert.match(changed().symbols[1], /^test [0-9a-f]{6}\.[0-9a-f]{6}$/);
+  for (const text of sent) assert.ok(!text.includes(session) && !text.includes(session.slice(0, 8)) && !/Payroll|pays Ada/.test(text), text);
 });
 
 test('a prompt goes to nobody once sharing prompts is off, in the environment or in the own file', async () => {

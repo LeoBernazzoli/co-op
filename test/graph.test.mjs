@@ -14,6 +14,7 @@ import { trialMerge } from '../packages/daemon/src/merge.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
 import * as graphModule from '../packages/graph/src/index.ts';
 import { CodeGraph, TOP_LEVEL, isSupported, loadExtractor, loadGrammars, outermost, symbolsAt } from '../packages/graph/src/index.ts';
+import { testsAt } from '../packages/graph/src/model.ts';
 import { besideScript, goPackage, resolveAmong } from '../packages/graph/src/resolve.ts';
 import { LIMITS, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -86,6 +87,40 @@ test('declarations are read with their kind, lines and members', () => {
   assert.deepEqual(names('src/store/helpers.ts'), ['variable secret 1-1', 'function helper 2-4 exported'], '`export { helper }` marks the declaration');
   assert.equal(graph.file('src/store/Store.ts').defaultExport, 'Store');
   assert.equal(extract('notes.md', '# hello'), null, 'an unsupported language is not guessed at');
+});
+
+test('a test of TypeScript has a digest of its titles for a name, and is no declaration', () => {
+  const text = [
+    "describe('list', () => {",
+    "  it('sorts', () => {",
+    '    x();',
+    '  });',
+    '  it.skip(`sorts`, async () => {});',
+    "  it.each([1])('has %i', () => {});",
+    '  it(`has ${n}`, () => {});',
+    '});',
+    "describe.only('store', function () {",
+    "  test('sorts', { timeout: 5 }, () => {});",
+    '});',
+    "suite('other', () => {});",
+    'it(title, () => {});',
+    '',
+  ].join('\n');
+  const info = extract('a.test.ts', text);
+  assert.deepEqual(info.symbols, []);
+  assert.deepEqual(info.tests.map(({ title, startLine, endLine }) => [title, startLine, endLine]), [['list', 1, 8], ['sorts', 2, 4], ['sorts', 5, 5], ['store', 9, 11], ['sorts', 10, 10]]);
+  const [list, sorts, quoted, store, other] = info.tests.map(({ name }) => name);
+  assert.match(list, /^test [0-9a-f]{6}$/);
+  assert.match(sorts, new RegExp(`^${list}\\.[0-9a-f]{6}$`));
+  assert.equal(quoted, sorts, 'whatever its quotes');
+  assert.ok(other.startsWith(`${store}.`) && other.split('.')[1] !== sorts.split('.')[1], 'of another describe');
+  assert.deepEqual(extract('a.test.ts', `\n${text}`).tests.map(({ name }) => name), info.tests.map(({ name }) => name), 'wherever it is');
+  assert.equal(extract('a.test.ts', text, 'exports').tests, undefined);
+
+  const at = (...range) => testsAt(info, [range]).map((name) => info.tests.find((one) => one.name === name)?.title ?? name);
+  assert.deepEqual(testsAt(info, [[3, 3]]), [sorts]);
+  assert.deepEqual(at(13, 13), [TOP_LEVEL, 'store'], 'git conflicts where a test is added next to one that changed');
+  assert.deepEqual(at(8, 8), ['list', 'store', 'sorts']);
 });
 
 test('a change is named after the innermost declaration on its lines', () => {
@@ -403,6 +438,9 @@ test('a folder with a # in its name changes the paths and nothing else', async (
   const lights = [{ nodeId: 'F#/src/App.tsx', path: 'F#/src/App.tsx', kind: 'edit', areas: [], symbols: ['App'], touchedAt: NOW }];
   const view = buildViewGraph({ now: NOW, people: [{ id: 'me', user: 'me', own: true, online: true, branch: 'b', what: '', updatedAt: NOW, plan: null, lights }], decisions: [], focus: [], graph: moved });
   assert.deepEqual(view.nodes.map((n) => [n.path, n.symbol, n.missing]), [['F#/src/App.tsx', 'App', false], ['F#/src/Toolbar.tsx', 'Toolbar', false]]);
+  lights[0].symbols = ['test "1/2 #3"'];
+  const titled = buildViewGraph({ now: NOW, people: [{ id: 'me', user: 'me', own: true, online: true, branch: 'b', what: '', updatedAt: NOW, plan: null, lights }], decisions: [], focus: [], graph: moved });
+  assert.deepEqual(titled.nodes.map((n) => [n.path, n.symbol, n.missing]), [['F#/src/App.tsx', 'test "1∕2 #3"', false]]);
 });
 
 test('the overlaps of the picture follow the rule of the stop, and are found before the picture is cut', async () => {

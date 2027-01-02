@@ -6,7 +6,7 @@
  * The guiding constraint is context cost: say nothing unless it is relevant,
  * and never say the same thing twice to the same session.
  */
-import { TOP_LEVEL, splitNodeId, symbolsOverlap } from '@coop/graph/model';
+import { TOP_LEVEL, isTestName, meant, splitNodeId, symbolsOverlap, type FileInfo } from '@coop/graph/model';
 import { LIMITS, changedAt as lastChange, visible, type BuiltOn, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
 import { secretFile } from './git.ts';
 import type { Trial, TrialConflict } from './merge.ts';
@@ -57,6 +57,8 @@ export interface Hit {
   light: Light;
   /** An edit made recently by a peer who is online. Planned changes are never "active". */
   active: boolean;
+  /** The light's names to be read: see `readable`. */
+  said?: string[];
 }
 
 /** What a rule says about one tool call. */
@@ -84,7 +86,7 @@ export function hitsOn(path: string, peers: Iterable<Presence>, now: number): Hi
 
 const key = (kind: 'gate' | 'note' | 'read' | 'plan', path: string, hit: Hit) => `${kind}|${path}|${hit.peer.clientId}`;
 /** That a read named `hit` with what it is changing now: the edit after it does not say it again. */
-const named = (path: string, hit: Hit) => `named|${path}|${hit.peer.clientId}|${hit.light.symbols}`;
+const named = (path: string, hit: Hit) => `named|${path}|${hit.peer.clientId}|${hit.said ?? hit.light.symbols}`;
 
 const MAX_NAMES_SHOWN = 8;
 /** A team of five is told of everyone; on a file half a company changes, what one agent reads stays the same. */
@@ -104,6 +106,20 @@ function closest(hits: Hit[], tried: ReadonlyMap<string, EditForecast> = new Map
 export function nameList(symbols: string[]): string {
   const shown = symbols.slice(0, MAX_NAMES_SHOWN).map((name) => (name === TOP_LEVEL ? 'imports and top-level code' : asCode(name)));
   return shown.join(', ') + (symbols.length > shown.length ? ` and ${symbols.length - shown.length} more` : '');
+}
+
+/** A light's names to be read: a test by its title, where the file here has it (`here`). `brief`: no longer than what stands for them without tests. */
+export function readable(names: string[], here?: FileInfo['tests'], brief = false): string[] {
+  const tests = names.filter((name) => isTestName(name) && !names.some((other) => other.startsWith(`${name}.`)));
+  if (!tests.length) return names;
+  const rest = meant(names).filter((name) => !isTestName(name));
+  if (brief && rest.includes(TOP_LEVEL)) return [...rest.slice(0, -1), 'tests and top-level code'];
+  if (brief && tests.length > 1) return [...rest, 'tests'];
+  const said = tests.map((name) => {
+    const title = here?.find((one) => one.name === name)?.title;
+    return title === undefined ? 'a test' : `test ${quoted(brief && title.length > 17 ? `${title.slice(0, 16)}…` : title)}`;
+  });
+  return [...new Set([...rest, ...said])];
 }
 
 /**
@@ -205,6 +221,7 @@ export function mergeOrder(checkouts: readonly Pick<Presence, 'clientId' | 'user
  */
 function describe(hit: Hit, now: number, session?: SessionState, stop = false): string {
   const { peer, light } = hit;
+  const names = hit.said ?? light.symbols;
   // What they were asked to do is the longest part, and the same for every file of theirs:
   // said once per session in a note, and once more in the first stop, where it weighs most.
   const told = `task|${peer.clientId}|${peer.what}`;
@@ -212,11 +229,11 @@ function describe(hit: Hit, now: number, session?: SessionState, stop = false): 
   if (task) session?.seen.add(told);
   if (task && stop) session?.seen.add(`stop-${told}`);
   if (light.kind === 'intent') {
-    const what = light.symbols?.length ? `${nameList(light.symbols)} here` : 'it';
+    const what = names?.length ? `${nameList(names)} here` : 'it';
     return `${peer.user} (branch ${peer.branch || 'unknown'}) plans to change ${what}${task}; their plan: coop plan ${shellName(peer.user)}`;
   }
-  const areas = light.symbols?.length
-    ? `; changing: ${nameList(light.symbols)}`
+  const areas = names?.length
+    ? `; changing: ${nameList(names)}`
     : light.areas.length
       ? `; areas touched: ${light.areas.map(asCode).join(', ')}`
       : '';
@@ -373,6 +390,7 @@ export function gateEdit(
    * `adoptable`: the teammates whose version of a file this checkout could build
    * on right now, which is the way out when both changes need the same lines.
    * `builtOn`: the teammates whose version of this file the copy here was built on.
+   * `tests`: `targets` with the tests among them, for the lights that name these.
    * `at`: the file that is edited, when this branch moved it there and they change it as `path`.
    */
   {
@@ -381,7 +399,8 @@ export function gateEdit(
     adoptable = new Set(),
     builtOn = new Set(),
     at = path,
-  }: { forecasts: ReadonlyMap<string, EditForecast>; editKey: string; adoptable?: ReadonlySet<string>; builtOn?: ReadonlySet<string>; at?: string } = { forecasts: new Map(), editKey: '' },
+    tests,
+  }: { forecasts: ReadonlyMap<string, EditForecast>; editKey: string; adoptable?: ReadonlySet<string>; builtOn?: ReadonlySet<string>; at?: string; tests?: { names: string[]; said: string[] } } = { forecasts: new Map(), editKey: '' },
 ): Verdict {
   const forecast = (hit: Hit): EditForecast | undefined => (hit.light.kind === 'edit' ? forecasts.get(hit.peer.clientId) : undefined);
   const pair = (hit: Hit) => `${path}|${hit.peer.clientId}`;
@@ -390,11 +409,12 @@ export function gateEdit(
   /** The same edit sent again goes through, as the stop said, also when it could be tried only one of the two times (#353). */
   const retryKey = (hit: Hit) => `gate|${pair(hit)}|${editKey}`;
   const gateKey = (hit: Hit) => (forecast(hit) ? retryKey(hit) : key('gate', path, hit));
+  const meets = ({ light }: Hit): boolean => (tests && light.symbols?.some(isTestName) ? sameSpot(tests.names, { ...light, symbols: meant(light.symbols) }) : sameSpot(targets, light));
   // Measured when it can be: the edit is stopped if it would add a conflict, and only then.
   // Otherwise guessed: someone is on the same code right now.
   const stops = (hit: Hit): boolean => {
     const measured = forecast(hit);
-    return measured ? measured.after > measured.before : hit.active && sameSpot(targets, hit.light);
+    return measured ? measured.after > measured.before : hit.active && meets(hit);
   };
   const importsOnly = !!targets?.length && targets.every((target) => target === TOP_LEVEL);
   /**
@@ -558,7 +578,7 @@ export function gateEdit(
   const overlapWith: string[] = [];
   for (const hit of hits) {
     // Moved off their code, as advised: that is not going on anyway. An edit back on it is.
-    if (!forecasts.get(hit.peer.clientId) && !sameSpot(targets, hit.light)) continue;
+    if (!forecasts.get(hit.peer.clientId) && !meets(hit)) continue;
     if (!session.pendingAck.delete(pair(hit))) continue;
     // Stopped before, and now going through: they are told, unless the edit was rewritten into one that merges.
     const measuredNow = forecasts.get(hit.peer.clientId);
@@ -572,7 +592,7 @@ export function gateEdit(
   const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId) || (forecast(hit)?.after ?? 0) > 0);
   const tried = quiet.map(forecast).filter((f): f is EditForecast => f !== undefined);
   // Someone active on a different declaration of this file: worth knowing, not worth a stop.
-  const elsewhere = !tried.length && quiet.some((hit) => hit.active) && !quiet.some(stops) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : '';
+  const elsewhere = !tried.length && quiet.some((hit) => hit.active) && !quiet.some(stops) && targets?.length ? ` You are editing ${nameList(tests?.said ?? targets)}, a different part.` : '';
   // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
   // Nor is it said of a teammate whose version was not tried.
   const once = [...new Set(tried.flatMap((f) => f.once ?? []))].join(' and ');
