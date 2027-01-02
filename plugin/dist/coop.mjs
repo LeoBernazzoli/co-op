@@ -1653,7 +1653,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+dcbb5b1da5" : "dev";
+var BUILD = true ? "2.0.9+dd5667ee42" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -12535,7 +12535,8 @@ async function main() {
   }
 }
 main().catch((error) => {
-  const said = error instanceof Error ? error.message : String(error);
+  const gone = error instanceof Error && error.code === "ENOENT" && error.syscall === "uv_cwd";
+  const said = gone ? "the current folder no longer exists; change to a folder that exists and run the command again" : error instanceof Error ? error.message : String(error);
   console.error(`coop: ${said.replace("not connected to the relay", "$& (coop status says why)")}`);
   process.exitCode = process.argv.includes("--exit-code") ? 2 : 1;
 });
