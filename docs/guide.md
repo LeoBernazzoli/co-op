@@ -1019,6 +1019,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **Java and C#**
 
 - Types of this repository, and the fields, methods and types inside them. co-op follows them on the type itself (`Ledger.MAX`). It also follows them on a field, a parameter or a variable that is declared with the type (`Ledger ledger`). The same goes for one made by it (`var ledger = new Ledger()`) or cast to it.
+- A method, constant or enum constant that a file has from all of a class (`import static shop.Money.*`, `using static Shop.Money`), unless something of the file or a possible base member is nearer. It says nothing for a member read on a value (`other.round(2)`), a named argument or an initializer.
 - A member used on the element of a list or array in `for (var line : order.lines())` or `foreach (var line in order.Lines)`, when the declaration gives its element type.
 - In C#, also what an initializer sets: `new Ledger { Name = "a" }`.
 - An `@Override` or `override` of a method that is gone.
