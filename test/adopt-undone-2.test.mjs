@@ -31,6 +31,10 @@ test('nothing is taken in the middle of a merge, and what was taken on a main th
   writeFileSync(join(bob.clone, NOTE), 'export const note = 2\n');
   await w.commit(bob);
   await main({ [NOTE]: 'export const note = 3\n', 'src/big.ts': big(mains) });
+  // What was taken into a file in conflict would be gone with `--abort`, and his branch still said to be built on it.
+  assert.notEqual((await run('git', ['cherry-pick', 'origin/main'], { cwd: bob.clone })).code, 0);
+  assert.match((await bob.coop('adopt', 'src/big.ts', '--from', 'alice')).stderr, /^coop: files of feat\/bob are in conflict, as a cherry-pick/);
+  await g('cherry-pick', '--abort');
   assert.notEqual((await run('git', ['merge', 'origin/main'], { cwd: bob.clone })).code, 0);
   const underWay = "a merge into feat/bob is under way. Finish it first (git commit), then run this command again. If another session in this folder is doing it, leave it to that one, and run this once it is done";
   assert.equal((await bob.coop('adopt', 'src/big.ts', '--from', 'alice')).stderr.trim(), `coop: ${underWay}`);

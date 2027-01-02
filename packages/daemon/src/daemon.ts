@@ -71,6 +71,7 @@ import {
   gitVersion,
   hasFilter,
   credentialShaped,
+  hasUnmerged,
   headCommit,
   hiddenFiles,
   outsideSparse,
@@ -176,7 +177,7 @@ import {
 } from './policy.ts';
 import { pushedBranches, pushedConflicts, type PushedBranch } from './pushed.ts';
 import { NO_ANSWER, Relay } from './relay.ts';
-import { duringMerge, duringRebase, needsGit, onMain, restack, type Checkout } from './restack.ts';
+import { duringConflict, duringMerge, duringRebase, needsGit, onMain, restack, type Checkout } from './restack.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
 import { clientIdPath, clientPlacePath, findRepo, lockPath, logPath, makeStateDir, nameOnDisk, placeOf, repoRelative, stateDir, statePath, stoppedPath, type Repo } from './repo.ts';
 import type { ToolCall } from './translate.ts';
@@ -1196,8 +1197,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The last scan's answer from `git diff`, and what it holds for. */
   let diffed: { key: string; files: string[]; gone: Set<string>; away: string[]; hunks: Map<string, FileHunks> } | null = null;
 
-  /** Another one each time HEAD moves. Without a reflog, only when the branch is another one. */
-  const headStamp = (): string => `${branchOnDisk(repo.gitDir)}|${statSync(join(repo.gitDir, 'logs', 'HEAD'), { throwIfNoEntry: false })?.size}`;
+  /** Another one each time HEAD moves, which in the reftable format is a new list of tables. Without a reflog, only when the branch is another one. */
+  const headStamp = (): string => {
+    const [log, tables] = ['logs/HEAD', 'reftable/tables.list'].map((name) => statSync(join(repo.gitDir, name), { throwIfNoEntry: false }));
+    return [branchOnDisk(repo.gitDir), log?.size, tables?.ino, tables?.mtimeMs].join('|');
+  };
   let looks = 0;
   const lookAtHead = (): { nr: number; on: string } => ({ nr: ++looks, on: headStamp() });
   /** The look that `ownCommits` is of. */
@@ -3351,8 +3355,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (carries(start as string | null, asFile(stack.snapshot(hash) ?? ''), now as string | null)) return true;
         // Reworked before its branch was squashed, as after a review, it is nowhere on main, and that branch is there whole: asked once for all files,
         // and again once HEAD's log is longer, for that branch may have gone on after it was merged.
-        const log = statSync(join(repo.gitDir, 'logs', 'HEAD'), { throwIfNoEntry: false })?.size;
-        const whole = once(brought, `${fork}..${main}|${by}|${log}`, () => broughtWhole(repo, fork, main, by));
+        const whole = once(brought, `${fork}..${main}|${by}|${headStamp()}`, () => broughtWhole(repo, fork, main, by));
         // What no commit of this branch has, main has not: `lookForGiven` asks that anyway.
         const inHistory = (await isIn(fork, head ?? 'HEAD', path, hash)) && (await isIn(fork, main, path, hash));
         return inHistory || (await whole).some(({ files }) => files.includes(path));
@@ -4981,6 +4984,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (own.rebasing) return fail(duringRebase(branch));
     // What is taken is put on the main this branch is on, and that merge can still be aborted.
     if (merging(repo.root).length) return fail(duringMerge(branch));
+    // `--abort` takes what came into those files out again, and the branch would still be said to be built on it.
+    if (await hasUnmerged(repo.root)) return fail(duringConflict(branch));
     if (headOf()) return fail(`${headOf()} keeps HEAD off your branch in this checkout, so co-op could not restack it later: go on with your change and say in your final answer where it conflicts, or run this in a git worktree on a plain branch`);
     if (!branch || branch === 'no-commits' || isDetached(branch)) return fail('check out a branch first (git switch -c <name> keeps your changes), then run this again: what a branch is built on is remembered per branch');
 

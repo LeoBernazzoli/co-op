@@ -63,6 +63,7 @@ const MAX_MERGED_READ = 300;
 const NOT_YOURS = 'If another session in this folder is doing it, leave it to that one, and run this once it is done';
 export const duringRebase = (branch: string): string => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
 export const duringMerge = (branch: string): string => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
+export const duringConflict = (branch: string): string => `files of ${branch} are in conflict, as a cherry-pick, a revert or a stash leaves them. Resolve them first, or give that up (git status says how), then run this command again. ${NOT_YOURS}`;
 const commitFirst = (paths: string[]): string => `commit your work first: ${nameList(paths.map(safeName))} ${paths.length === 1 ? 'is' : 'are'} not committed (git add, git commit). Then run this command again`;
 export const needsGit = (version: [number, number] | null): string => `coop restack, the last step for a branch built on a teammate's work, needs git 2.40 or newer, and co-op found ${version ? `git ${version.join('.')}` : 'none'}: install a newer one, then start a new session`;
 /** But of main, once the shared work is on it, `coop restack` makes that merge without the conflicts git stopped at: solved by hand, they were solved for nothing. */
