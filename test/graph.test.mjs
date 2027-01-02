@@ -329,6 +329,17 @@ test('decisions are told once each, a few at a time, with one framing line in th
   assert.equal(second[0], 'coop: decision about `main` in src/c.ts, which uses `run` (by alice, 3 days ago, 1 commit to that file since): "Calls run once."');
   assert.equal(second.length, 1, 'the framing came with the first');
   assert.equal(noteDecisions(s, hits, NOW), undefined);
+
+  // As the daemon asks: without those it was told, the newest first.
+  let left = Array.from({ length: 14 }, (_, i) => ({ ...hits[1], decision: decision(`m${i}`, 'src/m.ts', `Number ${i}.`) }));
+  const read = (more = []) => {
+    left = [...more, ...left].filter((hit) => !s.seen.has(`decision|${hit.decision.id}`));
+    return noteDecisions(s, left, NOW)?.match(/Number \d+|more decisions/g)?.length;
+  };
+  assert.deepEqual([read(), read(), read(), read(), read()], [4, 4, 4, undefined, undefined], 'nine in all, and with the last of them that there are more');
+  const newer = { ...hits[1], decision: decision('m14', 'src/m.ts', 'A newer one.') };
+  const other = { ...hits[1], decision: decision('n1', 'src/n.ts', 'Number 1 of another file.') };
+  assert.equal(read([newer, other]), 2, 'another file has its own, and of a newer one it is said that there is more');
 });
 
 test('the picture holds what is lit or decided, and what is one step away from it', async () => {
