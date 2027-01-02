@@ -110,6 +110,12 @@ const EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.mjs', '.cts
 /** TypeScript sources are imported by the name of the file they compile to. */
 const COMPILED_FROM: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
 
+/** What `ui/dist/forms/button.js`, which is not in git, is most often built from: `ui/src/forms/button`, and without a `src/` `ui/forms/button`. `dist/esm/` and `dist/cjs/` are one build in two formats. */
+function builtFrom(path: string): string[] {
+  const [, dir = '', format = '', source] = /^(|.*?\/)dist\/((?:esm|cjs)\/)?(.+?)(?:(?:\.d)?\.[cm]?[jt]sx?)?$/.exec(path) ?? [];
+  return source ? [`${dir}src/`, dir].flatMap((root) => [...new Set([root + format + source, root + source])]) : [];
+}
+
 /**
  * Python's own modules, 3.14, before any of the repository's in an absolute import. Those with modules inside are apart:
  * `code.utils` can only be of the repository. Left out: `test`
@@ -223,6 +229,7 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
     const own = specifier.startsWith('#') ? aliases.imports?.find(([dir]) => dir === '.' || from.startsWith(`${dir}/`))?.[1].find(fits) : undefined;
     if (own) follow([own]);
   }
+  if (!python && !sure) bases.push(...bases.flatMap(builtFrom));
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, '').replace(/\/$/, '');
     if (!clean || clean === '.' || clean.startsWith('../')) continue;

@@ -1328,7 +1328,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 - After those, it looks for a package of the repository by its name (`@acme/ui`, from any `package.json` below the root). The import leads to the file its `exports`, `types` or `main` name. When that file is built and not in git, it leads to the package's `src/index` or `index`.
 - An import of `@acme/ui` leads nowhere when the nearest `package.json` that asks for it does so by a version or a tag (`^2.0.0`, `latest`) and is in no workspace with it, as in an example: the published version is installed there, and its code here is not looked at. Workspaces are read from `workspaces` in a `package.json` and `packages:` in a `pnpm-workspace.yaml`. Where co-op cannot read them, or the package is `private`, the import leads to the one here.
 - `@acme/ui/button` leads also to `button` in the package's folder.
-- When none of these is there, the import leads to what the built file is named after: for `dist/forms/button.js` that is `src/forms/button`, or else `forms/button` in the package's folder. Last comes `button` in the package's `src/`.
+- When none of these is there, the import leads to what the built file is named after: for `dist/forms/button.js` that is `src/forms/button`, or else `forms/button` in the package's folder. Last comes `button` in the package's `src/`. An import that has the path of the built file itself (`../dist/forms/button.js`, `@acme/ui/dist/forms/button`) leads to the same two places when that file is not in git, also from `dist/esm/` and `dist/cjs/`.
 - A name that starts with a `#` (`#lib/money`) leads to the file that `imports` names in the nearest `package.json` above the file, the one in the root included.
 
 **Python**
@@ -1650,6 +1650,8 @@ It does not matter how each checkout writes the address:
 - an ssh alias (`ssh -G` tells the real host, without connecting);
 - a short name from git's `insteadOf`;
 - the ssh and https forms of Azure DevOps and Bitbucket Server.
+
+On github.com, gitlab.com, bitbucket.org, codeberg.org and Azure DevOps a leading `scm/` is part of the path and stays. On any other host it is the prefix a Bitbucket Server writes over https, and is dropped: a GitLab of one's own with a group named `scm` goes by its path without it, and so shares a board with the group below that one.
 
 Other cases:
 

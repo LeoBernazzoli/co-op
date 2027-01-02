@@ -67,6 +67,11 @@ test('every way of writing one repository gives one board, without the credentia
     'git.acme.test/shop/widgets': ['ssh://git@git.acme.test:7999/shop/widgets.git', 'https://dana@git.acme.test/scm/SHOP/widgets.git'],
   };
   for (const [key, forms] of Object.entries(same)) for (const form of forms) assert.equal(normalizeRemote(form), key, form);
+  // A leading `scm/` is the path of a group or an owner on the hosts here, and the prefix of a Bitbucket Server elsewhere.
+  for (const host of ['gitlab.com', 'github.com', 'bitbucket.org', 'codeberg.org'])
+    for (const form of [`https://${host}/scm/team/repo.git`, `git@${host}:scm/team/repo.git`]) assert.equal(normalizeRemote(form), `${host}/scm/team/repo`, form);
+  assert.notEqual(roomFor('gitlab.com/scm/team/repo'), roomFor('gitlab.com/team/repo'));
+  assert.equal(normalizeRemote('https://dev.azure.com/scm/team/_git/repo'), 'dev.azure.com/scm/team/repo');
   assert.equal(normalizeRemote('git@work:Acme/widgets.git', 'ssh.github.com'), 'github.com/acme/widgets', 'an ssh alias');
   // A path on this machine is one spelling already, and its case may matter.
   assert.equal(normalizeRemote('/srv/Git/widgets.git'), '/srv/Git/widgets');
