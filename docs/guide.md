@@ -1462,7 +1462,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 - **It crosses the network unencrypted**, unless the relay speaks [TLS](#tls).
 - **In `~/.coop/config.json`**, if you keep it there for an agent without plugin options, that file is yours to protect.
 - **In Claude Code**, `/plugin configure` stores it as a secret.
-- **In a prompt, a plan, a task list, a note or a decision:** an invite there reaches the board without its secret. It has still gone to the model. A secret without the address in front of it is known as one only right after `COOP_TOKEN` or `team_token`.
+- **In a prompt, a plan, a task list, a note or a decision:** an invite there reaches the board without its secret, and so does your own secret alone. It has still gone to the model. A team token of fewer than 16 characters stays: it can be an ordinary word. Somebody else's secret without the address in front of it is known as one only right after `COOP_TOKEN` or `team_token`.
 - **On the relay's machine** the database is readable by its owner only. Whoever can write to it decides who gets in.
 
 #### What the relay sees

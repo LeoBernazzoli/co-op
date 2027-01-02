@@ -189,6 +189,46 @@ test('a prompt goes to nobody once sharing prompts is off, in the environment or
   }
 });
 
+test('the own secret, also alone and in the first words of a session, is neither on the board nor in what co-op keeps', async (t) => {
+  const own = await makeWorld({ 'src/x.ts': 'export const x = 1;\n' }, ['carol']);
+  const [used, filed] = ['the-one-in-use', 'the-one-in-the-file'].map((name) => name.padEnd(43, '_'));
+  const ownRelay = await startRelay(own.dir, used);
+  const home = mkdtempSync(join(own.dir, 'home-'));
+  mkdirSync(join(home, '.coop'));
+  writeFileSync(join(home, '.coop', 'config.json'), JSON.stringify({ team_token: `wss://relay.example.com:7667#${filed}` }));
+  const carol = developer('carol', own.clones.carol, ownRelay, `${ownRelay.url}#${used}`, { HOME: home, USERPROFILE: home });
+  t.after(async () => {
+    await carol.stop();
+    await ownRelay.stop();
+    own.cleanup();
+  });
+  const written = (kind) => `${kind}: one ${used}, two ${filed.slice(0, 20)}\n  ${filed.slice(20)} and three`;
+  const board = () => {
+    const db = new DatabaseSync(join(own.dir, 'relay.db'), { readOnly: true });
+    try {
+      return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(({ name }) => JSON.stringify(db.prepare(`SELECT * FROM ${name}`).all())).join('\n');
+    } finally {
+      db.close();
+    }
+  };
+  const shows = (kind) => waitFor(() => board().includes(`${kind}: one …, two … and three`), { what: `the ${kind} on the board` });
+  // No session start: this hook starts the daemon.
+  await carol.hook('UserPromptSubmit', { prompt: written('prompt') });
+  await shows('prompt');
+  await carol.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: written('plan') } });
+  await carol.hook('PostToolUse', { tool: 'TodoWrite', toolInput: { todos: [{ content: written('list'), status: 'pending' }] } });
+  await shows('list');
+  await carol.hook('PostToolUse', { tool: 'TaskCreate', toolInput: { subject: written('task') }, toolResponse: { task: { id: '1' } } });
+  await carol.coop('msg', 'send', '@all', written('note'));
+  await carol.coop('decide', 'src/x.ts', written('decision'));
+  for (const kind of ['plan', 'task', 'note', 'decision']) await shows(kind);
+  const state = join(own.clones.carol, '.git/coop');
+  assert.match(readFileSync(join(state, 'memory.json'), 'utf8'), /prompt: one …, two … and three/);
+  const kept = readdirSync(state, { withFileTypes: true }).filter((entry) => entry.isFile()).map(({ name }) => [name, readFileSync(join(state, name), 'utf8')]);
+  // The start of each, so that no part of one passes.
+  for (const [place, text] of [['the board', board()], ...kept]) assert.ok(!/the-one-in-/.test(text), place);
+});
+
 test('a file asked for before code sharing was switched off is not given after', { skip: process.platform === 'win32' && 'git is held back by a shell script' }, async (t) => {
   const own = await makeWorld({ 'src/x.ts': 'export const x = 1;\n' }, ['carol', 'dave']);
   const real = join((await git(own.clones.carol, '--exec-path')).trim(), 'git');

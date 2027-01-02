@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
-import { applyTaskCall, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
+import { applyTaskCall, keepOut, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, gateWrote, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, readable, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -503,6 +503,15 @@ test('an invite loses its secret also with a sign of Markdown right after it, an
     assert.equal(withoutSecret(`${before}${line}${after}`), `${before}wss://relay.example.com:7667#…${after}`);
   }
   for (const text of ['ws://localhost:7667', '_ws://relay.example.com:7667#_', 'ws://docs.example.com/a#how-it-works_', `ws://docs.example.com/a#${secret}_and-more`, `#${secret.slice(1)}_x`, `${secret}_`]) assert.equal(withoutSecret(text), text);
+});
+
+test('a secret of the own settings is taken out wherever it stands, unless it is as short as a word', () => {
+  keepOut(['acme', 'a+b/c=d(e)f.g*h[i', 'correct horse battery staple']);
+  try {
+    assert.equal(withoutSecret('acme: a+b/c=d(e)\n  f.g*h[i. Twice: correcthorse battery\nstaple, correct horse battery staple'), 'acme: …. Twice: …, …');
+  } finally {
+    keepOut([]);
+  }
 });
 
 test('the task tools, as a live session sent them (Claude Code 2.1.341)', () => {
