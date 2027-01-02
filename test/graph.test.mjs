@@ -5029,6 +5029,23 @@ test('Java: a method that a class has from its base class is told when it is cal
   ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
 });
 
+test('Java: verify of Mockito gives what it is given', async (t) => {
+  const files = { 'shop/Mail.java': 'package shop; public class Mail { public void send(String to) { } }' };
+  const renamed = { 'shop/Mail.java': files['shop/Mail.java'].replace('send', 'deliver') };
+  const java = (body, brought = 'import static org.mockito.Mockito.*;', more = '') =>
+    told(t, files, renamed, 'shop/OrderTest.java', `package shop; ${brought} class OrderTest { Mail mail; Other other; void sends(Mail given) { ${body} } ${more} }`);
+  // As today.
+  assert.deepEqual(await java('mail.send("bob");'), ['Mail.send']);
+
+  for (const body of ['verify(mail).send("bob");', 'verify(given, times(2)).send("bob");', 'verify(this.mail, never()).send("bob");']) assert.deepEqual(await java(body), ['Mail.send'], body);
+  assert.deepEqual(await java('verify(mail).send("bob");', 'import static org.mockito.Mockito.verify;'), ['Mail.send']);
+  assert.deepEqual(await java('Mockito.verify(mail).send("bob");', 'import org.mockito.Mockito;'), ['Mail.send']);
+
+  assert.deepEqual(await java('verify(other).send("bob");'), []);
+  assert.deepEqual(await java('verify(mail).send("bob");', 'import static shop.Checks.verify;'), [], 'of another class');
+  assert.deepEqual(await java('verify(mail).send("bob");', undefined, 'Other verify(Mail mail) { return null; }'), [], 'of its own');
+});
+
 test("TypeScript, JavaScript: a name used in import('./map').then(...) is told when a teammate removed it", async (t) => {
   const map = 'export function Map() {}\nexport default 1;\n';
   const files = { 'src/map.tsx': map, 'src/other.tsx': map, 'src/page.tsx': '' };
