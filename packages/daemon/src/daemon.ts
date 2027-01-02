@@ -99,6 +99,7 @@ import {
   resolveCommit,
   roomFor,
   secretFile,
+  stillToCome,
   tooOldGit,
   trackedAs,
   treeDiff,
@@ -1568,13 +1569,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const light of filtered ? unsettled : fresh) delete light.symbols;
       if (unsettled.length) lookSoon();
       const switched = branch !== own.branch;
+      const rebased = own.rebasing !== null && !rebasing;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       asTaken = unchanged;
       ownGone = gone;
       scannedAt = started;
       forgetEnded();
       // Only now: a trial does nothing for a file that is not on the board yet, and git can take longer than it waits (#498).
-      for (const { path } of changed) queueTrial(path);
+      for (const { path } of rebased ? lights : changed) queueTrial(path);
       queueMoved();
       // What teammates' boards say about this branch could not be read before the branch was known.
       if (switched) for (const peer of peers.values()) {
@@ -3091,6 +3093,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (unseen && existsSync(join(repo.root, request.path))) return send({ error: `${me} told git to leave their ${request.path} alone (git update-index): coop never sends it` });
     // On disk it holds conflict markers, or half of each side: nobody's version.
     if (unmerged) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
+    // Nor is a part of what their branch has of it: what is missing would pass for taken out.
+    const toCome = await stillToCome(repo.root, repo.gitDir);
+    if (toCome.includes(request.path) || (toCome.length && request.want === 'adopt')) return send({ error: `${me} is in the middle of a rebase, and ${toCome.includes(request.path) ? 'a part of that file' : 'a part of their work'} is not there yet: try again when it is done` });
     const base = fork ?? '';
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request.path) : null;
     // A new `__init__.py` is complete with nothing in it (#336).
@@ -3939,6 +3944,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const mine = readOwn(path);
     // One that stays empty is tried a little later, or at once when a hook waits for it: its agent has written it.
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
+    // Without what a rebase has still to bring, it would pass for taken out here. Tried once that ends.
+    if ((await stillToCome(repo.root, repo.gitDir)).includes(path)) return;
     const start = startOf(path);
     /** Not compared because of what the file is: said once, instead of passing for a file that merges. */
     const untried = (peer: Presence, why: string): void => {
@@ -4641,6 +4648,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const start = startOf(path);
     // What git makes of a file that was moved is worth half the wait: past it the hook would be left without the rest.
     const half = sleep(TRIAL_WAIT_MS / 2).then(() => undefined);
+    const toCome = (await stillToCome(repo.root, repo.gitDir)).includes(at);
     // Each by their own answer: one who does not answer holds up nothing of what is known of the others (#425).
     const unsure = await Promise.all(
       sharing.map(async ({ peer, light }) => {
@@ -4668,13 +4676,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const beside = grew ? [] : (alone?.conflicts ?? []);
           // A block that reaches over an open conflict is not as they have it.
           const text = `\n${toLf(theirs.text)}\n`;
+          // What conflicts already may be what a rebase has still to bring.
+          const open = toCome ? before.conflicts.length : 0;
           const shown = beside.length && beside.every((conflict) => text.includes(['', ...conflict.theirs, ''].join('\n'))) ? beside : added;
           forecasts.set(peer.clientId, {
             from: digest(mine.text ?? '\0'),
             to: digest(next ?? '\0'),
-            before: conflictCount(before),
-            after: beside.length ? before.conflicts.length + beside.length : conflictCount(after),
-            ...(beside.length ? { count: conflictCount(after) } : {}),
+            before: conflictCount(before) - open,
+            after: (beside.length ? before.conflicts.length + beside.length : conflictCount(after)) - open,
+            ...(beside.length ? { count: conflictCount(after) - open } : {}),
             // One of main's is not told from hers once git has made one of both.
             mains: mainsIn(beside.length ? before : after),
             once: onceOf(after),
@@ -4753,12 +4763,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const files: MergeCheckFile[] = [];
     // Who asks has more time for git than a hook, and each file as long as an answer may take (#353).
     const until = Date.now() + 6 * CODE_TIMEOUT_MS;
+    const toCome = await stillToCome(repo.root, repo.gitDir);
     for (const path of paths) {
       const start = startOf(path);
       // As `codeLines` cuts them, which is too late for the memory they take until every file is looked at.
       const cut = (lines: string[]) => (lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES - 1), `... (${lines.length - MAX_CHECK_LINES + 1} more lines)`] : lines);
       const check = async ({ peer, light }: { peer: Presence; light: Light }): Promise<MergeCheckFile> => {
-        const mine = readOwn(path);
+        const mine = toCome.includes(path) ? { error: 'not all there yet: first finish the rebase that is under way' } : readOwn(path);
         const theirs = 'error' in mine ? null : await theirVersion(peer, light);
         if ('error' in mine || !theirs?.ok) {
           return { path, user: fromName(peer), error: 'error' in mine ? `your ${safeName(path)} is ${mine.error}` : (theirs?.error ?? 'no answer'), conflicts: [] };
