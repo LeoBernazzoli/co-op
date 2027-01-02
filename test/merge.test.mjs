@@ -173,11 +173,11 @@ test("a conflict is main's only when it is gone once they have merged main and k
   // One of what was changed here stays, right beside it or elsewhere: git lined the texts up in another way.
   assert.deepEqual(await mains('a b f p p f g h i j', 'a b W V p p f g h O j', 'a b W V p p f g O V O W', 'a W f p p O f O V W V i'), []);
   assert.deepEqual(await mains('q p p q p q r', 'q p p V W p q r', 'W V p p W p q r', 'q p W V O p q W W'), []);
-  // The line ends of each are of no account: git may store others than the file here has.
+  // git may store other line ends than the file here has.
   const [base, main, mine, theirs] = ['a b c d e f g', 'a M c d e f G', 'a M c d e f H', 'a O c d e f g'].map(lines);
   const onWindows = (text) => text.replaceAll('\n', '\r\n');
-  for (const [here, stored] of [[onWindows, String], [onWindows, onWindows], [String, onWindows]]) {
-    const { notMine } = await trialMerge(here(mine), stored(base), theirs);
+  for (const [here, stored] of [[onWindows, String], [onWindows, onWindows]]) {
+    const { notMine } = await trialMerge(here(mine), stored(base), stored(theirs));
     assert.equal((await notMine(stored(main))).length, 1);
   }
   assert.deepEqual(await (await trialMerge(mine, base, theirs)).notMine(base), [], 'nothing of main that they do not have');

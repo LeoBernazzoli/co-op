@@ -281,6 +281,33 @@ test('a Python import of a function a teammate no longer has is named', async (t
   assert.match(message, /coop show pkg\/fmt\.py --from bob --diff/);
 });
 
+test('Python: of a module that became a package, a name its __init__.py does not pass on is told, and none that it may give (#1069)', async (t) => {
+  const code = 'class Cart:\n    pass\n\n\ndef total():\n    return 1\n';
+  const told = { cart: 'from .core import Cart\n', empty: '' };
+  const quiet = {
+    passed: 'try:\n    from .fast import Cart, total\nexcept ImportError:\n    from .core import Cart, total\n',
+    star: 'from .core import *\n',
+    lazy: "import lazy_loader\n\n__getattr__, __dir__, __all__ = lazy_loader.attach(__name__, ['core'])\n",
+    byname: "from . import core\n\nfor name in ['Cart', 'total']:\n    globals()[name] = getattr(core, name)\n",
+    handed: 'from .lazy import lazy_import\n\nlazy_import(globals(), {})\n',
+    module: 'from .core import Cart\n',
+  };
+  const all = Object.entries({ ...told, ...quiet });
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, { 'shop/__init__.py': '', ...Object.fromEntries(all.map(([name]) => [`shop/${name}.py`, code])) });
+  const his = { 'shop/module/total.py': 'x = 1\n', ...Object.fromEntries(all.flatMap(([name, init]) => [[`shop/${name}.py`, null], [`shop/${name}/__init__.py`, init], [`shop/${name}/core.py`, code]])) };
+  await put(bob, his);
+  await sees(alice, his);
+  const hers = Object.fromEntries(all.map(([name]) => [`use_${name}.py`, `from shop.${name} import Cart, total\n\nprint(Cart(), total())\n`]));
+  hers['use_core.py'] = 'from shop.cart import Cart, core\nimport shop.empty\n\ntry:\n    from shop.empty import total\nexcept ImportError:\n    total = core.total\n';
+  for (const [name] of Object.entries(quiet)) assert.equal(await propose(`use_${name}.py`, hers[`use_${name}.py`]), '', name);
+  assert.equal(await propose('use_core.py', hers['use_core.py']), '');
+  assert.match(await propose('use_cart.py', hers['use_cart.py']), /use_cart\.py uses `total`, which bob's unmerged shop\/cart\/__init__\.py no longer has\..*coop show shop\/cart\/__init__\.py --from bob --diff/);
+  assert.match(await propose('use_empty.py', hers['use_empty.py']), /use_empty\.py uses `Cart`, `total`, which bob's unmerged shop\/empty\/__init__\.py no longer has/);
+  await put(alice, hers);
+  const { reason } = (await alice.hook('Stop')).json;
+  assert.deepEqual(reason.match(/use_\w+\.py/g), ['use_cart.py', 'use_empty.py']);
+});
+
 test('a Python call by keyword of a function a teammate changed is told, by the name it lost and the one it needs (#115)', async (t) => {
   const { alice, bob, propose } = await setup(t);
   writeFileSync(join(bob.clone, 'pkg/fmt.py'), 'def kind_label(value, *, lang):\n    return str(value)\n\ndef title(x, short=False):\n    return x\n');
@@ -380,26 +407,28 @@ test('imports are followed in the layouts of real repositories: a backend/ folde
   assert.deepEqual(work.files.map((file) => file.path).sort(), ['app/calendar.py', 'app/work.py'], 'not typing.py, which has the name from elsewhere');
 });
 
-test('a name that comes through an index with `export *` is told when a teammate removed it, and not while another file behind the index has it', async (t) => {
+test('a name that comes through an index with `export *`, or from that index itself, is told when a teammate removed it, and not while another file behind the index has it', async (t) => {
   const utils = 'packages/utils/src/';
+  const index = "export * from './date';\nexport * from './money';\n";
   const date = 'export const year = 1;\nexport const formatTime = String;\nexport const formatDate = String;\n';
   const { alice, bob, put, sees } = await goSetup(t, {}, {
     'package.json': '{ "workspaces": ["packages/*"] }\n',
     'packages/utils/package.json': '{ "name": "@acme/utils" }\n',
-    [`${utils}index.ts`]: "export * from './date';\nexport * from './money';\n",
+    [`${utils}index.ts`]: `${index}export const unit = 'day';\n`,
     [`${utils}date.ts`]: date,
     [`${utils}money.ts`]: 'export const cents = 1;\n',
   });
-  const mine = { 'apps/web/Row.tsx': "import { formatTime, formatDate } from '@acme/utils';\nexport const Row = () => <b>{formatDate(1)}{formatTime(1)}</b>;\n", 'packages/utils/src/week.ts': "import { formatDate } from './index';\nexport const week = formatDate(7);\n" };
+  const mine = { 'apps/web/Row.tsx': "import { formatTime, formatDate, unit } from '@acme/utils';\nexport const Row = () => <b>{formatDate(1)}{formatTime(1)}{unit}</b>;\n", 'packages/utils/src/week.ts': "import { formatDate } from './index';\nexport const week = formatDate(7);\n" };
   await put(alice, mine, 90);
   const step = async (files) => {
     await put(bob, files, 80);
     await Promise.all([sees(alice, files), sees(bob, mine)]);
     return Promise.all([alice, bob].map(async (dev) => (await dev.hook('Stop')).json?.reason ?? ''));
   };
-  assert.deepEqual(await step({ [`${utils}date.ts`]: 'export const year = 1;\n', [`${utils}money.ts`]: 'export const cents = 1;\nexport const formatTime = String;\nexport const formatDate = String;\n' }), ['', '']);
-  const [hers, his] = await step({ [`${utils}date.ts`]: date.replaceAll('format', 'show'), [`${utils}money.ts`]: 'export const cents = 2;\n', [`${utils}index.ts`]: "export * from './date';\nexport * from './money';\nexport const more = 1;\n" });
+  assert.deepEqual(await step({ [`${utils}index.ts`]: index, [`${utils}date.ts`]: 'export const year = 1;\n', [`${utils}money.ts`]: 'export const cents = 1;\nexport const unit = 1;\nexport const formatTime = String;\nexport const formatDate = String;\n' }), ['', '']);
+  const [hers, his] = await step({ [`${utils}date.ts`]: date.replaceAll('format', 'show'), [`${utils}money.ts`]: 'export const cents = 2;\n', [`${utils}index.ts`]: `${index}export const more = 1;\n` });
   for (const said of [hers, his]) assert.match(said, /apps\/web\/Row\.tsx/);
+  for (const said of [hers, his]) assert.match(said, /`unit`.* packages\/utils\/src\/index\.ts no longer has/, said);
   for (const said of [hers, his]) for (const name of ['formatDate', 'formatTime']) assert.match(said, new RegExp(`\`${name}\`.* packages/utils/src/date\\.ts no longer has`), said);
 });
 

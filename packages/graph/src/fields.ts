@@ -58,6 +58,46 @@ export function enumMembers(root: Node): Map<string, Set<string> | null> {
 /** Without its quotes. A file that cannot be read with a variable called `using` is read with `usin_` for it, and for some members of that name too. */
 const memberName = (name: Node): string => name.text.replace(/^(["'])(.*)\1$/, '$2').replace(/^usin_$/, 'using');
 
+/** What gives an object keys from outside: `ROUTES.cart = 1`, `ROUTES['cart'] = 1`, `Object.assign(ROUTES, more)`. */
+function givenLater(root: Node): Set<string> {
+  const names = new Set<string>();
+  /** The object without what TypeScript writes around it: `(ROUTES as any)`. */
+  const bare = (node: Node | null): Node | null => {
+    if (node?.type === 'type_assertion') return bare(node.lastNamedChild);
+    return node && /^(parenthesized|as|satisfies|non_null)_expression$/.test(node.type) ? bare(node.firstNamedChild) : node;
+  };
+  for (const node of root.descendantsOfType(['assignment_expression', 'augmented_assignment_expression', 'call_expression'])) {
+    const target = node?.type === 'call_expression' ? null : bare(node?.childForFieldName('left') ?? null);
+    if (target && /^(member|subscript)_expression$/.test(target.type)) names.add(bare(target.childForFieldName('object'))?.text ?? '');
+    else if (/^(Object\s*\.\s*(assign|definePropert(y|ies)|setPrototypeOf)|Reflect\s*\.\s*(set|defineProperty|setPrototypeOf))$/.test(node?.childForFieldName('function')?.text ?? '')) names.add(bare(node!.childForFieldName('arguments')?.firstNamedChild ?? null)?.text ?? '');
+  }
+  return names;
+}
+
+/** The keys of each constant at the top of the file that is an object written there: `const ROUTES = { cart: 1 } as const`. Not of one that may have others: with a spread, a computed key or a type of its own, or that the file adds to. */
+export function objectKeys(root: Node): Map<string, Set<string>> {
+  const found = new Map<string, Set<string>>();
+  for (const statement of root.namedChildren) {
+    const node = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement;
+    if (node?.type !== 'lexical_declaration' || node.childForFieldName('kind')?.text !== 'const') continue;
+    for (const constant of node.namedChildren) {
+      const name = constant?.childForFieldName('name');
+      if (name?.type !== 'identifier' || constant!.childForFieldName('type')) continue;
+      let value = constant!.childForFieldName('value');
+      // `as const` has no type behind it, `as Routes` has one.
+      while (value?.type === 'satisfies_expression' || value?.type === 'parenthesized_expression' || (value?.type === 'as_expression' && value.lastChild?.type === 'const')) value = value.namedChildren.find((child) => child?.type !== 'comment') ?? null;
+      if (value?.type !== 'object') continue;
+      const parts = value.namedChildren.filter((part) => part?.type !== 'comment');
+      const keys = parts.map((part) => (part?.type === 'shorthand_property_identifier' ? part : (part?.childForFieldName('key') ?? part?.childForFieldName('name'))));
+      if (!keys.every((key) => /^(shorthand_property_identifier|property_identifier|string|number)$/.test(key?.type ?? ''))) continue;
+      const names = keys.map((key) => memberName(key!));
+      if (!names.includes('__proto__')) found.set(name.text, new Set(names.map((key) => (key in Object.prototype ? `${key}()` : key))));
+    }
+  }
+  if (found.size) for (const name of givenLater(root)) found.delete(name);
+  return found;
+}
+
 /** What a class has: on its values, and on itself. One that only the class can use, or that every object has, is there as `name()`: nobody is told of it, nor that it is gone. */
 type Members = { fields: Set<string>; statics: Set<string> };
 
@@ -429,6 +469,19 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   const unsure = new Set<string>();
   /** What `import * as api` brings: followed as `const api = require('./api')` is, where nothing else in the file has the name. */
   const stars = new Set<ImportInfo>();
+  /** The modules of `import('./a').then(...)` that no other import of the file names: only the names read on them are an import. */
+  const modules: ImportInfo[] = [];
+  /** The whole module that `import('./a')` gives, as `import * as a` binds it. */
+  const moduleOf = (from: string): ImportInfo => {
+    const local = `import ${from}`;
+    let item = byName.get(local);
+    if (!item) {
+      item = { local, imported: '*', from };
+      byName.set(local, item);
+      modules.push(item);
+    }
+    return item;
+  };
   /** What `spared` gave, by its node: the expression around it comes first. */
   const without = new Set<number>();
   /** How deep the outermost node around is that may not run. */
@@ -566,6 +619,16 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
           } else if (slots.includes(0)) elements.set(arrow.id, element);
         }
       }
+      // `import('./a').then((m) => m.f)`: the callback is called with the module, as `const { f } = await import('./a')` is.
+      const then = (args?.namedChildren ?? []).find((child) => child && child.type !== 'comment');
+      const from = method === 'then' ? literalImport(callee?.childForFieldName('object')) : null;
+      if (from && /^(arrow_function|function_expression)$/.test(then?.type ?? '')) {
+        const whole = moduleOf(from);
+        const parameter = then!.childForFieldName('parameter');
+        const first = then!.childForFieldName('parameters')?.namedChildren.find((child) => child && child.type !== 'comment');
+        if (parameter) elements.set(then!.id, { item: whole, array: false });
+        else if (first) elements.set(first.id, { item: whole, array: false });
+      }
       const known = args?.namedChildren.filter(valueOf);
       const check = (callee?.childForFieldName('property') ?? callee)?.text ?? '';
       if (known?.length && check !== 'isArray' && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known.forEach(narrow);
@@ -604,9 +667,10 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   }
   for (const { local } of stars) if (bound.has(local)) unsure.add(local);
   const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
-  for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), (item.spared = item.members);
-  for (const { local, from, fields } of imports.filter((item) => item.imported === '*' && !unsure.has(item.local))) {
-    for (const name of new Set(fields)) if (!unsure.has(`${local}.${name}`)) imports.push({ local, imported: name, from });
+  for (const item of supplied.size ? [...imports, ...modules] : []) if (supplied.has(item.from)) unsure.add(item.local), (item.spared = item.members);
+  for (const { local, from, fields } of [...imports, ...modules].filter((item) => item.imported === '*' && !unsure.has(item.local))) {
+    // No identifier has a space: what a `require()` or `import()` of the whole module is called stays apart from its names.
+    for (const name of new Set(fields)) if (!unsure.has(`${local}.${name}`)) imports.push({ local: local.includes(' ') ? `import ${from} ${name}` : local, imported: name, from });
   }
   return direct;
 }
@@ -637,6 +701,15 @@ function inType(node: Node): boolean {
   return false;
 }
 const isChained = (node: Node): boolean => node.children.some((child) => child?.type === '?.' || child?.type === 'optional_chain');
+
+/** The module of `import('./a')` with a literal path and nothing else: the object of a `.then`. */
+function literalImport(node: Node | null | undefined): string | null {
+  if (node?.type !== 'call_expression' || node.childForFieldName('function')?.type !== 'import') return null;
+  const parts = (node.childForFieldName('arguments')?.namedChildren ?? []).filter((child) => child && child.type !== 'comment');
+  const [argument, more] = parts;
+  if (argument?.type !== 'string' || more) return null;
+  return (argument.namedChildren.find((child) => child?.type === 'string_fragment')?.text ?? argument.text.slice(1, -1)) || null;
+}
 const SPARES = new Set(['call_expression', 'member_expression', 'subscript_expression', 'binary_expression', 'ternary_expression', 'unary_expression', 'parenthesized_expression', 'assignment_expression']);
 
 /** Whether what runs hangs on the answer of this call: a check may have any name. */
@@ -820,8 +893,8 @@ export function pythonMembers(definition: Node): Set<string> | null {
   return names && new Set([...[...names].map((name) => name.replace('()', '')), ...[...definition.text.matchAll(/\bself\.([\p{L}\p{N}_]+)/gu)].map(([, name]) => `${name}?`)]);
 }
 
-/** The parameters of a function; null when `*args` or `**kwargs` take what is given, or part of them cannot be read. */
-export function pythonSignature(definition: Node): Signature | null {
+/** The parameters of a function, of a method without `self`; null when `*args` or `**kwargs` take what is given, or part of them cannot be read. */
+export function pythonSignature(definition: Node, isMethod = false): Signature | null {
   const args: NonNullable<Signature['args']> = [];
   let by: 'name' | undefined;
   for (const param of children(definition.childForFieldName('parameters'))) {
@@ -831,7 +904,24 @@ export function pythonSignature(definition: Node): Signature | null {
     else if (name?.type !== 'identifier') return null;
     else args.push({ name: name.text, needed: !param.childForFieldName('value'), ...(by && { by }) });
   }
+  if (isMethod) args.shift();
   return { params: args.filter((arg) => arg.needed && arg.by !== 'name').map((arg) => arg.name), props: null, args };
+}
+
+/** What a call of a class asks for: what its own `__init__` takes. Null when a base gives it that, or something else may take the call. */
+export function pythonConstructor(definition: Node): Signature | null {
+  const bases = children(definition.childForFieldName('superclasses'));
+  // `Status(1)` looks a member up, and a metaclass may answer the call itself.
+  if (bases.some((base) => /(Enum|Flag)$/.test(base.text) || (base.type === 'keyword_argument' && !/=\s*(abc\.)?ABCMeta$/.test(base.text)))) return null;
+  const made: Node[] = [];
+  for (const statement of children(definition.childForFieldName('body'))) {
+    const method = statement.type === 'function_definition' ? statement.childForFieldName('name')?.text : undefined;
+    if (method === '__init__') made.push(statement);
+    // Not the one that a docstring shows.
+    else if (method ? method === '__new__' : statement.type !== 'class_definition' && statement.firstNamedChild?.type !== 'string' && /\bdef\s+__(init|new)__|\b__(init|new)__\s*=/.test(statement.text)) return null;
+  }
+  if (made.length === 1) return pythonSignature(made[0]!, true);
+  return made.length || bases.length ? null : { params: [], props: null, args: [] };
 }
 
 /** An import itself (`name`), a value of an imported class (`one`), or a collection of such values (`many`). */
@@ -846,6 +936,28 @@ interface Scope {
 
 const PYTHON_SCOPES = new Set(['function_definition', 'class_definition', 'lambda', 'list_comprehension', 'set_comprehension', 'dictionary_comprehension', 'generator_expression']);
 const PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|Sequence|Iterable|Iterator|Collection)$/;
+const PYTHON_TUPLES = /^(?:(?:typing|builtins)\.)?(tuple|Tuple)$/;
+/** The arguments of `Name[...]` at the top level, so a comma inside a note or a nested type stays where it is. */
+function pythonTypeArgs(inner: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let quote = '';
+  for (let i = 0; i < inner.length; i += 1) {
+    const c = inner[i];
+    if (quote) {
+      if (c === quote && inner[i - 1] !== '\\') quote = '';
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === '[' || c === '(') depth += 1;
+    else if (c === ']' || c === ')') depth -= 1;
+    else if (c === ',' && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start).trim());
+  return parts;
+}
 
 /**
  * `importedFields` for Python: the fields read on a value whose class is an import, by its annotation or by
@@ -897,13 +1009,28 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     byName.set(text, item);
     return item;
   };
-  const annotated = (node: Node | null | undefined, from: Scope): Typed | null => {
-    const text = node?.text.replace(/^(["'])(.*)\1$/, '$2').replace(/\s*\|\s*None$|^None\s*\|\s*/, '').replace(/^(?:typing\.)?Optional\[(.*)\]$/, '$1') ?? '';
-    const [, collection = '', of = ''] = /^([\w.]+)\[(.*)\]$/.exec(text) ?? [];
-    const many = PYTHON_COLLECTIONS.test(collection);
-    const item = imported(many ? of : text, from);
-    return item && { item, is: many ? 'many' : 'one' };
+  /** The type `raw` stands for, looking through quotes, `| None`, `Optional` and `Annotated`. */
+  const typeOf = (raw: string, from: Scope, depth: number): Typed | null => {
+    if (depth > 8) return null;
+    let text = raw.trim();
+    if (/^(["'])(.*)\1$/s.test(text)) text = text.slice(1, -1).trim();
+    text = text.replace(/\s*\|\s*None$|^None\s*\|\s*/, '');
+    const optional = /^(?:typing\.)?Optional\[(.*)\]$/s.exec(text);
+    if (optional) return typeOf(optional[1] as string, from, depth + 1);
+    const generic = /^([\w.]+)\[(.*)\]$/s.exec(text);
+    if (!generic) {
+      const item = imported(text, from);
+      return item && { item, is: 'one' };
+    }
+    const collection = generic[1] as string;
+    const args = pythonTypeArgs(generic[2] as string);
+    if (/^(?:typing\.)?Annotated$/.test(collection) && args.length > 1) return typeOf(args[0] as string, from, depth + 1);
+    const many = PYTHON_COLLECTIONS.test(collection) || (PYTHON_TUPLES.test(collection) && args.length === 2 && args[1] === '...');
+    if (!many) return null;
+    const item = typeOf(args[0] as string, from, depth + 1);
+    return item?.is === 'one' ? { item: item.item, is: 'many' } : null;
   };
+  const annotated = (node: Node | null | undefined, from: Scope): Typed | null => node ? typeOf(node.text, from, 0) : null;
   const later: (() => void)[] = [];
   /** Up to where an `AttributeError` is caught. */
   let caught = 0;

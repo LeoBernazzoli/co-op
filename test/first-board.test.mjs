@@ -87,7 +87,7 @@ test('the edit that starts the daemon is told that a teammate changes what it us
   await usesIt(both);
   for (let i = 0; i < 3; i++) {
     const { stdout } = await both.alice.hook('PreToolUse', { ...USES, session: `s${i}` });
-    assert.match(stdout, /uses `a` in src\/a\.ts, which bob/, `start ${i}`);
+    assert.match(stdout, /uses `a` in src\/a\.ts \(bob\), which/, `start ${i}`);
     await both.alice.stop();
   }
   await undo(both);
@@ -530,6 +530,6 @@ test('a version saved while it is asked for is read again', { skip: process.plat
   const [file, saved] = [join(alice.clone, FILE), join(alice.clone, '../saved')];
   writeFileSync(file, TEXT.replace('const a = 1;', 'const a = 3;'));
   await waitFor(async () => (await alice.who()).own.length === 1 && (await bob.who()).peers[0]?.lights.length === 1, { what: "alice's change" });
-  gitWith(`[ -e '${saved}' ] || { : > '${saved}'; echo '// saved' >> '${file}'; }`, ' --unmerged ');
+  gitWith(`[ -e '${saved}' ] || { : > '${saved}'; echo '// saved' >> '${file}'; }`, ' ls-files -v ');
   assert.match((await bob.coop('show', FILE, '--from', 'alice')).stdout, /const a = 3;[^]*\/\/ saved/);
 });

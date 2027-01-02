@@ -149,7 +149,7 @@ test('an origin set during a session: status says to start a new one, not to ope
   await git(clone, 'remote', 'remove', 'origin');
   const later = (devs.later = developer('pat', clone, relay, invites.pat));
   await later.hook('SessionStart');
-  await waitFor(async () => /\(retrying; if this repository is your team's, .* --repo '?root:/.test(await line(later, 'relay')), { what: 'the refusal without an origin' });
+  await waitFor(async () => /\(retrying; if this repository is your team's, .* --repo ['"]?root:/.test(await line(later, 'relay')), { what: 'the refusal without an origin' });
   assert.match(await line(later, 'board'), /^first commit [0-9a-f]{12} \(this repository has no origin\)$/);
   await git(clone, 'remote', 'add', 'origin', project);
   assert.match(await line(later, 'relay'), /does not open this repository \(its origin was set or changed since co-op started here: start a new Claude Code session\)$/);

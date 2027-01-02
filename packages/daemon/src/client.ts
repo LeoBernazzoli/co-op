@@ -11,10 +11,19 @@ import { lockPath, logPath, makeStateDir, placeOf, statePath, stoppedPath, type 
 
 const LOCK_GRACE_MS = 5_000;
 
-/** The process that starts as this checkout's daemon, or waits for a silent one to answer; null when there is none: the lock of one that serves is old. */
+export function isAlive(pid: number | undefined): boolean {
+  try {
+    return pid !== undefined && process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** The process that starts as this checkout's daemon, or waits for a silent one to answer; null when there is none: the lock of one that serves is old, and that of one that was killed is nobody's. */
 export function startingPid(repo: Repo): number | null {
   try {
-    return Date.now() - statSync(lockPath(repo)).mtimeMs < LOCK_GRACE_MS ? Number(readFileSync(lockPath(repo), 'utf8')) : null;
+    const pid = Date.now() - statSync(lockPath(repo)).mtimeMs < LOCK_GRACE_MS ? Number(readFileSync(lockPath(repo), 'utf8')) : null;
+    return pid !== null && isAlive(pid) ? pid : null;
   } catch {
     return null;
   }

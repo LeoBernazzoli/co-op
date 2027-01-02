@@ -81,6 +81,8 @@ export interface ImportInfo {
   /** Java, C#: the namespaces it can be in for this file. */
   spaces?: string[];
   heir?: Heir;
+  /** Rust: the modules of a file's `use module::*` lines when it has two or more, one of which brings the name; `LocalGraph.imports` says which, and leaves the others here. */
+  globs?: string[];
   /** Rust, on the way to `via`: as in `Use`, where a method's step has its `()` with it, and `?` and `await` are steps. */
   steps?: string[];
   /** Java, C#: the type it was used on, which had it from the one it is asked of. */
@@ -153,6 +155,10 @@ export interface FileInfo {
   broken?: true;
   /** Go: its types that have members this file does not list: with an embedded type, or made from another type. Rust: its types that a derive or an attribute co-op does not know may give members to. */
   open?: string[];
+  /** Rust, only for an export check: module-level wildcard imports and whether other modules can see them. A path that may name a type or an alias is unknown. */
+  rustGlobs?: { from: string; public: boolean; uncertain?: true }[];
+  /** Rust, only for an export check: inline modules and modules whose file may be named by an attribute. */
+  rustAlternates?: string[];
   /** Rust, only for an export check: the `Type.Variant` of its enums whose variants are all written here, though a derive co-op does not know may give the type more functions; none of an enum whose attribute is not a derive. */
   variants?: string[];
   /** Go, only for an import check. */
@@ -161,7 +167,7 @@ export interface FileInfo {
   modules?: { from: string; names: string[] }[];
   /** Only for an export check. `?`: there may be others that are not here. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field, or one of a TypeScript class that only the class can use. */
   namedExports?: Map<string, Set<string> | null>;
-  /** TypeScript, Python, only for an export check: the exported enums of which every member is known. In TypeScript also the classes, with their static members. */
+  /** TypeScript, Python, only for an export check: the exported enums of which every member is known. In TypeScript also the classes, with their static members, and the constants that are an object, with its keys. */
   enums?: Map<string, Set<string>>;
   /** Python, only for an export check: the classes of which every method and attribute is known. `name?`: a method of it uses `self.name`, so it may have it. */
   classes?: Map<string, Set<string>>;

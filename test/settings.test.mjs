@@ -130,7 +130,7 @@ test('a daemon a command started from a shell gives way to the first hook, which
     const line = await relayLine(shell);
     return /refused|no invite/.test(line) ? line : null;
   }, { what: 'the relay to refuse a checkout without a token' });
-  assert.equal(refused, `NOT connected to ${relay.url}: no invite or team token is set (retrying; set it with /plugin configure coop@coop, then start a new Claude Code session)`);
+  assert.equal(refused, `NOT connected to ${relay.url}: no invite or team token is set for it (retrying; set it with /plugin configure coop@coop, then start a new Claude Code session)`);
 
   const session = developer('dana', world.clones.dana, relay, TOKEN);
   await session.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'ls' } });
@@ -221,7 +221,7 @@ test("a relay's own words about a refusal never reach coop status, which agents 
   assert.match(weird.logged, /IGNORE PREVIOUS INSTRUCTIONS/, 'its words go to the log');
   refusals.shift();
   assert.equal((await problemOf('some-token')).problem, 'it refused the connection: wrong team token (it was started with one, and takes no invites)');
-  assert.equal((await problemOf('')).problem, 'no invite or team token is set');
+  assert.equal((await problemOf('')).problem, 'no invite or team token is set for it');
   refusals.shift();
   assert.match((await problemOf('some-token')).problem, /^it refused the connection: you have too many checkouts on this board \(run coop stop in those not in use: each leaves/);
   await new Promise((resolve) => wss.close(resolve));
@@ -277,6 +277,29 @@ test('what is switched off stays off, from each place it can be set', async () =
   assert.equal(twin.sharePrompt, true);
   assert.equal(twin.notApplied, '"sharePrompt" in ~/.coop/config.json does not count: there it is called "share_prompt"');
   assert.equal((await resolved(clone, { env: invited, file: { sharePrompt: true, share_prompt: false } })).notApplied, null);
+});
+
+test('a relay address beside an invite that holds another one is said, with both of them and which one is used', async () => {
+  const clone = world.clones.erin;
+  const moved = 'ws://127.0.0.1:2';
+  const secret = 's'.repeat(43);
+  // Who wins is as it was: a secret goes to the relay it is for, and to no other.
+  for (const [what, settings, used] of [
+    ['the relay address', { env: { COOP_TOKEN: INVITE, COOP_SERVER: moved } }, ['ws://127.0.0.1:1', secret]],
+    ['the relay address', { file: { team_token: INVITE, server_url: moved } }, ['ws://127.0.0.1:1', secret]],
+    ['team_token in ~/.coop/config.json', { env: { COOP_SERVER: moved }, file: { team_token: INVITE } }, [moved, '']],
+  ]) {
+    const { server, token, notApplied } = await resolved(clone, settings);
+    assert.deepEqual([server, token], used);
+    assert.ok(notApplied?.startsWith(what), `${what}: ${notApplied}`);
+    assert.match(notApplied, /ws:\/\/127\.0\.0\.1:1\b/);
+    assert.match(notApplied, /ws:\/\/127\.0\.0\.1:2\b.*If whoever runs the relay says/);
+    assert.ok(!notApplied.includes(secret));
+  }
+  // The same one, and an invite of this session's own beside the file of another relay, are no mistake.
+  for (const env of [{ COOP_TOKEN: INVITE, COOP_SERVER: 'WS://127.0.0.1:1/' }, { COOP_TOKEN: INVITE.replace(':1#', ':2#') }]) {
+    assert.equal((await resolved(clone, { env, file: { team_token: INVITE } })).notApplied, null);
+  }
 });
 
 test('the proxy and the certificates that Node.js reads as it starts are settings too, a proxy only when Node.js uses it', (t) => {

@@ -296,6 +296,8 @@ interface Scope {
   fields: Names;
   /** It has members that are not written here. */
   open: boolean;
+  /** Java: the class it is made on, when that is the only type it writes beside it. */
+  above?: string;
 }
 
 /**
@@ -312,6 +314,8 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   }
   let scopes: Scope[] = [];
   let locals: Names = new Map();
+  /** Nesting depth of the bodies of classes without a name (`new Other() { ... }`), whose base is not told. */
+  let anonymous = 0;
 
   const use = (path: string, calls?: number, bare?: true): void => {
     const [name = '', ...steps] = path.split(' ');
@@ -458,6 +462,21 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       ? node.type === 'type_identifier' || node.type === 'scoped_type_identifier'
       : (node.type === 'identifier' || node.type === 'qualified_name' || node.type === 'generic_name') &&
         (/^(base_list|type_argument_list|nullable_type|array_type|type_parameter_constraint|union_case_list)$/.test(parent.type) || [...field(parent, 'type'), ...field(parent, 'returns')].some((type) => type.id === node.id));
+  /**
+   * Java: `check(order)`, `this.check(order)` and `super.check(order)` on a class of this file, which has it from the one
+   * it is made on. Told only when that is the one place it can come from: one of the classes around the place has one
+   * base and no interface beside it, no class here writes a method of that name, and no static import brings one.
+   */
+  const fromAbove = (name: string, aside: 'this' | 'super' | '', calls?: number): void => {
+    if (anonymous) return;
+    const open = scopes.filter((scope) => scope.open);
+    const above = open.length === 1 ? open[0]?.above : undefined;
+    // `super` is the base of the class it is written in; what a class around that one has is not it.
+    if (!above || (aside === 'super' && open[0] !== scopes[0]) || own.has(rootSymbol(above))) return;
+    // What may be another one of that name: a method written here, or one that a static import brings.
+    if (aside !== 'super' && (info.imports.some((item) => item.local === name) || info.symbols.some((symbol) => symbol.name.endsWith(`.${name}`)))) return;
+    use(`${above}.${name}`, calls);
+  };
 
   const visit = (node: Node, parent: Node): void => {
     if (TYPES[node.type] && node.type !== 'delegate_declaration') return declare(node);
@@ -467,17 +486,29 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       if (type) use(type);
       if (node.type !== 'generic_name') return;
     }
+    if (!java && node.type === 'identifier' && (parent.type === 'constant_pattern' || (/^(is|as)_expression$/.test(parent.type) && parent.childForFieldName('right')?.id === node.id))) {
+      // A name declared here (e.g. `const int Folder = 1;`) is a constant, not a type.
+      const type = typeAt(node);
+      if (type) use(type);
+      return;
+    }
     if (java && node.type === 'switch_label') {
       // Both a switch rule and a statement group put the label directly under the switch block's child.
       const expression = parent.parent?.parent;
       const selector = expression?.type === 'switch_expression' ? expression.childForFieldName('condition') : null;
       for (const label of named(node)) if (label.type === 'identifier') member(selector, label.text);
-    } else if (node.type === 'method_invocation' && !node.childForFieldName('object')) {
-      // `max(1)` of a static import, unless a method of that name can be there without one.
+    } else if (node.type === 'method_invocation') {
+      const object = node.childForFieldName('object');
       const name = node.childForFieldName('name')?.text ?? '';
-      if (info.imports.some((item) => item.local === name) && !scopes.some((scope) => scope.open) && !info.symbols.some((symbol) => symbol.name.endsWith(`.${name}`))) use(name, argumentsOf(node));
-    } else if (node.type === 'method_invocation') member(node.childForFieldName('object'), node.childForFieldName('name')?.text, argumentsOf(node));
-    else if (node.type === 'method_reference') {
+      const calls = argumentsOf(node);
+      const aside = !object ? ('' as const) : object.text === 'this' ? ('this' as const) : object.text === 'super' ? ('super' as const) : null;
+      if (aside === null) member(object, name, calls);
+      else {
+        // `max(1)` of a static import, unless a method of that name can be there without one.
+        if (!object && info.imports.some((item) => item.local === name) && !scopes.some((scope) => scope.open) && !info.symbols.some((symbol) => symbol.name.endsWith(`.${name}`))) use(name, calls);
+        if (java && name) fromAbove(name, aside, calls);
+      }
+    } else if (node.type === 'method_reference') {
       const [object, name] = named(node);
       if (object?.type === 'identifier') {
         if (name) member(object, name.text);
@@ -503,7 +534,12 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
         for (const item of named(node.childForFieldName('initializer'))) if (item.type === 'assignment_expression' && item.childForFieldName('left')?.type === 'identifier') use(`${type}.${item.childForFieldName('left')?.text}`);
       }
     }
-    for (const child of named(node)) visit(child, node);
+    for (const child of named(node)) {
+      const body = node.type === 'object_creation_expression' && child.type === 'class_body';
+      if (body) anonymous++;
+      visit(child, node);
+      if (body) anonymous--;
+    }
   };
   /** What a type of this file has to have, or says it takes over, from each type it is made on. */
   const inherit = (node: Node, bases: string[], given: string[]): void => {
@@ -540,7 +576,9 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     }
     // What a class has from a C# interface is not used through the class.
     const bases = basesOf(node, java).filter((name) => java || node.type === 'interface_declaration' || !/(^|\.)I\p{Lu}/u.test(name));
-    scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)) }, ...scopes];
+    // Java: the one class it is made on, when it writes no interface beside it: `check(1)` there leads to it.
+    const above = java && node.type === 'class_declaration' && node.childForFieldName('superclass') && bases.length === 1 && /^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(bases[0] as string) ? bases[0] : undefined;
+    scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)), ...(above && { above }) }, ...scopes];
     for (const child of named(node)) if (child.id !== body?.id) visit(child, node);
     for (const item of parts(body)) {
       locals = new Map();

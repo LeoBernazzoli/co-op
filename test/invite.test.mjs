@@ -236,7 +236,7 @@ test('coop status tells what to do about each refusal', async () => {
     const { dev } = await session({ env });
     await waitFor(async () => pattern.test(await relayLine(dev)), { what: `${pattern}` });
   };
-  await says({ COOP_SERVER: relay.url }, /no invite or team token is set \(retrying; set it with \/plugin configure/);
+  await says({ COOP_SERVER: relay.url }, /no invite or team token is set for it \(retrying; set it with \/plugin configure/);
   await says({ COOP_TOKEN: `${line.slice(0, -4)}aaaa` }, /it does not know your invite \(retrying; paste the whole line again: set it .*If it was whole, ask whoever runs the relay for a new invite/);
   const team = await startRelay(mkdtempSync(join(world.dir, 'team-')), 'team-token');
   try {

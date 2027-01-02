@@ -155,6 +155,20 @@ test('while one process waits for a silent daemon no other is started, and a dae
   assert.deepEqual(saved.sessions.map(({ prompt }) => prompt), ['the newer words']);
 });
 
+test('a daemon killed right after its start is replaced at once: nobody waits for its lock to grow old', async (t) => {
+  const { dev } = await start(t, ['alice']);
+  const alice = dev('alice');
+  await alice.hook('SessionStart');
+  const own = join(alice.clone, '.git');
+  const { pid } = stateIn(own);
+  process.kill(pid, 'SIGKILL');
+  await waitFor(() => !alive(pid), { what: 'the daemon to be gone' });
+  // However slow the machine, the lock is that of one that has just started.
+  utimesSync(join(own, 'coop', 'daemon.lock'), new Date(), new Date(Date.now() + 3_600_000));
+  await alice.hook('SessionStart', { session: 'next' });
+  assert.ok(alive(stateIn(own).pid));
+});
+
 test('a command that starts the daemon has the board, over a slow link too; without a relay it does not wait', async (t) => {
   const { relay, dev } = await start(t);
   const bob = dev('bob');

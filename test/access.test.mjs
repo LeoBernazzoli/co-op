@@ -1124,3 +1124,59 @@ test('a whole git clone command, or curly quotes, is not taken for the address o
     assert.ok(ok.stderr.includes(`  ${board}\n`), `${repo}: ${ok.stderr}`);
   }
 });
+
+test('a relay does not start with a personal invite in COOP_TOKEN, which would let nobody in', async (t) => {
+  const { db, invite, relay } = folder(t);
+  const line = await invite('ana', SHOP);
+  const secret = line.split('#')[1];
+  for (const given of [
+    { args: [], token: line },
+    { args: ['--token', line], token: '' },
+    { args: [], token: `"${line}"` },
+  ]) {
+    // A relay that starts all the same is ended after five seconds.
+    const child = spawn(process.execPath, [SERVER, '--port', '0', '--db', db, ...given.args], {
+      env: { ...process.env, ...env, COOP_TOKEN: given.token },
+      timeout: 5000,
+    });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (output += chunk));
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.doesNotMatch(output, /listening on/);
+    assert.equal(code, 1);
+    assert.match(output, /COOP_TOKEN/);
+    assert.ok(!output.includes(secret) && !output.includes(ADDRESS), 'the invite is not in the log');
+  }
+
+  // Management commands still work when COOP_TOKEN holds the caller's personal invite.
+  const withInviteEnv = (...args) => run(process.execPath, [SERVER, ...args, '--db', db], { env: { ...env, COOP_TOKEN: line } });
+  assert.equal((await withInviteEnv('invite', 'ben', '--repo', SHOP, '--address', ADDRESS)).code, 0);
+  assert.equal((await withInviteEnv('allow', 'ben', '--repo', DOCS)).code, 0);
+  assert.match((await withInviteEnv('people')).stdout, /ben/);
+  assert.equal((await withInviteEnv('remove', 'ben')).code, 0);
+
+  // An ordinary team token containing `#` continues to work.
+  const started = await relay('team#token');
+  assert.equal((await join1x(t, started, { token: 'team#token', user: 'ana' })).first.t, 'welcome');
+});
+
+test('#1057: a star in --repo is not taken for all the repositories of an owner', async (t) => {
+  const { command } = folder(t);
+  assert.equal((await command('invite', 'maya', '--repo', SHOP, '--address', ADDRESS)).code, 0);
+  const before = (await command('people')).stdout;
+  for (const repo of ['github.com/acme/*', 'https://github.com/acme/*', 'git@github.com:acme/*.git', 'github.com/acme/shop-*', 'gitlab.com/acme/tools/*', 'git.example.com/*', 'https://dev.azure.com/acme/proj/_git/*']) {
+    for (const cmd of [['invite', 'bob', '--repo', repo, '--address', ADDRESS], ['allow', 'maya', '--repo', repo]]) {
+      const refused = await command(...cmd);
+      assert.equal(refused.code, 1, `${cmd[0]}: ${repo}`);
+      assert.match(refused.stderr, /--repo takes one repository/, repo);
+    }
+  }
+  // Also beside one that is right: all of them or none.
+  assert.equal((await command('invite', 'bob', '--repo', SHOP, '--repo', 'github.com/acme/*', '--address', ADDRESS)).code, 1);
+  assert.equal((await command('allow', 'maya', '--repo', DOCS, '--repo', 'github.com/acme/*')).code, 1);
+  assert.equal((await command('people')).stdout, before, 'nobody was added, and maya has no more repositories');
+  const two = await command('invite', 'bob', '--repo', SHOP, '--repo', 'github.com/acme/web', '--address', ADDRESS);
+  assert.equal(two.code, 0, two.stderr);
+  const local = await command('invite', 'cy', '--repo', '/srv/git/shop.git', '--address', ADDRESS);
+  assert.equal(local.code, 0, local.stderr);
+});

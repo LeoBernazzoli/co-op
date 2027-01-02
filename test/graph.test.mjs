@@ -260,8 +260,8 @@ test('a related change is one line, once per changed declaration', () => {
   ];
   const s = newSessionState();
   const note = noteNear(s, 'src/shared.ts', near, NOW);
-  assert.match(note, /`Toolbar`, which you are editing, uses `Button` in src\/Button\.tsx, which alice \(branch feat\/export, edited 1 min ago\) is changing/);
-  assert.match(note, /`Toolbar`, which you are editing, is used by `App` in src\/App\.tsx/);
+  assert.match(note, /^coop: `Toolbar` uses `Button` in src\/Button\.tsx \(alice\), which they are changing: your copy is from before that\.$/m);
+  assert.match(note, /^coop: `Toolbar` is used by `App` in src\/App\.tsx \(alice\), which they are changing without your version: keep how `Toolbar` is used compatible, or tell your user\.$/m);
   assert.equal(note.split('\n').length, 2);
   assert.equal(noteNear(s, 'src/shared.ts', near, NOW), undefined);
   assert.equal(noteNear(newSessionState(), 'src/shared.ts', [], NOW), undefined);
@@ -274,15 +274,24 @@ test('many callers a teammate is changing are one line, once; of more than three
   const callers = Array.from({ length: 15 }, (_, i) => near('tests/loans.ts', `test${i}`));
   const note = noteNear(s, 'src/shared.ts', callers, NOW);
   assert.equal(note.split('\n').length, 1);
-  assert.match(note, /is used by `test0`, `test1`, .*`test7` and 7 more in tests\/loans\.ts, which alice .* is changing\. Their copy will not have your change: keep how `makeLoan` is used compatible/);
+  assert.match(note, /is used by `test0`, `test1`, .*`test7` and 7 more in tests\/loans\.ts \(alice\), which they are changing without your version: keep how `makeLoan` is used compatible/);
   assert.equal(noteNear(s, 'src/shared.ts', callers, NOW), undefined, 'and nothing at the next edits');
-  assert.match(noteNear(s, 'src/shared.ts', [near('src/a.ts', 'one', 'uses'), near('src/a.ts', 'two', 'uses')], NOW), /uses `one`, `two` in src\/a\.ts, .* Your copy has them as they were before their change\.$/);
+  assert.match(noteNear(s, 'src/shared.ts', [near('src/a.ts', 'one', 'uses'), near('src/a.ts', 'two', 'uses')], NOW), /uses `one`, `two` in src\/a\.ts \(alice\), which they are changing: your copy is from before that\.$/);
 
   const files = ['b', 'c', 'd', 'e', 'f'].map((name) => near(`src/${name}.ts`, 'run'));
-  const first = noteNear(s, 'src/shared.ts', files, NOW).split('\n');
-  assert.equal(first.length, 4);
-  assert.equal(first[3], 'coop: more related changes exist; see them with: coop graph src/shared.ts');
-  assert.match(noteNear(s, 'src/shared.ts', files, NOW), /src\/e\.ts.*\n.*src\/f\.ts/, 'what was left out comes at the next edit');
+  assert.match(noteNear(s, 'src/shared.ts', files, NOW), /^coop: `makeLoan` is used by `run` in src\/b\.ts \(alice\), `run` in src\/c\.ts \(alice\), `run` in src\/d\.ts \(alice\), which they .* More: coop graph src\/shared\.ts$/, 'one line');
+  assert.match(noteNear(s, 'src/shared.ts', files, NOW), /^coop: `makeLoan` is used by `run` in src\/e\.ts \(alice\), `run` in src\/f\.ts \(alice\), which they .* or tell your user\.$/, 'what was left out comes at the next edit');
+});
+
+test('teammates who change what one edit uses, or what uses it, are one line for each direction, with who is away or changed it long ago', () => {
+  const at = (who, path, theirs, relation, minutes = 1) => ({ peer: who, light: { ...who.lights[0], path, touchedAt: NOW - minutes * 60_000 }, mine: 'total', theirs, relation });
+  const person = (name, overrides) => peer(['x'], { clientId: `client-${name}`, user: name, ...overrides });
+  const [alice, bob, carol] = [person('alice'), person('bob', { as: 'bob:feat/pay' }), person('carol', { online: false })];
+  assert.equal(
+    noteNear(newSessionState(), 'src/cart.ts', [at(alice, 'src/types.ts', 'Order', 'uses'), at(bob, 'src/types.ts', 'Order', 'uses'), at(carol, 'src/pay.ts', 'charge', 'usedBy', 180)], NOW),
+    'coop: `total` uses `Order` in src/types.ts (alice; bob:feat/pay), which they are changing: your copy is from before that.\n' +
+      'coop: `total` is used by `charge` in src/pay.ts (carol, edited 3 h ago, offline now), which they are changing without your version: keep how `total` is used compatible, or tell your user.',
+  );
 });
 
 test('symbols survive the wire, clamped like every other text from a peer', () => {
@@ -587,7 +596,8 @@ def again(a, b): pass
   assert.deepEqual(shape('Plain'), ['x']);
   for (const name of ['Early', 'Child', 'Decorated', 'Dynamic', 'Made', 'Compat', 'Bare', 'Branch', 'Either', 'Twice']) assert.equal(shape(name), null, name);
   const args = [{ name: 'loan', needed: true, by: 'place' }, { name: 'item', needed: true, by: 'place' }, { name: 'today', needed: false }, { name: 'note', needed: true, by: 'name' }];
-  assert.deepEqual([...api.signatures], [['fee', { params: ['loan', 'item'], props: null, args }], ['load', { params: ['path'], props: null, args: [{ name: 'path', needed: true }] }]]);
+  assert.deepEqual([...api.signatures].filter(([name]) => /^[A-Z]/.test(name)).map(([name, { params }]) => [name, ...params]), [['Plain'], ['Dynamic'], ['Made', 'x'], ['Bare'], ['Branch']]);
+  assert.deepEqual([...api.signatures].filter(([name]) => !/^[A-Z]/.test(name)), [['fee', { params: ['loan', 'item'], props: null, args }], ['load', { params: ['path'], props: null, args: [{ name: 'path', needed: true }] }]]);
 });
 
 test('Python: fields are tied to values of an imported class, calls to an imported function (#107)', () => {
@@ -668,8 +678,29 @@ test('Python: a call is held against the changed parameters by position and by n
     ['order, urgent=False', '@click.command()\ndef place(order): pass\n', 'place(1, urgent=True)'],
     ['order, urgent=False', '@overload\ndef place(order: int): ...\n@overload\ndef place(order: str): ...\ndef place(order, rush=False): pass\n', 'place(1, urgent=True)'],
     ['order, urgent=False', 'def place(order): pass\nplace = wrap(place)\n', 'place(1, urgent=True)'],
-    // A class is called through what its bases, metaclass and decorators make of it.
-    ['class place:\n    def __init__(self, order, urgent): pass\n', 'class place:\n    def __init__(self, order, rush): pass\n', 'place(1, urgent=True)'],
+    // A class, by the `__init__` of its own; one without it and without a base takes nothing.
+    ['class place:\n    def __init__(self, order, urgent): pass\n', 'class place:\n    def __init__(self, order, rush): pass\n', 'place(1, urgent=True)', 'place(urgent=)', 'place without rush'],
+    ['class place(Base):\n    def __init__(self, order): pass\n', 'class place(Base):\n    """As:\n    def __init__(self, order)"""\n    def __init__(self, order, *, rush): pass\n', 'place(1)', 'place without rush'],
+    ['class place(metaclass=ABCMeta):\n    def __init__(self, order, urgent=False): pass\n', 'class place(metaclass=ABCMeta):\n    def __init__(self, order): pass\n', 'place(1, True)', 'place(order, urgent)'],
+    ['class place:\n    rate = 1\n', 'class place:\n    def __init__(self, order): pass\n', 'place()', 'place without order'],
+    ['class place:\n    def __init__(self, order): pass\n', 'class place:\n    rate = 1\n', 'place(1)', 'place(order)'],
+    ['order', 'class place:\n    def __init__(self, order, rush): pass\n', 'place(1)', 'place without rush'],
+    ['class place:\n    def __init__(self, order): pass\n', 'class place:\n    def __init__(self, /, order, rush=False): pass\n', 'place(order=1)'],
+    // What a base, a metaclass, a decorator or other code makes of the call is not known.
+    ...[
+      'class place(Base):\n    rate = 1\n',
+      'class place(metaclass=Once):\n    def __init__(self, order, rush): pass\n',
+      'class place(str, enum.Enum):\n    def __init__(self, order, rush): pass\n',
+      '@dataclass\nclass place:\n    order: int\n    rush: bool\n',
+      'class place:\n    def __new__(cls, *given): pass\n    def __init__(self, order, rush): pass\n',
+      'class place:\n    @inject\n    def __init__(self, order, rush): pass\n',
+      'class place:\n    if FAST:\n        def __init__(self, order): pass\n    else:\n        def __init__(self, order, rush): pass\n',
+      'class place:\n    __init__ = made\n',
+      'class place:\n    def __init__(self, order, rush): pass\nplace.__init__ = made\n',
+      'class place:\n    def __init__(self, *given): pass\n',
+      'class place:\n    def __init__(*given): pass\n',
+      'class place:\n    def __init__(self, order, rush): pass\nfrom .more import *\n',
+    ].map((now) => ['class place:\n    def __init__(self, order): pass\n', now, 'place(1)']),
     // Wrong before the change too.
     ['order', 'order, rush', 'place(1, urgent=True)'],
     ['order, urgent', 'order, urgent, rush', 'place(urgent=True)'],
@@ -852,7 +883,7 @@ test('require() and import() with a literal path are imports; anything else is i
   assert.deepEqual(js.usedBy('lib/b.ts#one'), ['main.js#direct']);
   assert.deepEqual(
     extract('main.js', files['main.js'], 'imports').imports.map((i) => `${i.local}=${i.imported}@${i.from}`),
-    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a', 'import ./lib/b default=default@./lib/b'],
+    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a', 'import ./lib/a f=f@./lib/a', 'import ./lib/b default=default@./lib/b'],
   );
   for (const value of ["require('./lib/a')", "import('./lib/a')"]) {
     const info = extract('m.js', `export const f = ${value};\n`, 'exports');
@@ -1350,6 +1381,34 @@ test('Go: what a file uses, by scope and by type; silent where the syntax does n
   assert.deepEqual(extract('a.go', 'package a\ntype A struct { io.Reader }\ntype B = C\ntype D C\ntype E interface { F; G() }\ntype H int\ntype I []C\n').open, ['A', 'B', 'D', 'E']);
 });
 
+test('Go: with ten names or more of one type, the first are names as well (#1069)', async (t) => {
+  const used = (code) => extract('use.go', `package shop\n\n${code}\n`, 'imports').uses.map((u) => [u.name, ...(u.steps ?? [])].join(' '));
+  for (const count of [9, 10, 40]) {
+    const all = Array.from({ length: count }, (_, i) => `a${i}`);
+    const list = all.join(', ');
+    for (const code of [
+      `func f(${list} Box) { _ = a0 }`,
+      `func f(x string, ${list} Box, more ...int) { _ = a0 }`,
+      `func f() (${list} Box) { a0 = 1; return }`,
+      `type F func(${list} Box)`,
+      `type I interface { F(${list} Box) }`,
+      `var f = func(/* of one size */ ${list} Box) { _ = a0 }`,
+      `type S struct { ${list} Box }`,
+      `var ${list} Box`,
+      `func f[${list} Box]() { var _ a0 }`,
+    ]) assert.deepEqual(used(code), ['Box'], `${count}: ${code}`);
+    assert.deepEqual(used(`func f(${list} *Box) { a0.Open() }`), ['Box', 'Box.Open'], 'the first has the type too');
+    assert.deepEqual(used(`func f(${list}) {}`), all, 'types alone are types');
+    const api = extract('a.go', `package shop\nfunc F(${list.replace('a1,', '_,')} int) (${list} *Box) { return }\n`, 'exports');
+    assert.deepEqual(api.signatures.get('F'), { params: all.with(1, 'argument 2'), props: null, max: count });
+    assert.equal(api.symbols[0].result, '*Box');
+  }
+  const files = { 'go.mod': 'module shop\n', 'stock.go': 'package shop\n\nfunc low() int { return 1 }\n' };
+  const run = (body) => told(t, files, { 'stock.go': files['stock.go'].replace('low', 'least') }, 'sum.go', `package shop\n\nfunc sum(low, b, c, d, e, f, g, h, i, j int) int { return ${body} }\n\nfunc half() int { return 2 }\n`);
+  assert.deepEqual(await run('low + j'), []);
+  assert.deepEqual(await run('low + j }\n\nfunc twice() int { return low()'), ['low']);
+});
+
 test('Go: members of values received from channels (#898)', async (t) => {
   const job = 'package shop\n\ntype Job struct { ID int }\nfunc (j Job) Run() {}\n';
   const files = {
@@ -1714,6 +1773,26 @@ test('C#: what a file uses, by the types it declares; silent where the text does
   assert.deepEqual(extract('A.cs', 'struct A { } enum B { C } record D(int E); record struct F(int G);').bases, { A: ['System.Object', 'System.Nullable'], B: ['System.Object', 'System.Enum', 'System.Nullable'], D: ['System.Object', 'record'], F: ['System.Object', 'System.Nullable', 'record'] });
 });
 
+test('C#: a type in a type test (is, as, case, switch) is a use, unless declared as a constant (#842)', async (t) => {
+  const files = { 'Folder.cs': 'namespace Shop;\npublic class Folder { }\n' };
+  const renamed = { 'Folder.cs': 'namespace Shop;\npublic class Directory { }\n' };
+  const check = (body, head = 'public class Cleaner') => told(t, files, renamed, 'Cleaner.cs', `namespace Shop;\n${head} { ${body} }\n`);
+  for (const [body, head] of [
+    ['bool Keep(object item) => item is Folder;'],
+    ['bool Keep(object item) => item is not Folder;'],
+    ['bool Keep(object item) => item is Folder or File;'],
+    ['object Keep(object item) => item as Folder;'],
+    ['void Keep(object item) { switch (item) { case Folder: break; } }'],
+    ['int Keep(object item) => item switch { Folder => 1, _ => 0 };'],
+    ['bool Keep(object item) => item is Folder;', 'public class Cleaner : Base'],
+    ['int Keep(object item) => item switch { Folder => 1, _ => 0 };', 'public class Cleaner : Base'],
+  ]) assert.deepEqual(await check(body, head), ['Folder'], `${head ?? 'class Cleaner'}: ${body}`);
+  assert.deepEqual(await check('const int Folder = 1; bool Keep(object item) => item is Folder;'), []);
+  assert.deepEqual(await check('bool Keep(object item) { const int Folder = 1; return item is Folder; }'), []);
+  assert.deepEqual(usedTypes('Cleaner.cs', 'class Cleaner { void Keep(object item) { _ = item is null; _ = item is 3; switch (item) { case Kind.Open: break; } } }'), ['Kind', 'Kind.Open']);
+  assert.deepEqual(usedTypes('Cleaner.java', 'class Cleaner { boolean keep(Object item) { return item instanceof Folder; } }'), ['Object', 'Folder']);
+});
+
 test('Java and C#: a type that a class has from its base is nearer than one of the package', async (t) => {
   const files = {
     'shop/Base.java': 'package shop;\npublic class Base extends Root implements Named {\n  public Base() { }\n  public static class Line { public int count() { return 1; } }\n  private static class Row { }\n}\n',
@@ -1934,7 +2013,12 @@ test('Rust: what a file uses, and what it gives; silent where the text does not 
   assert.deepEqual([...api.namedExports.keys()], ['Y', 'A', 'A.a', 'B', 'B.C', 'B.f', 'h', 'i'], 'not what a trait gives');
   assert.deepEqual([...api.signatures].map(([name, { params }]) => [name, params.join()]), [['B.f', 'self,a'], ['h', 'a,_']]);
   assert.deepEqual(api.open, ['A'], 'a derive that may add to it');
-  for (const text of ['cfg_rt! { fn a() {} }', 'pub use x::*;']) assert(extract('a.rs', text, 'exports').namedExports.has('*'), text);
+  assert(extract('a.rs', 'cfg_rt! { fn a() {} }', 'exports').namedExports.has('*'));
+  for (const [prefix, visible] of [['', false], ['pub ', true]]) {
+    const glob = extract('a.rs', `${prefix}use x::*;`, 'exports');
+    assert(!glob.namedExports.has('*'));
+    assert.deepEqual(glob.rustGlobs, [{ from: 'x', public: visible }]);
+  }
 });
 
 test('Rust: members of values bound by Some and Ok patterns (#924)', async (t) => {
@@ -2217,7 +2301,12 @@ async function told(t, files, his, path, text, most) {
   for (const [source, uses] of graph.imports(path, text)) {
     if (his[source] === undefined) continue;
     const now = his[source] ?? '';
-    const [removed, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
+    const [gone, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
+    // As the daemon does: a file with an `export *` may have the name from there.
+    const versions = async (file) => [his[file] ?? files[file]].filter((text) => text !== undefined);
+    const isGiven = async (name) => graph.isOpen(source, now) && uses.some((item) => item.imported === name) && (await graph.gives({ path: source, name }, versions, Object.keys(his)));
+    const given = await Promise.all(gone.map(isGiven));
+    const removed = gone.filter((_, i) => !given[i]);
     const settled = (names, asks) => (/\.(java|cs|rs)$/.test(source) ? graph.settled(path, text, source, names, uses, new Map(Object.entries(his)), new Set(), asks) : names);
     said.push(...settled(removed), ...settled([...gained.keys()], gained).map((name) => `${name} without ${gained.get(name)}`));
   }
@@ -2286,6 +2375,16 @@ test('Rust: a type that became an alias, a crate or a macro that moved, and a `u
   assert.deepEqual(await told(t, app, asks, 'src/desk.rs', inTest('fake', 'store')), []);
   assert.deepEqual(await told(t, app, asks, 'src/desk.rs', inTest('store', 'fake')), ['open without b']);
   assert.deepEqual(await told(t, app, asks, 'src/desk.rs', 'fn f() { use crate::fake::open; open(1); }\nfn g() { use crate::store::open; open(1, 2); }\n'), []);
+});
+
+test('Rust: a field, a variant, a method or an associated type does not hide what the file brings by that name', async (t) => {
+  const app = { 'src/lib.rs': 'pub mod desk;\npub mod level;\n', 'src/desk.rs': '\n', 'src/level.rs': 'pub enum Level { Low, High }\npub fn load(a: u32) {}\n' };
+  const his = { 'src/level.rs': 'pub enum Level { Low, Top }\npub fn load(a: u32, b: u32) {}\n' };
+  const uses = 'fn f() { g(Level::High); level::load(1); }\n';
+  const desk = (own, more = '') => told(t, app, his, 'src/desk.rs', `use crate::level::{self, Level};\n${more}${own}\n${uses}`);
+  for (const own of ['enum Shelf { Level(Level) }', 'struct Shelf { level: Level }', 'impl Shelf { fn level(&self) {} }', 'impl Rack for Shelf { type Level = Level; }']) assert.deepEqual(await desk(own), ['Level.High', 'load without b'], own);
+  assert.deepEqual(await desk('enum Shelf { Level(Level) }', 'use Shelf::*;\n'), ['load without b'], 'here the variant is a name of the file');
+  assert.deepEqual(await told(t, app, his, 'src/desk.rs', 'enum Level { High }\nfn f() { g(Level::High); }\n'), []);
 });
 
 test('Java, C#: what a record or a class gives by itself beside what is written, and an extension block, are no break', async (t) => {
@@ -2529,6 +2628,8 @@ test('TypeScript: a method of an interface or an object type is a member like it
     const [asks, sums] = [['id: string;', 'total(): number;'], ['id: string;', 'sum(): number;']].map(form);
     for (const total of ['total() { return 1; }', 'total: () => 1', 'get total() { return () => 1; }', 'total']) assert.deepEqual(await use(asks, sums, `const cart: Cart = { id: 'a', ${total} };`), ['Cart.total', 'Cart without sum'], total);
     assert.deepEqual(await use(form(['id: string;']), asks, "const cart: Cart = { id: 'a' };"), ['Cart without total']);
+    // A mock that lacks something already is no news.
+    assert.deepEqual(await use(asks, form(['id: string;', 'total(): number;', 'sum(): number;']), "const cart: Cart = { id: 'a' };"), []);
     for (const his of [['id: string;', 'total?(): number;'], ['id: string;', 'toString(): string;']]) assert.deepEqual(await use(form(['id: string;']), form(his), "const cart: Cart = { id: 'a' };"), [], his.join(' '));
     for (const cart of ["{ id: 'a', total() {} }", "{ ...rest, id: 'a' }", "{ id: 'a' } as Cart"]) assert.deepEqual(await use(form(['id: string;']), asks, `const cart${cart.endsWith('Cart') ? '' : ': Cart'} = ${cart};`), [], cart);
     // So does a component, with its props in a type of its own or in place.
@@ -2658,7 +2759,7 @@ test('TypeScript: a member of an enum that a teammate renamed is told, and never
   assert.deepEqual(await use(was, his, 'log(api.Status.Active);', "import * as api from './status';"), []);
   assert.deepEqual(await use(was, was.replace('Paused', 'Held'), 'log(Status[Status.Active]);'), []);
   for (const other of [
-    "export const Status = { Enabled: 'enabled' } as const;\n",
+    "export const Status: Other = { Enabled: 'enabled' };\n",
     "export type Status = 'enabled' | 'paused';\n",
     "export { Status } from './other';\n",
     was.replace('Active', "'Active'"),
@@ -2669,6 +2770,7 @@ test('TypeScript: a member of an enum that a teammate renamed is told, and never
     `${his}export declare namespace Status { const Active: 1; }\n`,
     his.replace('enum', 'declare enum'),
   ]) assert.deepEqual(await use(was, other, code), [], other);
+  assert.deepEqual(await use(was, "export const Status = { Enabled: 'enabled' } as const;\n", code), ['Status.Active'], 'an object that is all there (#1079)');
   assert.deepEqual(await use(was.replace('enum', 'declare enum'), his.replace('enum', 'declare enum'), code), []);
   for (const hidden of [
     'function f(Status: any) { return Status.Active; }',
@@ -3201,12 +3303,15 @@ def f(order: Order, line: Line, mail: Mail):
   assert.deepEqual(ask(bases), []);
 });
 
-test('TypeScript: what is in a type is told also when its file has an `export *`, a name that is gone is not (#1033)', async (t) => {
+test('TypeScript: what is in a type is told also when its file has an `export *`, and a name that is gone unless it may come from there (#1033)', async (t) => {
   const shop = "export * from './base';\nexport enum Status { Paid }\nexport class Cart { total() { return 1; } }\nexport interface Line { price: number }\n";
   const use = "import { Status, Cart, Line } from './shop';\nexport const f = (cart: Cart, line: Line) => [Status.Paid, cart.total(), line.price];\nexport const line: Line = { price: 1 };\n";
-  const ask = (now) => told(t, { 'base.ts': 'export const a = 1;\n', 'shop.ts': shop }, { 'shop.ts': now }, 'use.ts', use);
+  const ask = (now, base = 'export const a = 1;\n') => told(t, { 'base.ts': 'export const a = 1;\n', 'shop.ts': shop }, { 'shop.ts': now, 'base.ts': base }, 'use.ts', use);
   assert.deepEqual((await ask(shop.replace('Paid', 'Settled').replace('total', 'sum').replace('price:', 'cost?:'))).sort(), ['Cart.total', 'Line.price', 'Status.Paid']);
-  for (const now of [shop, shop.replaceAll(/\b(Status|Cart|Line)\b/g, '$1s'), "export * from './base';\n"]) assert.deepEqual(await ask(now), [], now);
+  assert.deepEqual(await ask(shop), []);
+  for (const now of [shop.replaceAll(/\b(Status|Cart|Line)\b/g, '$1s'), "export * from './base';\n"]) assert.deepEqual(await ask(now), ['Status', 'Cart', 'Line'], now);
+  assert.deepEqual(await ask("export * from './base';\n", shop.replace(/^.*\n/, '').replace('enum Status', 'enum State')), ['Status']);
+  for (const more of ["export * from 'some-package';\n", "export * from './not-here';\n", 'exports.more = 1;\n']) assert.deepEqual(await ask(`export * from './base';\n${more}`), [], more);
 });
 
 test('TypeScript, JavaScript: a lone & in the text of a component, or `export type *`, does not hide the file', async (t) => {
@@ -3475,6 +3580,38 @@ test('what an edit is about is read before the rest: its file, those it imports,
     assert.deepEqual(read, first);
     assert.deepEqual([...graph.relations('order.ts', ['total'])[0].uses], until ? ['price.ts#price'] : ['index.ts']);
   }
+});
+
+test('past the number of files that are read, an import still leads to the file it names (#1074)', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-many-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  // In git's index only: they take every place, and there is nothing to read.
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input: '' }).toString().trim();
+  execFileSync('git', ['update-index', '--index-info'], { cwd: root, input: Array.from({ length: 8000 }, (_, i) => `100644 ${blob}\ta/f${i}.ts\n`).join('') });
+  mkdirSync(join(root, 'z'));
+  const use = "import { price } from './price';\nexport const total = () => price;\n";
+  writeFileSync(join(root, 'z/price.ts'), 'export const price = 1;\n');
+  writeFileSync(join(root, 'z/use.ts'), use);
+  // git lists what it does not track first.
+  execFileSync('git', ['add', 'z'], { cwd: root });
+  const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+  const sync = async () => {
+    await graph.sync();
+    while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
+  };
+  await sync();
+  assert.equal(graph.progress.leftOut, 2);
+  assert.equal(graph.code.has('z/price.ts'), false);
+  const uses = graph.imports('z/use.ts', use).get('z/price.ts');
+  assert.deepEqual(graph.removed('z/price.ts', 'export const price = 1;\n', 'export const cost = 1;\n', uses), ['price']);
+  assert.deepEqual([...graph.lost('z/use.ts', use, new Set(['z/price.ts']), ['z/price.ts'])], ['z/price.ts']);
+  // One that was read because it was edited is not kept as it was then.
+  graph.refresh('z/price.ts');
+  assert(graph.code.symbol('z/price.ts#price'));
+  writeFileSync(join(root, 'z/price.ts'), 'export const cost = 1;\n');
+  await sync();
+  assert.equal(graph.code.symbol('z/price.ts#price'), null);
 });
 
 test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
@@ -4181,6 +4318,39 @@ test('Python: an absolute import leads to another project of the repository that
   assert.equal(resolve(cart, 'acme/core/price', twice), null, 'two projects have it');
 });
 
+test('Rust: a file with a `use other::*` is told for what it declares itself', async (t) => {
+  const stock = (glob, open, free) => `${glob}\npub mod inner;\npub struct Level;\nimpl Level { pub fn ${free}(&self) {} }\npub fn ${open}(id: u32) -> Level { todo!() }\n`;
+  const files = { 'Cargo.toml': '[package]\nname = "shop"\n', 'src/lib.rs': 'pub mod base;\npub mod desk;\npub mod stock;\n', 'src/base.rs': 'pub struct Shelf;\npub enum Kind { In }\n', 'src/desk.rs': '', 'src/stock/inner.rs': '' };
+  const use = (glob, his = {}, path = 'src/desk.rs', from = 'crate::stock') =>
+    told(t, { ...files, 'src/stock.rs': stock(glob, 'open', 'free') }, { 'src/stock.rs': stock(glob, 'load', 'left'), ...his }, path, `use ${from}::{open, Level};\nfn show(level: &Level) { open(1); level.free(); }\n`);
+  const all = ['open', 'Level.free'];
+  // As today.
+  assert.deepEqual(await use(''), all);
+
+  for (const glob of ['use crate::base::*;', 'use bevy::prelude::*;', '#[cfg(test)]\nmod tests { use super::*; }', '#[cfg(test)]\nmod tests { use crate::base::*; }', 'pub use crate::base::*;']) assert.deepEqual(await use(glob), all, glob);
+  assert.deepEqual(await use('use crate::base::*;', {}, 'src/stock/inner.rs', 'super'), all, 'inside, and the other file has no such name');
+  // The name may still be there.
+  const moved = { 'src/base.rs': 'pub fn open(id: u32) {}\n' };
+  const without = (names) => names.filter((name) => name !== 'Level.free');
+  assert.deepEqual(without(await use('pub use crate::base::*;', moved)), [], 'moved, and passed on');
+  assert.deepEqual(without(await use('use crate::base::*;', moved)), ['open'], 'moved, and not passed on');
+  assert.deepEqual(without(await use('use crate::base::*;', moved, 'src/stock/inner.rs', 'super')), [], 'moved, and seen from inside');
+  for (const glob of ['pub use bevy::prelude::*;', 'pub use crate::base::Kind::*;', 'declare! { open }']) assert.deepEqual(without(await use(glob)), [], glob);
+  assert.deepEqual(without(await use('use bevy::prelude::*;', {}, 'src/stock/inner.rs', 'super')), [], 'another crate, seen from inside');
+  assert.deepEqual(without(await use('pub use crate::base::*;', { 'src/base.rs': 'pub use crate::stock::*;\n' })), [], 'each passes on the other');
+});
+
+
+test('Rust: a private wildcard sees children of a crate with a custom library path (#1007)', async (t) => {
+  const stock = (name, glob = '') => `${glob}\npub mod inner;\npub struct ${name};\n`;
+  const files = { 'stock/Cargo.toml': '[package]\nname = "stock"\n[lib]\npath = "src/stock.rs"\n', 'stock/src/inner.rs': '', 'desk/Cargo.toml': '[package]\nname = "desk"\n', 'desk/src/main.rs': '' };
+  const source = 'stock/src/stock.rs';
+  const use = (glob, path, from) => told(t, { ...files, [source]: stock('File', glob) }, { [source]: stock('Node', glob) }, path, `use ${from}::File;\nfn show(_: &File) {}\n`);
+  assert.deepEqual(await use('use std::fs::*;', 'stock/src/inner.rs', 'super'), []);
+  assert.deepEqual(await use('', 'stock/src/inner.rs', 'super'), ['File']);
+  assert.deepEqual(await use('use std::fs::*;', 'desk/src/main.rs', 'stock'), ['File']);
+});
+
 test('C#: a union is a type, with what is written in it', async (t) => {
   const file = (pet) => `namespace Shop;\npublic record Cat(string Name);\npublic record Dog(string Name);\n${pet}\n`;
   const body = '{ public string Tag => ""; public static Pet Of(string name) => null; public class Box { } }';
@@ -4320,4 +4490,198 @@ test('Java: a member used on a constant of an enum is told', async (t) => {
   assert.deepEqual(await use('return Status.PAID.name();', 'shop/Status.java', 'label', 'text'), []);
   const asClass = 'package shop;\npublic class Status { public static final Status OPEN = new Status(), PAID = new Status(); public String label() { return ""; } }\n';
   assert.deepEqual(await use('return Status.PAID.label();', 'shop/Status.java', status, asClass), [], 'a class by now');
+});
+
+test('TypeScript: a renamed key of a constant object is told, as a member of an enum is', async (t) => {
+  const use = (was, now = was.replaceAll('cart', 'basket'), code = 'export const link = ROUTES.cart;') => told(t, { 'src/routes.ts': was }, { 'src/routes.ts': now }, 'src/menu.ts', `import { ROUTES } from './routes';\n${code}\n`);
+  // As today.
+  assert.deepEqual(await use("export enum ROUTES { home = '/', cart = '/cart' }"), ['ROUTES.cart']);
+
+  const plain = "export const ROUTES = { home: '/', cart: '/c' };";
+  for (const was of [
+    "export const ROUTES = { home: '/', cart: '/c' } as const;",
+    plain,
+    "export const ROUTES = { cart: '/c' } satisfies Record<string, string>;",
+    "export const ROUTES = { cart: '/c' } as const satisfies Record<string, string>;",
+    "const ROUTES = { cart: '/c' };\nexport { ROUTES };",
+    "export const ROUTES = {\n  // Where one pays.\n  'cart': '/c',\n};",
+    'export const ROUTES = { cart() { return 1; }, home: () => 2 };',
+    'const cart = 1;\nexport const ROUTES = { cart };',
+  ]) assert.deepEqual(await use(was), ['ROUTES.cart'], was);
+  assert.deepEqual(await use(plain, undefined, 'if (ROUTES.cart.length) ROUTES.home.trim();'), ['ROUTES.cart']);
+
+  // The object may have more than the text says.
+  for (const was of [
+    "export const ROUTES = { ...more, cart: '/c' };",
+    "export const ROUTES = { [key]: 1, cart: '/c' };",
+    "export const ROUTES: Record<string, string> = { cart: '/c' };",
+    "export const ROUTES = { cart: '/c' } as Routes;",
+    "export const ROUTES = make({ cart: '/c' });",
+    "export let ROUTES = { cart: '/c' };",
+  ]) assert.deepEqual(await use(was), [], was);
+  for (const now of ["{ home: '/', ...more };", 'make();', "{ home: '/' };\nROUTES.cart = '/c';", "{ home: '/' };\nROUTES['cart'] = '/c';", "{ home: '/' };\nObject.assign(ROUTES, more);"]) assert.deepEqual(await use(plain, `export const ROUTES = ${now}`), [], now);
+  for (const later of ["(ROUTES as any).cart = '/c';", "(<any>ROUTES)['cart'] ??= '/c';", "Object.defineProperty(ROUTES, 'cart', { value: 1 });"]) assert.deepEqual(await use(plain, `export const ROUTES = { home: '/' };\n${later}`), [], later);
+  for (const other of ["ROUTES.home.at = '/c';", 'const at = Object.values(ROUTES);', "const more = Object.assign({ cart: 1 }, ROUTES);", "MORE.cart = '/c';"]) assert.deepEqual(await use(plain, `export const ROUTES = { home: {} };\n${other}`), ['ROUTES.cart'], other);
+  assert.deepEqual(await use(plain, "export const ROUTES = { home: '/', __proto__: more };"), [], '__proto__');
+  // An object, then an enum.
+  assert.deepEqual(await use(plain, "export enum ROUTES { home = '/' }"), ['ROUTES.cart']);
+  // Another ROUTES, another key, and what every object has.
+  for (const code of ['export const link = (ROUTES: any) => ROUTES.cart;', 'export function link() { const ROUTES = load(); return ROUTES.cart; }', 'export const link = ROUTES.home;']) assert.deepEqual(await use(plain, undefined, code), [], code);
+  assert.deepEqual(await use('export const ROUTES = { toString: () => 1 };', 'export const ROUTES = { text: () => 1 };', 'ROUTES.toString();'), [], 'toString');
+});
+
+test('Java: a method that a class has from its base class is told when it is called', async (t) => {
+  const [root, base] = ['shop/Root.java', 'shop/Base.java'];
+  const files = {
+    [root]: 'package shop;\npublic class Root { protected void open(int a) { } }\n',
+    [base]: 'package shop;\npublic class Base<T> extends Root { protected void check(int a) { } }\n',
+    'shop/Other.java': 'package shop;\npublic class Other { protected void check(int a) { } }\n',
+    'shop/Checks.java': 'package shop;\npublic interface Checks { default void check(int a) { } }\n',
+    'shop/Tools.java': 'package shop;\npublic class Tools { public static void check(int a) { } }\n',
+  };
+  const use = (body, his, head = 'class Report extends Base', imports = '') => told(t, files, his, 'shop/Report.java', `package shop;\n${imports}${head} { ${body} }\n`);
+  const renamed = { [base]: files[base].replace('check', 'validate') };
+  for (const body of ['void f() { check(1); }', 'void f() { this.check(1); }', 'void f() { super.check(1); }', 'void f() { run(() -> check(1)); }', 'void check(int a) { super.check(a); }']) {
+    assert.deepEqual(await use(body, renamed), ['Base.check'], body);
+  }
+  assert.deepEqual(await use('void f() { check(1); }', renamed, 'class Report extends Base<String>'), ['Base.check']);
+  assert.deepEqual(await use('void f() { open(1); }', { [root]: files[root].replace('open', 'start') }), ['Root.open'], 'from the base of the base');
+  assert.deepEqual(await use('void f() { check(1); }', { [base]: files[base].replace('int a', 'int a, int b') }), ['Base.check without b'], 'it asks for more');
+
+  // It is still there, further up.
+  const moved = { [base]: files[base].replace('protected void check(int a) { }', ''), [root]: files[root].replace('{ protected', '{ protected void check(int a) { } protected') };
+  assert.deepEqual(await use('void f() { check(1); }', moved), []);
+  // It may be another one.
+  for (const [body, head, imports] of [
+    ['void check(String a) { } void f() { check(1); }'],
+    ['void check(int a) { } void f() { this.check(1); }'],
+    ['void f() { new Other() { void g() { check(1); } }; }'],
+    ['class Inner extends Other { void f() { check(1); } }'],
+    ['void f() { check(1); }', 'class Report extends Base implements Checks'],
+    ['void f() { check(1); }', 'class Report'],
+    ['void f() { check(1); }', undefined, 'import static shop.Tools.check;\n'],
+  ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
+});
+
+test("TypeScript, JavaScript: a name used in import('./map').then(...) is told when a teammate removed it", async (t) => {
+  const map = 'export function Map() {}\nexport default 1;\n';
+  const files = { 'src/map.tsx': map, 'src/other.tsx': map, 'src/page.tsx': '' };
+  const use = (code) => told(t, files, { 'src/map.tsx': map.replace('Map', 'WorldMap') }, 'src/page.tsx', `${code}\n`);
+  for (const code of [
+    "export const Page = lazy(() => import('./map').then((m) => ({ default: m.Map })));",
+    "export const Page = lazy(() => import('./map').then(({ Map }) => ({ default: Map })));",
+    "export const Page = lazy(() => import('./map').then(({ Map: Inner }) => ({ default: Inner })));",
+    "export const Page = dynamic(() => import('./map').then((module) => module.Map), { ssr: false });",
+    "export const routes = [{ path: 'map', loadComponent: () => import('./map').then(m => m.Map) }];",
+    "export const open = () => import('./map').then(async (m) => { await m.Map(); });",
+    "export const open = () => import('./map').then(function (m) { return m.Map(); });",
+    "export const open = () =>\n  import('./map')\n    // the large one\n    .then((m) => m.Map())\n    .catch(() => null);",
+    "export const open = (rows) => import('./map').then((m) => rows.map((row) => m.Map(row)));",
+  ]) assert.deepEqual(await use(code), ['Map'], code);
+  for (const code of [
+    // The code works without it.
+    "export const open = () => import('./map').then((m) => m.Map?.());",
+    "export const open = () => import('./map').then((m) => m.Map ?? null);",
+    "export const open = () => import('./map').then((m) => { if (m.Map) return 1; });",
+    "export const open = () => import('./map').then(({ Map = null }) => Map);",
+    // Another `m`, another `Map`, or another module.
+    "export const open = (rows) => import('./map').then((m) => rows.map((m) => m.Map));",
+    "export const open = (rows) => import('./map').then((m) => { for (const m of rows) m.Map(); });",
+    "export const open = (row) => import('./map').then((m) => row.m.Map);",
+    "export const open = (m) => import('./map').then(() => m.Map);",
+    "export const open = () => import('./map').then((m) => m.default).then((m) => m.Map);",
+    "export const open = () => import('./map').catch((m) => m.Map);",
+    "export const open = () => import('./other').then((m) => m.Map);",
+    "export const open = () => fetch('./map').then((m) => m.Map);",
+    "export const open = (Map) => import('./map').then((m) => m[Map]);",
+    "export const open = () => import('./map').then((m) => m.default);",
+    "export const open = () => import('./map').then(show);",
+    "vi.mock('./map', () => ({ Map: vi.fn() }));\nexport const open = () => import('./map').then((m) => m.Map());",
+  ]) assert.deepEqual(await use(code), [], code);
+});
+
+test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an annotation say the type of a value', async (t) => {
+  const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
+  const use = (body) => told(t, { 'shop/__init__.py': '', 'shop/order.py': order }, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/routes.py', `import typing\nfrom typing import Annotated, Literal, Optional, Tuple\n\nfrom .order import Order\n\n\n${body}\n`);
+  const one = (type) => use(`def pay(order: ${type}):\n    return order.total`);
+  const many = (type) => use(`def pay(orders: ${type}):\n    return [order.total for order in orders]`);
+  // As today.
+  for (const type of ['Order', '"Order"', 'Order | None', '"Order | None"', 'Optional[Order]']) assert.deepEqual(await one(type), ['Order.total'], type);
+  for (const type of ['list[Order]', 'list[Order] | None']) assert.deepEqual(await many(type), ['Order.total'], type);
+
+  for (const type of ['Annotated[Order, Depends(load)]', 'typing.Annotated[Order, Depends(load), "a, b"]', 'Annotated["Order", Depends(load)]', '"Annotated[Order, Depends(load)]"', 'Annotated[Order | None, Body(embed=True)]', 'Annotated[Optional[Order], Body()]', 'Optional["Order"]', 'Annotated[\n    Order,\n    Depends(load),\n]']) assert.deepEqual(await one(type), ['Order.total'], type);
+  for (const type of ['tuple[Order, ...]', 'Tuple[Order, ...]', 'tuple["Order", ...]', 'list["Order"]', 'Annotated[list[Order], Body()]']) assert.deepEqual(await many(type), ['Order.total'], type);
+  assert.deepEqual(await use('order: Annotated[Order, 1] = load()\nprint(order.total)'), ['Order.total'], 'a variable');
+
+  for (const type of ['Annotated[str, Order]', 'Annotated[dict[str, Order], 1]', 'Annotated[list[Order], 1]', 'tuple[Order, ...]', 'type[Order]', 'Literal["Order"]']) assert.deepEqual(await one(type), [], type);
+  for (const type of ['tuple[Order, str]', 'tuple[str, Order]', 'dict[str, Order]', 'Annotated[Order, 1]', 'list[tuple[Order, ...]]']) assert.deepEqual(await many(type), [], `${type}: its elements`);
+  assert.deepEqual(await use('def pay(order: Annotated[Order, 1]):\n    return order.note'), [], 'another field');
+});
+
+test('Rust: of two lines with a `*`, the one whose module has the name is told', async (t) => {
+  const stock = 'pub fn open(a: u32) {}\npub struct Level { pub on_hand: u32 }\n';
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod both;\npub mod cart;\npub mod far;\npub mod other;\npub mod stock;\n',
+    'src/both.rs': 'pub fn open(a: u32) {}\n',
+    'src/far.rs': 'pub use serde::*;\n',
+    'src/other.rs': 'pub fn close() {}\npub enum Kind { In, Out }\n',
+    'src/stock.rs': stock,
+  };
+  const use = (text, from = 'open', to = 'load', more = {}, here = {}) => {
+    const all = { ...files, ...here };
+    return told(t, all, { 'src/stock.rs': all['src/stock.rs'].replace(from, to), ...more }, 'src/cart.rs', text);
+  };
+  const open = 'fn f() { open(1); }\n';
+  // As today.
+  assert.deepEqual(await use(`use crate::stock::*;\n${open}`), ['open']);
+  for (const head of ['use crate::stock::*;\nuse crate::other::*;\n', 'use crate::other::*;\nuse crate::stock::*;\n']) {
+    assert.deepEqual(await use(head + open), ['open'], head);
+    assert.deepEqual(await use(`${head}fn f(level: &Level) -> u32 { level.on_hand }\n`, 'on_hand', 'count'), ['Level.on_hand'], head);
+  }
+  // Another one has it too, or may have it.
+  for (const line of ['use crate::both::*;', 'use crate::far::*;', 'use serde::*;', 'use crate::other::Kind::*;']) assert.deepEqual(await use(`use crate::stock::*;\n${line}\n${open}`), [], line);
+  assert.deepEqual(await use(`use crate::stock::*;\nuse crate::other::*;\n${open}`, 'open', 'load', { 'src/other.rs': 'pub fn open(a: u32) {}\n' }), [], 'he moved it there');
+  assert.deepEqual(await use(`use crate::stock::*;\nuse crate::other::*;\nfn open(a: u32) {}\n${open}`), [], 'its own');
+  const two = 'use crate::stock::*;\nuse crate::other::*;\n';
+  assert.deepEqual(await use(`${two}use crate::helpers::*;\n${open}`, 'open', 'load', {}, { 'src/helpers.rs': 'pub fn wait() {}\n' }), ['open'], 'three');
+  assert.deepEqual(await use(two + open, 'a: u32', 'a: u32, b: u32'), ['open without b'], 'asks for more');
+  assert.deepEqual(await use(two + open, 'a: u32', 'a: u32, b: u32', { 'src/other.rs': 'pub fn open(a: u32) {}\n' }), [], 'asks for more, and another one has it');
+  assert.deepEqual(await use(`${two}fn f() { Level::new(1); }\n`, 'new', 'make', {}, { 'src/stock.rs': `${stock}impl Level { pub fn new(a: u32) {} }\n` }), ['Level.new'], 'a function of a type');
+  assert.deepEqual(await use(two + open, 'open', 'load', { 'src/other.rs': 'pub use crate::stock::load as open;\n' }), [], 'he passes it on there');
+  assert.deepEqual(await use(two + open, 'open', 'load', {}, { 'src/other.rs': 'make! { open }\n' }), [], 'a macro may write it');
+  assert.deepEqual(await use(`use crate::stock::*;\nuse crate::gone::*;\n${open}`), [], 'a module that is not there');
+  assert.deepEqual(await use(`${two}fn f() { print!("{}", open); }\n`), [], 'given to a macro');
+});
+
+test('Python: an import in `with suppress(ImportError)` is no break, nor one that a test wants to fail', async (t) => {
+  const files = { 'shop/fast.py': 'def total():\n    return 1\n' };
+  const use = (code) => told(t, files, { 'shop/fast.py': 'def sum_up():\n    return 1\n' }, 'shop/cart.py', `${code}\n`);
+  const inside = (head) => `${head}\n    from .fast import total`;
+  for (const head of [
+    'with suppress(ImportError):',
+    'with contextlib.suppress(ImportError):',
+    'with contextlib.suppress(ImportError, AttributeError):',
+    'with suppress(\n    AttributeError,\n    ModuleNotFoundError,\n):',
+    'with suppress(Exception):',
+    'with pytest.raises(ImportError):',
+    'with pytest.raises(ImportError, match="total"):',
+    'with lock, suppress(ImportError):',
+    'with pytest.raises((ValueError, ImportError)) as error:',
+  ]) assert.deepEqual(await use(inside(head)), [], head);
+  assert.deepEqual(await use('class TestFast:\n    def test_gone(self):\n        with self.assertRaises(ImportError):\n            from .fast import total'), []);
+  assert.deepEqual(await use('with suppress(ImportError):\n    if fast:\n        from .fast import total'), []);
+  // A file that is gone is the same.
+  const modules = (code) => extract('shop/cart.py', `${code}\n`, 'imports').modules.map((item) => item.from);
+  assert.deepEqual(modules(`${inside('with suppress(ImportError):')}\nfrom .tax import rate`), ['./tax']);
+
+  for (const code of [
+    'from .fast import total',
+    inside('with suppress(ValueError):'),
+    inside('with suppress(ValueError):  # not an ImportError'),
+    inside('with open("ImportError.txt") as file:'),
+    inside('with pytest.raises(ValueError, match="ImportError"):'),
+    'with suppress(ImportError):\n    import fastjson\nfrom .fast import total',
+    'with suppress(ImportError):\n    import fastjson\n\ndef f():\n    from .fast import total',
+  ]) assert.deepEqual(await use(code), ['total'], code);
 });

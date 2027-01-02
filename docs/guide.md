@@ -45,6 +45,8 @@ Unless you ask for it, your files stay on your machine: no line of them is sent.
 - plans, task lists and your current prompt (as "what I am working on"), which you can [turn off](#settings);
 - decisions and notes.
 
+Of a file that you told git to leave alone (`git update-index --skip-worktree` or `--assume-unchanged`), nothing but its path leaves, and that only when a commit of your branch changed it.
+
 One setting, off by default, lets teammates' agents read your version of the files you have changed: [code sharing](#unmerged-code-on-request).
 
 #### How co-op knows what is related
@@ -65,7 +67,7 @@ Each message takes little of its context, the text its model reads: one line, or
 | Its plan names files others are changing or plan to change | one message as soon as the plan is written, with who and what |
 | It reads a file with someone's unmerged work | one line: "What you are reading may not include their work" |
 | It edits a declaration that someone online edited in the last 15 minutes | the edit is stopped once |
-| It edits code that uses, or is used by, declarations someone is changing | one line for all of those in one file, once |
+| It edits code that uses, or is used by, declarations someone is changing | one line for those it uses and one for those that use it, once, with who is changing them |
 | It edits another declaration of a file someone is changing, or a file with older unmerged work or that of someone offline, or one that someone plans to change | one line, once; after a read that named them, only what a trial merge says of the edit |
 | Its file stops merging with the version of a teammate who shares code, by its change or theirs | one line: how many conflicts and in which declarations; one more when it merges again |
 | Its edit leaves a file that git would not merge with [a branch that a teammate pushed](#when-a-pushed-branch-waits-for-its-review) and that is not on `main` yet | one line, once per session for each file: which branch, which lines, the command that shows its change, and the names of up to three more such branches |
@@ -157,7 +159,7 @@ Ask your agent for `coop status` and look at the `relay:` and `board:` lines. Af
 | `setting: NOT applied` | Something is written in a settings file and does not count. The line says what and why. co-op also tells you, once per session. |
 | `NOT connected to … yet` | It is still trying for the first time. Ask again after 15 seconds: then the line says why. |
 | `cannot reach it` | Is the relay's machine on and awake, and are you on its network or VPN? `nc -vz -w 5 <host> 7667` from your machine (on a Mac `-G 5`; on Windows, in PowerShell, `Test-NetConnection <host> -Port 7667`) tells whether the port answers. If not, run `node ~/.coop/coop-server.cjs install` there again, which starts the relay if it had stopped. Then open the port in the firewall there. |
-| `cannot reach it`, and the relay's address has changed | On its machine, run `install` again with `--address`, for the invites to come. The secrets stay good: each person replaces the address in their invite, the part before the `#`, and pastes the line again. A host name, or an IP address reserved for that machine in the router, does not change. |
+| `cannot reach it`, and the relay's address has changed | On its machine, run `install` again with `--address`, for the invites to come. The secrets stay good: each person replaces the address in their invite, the part before the `#`, and pastes the line again. To fill in **Relay address** is not enough: the address in the invite counts. Who no longer has the line asks for a new invite. A host name, or an IP address reserved for that machine in the router, does not change. |
 | `cannot reach it`, where programs go out through a proxy | Node.js has to be told to use the proxy: `NODE_USE_ENV_PROXY=1` and its address in `HTTPS_PROXY`, see [TLS](#through-a-proxy-on-the-way-out). Through a proxy, a certificate that is not trusted says `cannot reach it` too. |
 | `git names no origin and no commit here` | The repository has none yet, or git refuses to work in this folder. Run `git status` there: it says which, and mostly what to do. When the folder belongs to another user, as in a container, that is the `git config --global --add safe.directory …` that it prints. co-op connects by itself once git works. |
 | `its TLS certificate is not trusted on this machine` | Tell Node.js which certificates to trust: `NODE_EXTRA_CA_CERTS`, or `NODE_USE_SYSTEM_CA=1` when this machine already trusts it, see [TLS](#a-certificate-your-machines-do-not-trust). |
@@ -432,7 +434,7 @@ An agent other than Claude Code and Codex may have no invite or token in its own
 
 With a whole invite you set no address: the invite holds it. When you do set one, write it with its `ws://` or `wss://`: without it co-op does not connect, and says so.
 
-- **You reach the relay at another address**, for example through a tunnel. Give that one as the relay address, and only what follows the `#` as the invite. The secret of a whole invite goes to the address in it, also when another one is given in the settings or in `.coop.json`.
+- **You reach the relay at another address**, for example through a tunnel. Give that one as the relay address, and only what follows the `#` as the invite. The secret of a whole invite goes to the address in it, also when another one is given in the settings or in `.coop.json`. When your own settings give another one, `coop status` and the first message of a session name both, and say which one is used.
 - **You pasted an invite as the address.** It is refused: an address is shown and is not kept secret. `coop status` then says where it goes, without showing it.
 - **An invite is in a repository's `.coop.json`.** Everyone with the repository has seen it, so the person it was for has to be removed and invited again.
 
@@ -458,7 +460,7 @@ First come those who changed a file that this branch changed too and with whom n
 
 The same edit sent again passes, and the other side is told: by its own trial merge when this checkout shares its code and the two do not merge, else that the file may conflict. An edit moved to another declaration passes too, and nobody is told.
 
-- **The teammate shares their code.** co-op first makes a **trial merge**: it takes the file as it would be after the edit, merges it with their version, and writes nothing. It stops the edit only if that would add a merge conflict, and shows their lines.
+- **The teammate shares their code.** co-op first makes a **trial merge**: it takes the file as it would be after the edit, merges it with their version, and writes nothing. It stops the edit only if that would add a merge conflict, and shows their lines. When these are not the teammate's own but those of a newer `main` that this branch does not have, the stop says to merge `main` first instead, and to run `git fetch` before that when your clone does not have it either.
 - **Both rewrite the same lines**, so that no placement of the edit merges. The stop says to [build on their version](#building-on-a-teammates-unmerged-work) instead: `coop adopt --all` brings the files they changed into this checkout, merged with its own changes. It says this in full once per teammate, and not at all when a conflict of that file is marked as `main`'s: it cannot be taken then.
 - **Others are changing the same code.** The stop names them too. Where they share code, it says whether the edit fails to merge with theirs.
 - **A plan** is stopped once, when it is presented, if its overlaps could not be told as it was written.
@@ -506,7 +508,7 @@ It is told the files, what is wrong with each, and the way out. That is to run `
 
 - **Neither branch is built on the other.** Cases 3 and 4 count too, once the teammate has changed no file for a minute. Their agent may be done, and then only this one can still fix it. Until then, their agent is told.
 - **The teammate [deleted or moved a file](#a-teammate-deleted-or-moved-the-file-you-are-changing) that this agent changed.** This counts also when neither branch is built on the other, and then once per file. It counts as long as their work can be taken, finished or not, also if the agent was told before.
-- **It deleted a file they are changing.** The note that says so gives the same way out, whether its branch is built on theirs yet or not.
+- **It deleted a file they are changing.** The note that says so gives the same way out, whether its branch is built on theirs yet or not, unless it [leaves the file to the teammate](#you-deleted-or-moved-a-file-he-is-changing).
 - **Several teammates have a version of the same file that does not fit.** The way out is given for one of them, as a rule who changed it last, since the file can be [built on one of them](#building-on-several-teammates). One sentence names the others, at most four and how many more, once and without the command: the agent keeps what their versions use as well, or tells its user which branch has to follow. If the agent deleted the file, the way out is given for all: it can take what each of them changed. Nothing is said of others who deleted a file that the one named deleted too, or added the same test: what is left there is between their branches.
 - **The teammate it is built on added a test** that is not here and uses a declaration changed here. git merges the two, but the test can still fail. The agent is kept once per teammate, and told at most three of those files and three of the files each uses. The way out: run `coop adopt --all`, then run the tests and make both fit.
 
@@ -576,6 +578,7 @@ It gives only files it has changed against `main`, as they are on disk at that m
 - a binary file or one that is not UTF-8;
 - a symbolic link or anything behind a linked folder;
 - a file with merge conflicts not resolved yet;
+- a file that you [told git to leave alone](#what-leaves-your-machine);
 - a file [whose name says it holds secrets](#files-whose-name-says-they-hold-secrets);
 - a file [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form).
 
@@ -663,14 +666,15 @@ The files both sides changed are tried once more when an agent is about to finis
 - **A file [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form)**, as with Git LFS or git-crypt, is neither compared nor taken by `coop adopt`: it comes with `main`. An agent that changed it too is told so, once.
 - **A submodule** is a repository of its own, with its own board. An edit inside it is compared there, and `coop` commands about it are run in its folder. In the outer repository, two branches that move it to different commits are not compared.
 - **A lock file over 200 KB, or another one that agents on both sides edit** with their editing tool, is compared, and taken by `coop adopt`, when it is at most 8 MB (1 MB if it is not a lock file) and what changed in it fits in 200 KB compressed. In a lock file that is well over a thousand packages. After a restart of co-op's background process, such a file counts again from the next edit. Up to 32 MB of teammates' versions are compared at a time: a large file beyond that is said not to be compared, and is tried again later. One `coop adopt` takes up to 48 MB. `coop show` prints one declaration of such a file, or its `--diff`, never all of it.
-- **Both checkouts need a co-op that compares large files:** for a lock file any 2.0, for another file one later than 2.0.3. With an older one such a file is said not to be compared.
+- **Both checkouts need a co-op that compares large files:** for a lock file any 2.0, for another file one later than 2.0.3. The relay has to be 1.4 or later. With an older one such a file is said not to be compared.
 - **A binary lock file** (`bun.lockb`) that both sides changed is said to conflict. Whoever merges second takes `main`'s and installs again.
 
 **Line ends**
 
 - **A file checked out with CRLF** is given to teammates with LF when git stores it so.
 - **A new file that gets its line ends only from `.gitattributes`**, without `core.autocrlf`, is given as it is on disk.
-- **A branch changes the line ends of a whole file as git stores it**, from LF to CRLF or back. Trials compare the text without its line ends. So a trial can say that it merges where `git merge` conflicts.
+- **One of you has LF in a file that git stores with CRLF**, for example because an agent wrote the whole file anew. To git every line of it has changed, so it conflicts with any other change to the file. co-op says so, and whose line ends are the reason.
+- **Two cases are not seen**, and there a trial can say that it merges where `git merge` conflicts: a branch that commits CRLF into a file that git stores with LF, and a file that git stores with CRLF although `.gitattributes` has `text` or `eol` for it.
 
 **What is asked for, and how often**
 
@@ -723,7 +727,7 @@ co-op remembers the exact text it took. From then on:
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
 - **His agent is told, once,** that his branch is merged before yours, and once more if co-op's background process started again since. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
 - **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
-- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered: what you have from the first branch would go. `coop adopt --all` leaves the file out and says why, and refuses it if you name it. Take it again once that work is on `main` and you have restacked, or run `coop adopt --drop <file>` first if he gave it up, or if that branch was merged without it. The same work squashed whole onto a new branch is not other work, however much he reworked it before. Reworked, and then squashed only in part, changed on the way, or with a new file of his renamed, it looks like other work: keep what you took, and once it is on `main` run `coop restack --landed bob`. A lock file is left out with the manifest it belongs to. Once what you took is on the `main` that his new branch starts from, or he changes none of it there, that branch does not come before yours: neither agent is told so, and a conflict with it is one between two branches like any other. Your agent is still kept from finishing for it, and told to run `coop restack` first. `coop stack` names the branch of each file that came from another one than the one he is on. Both checkouts and the relay need 2.0 or later. With an older one the trial starts from the version you took, and may be wrong until he is back, and his new branch can still be said to come first.
+- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered: what you have from the first branch would go. `coop adopt --all` leaves the file out and says why, and refuses it if you name it. Take it again once that work is on `main` and you have restacked, or run `coop adopt --drop <file>` first if he gave it up, or if that branch was merged without it. The same work squashed whole onto a new branch is not other work, however much he reworked it before. Reworked, and then squashed only in part, changed on the way, or with a new file of his renamed, it looks like other work: keep what you took, and once it is on `main` run `coop restack --landed bob`. A lock file is left out with the manifest it belongs to. Once what you took is on the `main` that his new branch starts from, or he changes none of it there, that branch does not come before yours: neither agent is told so, and a conflict with it is one between two branches like any other. Your agent is still kept from finishing for it, and told to run `coop restack` first. `coop stack` names the branch of each file that came from another one than the one he is on. Both checkouts and the relay need 2.0 or later, and 2.0.4 or later when his new branch starts from a `main` that has what you took. With an older one the trial starts from the version you took, and may be wrong until he is back, and his new branch can still be said to come first.
 - **When you rename your branch** (`git branch -m`) or start a new one from it (`git checkout -b`), the dependency goes along, in the same worktree. So it does with a commit that you move to another branch (`git cherry-pick`, or a new branch and `git reset`), if nothing of it was left out on the way. A file of his that comes along without a commit does not bring it: it stayed on your disk at `git checkout`, or came from the stash or by `git checkout <branch> -- <file>`. On that branch it counts as your own change: run `coop adopt` there too. During a rebase the branch stays built on his work.
 - **When the branch goes on in another worktree** of your clone, or a new one starts there from it (`git worktree add -b`), co-op does not know there what you took. `coop restack` says that a plain `git merge` is what the branch needs, as far as that checkout knows, and git can then conflict over his lines: it names the files. So run `coop restack` in the worktree where you ran `coop adopt`, and keep that one until his work is on `main`. If it is gone, settle the conflict by hand: keep the lines of `main`, and make your change on them.
 - **When carol changes a file you built on**, your edits are tried as `coop restack` will merge them. Her version is compared starting from the version you took, not from `main`. Next to a line that bob changed, the two can give different answers.
@@ -962,7 +966,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 - Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`. Also a name used through its module: `api.load`, `api.Options` or `<api.Row />` after `import * as api from './api'`, `views.index` after `from . import views`.
 - In CommonJS the names in `const { load } = require('./api')`, and those read on the module: `require('./api').load`, or `api.load` after `const api = require('./api')`. co-op looks for them in `module.exports = { load }` and `exports.load = ...`. The export can also be a function with names added to it (`module.exports = read`, `module.exports.stream = ...`), if its file only calls that function otherwise.
-- The same names when they come through an index with `export * from './format'` or `from .format import *`. co-op then asks whether another file behind that index gives the name in the merge, his new ones included. It says nothing when it cannot read one of them: a package that is not in the repository, a file that uses `module.exports`.
+- The same names when they come through an index with `export * from './format'` or `from .format import *`, and in TypeScript and JavaScript those that such an index gives itself. co-op then asks whether another file behind that index gives the name in the merge, his new ones included. It says nothing when it cannot read one of them: a package that is not in the repository, a file that uses `module.exports`.
 - In TypeScript and JavaScript also `ui.Button`, where an index has `export * as ui from './ui'` and the file takes `ui` from that index.
 - A file they import that he deleted or moved, when nothing else is at that path after the merge.
 - An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
@@ -977,6 +981,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - The same where the value is a field of the class that the code is in (`this.cart.total()`): one with a type, one made in place (`cart = new Cart()`), or a parameter of its constructor (`constructor(private readonly cart: Cart)`).
 - The same fields where the file takes the value out of a typed object, as a component does with its props (`function Row({ doc }: { doc: DocumentItem })`), out of React state (`useState<DocumentItem>()`), or takes the field itself with a pattern (`const { kind } = doc`).
 - Members of an enum imported from such a file: `Status.Active`.
+- Keys of an object that such a file declares as a constant, with or without `as const` or `satisfies`: `ROUTES.cart` of `export const ROUTES = { home: '/', cart: '/cart' } as const`.
 - Members of a class imported from such a file: its fields, methods and getters on a value typed with it (`cart.total()` where `cart: Cart`) or made by it (`const cart = new Cart()`), and its static ones on the class itself (`Cart.of()`).
 - Fields given or left out by an object written by hand, when the file names its type and imports it from such a file. The type is on the variable (`const line: Line = { sku, total }`), on the parameter that the object is the default of, or is what the function returns.
 - The same for an object in an array or inside another object (`quote: { lines: [{ ... }] }`), as far as the declarations name the types.
@@ -984,10 +989,10 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **Python**
 
-- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `alias_generator`, or an `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` in a `for`, or a value made by it (`loan = Loan(...)`). Or they are given to it by name (`Loan(due=...)`).
+- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `alias_generator`, or an `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` or a `tuple[Loan, ...]` in a `for`, or a value made by it (`loan = Loan(...)`). A type inside `Annotated[Loan, ...]`, `Optional[Loan]` or quotes (`list["Loan"]`) is read as that type. Or they are given to it by name (`Loan(due=...)`).
 - Methods and attributes of an imported class that has no base class and no decorator: `loan.renew()`, and `loan.due` where a method of the class sets `self.due`. They are read on the same values as the fields above, or on the class itself (`Loan.parse(text)`).
 - Members and methods of an imported enum, read on the enum itself: `Status.ACTIVE`. Its only base is `Enum`, `IntEnum`, `StrEnum`, `Flag` or `IntFlag` of the standard library, alone or with `str` or `int` beside it.
-- The parameters a function now requires or no longer has, against what each call gives by position and by name.
+- The parameters a function now requires or no longer has, against what each call gives by position and by name. Of a class they are those of its own `__init__`: `Loan(book, days=3)`.
 
 **Go**
 
@@ -1001,11 +1006,12 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - A member used on the element of a list or array in `for (var line : order.lines())` or `foreach (var line in order.Lines)`, when the declaration gives its element type.
 - In C#, also what an initializer sets: `new Ledger { Name = "a" }`.
 - An `@Override` or `override` of a method that is gone.
+- In Java, a method that a class here has from the class it is made on, when it is called as `check(order)`, `this.check(order)` or `super.check(order)`, in the class that is made on it or in one made on that. co-op says nothing when the class writes an interface beside that one, when a class of the file has a method of that name, when a static import brings one, when two of the classes around the place have a base, or in `new Other() { ... }`.
 
 **Rust**
 
 - What a path names in another file: `use crate::store::open`, `store::open(1)`.
-- What `use crate::store::*` or `use super::*` brings, when the file has one such line and the name in no other way.
+- What `use crate::store::*` or `use super::*` brings, when the file has the name in no other way. With two or more such lines, exactly one of the modules has to have the name. co-op says nothing when one of them cannot be read to the end: another crate, the standard library, the variants of an enum, a module with a macro or with `pub use serde::*`.
 - The functions, variants and fields of its types: `Loan::new`, `Loan { due }`. Also `loan.due`, where a parameter, a variable or a field of `self` is declared `Loan`, `&Loan` or `Box<Loan>`.
 - Members of a name bound directly by `Some(x)` or `Ok(x)` in `if let`, `while let`, `let ... else` or `match`, where the type of the value can be followed and the constructor is not shadowed by another import.
 - A module that is deleted or moved takes its names with it.
@@ -1040,7 +1046,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that reaches the code through an inferred type (`const doc = load()`).
 - A name that an index passes on by name (`export { size } from './format'`), when he removed it from `format.ts` and left that line: his own branch does not build then.
 - A member of a class, except those of TypeScript and Python above.
-- A name that is gone from a teammate's file that has an `export *` or an `import *` itself, or in Python a `__getattr__` of the module: it may come from there. What is in a class, an enum or a type that the file itself declares is compared all the same.
+- A name that is gone from a teammate's Python file that has an `import *` itself, or a `__getattr__` of the module: it may come from there. What is in a class, an enum or a type that the file itself declares is compared all the same.
 
 **TypeScript and JavaScript**
 
@@ -1074,12 +1080,15 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
   - It is only declared (`declare class`), shares its name with an interface or a namespace, or its file gives it more from outside (`Object.assign(Cart.prototype, more)`).
 - A member of a class that became `private` or `protected`, and a parameter that a method now requires.
 - A member read on a field that the class has from its base class (`this.cart.total()`), on a value typed with type arguments (`box: Box<Item>`), or after a check that may say more of the value than its type (`cart instanceof Order`, `isOrder(cart)`).
-- A member of an enum that is only declared (`declare enum`), is written in two parts, shares its name with a namespace, or became something else, such as an object.
+- A member of an enum that is only declared (`declare enum`), is written in two parts, shares its name with a namespace, or became something else, such as a type or the result of a call.
+- A key of a constant object whose text does not tell every key it has: with a spread, a computed key, a type of its own (`const ROUTES: Routes = { ... }`, `as Routes`), made by a call, or that its file adds to (`ROUTES.cart = 1`, `Object.assign(ROUTES, more)`). Also the keys of an object inside it (`ROUTES.shop.cart`), `ROUTES['cart']`, and a key taken with a pattern (`const { cart } = ROUTES`).
 
 **Python**
 
-- A class with a base class, or whose attributes are made by code. The exceptions are an enum as described above, when it has no decorator and its file calls no `setattr()` on it, and a pydantic `BaseModel` as described above, when it has no decorator, aliases, `alias_generator`, or `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore`.
+- What a class has (its fields, methods and attributes) when it has a base class, or when they are made by code. The exceptions are an enum as described above, when it has no decorator and its file calls no `setattr()` on it, and a pydantic `BaseModel` as described above, when it has no decorator, aliases, `alias_generator`, or `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore`.
 - A function with a decorator, `*args` or `**kwargs`, and a call with `*` or `**`.
+- What a call of a class asks for, when the class or its `__init__` has a decorator (a dataclass has one), when it has a `__new__` or a metaclass other than `ABCMeta`, when it is an enum, or when it has its `__init__` from a base class.
+- A parameter that a method now requires.
 - A method or an attribute of a class, in these cases:
   - It is a method of a dataclass or of a pydantic model: of these only the fields are compared.
   - The class has a `__new__`, `__getattr__` or `__slots__`, an `if` or a loop in its body, or it or its file makes attributes by code (`setattr()`, `__dict__`).
@@ -1089,7 +1098,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that is assigned twice, unless it is gone altogether.
 - In a file with an `import *` or a `__getattr__` of the module: a class above the `import *`, every class when the file writes names by code (`globals()[name] = ...`, `setattr(sys.modules[__name__], ...)`), and a parameter that a function no longer has.
 - A field that a dataclass now requires, in a call that makes one without it.
-- A name or a file that is gone, when its import is in a `try` whose `except` catches `ImportError`.
+- A name or a file that is gone, when its import is in a `try` whose `except` catches `ImportError`, or in a `with` that has `suppress(ImportError)`, `pytest.raises(ImportError)` or `self.assertRaises(ImportError)`.
 
 **Go**
 
@@ -1114,7 +1123,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **Rust**
 
 - A macro, and what is written inside a macro's call.
-- A file that declares things by a macro, or passes on `other::*`.
+- A file that declares things by a macro. A wildcard import (`use other::*`) can still supply a name to its own module and its children; a public wildcard can also pass it to other modules. The comparison follows wildcards into repository modules when the file is known, but stays silent for unresolved paths, enum variants, cyclic re-exports and other crates it cannot read.
 - A member that another `impl`, a `Deref` or a trait may give (every function of `Iterator`, or of any trait from another crate).
 - A function of a type with a derive or an attribute that co-op does not know; and any member of a type whose attribute is not a derive (`#[bitflags]`), which a macro may write anew. The variants of an enum that has derives only are told: a derive writes functions of the type, and no variant.
 - The members of a type that has become an alias (`type Level = Stock<u32>`).
@@ -1153,6 +1162,8 @@ co-op never takes a deletion on its own: only `coop adopt` does, when you or you
 #### You deleted or moved a file he is changing
 
 If git carries his change over to where you moved the file, co-op says nothing of it. Otherwise your agent gets a note with the command to run: `coop adopt --all --from bob`. That note too says when git's answer is not known yet. The file stays deleted, and co-op records his version of it as what your branch is built on. So `coop restack` merges the deletion without a conflict once his branch is on `main`. What he changed in the file is yours to make where that code lives now: `coop show <file> --from bob --diff` shows it.
+
+While he is at work, his agent is told to build on yours at the same moment. So yours is told to go on, and gets the command at the end of its turn if the conflict is still there. This holds when he is the only one changing the file and no other file of yours conflicts with his.
 
 **Check that his changes were carried over.** Nothing can tell whether they were, and a clean merge without them would lose his work silently. So both commands say it:
 
@@ -1293,7 +1304,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 
 **TypeScript and JavaScript**
 
-- co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path, and the names in `import('./a').Row`, in `(await import('./a')).load()`, and, inside a function or block, in `const { load } = await import('./a')`.
+- co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path, and the names in `import('./a').Row`, in `(await import('./a')).load()`, in `import('./a').then((m) => m.Row)` (also `({ Row }) =>`, `async` and `function`), and, inside a function or block, in `const { load } = await import('./a')`.
 - It follows the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path or by the name of a package of the repository (`@repo/typescript-config/nextjs.json`), not of one in `node_modules`. A path there that starts with `${configDir}` begins at the folder of that nearest config. When it has neither, those of the first config beside it or in `.nuxt/` that it `references` (`./tsconfig.app.json`, `./.nuxt/tsconfig.app.json`).
 - After those, it looks for a package of the repository by its name (`@acme/ui`, from any `package.json` below the root). The import leads to the file its `exports`, `types` or `main` name. When that file is built and not in git, it leads to the package's `src/index` or `index`.
 - An import of `@acme/ui` leads nowhere when the nearest `package.json` that asks for it does so by a version or a tag (`^2.0.0`, `latest`) and is in no workspace with it, as in an example: the published version is installed there, and its code here is not looked at. Workspaces are read from `workspaces` in a `package.json` and `packages:` in a `pnpm-workspace.yaml`. Where co-op cannot read them, or the package is `private`, the import leads to the one here.
@@ -1360,6 +1371,7 @@ There is one card per file, one row per declaration, and an arrow for "uses". Yo
 
 "The same code" is what [a stop](#when-an-edit-is-stopped) goes by. It is the same declaration, a class and one of its members, or a whole file and anything in it. At least one of the two has to be changing it, not only planning to.
 
+- **Code added below a blank line** counts as next to the declaration under it, not to the one above. Git also conflicts there when the teammate deleted the one above, or added something at the same place. Without code sharing the edit may not be stopped for that.
 - **Many changes in one file.** The board names at most 24 declarations of a file. Past that a stop goes by the whole file.
 - **A change that is a commit both branches have**, such as one your branch was started from, is not an overlap. Nor is a commit you made in this clone, on your branch or on a lower one of its stack, and have since amended or rebased, when a teammate still has the old one.
 - **All overlaps count**, also when the picture has no room for everything. Past 100 the list says how many more there are.
@@ -1445,7 +1457,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 - **It crosses the network unencrypted**, unless the relay speaks [TLS](#tls).
 - **In `~/.coop/config.json`**, if you keep it there for an agent without plugin options, that file is yours to protect.
 - **In Claude Code**, `/plugin configure` stores it as a secret.
-- **In a prompt, a plan or a task list:** an invite there reaches the board without its secret. It has still gone to the model.
+- **In a prompt, a plan, a task list, a note or a decision:** an invite there reaches the board without its secret. It has still gone to the model. A secret without the address in front of it is known as one only right after `COOP_TOKEN` or `team_token`.
 - **On the relay's machine** the database is readable by its owner only. Whoever can write to it decides who gets in.
 
 #### What the relay sees
@@ -1486,9 +1498,9 @@ It never writes:
 
 - a hidden file or directory (`.github/`, `.claude/`, `.gitignore`);
 - one that an agent co-op supports reads by its name as instructions or settings, in capitals or not: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.local.md`, `AGENTS.override.md`, `AGENT.md`, `GEMINI.md`, `REVIEW.md`, `opencode.json`, `opencode.jsonc`, `_agents/`, `_agent/`;
-- a file whose name says it holds secrets, or that git ignores here;
+- a file whose name says it holds secrets, that git ignores here, or that you [told git to leave alone](#what-leaves-your-machine);
 - a name that Windows reads as another one (`GIT~1`, one with `:`, one that ends with a dot or a space);
-- a path that leaves the repository through a link, or that is in a submodule.
+- a path that leaves the repository through a link, or that is in a submodule, or in another repository or worktree inside the checkout.
 
 #### Text from teammates in your agent's context
 
@@ -1519,6 +1531,7 @@ These are in the checkout's git directory (`.git/coop/`; for a git worktree, `.g
 - Its log, with the names of teammates who were given code.
 - The current prompt of each session, your plan and the task lists of the last 50 sessions, so that they survive a restart of the daemon within 24 hours. A task list is kept when its session ends, for when it is resumed. Only while you share them.
 - Of up to 200 conflicts that your agents were told of: the file's path, whose checkout, both branches, how many places and a hash of your file, so that their end is still told after such a restart. Not what is in the file.
+- The ids of the last 200 notes that your agents read: the relay may not know yet that they were, and would send them again as new. Not what is in them.
 - The checkout's id, by which the relay knows it, and the folder all this belongs to: a copy of the checkout must not take them for its own.
 - For a branch built on a teammate's work or built on by one, the versions that were shared, the lines in them that you had written too, and your own text of such a file when git put `main`'s in its place (`stack.json`, `snapshots/`), and the lists of files that git makes for co-op's own commits (`base.index`, `restack.index`).
 
@@ -1532,7 +1545,7 @@ co-op has no server of its own. The relay is a program on a machine of yours, an
 | --- | --- | --- | --- |
 | **Who may use the relay** ([how](#inviting-and-removing-people)): name, repositories, a hash of the secret, when the access was made and last used | the relay's database | as long as the database | `coop-server remove` ends an access; its row stays |
 | **What a checkout is changing** ([in full](#what-the-relay-sees)): the person's name, the branch, file paths, names of declarations, ids of commits | the relay's database, and the memory of co-op's background process at each teammate on that repository's board | while the checkout is connected, and 12 hours after (`--offline-ttl-hours`) | no switch: it is what the board is for |
-| **The current prompt**, at most 200 characters of it | the same | until the next one, or as above | `"share_prompt": false` in `~/.coop/config.json` ([Settings](#settings)) |
+| **The current prompt**, at most 200 characters of it; with more sessions open in the checkout, of up to three of them together | the same | until the next one, or as above | `"share_prompt": false` in `~/.coop/config.json` ([Settings](#settings)) |
 | **Plans and task lists**, and a short hash of the id of the session that made the plan | the same | until the next one, or as above | `"share_plan": false` in the same file |
 | **Notes** between checkouts | the same | 7 days | no switch: they exist only when an agent or a person runs `coop msg send` |
 | **[Decisions](#decisions)** | the same | 180 days, and at most 2,000 for a repository | `coop decisions forget <id>` |
@@ -1780,7 +1793,9 @@ docker compose -f deploy/compose.yml exec relay rm /data/copy.db
 
 Stop the relay and put the copy in place of the database, without the `-wal` and `-shm` files that may be next to it. Then start the relay again.
 
-**On a new machine**, [install the relay](#the-relay-once-per-team) there first, without inviting anyone, and give the old one's options again: they are not in the copy. If its address is another one, each person replaces the part before the `#` in their invite. The secrets stay good. Then `uninstall` on the old machine.
+**On a new machine**, `uninstall` the relay on the old one first: that stops it and leaves the database. Make the copy after that. Then [install the relay](#the-relay-once-per-team) on the new machine, without inviting anyone, and give the old one's options again: they are not in the copy. If its address is another one, each person replaces the part before the `#` in their invite. The secrets stay good.
+
+**Do not let both run.** Those who still have the old address would work on there without the others, and co-op cannot tell them: to each side the others look offline. What they write there, such as notes and decisions, is not in the copy. Once the old relay is stopped, they hear that it cannot be reached.
 
 **An old copy brings back the people you removed since**: their secret opens the relay again. So look at what `people` lists before you run the last command, which starts the relay. `remove` them again: that works on a relay that is stopped too.
 
@@ -1835,7 +1850,7 @@ node packages/server/dist/coop-server.cjs --host 0.0.0.0 \
   --tls-key /etc/letsencrypt/live/relay.example.com/privkey.pem
 ```
 
-- **The two files** are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
+- **The two files** are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). Of the files of Let's Encrypt, these are `fullchain.pem` and `privkey.pem`. `cert.pem` has the certificate without the one that signed it: a browser mostly opens such a relay, and co-op cannot. The relay starts with it all the same, and its log and `install` say so. The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
 - **Each plugin's address** then starts with `wss://` and names a host the certificate is for: `wss://relay.example.com:7667`.
 - **The relay is [a service](#the-relay-as-a-service).** Give `install` the same two options, and `--address`. On Windows they go into the `$options` of [the task](#on-each-system).
 - **In PowerShell**, write the command on one line, without the `\`.

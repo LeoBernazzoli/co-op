@@ -257,7 +257,7 @@ test('a folder can have a # in its name', async (t) => {
   // And an agent of ben's that edits what uses it is told of both.
   await ben.hook('SessionStart');
   const told = (await ben.hook('PreToolUse', { tool: 'Edit', file: 'C#/Order.cs', toolInput: { old_string: 'Price.Of(n)', new_string: 'Price.Of(n + 1)' } })).stdout;
-  assert.match(told, /uses `Price\.Of` in C#\/Price\.cs, which ann/);
+  assert.match(told, /uses `Price\.Of` in C#\/Price\.cs \(ann\), which/);
   assert.match(told, /decision about `Price\.Of` in C#\/Price\.cs, which `Order\.Total` uses/);
   // A plan that names the declaration is a plan to change that file.
   await ben.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: 'Round `Price.Of` down.' } });
