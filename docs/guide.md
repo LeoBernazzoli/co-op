@@ -74,7 +74,10 @@ Each message takes little of its context, the text its model reads: one line, or
 | It writes or edits code that needs a name which a teammate who shares code has removed | which names, and the way out |
 | It reads or edits a file with a [decision](#decisions), or edits code one step away from it in the graph | the decision, with who recorded it and when, once per session |
 | A teammate's note arrives | the note, quoted, with who sent it |
+| Its context is compacted | one short text, only if something it was told still stands: the files that do not merge, those it was stopped at and went on, and whose work its branch is built on |
 | It is about to end its turn, and since its last tool call one of these came up: a change of its own stopped merging with a sharing teammate's version; a note arrived; a teammate who shares no code went ahead with an overlapping edit | it is kept from finishing once and told; then it may finish |
+
+After a `/rewind` in Claude Code co-op does not know that the agent has lost what it was told, and does not say it again: ask it for `coop who`, which says who changes what, and `coop merge-check`, which says what does not merge.
 
 That is enough to start with. For the rarer cases, see [What an agent is told, in detail](#what-an-agent-is-told-in-detail).
 
