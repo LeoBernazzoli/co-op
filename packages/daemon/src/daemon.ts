@@ -36,7 +36,7 @@ import {
   type Presence,
   type ServerMessage,
 } from '@coop/protocol';
-import { ping, proofOf, readState, startingPid, type Origin } from './client.ts';
+import { isAlive, ping, proofOf, readState, startingPid, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
 import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap, type ImportInfo } from '@coop/graph/model';
 import { besideScript, byNamespace, holdsModule, movesFreely, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
@@ -714,14 +714,6 @@ function readBody(req: IncomingMessage): Promise<string> {
  * ends). Those are not the user's words and must not be shared as their task.
  */
 export const isSystemPrompt = (prompt: string): boolean => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
-
-function isAlive(pid: number | undefined): boolean {
-  try {
-    return pid !== undefined && process.kill(pid, 0);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
 
 export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   makeStateDir(repo);
