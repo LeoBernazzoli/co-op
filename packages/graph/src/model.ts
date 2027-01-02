@@ -41,7 +41,7 @@ export interface Use {
   /** C#: its first name may also be a property from a base: `typeImports` tells. */
   bare?: true;
   heir?: Heir;
-  /** Java: the types of `import static shop.Tools.*`: a method written alone may be one of theirs. */
+  /** Java: the interfaces beside the base it is asked of, and for a method written alone the types of `import static shop.Tools.*`: it may be one of theirs. */
   beside?: string[];
 }
 

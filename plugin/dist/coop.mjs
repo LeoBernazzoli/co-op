@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+4b7cdbeac2" : "dev";
+var BUILD = true ? "2.0.9+a9c59a1b1b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2597,6 +2597,7 @@ function loadAliases(root, files = [], theirs = []) {
 }
 var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
 var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
+var isType = (symbol) => /^(class|interface|enum|type)$/.test(symbol.kind);
 var GIVEN = {
   "java.lang.Object": "equals hashCode toString getClass notify notifyAll wait",
   "java.lang.Enum": "name ordinal compareTo getDeclaringClass describeConstable values valueOf",
@@ -2794,14 +2795,18 @@ var LocalGraph = class _LocalGraph {
     const result = /* @__PURE__ */ new Map();
     const info = this.inspect(path, text2, "imports");
     const before = [...also].filter((file) => file !== path && posix2.extname(file) === posix2.extname(path));
-    const above = new Set(Object.entries(info?.bases ?? {}).flatMap(([own, bases2]) => bases2.includes("?") ? [own, ...bases2] : bases2));
+    const above = new Set(Object.entries(info?.bases ?? {}).flatMap(([own2, bases2]) => bases2.includes("?") ? [own2, ...bases2] : bases2));
     const bases = [...above].map((type) => ({ type, files: this.graph.declarers(path, rootSymbol(type), info) }));
     const inherited = /* @__PURE__ */ new Map();
     const lent = (name) => {
       if (!inherited.has(name)) inherited.set(name, bases.flatMap(({ type, files }) => this.follow(files, type, [name]) ?? []).flatMap((at) => this.graph.symbol(nodeId(at.path, at.name)) ?? []));
       return inherited.get(name);
     };
-    for (const { name, calls, bare, heir, steps, beside } of info?.uses ?? []) {
+    const own = new Set(info?.symbols.filter(isType).map((symbol) => symbol.name.split(".").at(-1)));
+    const others = (types) => types.map((type) => own.has(rootSymbol(type)) || lent(rootSymbol(type)).some(isType) ? "?" : type);
+    for (const { name, calls, bare, steps, ...use } of info?.uses ?? []) {
+      const heir = use.heir && path.endsWith(".java") ? { ...use.heir, bases: others(use.heir.bases) } : use.heir;
+      const beside = use.beside && others(use.beside);
       const [first = "", ...rest] = name.split(".");
       const imported = [info.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join(".");
       const root = rootSymbol(imported);
@@ -2809,12 +2814,12 @@ var LocalGraph = class _LocalGraph {
       const files = this.graph.declarers(path, root, info).filter((file) => file !== path && !this.graph.file(file)?.broken);
       const declared = (symbol) => files.flatMap((file) => this.graph.symbol(nodeId(file, symbol)) ?? []);
       if (bare && !declared(root).some((symbol) => symbol.kind === "enum")) {
-        const members = rest.length ? [name] : info.uses.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
+        const members = rest.length ? [name] : info.uses.filter((use2) => use2.bare && use2.name.startsWith(`${first}.`)).map((use2) => use2.name);
         if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
         if (lent(first).length) continue;
       }
       const isImported = info.imports.some((item) => item.local === first || rootSymbol(item.imported) === first);
-      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && /^(class|interface|enum|type)$/.test(symbol.kind))) continue;
+      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && isType(symbol))) continue;
       const dot = imported.lastIndexOf(".");
       const isMember = steps || dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split(".").at(-1) !== imported.slice(dot + 1);
       if (isMember) {
@@ -2835,7 +2840,7 @@ var LocalGraph = class _LocalGraph {
   follow(files, name, steps) {
     const via = [];
     const rust = files[0]?.endsWith(".rs") === true;
-    const isType = (symbol) => /^(class|interface|enum)$/.test(symbol?.kind ?? "");
+    const isType2 = (symbol) => /^(class|interface|enum)$/.test(symbol?.kind ?? "");
     const member = (at2, step, seen = /* @__PURE__ */ new Set()) => {
       const [last2, isCall] = [step.replace("()", ""), step.endsWith("()")];
       for (const path2 of at2.files) {
@@ -2874,7 +2879,7 @@ var LocalGraph = class _LocalGraph {
         const origin = source ? this.graph.origin(source, item.imported) : null;
         return origin?.symbol ? { files: [origin.path], type: origin.symbol } : null;
       }
-      for (let around = owner2; around; around = around.slice(0, Math.max(0, around.lastIndexOf(".")))) if (isType(this.graph.symbol(nodeId(path2, `${around}.${bare}`)))) return { files: [path2], type: `${around}.${bare}` };
+      for (let around = owner2; around; around = around.slice(0, Math.max(0, around.lastIndexOf(".")))) if (isType2(this.graph.symbol(nodeId(path2, `${around}.${bare}`)))) return { files: [path2], type: `${around}.${bare}` };
       const files2 = this.graph.declarers(path2, rootSymbol(bare));
       return files2.length ? { files: files2, type: bare } : null;
     };
@@ -2890,7 +2895,7 @@ var LocalGraph = class _LocalGraph {
       else {
         const found2 = !at ? null : step === "()" ? member({ files, type: "" }, `${name}()`) : member(at, step);
         const first = found2?.symbols[0];
-        if (found2 && first && isType(first)) {
+        if (found2 && first && isType2(first)) {
           at = { files: [found2.path], type: first.name };
           continue;
         }
@@ -3105,10 +3110,27 @@ var LocalGraph = class _LocalGraph {
       return found.filter((one) => declares(one, type));
     };
     const isInterface = (one, type) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "interface");
-    const inherits = (one, type, lent = java || isInterface(one, type), depth = 0) => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
-    const lends = (base, member, lent, depth = 0) => {
-      const from = depth < 8 && !declares(info, base) ? versions(base) : [];
-      if (from.length) return from.some((other) => (lent || !isInterface(other, base)) && declares(other, `${base}.${member}`) || (other.bases?.[base] ?? []).some((next) => lends(next, member, lent, depth + 1)));
+    const meant = (type, from, owner2) => {
+      const [, space, short = type] = /^((?:[^\p{Lu}.][^.]*\.)+)(.+)$/u.exec(type) ?? [];
+      const root = rootSymbol(short);
+      const up = (name3) => name3.slice(0, Math.max(0, name3.lastIndexOf(".")));
+      for (let around = space ? "" : up(owner2); around; around = up(around)) {
+        if (from.symbols.some((symbol) => symbol.name === `${around}.${root}` && isType(symbol))) return [[from], `${around}.${short}`];
+        const found = this.follow(this.graph.named(source, rootSymbol(owner2)).filter((file) => versionsOf(file).includes(from)), around, [root]);
+        if (found && isType(this.graph.symbol(nodeId(found.path, found.name)))) return [[], type];
+      }
+      const item = space ? { from: space.slice(0, -1), imported: root } : from.imports.find((one) => one.local === root);
+      const name2 = (item?.imported ?? root) + short.slice(root.length);
+      for (const place of item ? [item.from] : [...from.sees ?? [], "java.lang"]) {
+        const all = versions(name2).filter((one) => declares(one, name2, /* @__PURE__ */ new Set([place])));
+        if (all.length || declares(info, name2, /* @__PURE__ */ new Set([place]))) return [all, name2];
+      }
+      return [[], name2];
+    };
+    const inherits = (one, type, lent = java || isInterface(one, type), depth = 0) => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth, one, type));
+    const lends = (base, member, lent, depth = 0, from, owner2 = "") => {
+      const [all, type] = depth < 8 ? java && from ? meant(base, from, owner2) : [declares(info, base) ? [] : versions(base), base] : [[], base];
+      if (all.length) return all.some((other) => (lent || !isInterface(other, type)) && declares(other, `${type}.${member}`) || (other.bases?.[type] ?? []).some((next) => lends(next, member, lent, depth + 1, other, type)));
       if (Object.hasOwn(GIVEN, base)) return GIVEN[base].split(" ").includes(member);
       return lent || ENUMERABLE.test(base) || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(base);
     };
@@ -3119,13 +3141,13 @@ var LocalGraph = class _LocalGraph {
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
     const heirs = uses.flatMap((item) => item.calls ? [] : item.heir ?? []);
     if (asks?.has(name) && heirs.length) {
-      const parts = asks.get(name).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ""), java))));
+      const parts = asks.get(name).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ""), java, 0, info))));
       asks.set(name, parts);
       return parts.length > 0;
     }
     if (others.flatMap(versionsOf).some((one) => one?.extensions?.includes(last))) return false;
     if (!owner) return true;
-    if (uses.every((item) => [...item.through ? [item.through] : [], ...item.heir?.bases ?? [], ...item.beside ?? []].some((base) => lends(base, last, java)))) return false;
+    if (uses.every((item) => item.through && lends(item.through, last, java) || [...item.heir?.bases ?? [], ...item.beside ?? []].some((base) => lends(base, last, java, 0, info)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
     if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(splitNodeId(id).path)?.extensions?.includes(last))) return false;
     const bare = uses.some((item) => item.calls?.includes(0));
@@ -8451,7 +8473,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const theirs = new Map(tree);
     const lost = missing.map((name) => name.replace(/\(.*/s, ""));
     const hit = uses.filter((item) => lost.includes(item.imported) || gained.has(item.imported));
-    const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...item.heir?.bases ?? [], ...item.through ? [item.through] : []]).map(rootSymbol));
+    const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...item.heir?.bases ?? [], ...item.through ? [item.through] : [], ...(item.beside ?? []).map((type) => type.replace(/^([^\p{Lu}.][^.]*\.)+/u, ""))]).map(rootSymbol));
     const lastOf = (name) => name.slice(name.lastIndexOf(".") + 1);
     const hidden2 = /\.(cs|rs)$/.test(source) && missing.some((name) => name.includes("."));
     const lasts = /* @__PURE__ */ new Set([...hit.map((item) => lastOf(item.imported)), ...[...gained.values()].flat().map((part) => part.replace(/\(.*/s, ""))]);

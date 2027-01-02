@@ -1785,6 +1785,44 @@ test('Java: a method is not one of the base class when the place, the language o
   assert.deepEqual(await told(t, heirs, change('gone(int a)'), 'shop/Root.java', root), []);
 });
 
+test('Java: of two types of one name, the one that the file means says what a class has from elsewhere', async (t) => {
+  const java = (path, code, imports = '') => [`${path}.java`, `package ${path.slice(0, path.indexOf('/'))};\n${imports}${code}\n`];
+  const check = '{ public void check(int a) { } }';
+  const files = Object.fromEntries([
+    java('shop/Base', `public class Base extends Root ${check}`),
+    java('shop/Far', `public class Far extends Root ${check}`, 'import far.Root;\n'),
+    java('shop/Hall', `public class Hall extends Up { public static class Base extends Line ${check} }`),
+    java('shop/Twin', `public class Twin extends Root { public static class Base extends Root ${check} }`),
+    java('shop/Up', `public class Up { public static class Line ${check} public interface Plan { void check(int a); } }`),
+    java('shop/Asks', 'public interface Asks { }'),
+    ...['Root', 'Line', 'Mid'].map((name) => java(`shop/${name}`, `public class ${name} { public ${name}() { } }`)),
+    ...['Checks', 'Plan'].map((name) => java(`shop/${name}`, `public interface ${name} { }`)),
+    java('far/Root', `public class Root ${check}`),
+    java('far/Mid', 'public class Mid { public void send() { } }'),
+    java('far/Checks', 'public interface Checks { default void check(int a) { } }'),
+  ]);
+  const use = (code, imports = '', of = 'Base', more = {}) => told(t, files, { [`shop/${of}.java`]: files[`shop/${of}.java`].replace('check', 'gone').replace('Asks { }', 'Asks { void send(); }'), ...more }, 'shop/Report.java', `package shop;\n${imports}${code}\n`);
+  const calls = (head, call = 'check(1)') => `class Report extends ${head} { void f() { ${call}; } }`;
+
+  for (const head of ['Base', 'Base implements Checks', 'Base implements Checks, Runnable', 'Base implements shop.Checks']) assert.deepEqual(await use(calls(head)), ['Base.check'], head);
+  assert.deepEqual(await use(calls('Base implements Checks', 'super.check(1)'), 'import far.Checks;\n'), ['Base.check'], 'super is the base alone');
+  // It may come from the one that is meant, or from one that is not here.
+  for (const imports of ['import far.Checks;\n', 'import lib.Checks;\n']) assert.deepEqual(await use(calls('Base implements Checks'), imports), [], imports);
+  for (const name of ['far.Checks', 'lib.Checks', 'Comparator<String>']) assert.deepEqual(await use(calls(`Base implements ${name}`)), [], name);
+  assert.deepEqual(await use(calls('Far'), '', 'Far'), [], 'the base of the base, by its import');
+  assert.deepEqual(await use(calls('Hall.Base'), '', 'Hall'), [], 'a type that the outer class has from its base');
+  assert.deepEqual(await use(calls('Twin.Base'), '', 'Twin'), ['Twin.Base.check'], 'a constructor is not such a type');
+  assert.deepEqual(await use(calls('Base implements Checks'), '', 'Base', { 'shop/Checks.java': files['far/Checks.java'].replace('far', 'shop') }), [], 'it is in the interface by now');
+
+  // What `@Override` is for, and what an interface asks.
+  const over = (head, before = '') => `class Report${head} { ${before}static class In extends Base implements Plan { @Override public void check(int a) { } } }`;
+  assert.deepEqual(await use(over('')), ['Base.check']);
+  assert.deepEqual(await use(over('', 'interface Plan { void check(int a); } ')), [], 'an interface of the file');
+  assert.deepEqual(await use(over(' extends Up')), [], 'one that the outer class has from its base');
+  assert.deepEqual(await use('class Report extends Mid implements Asks { }', '', 'Asks'), ['Asks without send()']);
+  assert.deepEqual(await use('class Report extends Mid implements Asks { }', 'import far.Mid;\n', 'Asks'), [], 'the base has it');
+});
+
 test('C#: the statements of a file without a class are read as a method, apart from the types below them (#897)', async (t) => {
   const files = { 'Ledger.cs': 'namespace Shop;\n\npublic class Ledger\n{\n    public int Count() => 1;\n}\n', 'Other.cs': 'namespace Shop;\n\npublic class Other\n{\n    public int Count() => 1;\n}\n' };
   const his = { 'Ledger.cs': files['Ledger.cs'].replace('Count', 'Total') };

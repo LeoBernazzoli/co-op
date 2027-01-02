@@ -299,8 +299,9 @@ interface Scope {
   fields: Names;
   /** It has members that are not written here. */
   open: boolean;
-  /** Java: the class it is made on, when that is the only type it writes beside it. */
+  /** Java: the class it is made on, and the interfaces it writes beside that. */
   above?: string;
+  beside?: string[];
 }
 
 /**
@@ -320,7 +321,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   /** How many are around the place of what has methods that no one writes here: the body of a class without a name (`new Other() { ... }`), an enum (`name()`). */
   let untold = 0;
   /** Java: the types of `import static shop.Tools.*`. */
-  const starred = java ? named(root).flatMap((child) => (child.type === 'import_declaration' && /\bstatic\b.*\*/s.test(child.text) ? splitType(plain(named(child)[0]?.text ?? ''))[1] : [])) : [];
+  const starred = java ? named(root).flatMap((child) => (child.type === 'import_declaration' && /\bstatic\b.*\*/s.test(child.text) ? plain(named(child)[0]?.text ?? '') : [])) : [];
 
   const use = (path: string, calls?: number, bare?: true, beside: string[] = []): void => {
     const [name = '', ...steps] = path.split(' ');
@@ -470,8 +471,8 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   /**
    * Java: `check(order)`, `this.check(order)` and `super.check(order)` on a class of this file, which has it from the one
    * it is made on. Told only when that is the one place it can come from: one of the classes around the place has one
-   * base and no interface beside it, none of them writes a method of that name, and no static import names one. Whether
-   * `import static shop.Tools.*` brings one, `typeSettled` tells.
+   * base, none of them writes a method of that name, and no static import names one. Whether an interface beside the base
+   * or `import static shop.Tools.*` brings one, `typeSettled` tells.
    */
   const fromAbove = (name: string, aside: 'this' | 'super' | '', calls?: number): void => {
     if (untold || FOR_HEIRS.test(name)) return;
@@ -482,7 +483,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     // What may be another one of that name: a static import, a method written around the place, a part of a record.
     if (!aside && info.imports.some((item) => item.local === name)) return;
     if (aside !== 'super' && scopes.some(({ fields }) => fields.has(`${name}()`) || fields.has(name))) return;
-    use(`${above}.${name}`, calls, undefined, aside ? [] : starred);
+    use(`${above}.${name}`, calls, undefined, aside === 'super' ? [] : [...(open[0]?.beside ?? []), ...(aside ? [] : starred)]);
   };
 
   const visit = (node: Node, parent: Node): void => {
@@ -579,9 +580,9 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     }
     // What a class has from a C# interface is not used through the class.
     const bases = basesOf(node, java).filter((name) => java || node.type === 'interface_declaration' || !/(^|\.)I\p{Lu}/u.test(name));
-    // Java: the one class it is made on, when it writes no interface beside it: `check(1)` there leads to it.
-    const above = java && node.type === 'class_declaration' && node.childForFieldName('superclass') && bases.length === 1 && /^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(bases[0] as string) ? bases[0] : undefined;
-    scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)), ...(above && { above }) }, ...scopes];
+    // Java: the class it is made on, which comes first: `check(1)` there leads to it.
+    const above = java && node.type === 'class_declaration' && node.childForFieldName('superclass') && /^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(bases[0] as string) ? bases[0] : undefined;
+    scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)), ...(above && { above, beside: bases.slice(1) }) }, ...scopes];
     for (const child of named(node)) if (child.id !== body?.id) visit(child, node);
     for (const item of parts(body)) {
       locals = new Map();
