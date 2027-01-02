@@ -1416,7 +1416,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (head !== graphHead || Date.now() - graphSyncedAt > GRAPH_SYNC_MS) {
           graphHead = head;
           graphSyncedAt = Date.now();
-          await code.sync();
+          await code.sync(untracked);
         }
         const graph = code;
         const loose = new Set(untracked);
