@@ -4406,6 +4406,17 @@ function importedFields(root, imports) {
   const returns = [];
   const unsure = /* @__PURE__ */ new Set();
   const stars = /* @__PURE__ */ new Set();
+  const modules = [];
+  const moduleOf = (from) => {
+    const local = `import ${from}`;
+    let item = byName.get(local);
+    if (!item) {
+      item = { local, imported: "*", from };
+      byName.set(local, item);
+      modules.push(item);
+    }
+    return item;
+  };
   const without = /* @__PURE__ */ new Set();
   let maybe = 0;
   let filled = false;
@@ -4533,6 +4544,15 @@ function importedFields(root, imports) {
           } else if (slots.includes(0)) elements.set(arrow.id, element);
         }
       }
+      const then = (args2?.namedChildren ?? []).find((child) => child && child.type !== "comment");
+      const from = method === "then" ? literalImport(callee?.childForFieldName("object")) : null;
+      if (from && /^(arrow_function|function_expression)$/.test(then?.type ?? "")) {
+        const whole = moduleOf(from);
+        const parameter = then.childForFieldName("parameter");
+        const first = then.childForFieldName("parameters")?.namedChildren.find((child) => child && child.type !== "comment");
+        if (parameter) elements.set(then.id, { item: whole, array: false });
+        else if (first) elements.set(first.id, { item: whole, array: false });
+      }
       const known2 = args2?.namedChildren.filter(valueOf);
       const check = (callee?.childForFieldName("property") ?? callee)?.text ?? "";
       if (known2?.length && check !== "isArray" && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known2.forEach(narrow);
@@ -4570,9 +4590,9 @@ function importedFields(root, imports) {
   }
   for (const { local } of stars) if (bound.has(local)) unsure.add(local);
   const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
-  for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), item.spared = item.members;
-  for (const { local, from, fields } of imports.filter((item) => item.imported === "*" && !unsure.has(item.local))) {
-    for (const name2 of new Set(fields)) if (!unsure.has(`${local}.${name2}`)) imports.push({ local, imported: name2, from });
+  for (const item of supplied.size ? [...imports, ...modules] : []) if (supplied.has(item.from)) unsure.add(item.local), item.spared = item.members;
+  for (const { local, from, fields } of [...imports, ...modules].filter((item) => item.imported === "*" && !unsure.has(item.local))) {
+    for (const name2 of new Set(fields)) if (!unsure.has(`${local}.${name2}`)) imports.push({ local: local.includes(" ") ? `import ${from} ${name2}` : local, imported: name2, from });
   }
   return direct;
 }
@@ -4597,6 +4617,13 @@ function inType(node) {
   return false;
 }
 var isChained = (node) => node.children.some((child) => child?.type === "?." || child?.type === "optional_chain");
+function literalImport(node) {
+  if (node?.type !== "call_expression" || node.childForFieldName("function")?.type !== "import") return null;
+  const parts2 = (node.childForFieldName("arguments")?.namedChildren ?? []).filter((child) => child && child.type !== "comment");
+  const [argument, more] = parts2;
+  if (argument?.type !== "string" || more) return null;
+  return (argument.namedChildren.find((child) => child?.type === "string_fragment")?.text ?? argument.text.slice(1, -1)) || null;
+}
 var SPARES = /* @__PURE__ */ new Set(["call_expression", "member_expression", "subscript_expression", "binary_expression", "ternary_expression", "unary_expression", "parenthesized_expression", "assignment_expression"]);
 var decides = (node) => {
   const up = node.parent;
@@ -4760,6 +4787,27 @@ function pythonConstructor(definition) {
 }
 var PYTHON_SCOPES = /* @__PURE__ */ new Set(["function_definition", "class_definition", "lambda", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"]);
 var PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|Sequence|Iterable|Iterator|Collection)$/;
+var PYTHON_TUPLES = /^(?:(?:typing|builtins)\.)?(tuple|Tuple)$/;
+function pythonTypeArgs(inner) {
+  const parts2 = [];
+  let depth = 0;
+  let start2 = 0;
+  let quote = "";
+  for (let i2 = 0; i2 < inner.length; i2 += 1) {
+    const c = inner[i2];
+    if (quote) {
+      if (c === quote && inner[i2 - 1] !== "\\") quote = "";
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "[" || c === "(") depth += 1;
+    else if (c === "]" || c === ")") depth -= 1;
+    else if (c === "," && depth === 0) {
+      parts2.push(inner.slice(start2, i2).trim());
+      start2 = i2 + 1;
+    }
+  }
+  parts2.push(inner.slice(start2).trim());
+  return parts2;
+}
 function importedPythonFields(root, imports) {
   if (imports.length === 0) return;
   const top = { names: /* @__PURE__ */ new Map(), parent: null, isClass: false };
@@ -4800,13 +4848,27 @@ function importedPythonFields(root, imports) {
     byName.set(text, item);
     return item;
   };
-  const annotated = (node, from) => {
-    const text = node?.text.replace(/^(["'])(.*)\1$/, "$2").replace(/\s*\|\s*None$|^None\s*\|\s*/, "").replace(/^(?:typing\.)?Optional\[(.*)\]$/, "$1") ?? "";
-    const [, collection = "", of = ""] = /^([\w.]+)\[(.*)\]$/.exec(text) ?? [];
-    const many = PYTHON_COLLECTIONS.test(collection);
-    const item = imported(many ? of : text, from);
-    return item && { item, is: many ? "many" : "one" };
+  const typeOf = (raw, from, depth2) => {
+    if (depth2 > 8) return null;
+    let text = raw.trim();
+    if (/^(["'])(.*)\1$/s.test(text)) text = text.slice(1, -1).trim();
+    text = text.replace(/\s*\|\s*None$|^None\s*\|\s*/, "");
+    const optional = /^(?:typing\.)?Optional\[(.*)\]$/s.exec(text);
+    if (optional) return typeOf(optional[1], from, depth2 + 1);
+    const generic = /^([\w.]+)\[(.*)\]$/s.exec(text);
+    if (!generic) {
+      const item2 = imported(text, from);
+      return item2 && { item: item2, is: "one" };
+    }
+    const collection = generic[1];
+    const args2 = pythonTypeArgs(generic[2]);
+    if (/^(?:typing\.)?Annotated$/.test(collection) && args2.length > 1) return typeOf(args2[0], from, depth2 + 1);
+    const many = PYTHON_COLLECTIONS.test(collection) || PYTHON_TUPLES.test(collection) && args2.length === 2 && args2[1] === "...";
+    if (!many) return null;
+    const item = typeOf(args2[0], from, depth2 + 1);
+    return item?.is === "one" ? { item: item.item, is: "many" } : null;
   };
+  const annotated = (node, from) => node ? typeOf(node.text, from, 0) : null;
   const later = [];
   let caught = 0;
   const cursor = root.walk();
@@ -5770,7 +5832,8 @@ function exportsOf(root, info2, locals) {
 function usesOf(root, info2, locals, unclear, repoGlob, globs) {
   const found = /* @__PURE__ */ new Map();
   const heirs = [];
-  const own = /* @__PURE__ */ new Set([...unclear, ...info2.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf(".") + 1))]);
+  const starred = globs.some((path) => path.some(capital));
+  const own = /* @__PURE__ */ new Set([...unclear, ...info2.symbols.flatMap(({ name: name2 }) => starred || !name2.includes(".") ? [name2.slice(name2.lastIndexOf(".") + 1)] : [])]);
   for (const node of root.descendantsOfType(["type_parameter", "const_parameter"])) own.add(node?.childForFieldName("name")?.text ?? "");
   const glob = globs.length === 1 && !/^(std|core|alloc)$/.test(globs[0][0] ?? "") && !globs[0].some(capital) ? globs[0] : void 0;
   if (glob) {

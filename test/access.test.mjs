@@ -1159,3 +1159,24 @@ test('a relay does not start with a personal invite in COOP_TOKEN, which would l
   const started = await relay('team#token');
   assert.equal((await join1x(t, started, { token: 'team#token', user: 'ana' })).first.t, 'welcome');
 });
+
+test('#1057: a star in --repo is not taken for all the repositories of an owner', async (t) => {
+  const { command } = folder(t);
+  assert.equal((await command('invite', 'maya', '--repo', SHOP, '--address', ADDRESS)).code, 0);
+  const before = (await command('people')).stdout;
+  for (const repo of ['github.com/acme/*', 'https://github.com/acme/*', 'git@github.com:acme/*.git', 'github.com/acme/shop-*', 'gitlab.com/acme/tools/*', 'git.example.com/*', 'https://dev.azure.com/acme/proj/_git/*']) {
+    for (const cmd of [['invite', 'bob', '--repo', repo, '--address', ADDRESS], ['allow', 'maya', '--repo', repo]]) {
+      const refused = await command(...cmd);
+      assert.equal(refused.code, 1, `${cmd[0]}: ${repo}`);
+      assert.match(refused.stderr, /--repo takes one repository/, repo);
+    }
+  }
+  // Also beside one that is right: all of them or none.
+  assert.equal((await command('invite', 'bob', '--repo', SHOP, '--repo', 'github.com/acme/*', '--address', ADDRESS)).code, 1);
+  assert.equal((await command('allow', 'maya', '--repo', DOCS, '--repo', 'github.com/acme/*')).code, 1);
+  assert.equal((await command('people')).stdout, before, 'nobody was added, and maya has no more repositories');
+  const two = await command('invite', 'bob', '--repo', SHOP, '--repo', 'github.com/acme/web', '--address', ADDRESS);
+  assert.equal(two.code, 0, two.stderr);
+  const local = await command('invite', 'cy', '--repo', '/srv/git/shop.git', '--address', ADDRESS);
+  assert.equal(local.code, 0, local.stderr);
+});
