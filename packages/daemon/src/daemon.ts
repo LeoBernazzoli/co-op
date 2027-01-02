@@ -154,6 +154,7 @@ import {
   quoted,
   readable,
   safeName,
+  SAVED,
   saysGenerated,
   amongCompared,
   GENERATE_AGAIN,
@@ -961,9 +962,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
         // Of one that was killed, no end is ever heard.
         sessions: [...sessions].filter(([, s]) => Date.now() - s.lastSeen < REMEMBER_MS).map(([id, s]) => {
-          // What held it once: the end of its next turn does not wait for the same again. Of `seen` only these: others hold prompts and lines of code.
-          const told = [...s.seen].filter((key) => /^([a-z]+-stop|import|twice)\|/.test(key)).slice(-200);
-          return { id, prompt: sharePrompt ? s.prompt : '', promptAt: s.promptAt, lastSeen: s.lastSeen, told, heard: [...(s.heard ?? [])].slice(-200), left: [...(s.left ?? [])].slice(-200) };
+          // What it was told and stopped for once is not said again. While some of it still waits for the agent (`later`), all of it is: twice is better than never.
+          const last = <T>(of: Iterable<T> = []): T[] => (s.later?.length ? [] : [...of].slice(-200));
+          const told = last([...s.seen].filter((key) => SAVED.test(key)));
+          return { id, prompt: sharePrompt ? s.prompt : '', promptAt: s.promptAt, lastSeen: s.lastSeen, told, heard: last(s.heard), left: last(s.left), pendingAck: last(s.pendingAck) };
         }).filter((s) => s.prompt || s.told.length || s.heard.length).slice(-50),
         conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200),
         // The relay may not know yet that these were read, and would send them again as new.
@@ -988,7 +990,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (typeof item.id !== 'string' || typeof item.prompt !== 'string') continue;
         // Not there when 2.0.9 or earlier wrote it.
         const list = (kept: unknown): never[] => (Array.isArray(kept) ? (kept as never[]) : []);
-        sessions.set(item.id, { ...newSessionState(), seen: new Set(list(item.told)), heard: new Map(list(item.heard)), left: new Set(list(item.left)), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
+        sessions.set(item.id, { ...newSessionState(), seen: new Set(list(item.told)), heard: new Map(list(item.heard)), left: new Set(list(item.left)), pendingAck: new Set(list(item.pendingAck)), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
         // Where 2.0.0 had them.
         if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks as [string, PlanTask][]));
       }
@@ -2226,8 +2228,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (n.id.startsWith('trial|')) heardOf.add(n.id.slice('trial|'.length, n.id.lastIndexOf('|')));
       if (n.tried) (s.heard ??= new Map()).set(n.tried.of, n.tried.state);
     }
-    // Here, and not where one ends: until that is told, the next daemon has it to tell.
-    if (some.some((n) => n.tried)) remember();
   };
 
   /** The conflict on `clientId|path` ended. Whether word of it still waited for its first session: then it goes, and that it ended is no news. */
@@ -2397,7 +2397,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (kept) kept.shown = true;
       }
       inbox = [];
-      remember();
     }
     return lines;
   };
@@ -2754,7 +2753,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           (news || warning) &&
           `coop: before you finish, this arrived since your last step:\n${[...takeMail(s, [], false, true), warning].filter(Boolean).join('\n')}\n` +
             `If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
-        remember();
         return { decision: 'block', reason: [stale, arrived].filter(Boolean).join('\n') };
       }
       case 'SessionEnd': {
@@ -3935,7 +3933,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // A hold that said it in full took its notice away.
         if (standing) for (const s of sessions.values()) if (s.seen.has(`gone-stop|${key}`)) s.seen.add(`notice|${prefix}${trialSeq}`);
         // Nobody else heard the stop: a session is told of what stopped its subagent, as of any note that only that one had (#397).
-        if (stopped) markHeard(stopped, notices.slice(-1));
+        if (stopped) {
+          markHeard(stopped, notices.slice(-1));
+          remember();
+        }
       }
       if (undone) noteTakenBack(peers.get(peer.clientId) ?? peer);
       for (const n of notices) if (n.id.startsWith(`trial|${key}|`)) n.first = first;
@@ -5901,7 +5902,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             for (let i = 0; i < 2; i++) await new Promise((resolve) => setImmediate(resolve));
             if (req.socket.readableEnded || req.socket.destroyed) throw new Error('the hook did not wait for its answer, and what it was to be told waits for the next one');
           };
-          reply(res, { output: await answerHook(JSON.parse(await readBody(req)) as HookInput, isThere) });
+          const output = await answerHook(JSON.parse(await readBody(req)) as HookInput, isThere);
+          reply(res, { output });
+          // Not before it is said, nor where a conflict ends: until that is told, the next daemon has it to tell.
+          if (output) remember();
         }
         else if (route === 'GET /board') reply(res, board());
         else if (route === 'GET /view/key') reply(res, { key: viewKey });

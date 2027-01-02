@@ -47,6 +47,13 @@ export interface SessionState {
   decisions: Map<string, number>;
 }
 
+/**
+ * The kinds of `seen` that are saved for the next daemon: made of ids, paths, names and hashes. Not a teammate's prompt (`task`, `stop-task`), lines of code
+ * (`tight`) or the title of a test (`named`), nor a new kind before somebody has looked at what is in it. Nor a notice with a number, which the next daemon gives to another.
+ */
+export const SAVED =
+  /^((again|decision|gate|import|import-how|more|near|note|notice\|(behind|builder|intent|taken|untried)|ontop|plan|pushed|read|twice|above-stop|added-stop|gone-stop|import-stop|left-stop)\||(team|trial-rule|decision-rule)$)/;
+
 export const newSessionState = (): SessionState => ({ seen: new Set(), pendingAck: new Set(), stops: new Map(), decisions: new Map() });
 
 /** After this many stops on one file and one teammate, edits there go through. The teammate is told; the agent only when the file then conflicts in more places than its last stop said. */

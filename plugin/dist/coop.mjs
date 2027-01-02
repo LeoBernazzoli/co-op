@@ -1473,7 +1473,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+31b035eb29" : "dev";
+var BUILD = true ? "2.0.9+d729d5f024" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3931,6 +3931,7 @@ var PERSON = new RegExp(`^(?:${WORD}(?: ${WORD})?|${CAPITALISED}(?: ${CAPITALISE
 var personName = (name) => (PERSON.test(name) ? name : name.replace(/[^\p{L}\p{M}\p{N}_.@+'’-]+/gu, "_")).replace(/^-+/, "_");
 var branchName = (branch) => branch.replace(/[^\p{L}\p{M}\p{N}_./@+#-]+/gu, "-");
 var ACTIVE_WINDOW_MS = 15 * 6e4;
+var SAVED = /^((again|decision|gate|import|import-how|more|near|note|notice\|(behind|builder|intent|taken|untried)|ontop|plan|pushed|read|twice|above-stop|added-stop|gone-stop|import-stop|left-stop)\||(team|trial-rule|decision-rule)$)/;
 var newSessionState = () => ({ seen: /* @__PURE__ */ new Set(), pendingAck: /* @__PURE__ */ new Set(), stops: /* @__PURE__ */ new Map(), decisions: /* @__PURE__ */ new Map() });
 var MAX_MEASURED_STOPS = 3;
 function hitsOn(path, peers, now) {
@@ -6546,8 +6547,9 @@ async function runDaemon(repo, origin) {
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
         // Of one that was killed, no end is ever heard.
         sessions: [...sessions].filter(([, s]) => Date.now() - s.lastSeen < REMEMBER_MS).map(([id, s]) => {
-          const told = [...s.seen].filter((key3) => /^([a-z]+-stop|import|twice)\|/.test(key3)).slice(-200);
-          return { id, prompt: sharePrompt ? s.prompt : "", promptAt: s.promptAt, lastSeen: s.lastSeen, told, heard: [...s.heard ?? []].slice(-200), left: [...s.left ?? []].slice(-200) };
+          const last = (of = []) => s.later?.length ? [] : [...of].slice(-200);
+          const told = last([...s.seen].filter((key3) => SAVED.test(key3)));
+          return { id, prompt: sharePrompt ? s.prompt : "", promptAt: s.promptAt, lastSeen: s.lastSeen, told, heard: last(s.heard), left: last(s.left), pendingAck: last(s.pendingAck) };
         }).filter((s) => s.prompt || s.told.length || s.heard.length).slice(-50),
         conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200),
         // The relay may not know yet that these were read, and would send them again as new.
@@ -6568,7 +6570,7 @@ async function runDaemon(repo, origin) {
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(-50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
         const list = (kept) => Array.isArray(kept) ? kept : [];
-        sessions.set(item.id, { ...newSessionState(), seen: new Set(list(item.told)), heard: new Map(list(item.heard)), left: new Set(list(item.left)), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
+        sessions.set(item.id, { ...newSessionState(), seen: new Set(list(item.told)), heard: new Map(list(item.heard)), left: new Set(list(item.left)), pendingAck: new Set(list(item.pendingAck)), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
         if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks));
       }
       for (const [id, tasks] of saved.tasks ?? []) lists.set(id, new Map(tasks));
@@ -7525,7 +7527,6 @@ ${state2}`;
       if (n.id.startsWith("trial|")) heardOf.add(n.id.slice("trial|".length, n.id.lastIndexOf("|")));
       if (n.tried) (s.heard ??= /* @__PURE__ */ new Map()).set(n.tried.of, n.tried.state);
     }
-    if (some.some((n) => n.tried)) remember();
   };
   const endsUntold = (key3) => {
     const about = (n) => n.id.startsWith(`trial|${key3}|`);
@@ -7654,7 +7655,6 @@ ${state2}`;
         if (kept) kept.shown = true;
       }
       inbox = [];
-      remember();
     }
     return lines;
   };
@@ -7912,7 +7912,6 @@ ${state2}`;
         const arrived = (news || warning) && `coop: before you finish, this arrived since your last step:
 ${[...takeMail(s, [], false, true), warning].filter(Boolean).join("\n")}
 If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
-        remember();
         return { decision: "block", reason: [stale, arrived].filter(Boolean).join("\n") };
       }
       case "SessionEnd": {
@@ -8808,7 +8807,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (standing) {
           for (const s of sessions.values()) if (s.seen.has(`gone-stop|${key3}`)) s.seen.add(`notice|${prefix}${trialSeq}`);
         }
-        if (stopped) markHeard(stopped, notices.slice(-1));
+        if (stopped) {
+          markHeard(stopped, notices.slice(-1));
+          remember();
+        }
       }
       if (undone) noteTakenBack(peers.get(peer.clientId) ?? peer);
       for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) n.first = first;
@@ -10388,7 +10390,9 @@ ${toLf(theirs.text)}
             for (let i = 0; i < 2; i++) await new Promise((resolve5) => setImmediate(resolve5));
             if (req.socket.readableEnded || req.socket.destroyed) throw new Error("the hook did not wait for its answer, and what it was to be told waits for the next one");
           };
-          reply(res, { output: await answerHook(JSON.parse(await readBody(req)), isThere) });
+          const output = await answerHook(JSON.parse(await readBody(req)), isThere);
+          reply(res, { output });
+          if (output) remember();
         } else if (route === "GET /board") reply(res, board2());
         else if (route === "GET /view/key") reply(res, { key: viewKey });
         else if (route === "GET /view/state") reply(res, await viewState((url.searchParams.get("focus") ?? "").split(",").filter(Boolean)));
