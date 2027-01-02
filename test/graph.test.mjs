@@ -3445,6 +3445,60 @@ test('Python: a renamed member of an enum is told, and only where the class can 
   assert.deepEqual(await ask('Status.title', titled, titled.replace('title', 'heading')), []);
 });
 
+test('Python: an enum member or module name named in a case pattern is told (#1208)', async (t) => {
+  const statusWas = 'from enum import Enum\n\nclass Status(Enum):\n    OPEN = "open"\n    DONE = "done"\n';
+  const statusNow = statusWas.replace('DONE', 'CLOSED');
+  const orderWas = 'LIMIT = 10\nKEEP = 1\n\nclass Status:\n    DONE = "other"\n';
+  const orderNow = orderWas.replace('LIMIT', 'MOST');
+  const files = {
+    'shop/__init__.py': '',
+    'shop/status.py': statusWas,
+    'shop/order.py': orderWas,
+  };
+  const his = { 'shop/status.py': statusNow, 'shop/order.py': orderNow };
+  const head = 'from .status import Status\nfrom . import order\n';
+  const ask = (code, imports = head) => told(t, files, his, 'shop/use.py', `${imports}${code}\n`);
+  const wrap = (clause, imports) => ask(`def f(x):\n    match x:\n        case ${clause}:\n            pass`, imports);
+
+  for (const [clause, expected, note, imports] of [
+    ['Status.DONE', ['Status.DONE'], 'value pattern'],
+    ['Status.DONE | Status.OPEN', ['Status.DONE'], 'union pattern'],
+    ['[Status.DONE]', ['Status.DONE'], 'list pattern'],
+    ['(Status.DONE,)', ['Status.DONE'], 'tuple pattern'],
+    ['{Status.DONE: value}', ['Status.DONE'], 'dict key pattern'],
+    ['{"k": Status.DONE}', ['Status.DONE'], 'dict value pattern'],
+    ['Box(Status.DONE)', ['Status.DONE'], 'class positional pattern'],
+    ['Box(status=Status.DONE)', ['Status.DONE'], 'class keyword pattern'],
+    ['Status.DONE as state', ['Status.DONE'], 'as pattern'],
+    ['Status.DONE if x == order.LIMIT', ['Status.DONE', 'LIMIT'], 'pattern with guard'],
+    ['Status() if x == order.LIMIT', ['LIMIT'], 'class pattern with guarded module name'],
+    ['order.LIMIT', ['LIMIT'], 'module-qualified name in pattern'],
+    ['S.DONE', ['Status.DONE'], 'aliased enum import', 'from .status import Status as S\n'],
+  ]) {
+    assert.deepEqual(await wrap(clause, imports), expected, note);
+  }
+
+  for (const [clause, note, imports] of [
+    ['Status()', 'class pattern'],
+    ['done', 'capture pattern'],
+    ['_', 'wildcard pattern'],
+    ['order.Status.DONE', 'three-part dotted name'],
+    ['Status.OPEN', 'unchanged member'],
+    ['Status.DONE', 'unrelated import', 'from other import Status\nfrom . import order\n'],
+  ]) {
+    assert.deepEqual(await wrap(clause, imports), [], note);
+  }
+
+  for (const [code, note] of [
+    ['pass', 'imports only'],
+    ['def f(Status, x):\n    match x:\n        case Status.DONE:\n            pass', 'parameter shadows enum'],
+    ['def f(x):\n    Status = load()\n    match x:\n        case Status.DONE:\n            pass', 'assignment shadows enum'],
+    ['def f(order, x):\n    match x:\n        case order.LIMIT:\n            pass', 'parameter shadows module'],
+  ]) {
+    assert.deepEqual(await ask(code), [], note);
+  }
+});
+
 test('Python: a renamed field of a pydantic model is told, and only where the model can no longer have it (#918)', async (t) => {
   const body = '    total: int\n    note: str = ""\n';
   const order = (base = 'BaseModel', head = 'from pydantic import BaseModel\n') => `${head}\n\nclass Order(${base}):\n${body}`;
