@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+8bf0d1e871" : "dev";
+var BUILD = true ? "2.0.9+c3958e0436" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3434,7 +3434,7 @@ var LocalGraph = class _LocalGraph {
       if (old.shape && next.shape) {
         const fresh = [...next.shape.required].filter((name) => !old.shape.required.has(name));
         for (const { at, gives } of literals) {
-          if (at.length) continue;
+          if (at.length || typeof gives !== "number" && [...old.shape.required].some((name) => !gives.includes(name))) continue;
           for (const name of fresh) if (typeof gives === "number" ? gives === old.shape.required.size && gives < next.shape.required.size : !gives.includes(name)) parts.add(name);
         }
       }
@@ -3463,14 +3463,18 @@ var LocalGraph = class _LocalGraph {
     const sources = known.filter(this.supported);
     const files = sources.slice(0, MAX_FILES);
     try {
-      if (await this.loadGrammars(files)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
+      if (await this.loadGrammars(sources)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
-    this.graph.setUniverse(files);
+    this.graph.setUniverse(sources.filter((path, i) => i < MAX_FILES || !path.endsWith(".py")));
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
-    for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
+    for (const path of this.stats.keys()) {
+      if (present.has(path)) continue;
+      this.stats.delete(path);
+      this.graph.delete(path);
+    }
     this.total = files.length;
     this.leftOut = sources.length - files.length;
     this.queue = files;

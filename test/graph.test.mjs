@@ -2543,6 +2543,8 @@ test('TypeScript: a method of an interface or an object type is a member like it
     const [asks, sums] = [['id: string;', 'total(): number;'], ['id: string;', 'sum(): number;']].map(form);
     for (const total of ['total() { return 1; }', 'total: () => 1', 'get total() { return () => 1; }', 'total']) assert.deepEqual(await use(asks, sums, `const cart: Cart = { id: 'a', ${total} };`), ['Cart.total', 'Cart without sum'], total);
     assert.deepEqual(await use(form(['id: string;']), asks, "const cart: Cart = { id: 'a' };"), ['Cart without total']);
+    // A mock that lacks something already is no news.
+    assert.deepEqual(await use(asks, form(['id: string;', 'total(): number;', 'sum(): number;']), "const cart: Cart = { id: 'a' };"), []);
     for (const his of [['id: string;', 'total?(): number;'], ['id: string;', 'toString(): string;']]) assert.deepEqual(await use(form(['id: string;']), form(his), "const cart: Cart = { id: 'a' };"), [], his.join(' '));
     for (const cart of ["{ id: 'a', total() {} }", "{ ...rest, id: 'a' }", "{ id: 'a' } as Cart"]) assert.deepEqual(await use(form(['id: string;']), asks, `const cart${cart.endsWith('Cart') ? '' : ': Cart'} = ${cart};`), [], cart);
     // So does a component, with its props in a type of its own or in place.
@@ -3490,6 +3492,38 @@ test('what an edit is about is read before the rest: its file, those it imports,
     assert.deepEqual(read, first);
     assert.deepEqual([...graph.relations('order.ts', ['total'])[0].uses], until ? ['price.ts#price'] : ['index.ts']);
   }
+});
+
+test('past the number of files that are read, an import still leads to the file it names (#1074)', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-many-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  // In git's index only: they take every place, and there is nothing to read.
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input: '' }).toString().trim();
+  execFileSync('git', ['update-index', '--index-info'], { cwd: root, input: Array.from({ length: 8000 }, (_, i) => `100644 ${blob}\ta/f${i}.ts\n`).join('') });
+  mkdirSync(join(root, 'z'));
+  const use = "import { price } from './price';\nexport const total = () => price;\n";
+  writeFileSync(join(root, 'z/price.ts'), 'export const price = 1;\n');
+  writeFileSync(join(root, 'z/use.ts'), use);
+  // git lists what it does not track first.
+  execFileSync('git', ['add', 'z'], { cwd: root });
+  const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+  const sync = async () => {
+    await graph.sync();
+    while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
+  };
+  await sync();
+  assert.equal(graph.progress.leftOut, 2);
+  assert.equal(graph.code.has('z/price.ts'), false);
+  const uses = graph.imports('z/use.ts', use).get('z/price.ts');
+  assert.deepEqual(graph.removed('z/price.ts', 'export const price = 1;\n', 'export const cost = 1;\n', uses), ['price']);
+  assert.deepEqual([...graph.lost('z/use.ts', use, new Set(['z/price.ts']), ['z/price.ts'])], ['z/price.ts']);
+  // One that was read because it was edited is not kept as it was then.
+  graph.refresh('z/price.ts');
+  assert(graph.code.symbol('z/price.ts#price'));
+  writeFileSync(join(root, 'z/price.ts'), 'export const cost = 1;\n');
+  await sync();
+  assert.equal(graph.code.symbol('z/price.ts#price'), null);
 });
 
 test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {

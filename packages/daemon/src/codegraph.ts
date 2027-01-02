@@ -1377,8 +1377,9 @@ export class LocalGraph {
       if (old.shape && next.shape) {
         const fresh = [...next.shape.required].filter((name) => !old.shape!.required.has(name));
         for (const { at, gives } of literals) {
-          if (at.length) continue;
-          // Without names it has to give every field: only one that was right before is told.
+          // Only one that was right before is told: a mock may give the part it needs.
+          if (at.length || (typeof gives !== 'number' && [...old.shape.required].some((name) => !gives.includes(name)))) continue;
+          // Without names it has to give every field.
           for (const name of fresh) if (typeof gives === 'number' ? gives === old.shape.required.size && gives < next.shape.required.size : !gives.includes(name)) parts.add(name);
         }
       }
@@ -1410,14 +1411,19 @@ export class LocalGraph {
     const files = sources.slice(0, MAX_FILES);
     try {
       // What was looked at without its grammar, a first file in a new language, is looked at again.
-      if (await this.loadGrammars(files)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
+      if (await this.loadGrammars(sources)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
-    this.graph.setUniverse(files);
+    // Those past the limit too: an import leads to them all the same. Not in Python, where what is in a file decides where its name leads.
+    this.graph.setUniverse(sources.filter((path, i) => i < MAX_FILES || !path.endsWith('.py')));
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
-    for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
+    for (const path of this.stats.keys()) {
+      if (present.has(path)) continue;
+      this.stats.delete(path);
+      this.graph.delete(path);
+    }
     this.total = files.length;
     this.leftOut = sources.length - files.length;
     this.queue = files;
