@@ -6143,6 +6143,7 @@ function usesOf2(root, java, info2) {
   }
   let scopes = [];
   let locals = /* @__PURE__ */ new Map();
+  let anonymous = 0;
   const use = (path, calls, bare) => {
     const [name2 = "", ...steps] = path.split(" ");
     if (own.has(name2.split(".", 1)[0])) return;
@@ -6271,6 +6272,14 @@ function usesOf2(root, java, info2) {
     return list ? named(list).length : void 0;
   };
   const isType = (node, parent) => java ? node.type === "type_identifier" || node.type === "scoped_type_identifier" : (node.type === "identifier" || node.type === "qualified_name" || node.type === "generic_name") && (/^(base_list|type_argument_list|nullable_type|array_type|type_parameter_constraint|union_case_list)$/.test(parent.type) || [...field(parent, "type"), ...field(parent, "returns")].some((type) => type.id === node.id));
+  const fromAbove = (name2, aside, calls) => {
+    if (anonymous) return;
+    const open = scopes.filter((scope) => scope.open);
+    const above = open.length === 1 ? open[0]?.above : void 0;
+    if (!above || aside === "super" && open[0] !== scopes[0] || own.has(rootSymbol(above))) return;
+    if (aside !== "super" && (info2.imports.some((item) => item.local === name2) || info2.symbols.some((symbol) => symbol.name.endsWith(`.${name2}`)))) return;
+    use(`${above}.${name2}`, calls);
+  };
   const visit = (node, parent) => {
     if (TYPES[node.type] && node.type !== "delegate_declaration") return declare2(node);
     if (node.type.endsWith("import_declaration") || node.type === "using_directive" || node.type === "package_declaration") return;
@@ -6283,11 +6292,17 @@ function usesOf2(root, java, info2) {
       const expression = parent.parent?.parent;
       const selector = expression?.type === "switch_expression" ? expression.childForFieldName("condition") : null;
       for (const label of named(node)) if (label.type === "identifier") member(selector, label.text);
-    } else if (node.type === "method_invocation" && !node.childForFieldName("object")) {
+    } else if (node.type === "method_invocation") {
+      const object = node.childForFieldName("object");
       const name2 = node.childForFieldName("name")?.text ?? "";
-      if (info2.imports.some((item) => item.local === name2) && !scopes.some((scope) => scope.open) && !info2.symbols.some((symbol) => symbol.name.endsWith(`.${name2}`))) use(name2, argumentsOf(node));
-    } else if (node.type === "method_invocation") member(node.childForFieldName("object"), node.childForFieldName("name")?.text, argumentsOf(node));
-    else if (node.type === "method_reference") {
+      const calls = argumentsOf(node);
+      const aside = !object ? "" : object.text === "this" ? "this" : object.text === "super" ? "super" : null;
+      if (aside === null) member(object, name2, calls);
+      else {
+        if (!object && info2.imports.some((item) => item.local === name2) && !scopes.some((scope) => scope.open) && !info2.symbols.some((symbol) => symbol.name.endsWith(`.${name2}`))) use(name2, calls);
+        if (java && name2) fromAbove(name2, aside, calls);
+      }
+    } else if (node.type === "method_reference") {
       const [object, name2] = named(node);
       if (object?.type === "identifier") {
         if (name2) member(object, name2.text);
@@ -6312,7 +6327,12 @@ function usesOf2(root, java, info2) {
         for (const item of named(node.childForFieldName("initializer"))) if (item.type === "assignment_expression" && item.childForFieldName("left")?.type === "identifier") use(`${type}.${item.childForFieldName("left")?.text}`);
       }
     }
-    for (const child of named(node)) visit(child, node);
+    for (const child of named(node)) {
+      const body2 = node.type === "object_creation_expression" && child.type === "class_body";
+      if (body2) anonymous++;
+      visit(child, node);
+      if (body2) anonymous--;
+    }
   };
   const inherit = (node, bases, given) => {
     if (bases.includes("?") || bases.length > 100) return;
@@ -6344,7 +6364,8 @@ function usesOf2(root, java, info2) {
       else if (item.type === "method_declaration") bind(fields, `${item.childForFieldName("name")?.text}()`, typeName(item.childForFieldName(java ? "type" : "returns")));
     }
     const bases = basesOf(node, java).filter((name2) => java || node.type === "interface_declaration" || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(name2));
-    scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)) }, ...scopes];
+    const above = java && node.type === "class_declaration" && node.childForFieldName("superclass") && bases.length === 1 && new RegExp("^\\p{Lu}[\\w$]*(\\.\\p{Lu}[\\w$]*)*$", "u").test(bases[0]) ? bases[0] : void 0;
+    scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)), ...above && { above } }, ...scopes];
     for (const child of named(node)) if (child.id !== body2?.id) visit(child, node);
     for (const item of parts2(body2)) {
       locals = /* @__PURE__ */ new Map();

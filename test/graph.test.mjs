@@ -4330,3 +4330,36 @@ test('Java: a member used on a constant of an enum is told', async (t) => {
   const asClass = 'package shop;\npublic class Status { public static final Status OPEN = new Status(), PAID = new Status(); public String label() { return ""; } }\n';
   assert.deepEqual(await use('return Status.PAID.label();', 'shop/Status.java', status, asClass), [], 'a class by now');
 });
+
+test('Java: a method that a class has from its base class is told when it is called', async (t) => {
+  const [root, base] = ['shop/Root.java', 'shop/Base.java'];
+  const files = {
+    [root]: 'package shop;\npublic class Root { protected void open(int a) { } }\n',
+    [base]: 'package shop;\npublic class Base<T> extends Root { protected void check(int a) { } }\n',
+    'shop/Other.java': 'package shop;\npublic class Other { protected void check(int a) { } }\n',
+    'shop/Checks.java': 'package shop;\npublic interface Checks { default void check(int a) { } }\n',
+    'shop/Tools.java': 'package shop;\npublic class Tools { public static void check(int a) { } }\n',
+  };
+  const use = (body, his, head = 'class Report extends Base', imports = '') => told(t, files, his, 'shop/Report.java', `package shop;\n${imports}${head} { ${body} }\n`);
+  const renamed = { [base]: files[base].replace('check', 'validate') };
+  for (const body of ['void f() { check(1); }', 'void f() { this.check(1); }', 'void f() { super.check(1); }', 'void f() { run(() -> check(1)); }', 'void check(int a) { super.check(a); }']) {
+    assert.deepEqual(await use(body, renamed), ['Base.check'], body);
+  }
+  assert.deepEqual(await use('void f() { check(1); }', renamed, 'class Report extends Base<String>'), ['Base.check']);
+  assert.deepEqual(await use('void f() { open(1); }', { [root]: files[root].replace('open', 'start') }), ['Root.open'], 'from the base of the base');
+  assert.deepEqual(await use('void f() { check(1); }', { [base]: files[base].replace('int a', 'int a, int b') }), ['Base.check without b'], 'it asks for more');
+
+  // It is still there, further up.
+  const moved = { [base]: files[base].replace('protected void check(int a) { }', ''), [root]: files[root].replace('{ protected', '{ protected void check(int a) { } protected') };
+  assert.deepEqual(await use('void f() { check(1); }', moved), []);
+  // It may be another one.
+  for (const [body, head, imports] of [
+    ['void check(String a) { } void f() { check(1); }'],
+    ['void check(int a) { } void f() { this.check(1); }'],
+    ['void f() { new Other() { void g() { check(1); } }; }'],
+    ['class Inner extends Other { void f() { check(1); } }'],
+    ['void f() { check(1); }', 'class Report extends Base implements Checks'],
+    ['void f() { check(1); }', 'class Report'],
+    ['void f() { check(1); }', undefined, 'import static shop.Tools.check;\n'],
+  ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
+});

@@ -156,6 +156,13 @@ function hasExplicitPort(raw: string): boolean {
   return /:\d+$/.test(afterHost);
 }
 
+/** Whether a token value is a personal invite (`ws(s)://<address>#<secret>`), not a shared team token. */
+function isPersonalInvite(raw: string): boolean {
+  const trimmed = raw.trim().replace(/^(["'`“‘])(.*)["'`”’]$/, '$2').trim();
+  const hash = trimmed.indexOf('#');
+  return hash > 0 && hash < trimmed.length - 1 && /^wss?:\/\//i.test(trimmed) && URL.canParse(trimmed.slice(0, hash));
+}
+
 /** invite, allow, people and remove. What is not the answer itself goes to stderr. */
 function manage(command: string, names: string[], dbPath: string, repos: string[], address: string): void {
   if (!['invite', 'allow', 'people', 'remove'].includes(command)) throw new Error(`unknown command ${command}: see --help`);
@@ -273,6 +280,11 @@ async function main(): Promise<void> {
   if (!Number.isFinite(ttlHours) || ttlHours <= 0) throw new Error('bad --offline-ttl-hours');
   if (Boolean(certPath) !== Boolean(keyPath)) throw new Error('--tls-cert and --tls-key go together: pass both, or neither');
   const tls = certPath ? readTls(certPath, keyPath) : undefined;
+  if (isPersonalInvite(token)) {
+    throw new Error(
+      `${values.token !== undefined ? '--token' : 'COOP_TOKEN'} holds a person's invite, not a team token: unset COOP_TOKEN (and leave --token out) to start the relay, since whoever was invited gets in without it`,
+    );
+  }
   if (token && (installing || values['invited-only'])) {
     throw new Error(`${installing ? 'install' : '--invited-only'} is for a relay where people are invited: unset COOP_TOKEN, and leave --token out`);
   }

@@ -1124,3 +1124,38 @@ test('a whole git clone command, or curly quotes, is not taken for the address o
     assert.ok(ok.stderr.includes(`  ${board}\n`), `${repo}: ${ok.stderr}`);
   }
 });
+
+test('a relay does not start with a personal invite in COOP_TOKEN, which would let nobody in', async (t) => {
+  const { db, invite, relay } = folder(t);
+  const line = await invite('ana', SHOP);
+  const secret = line.split('#')[1];
+  for (const given of [
+    { args: [], token: line },
+    { args: ['--token', line], token: '' },
+    { args: [], token: `"${line}"` },
+  ]) {
+    // A relay that starts all the same is ended after five seconds.
+    const child = spawn(process.execPath, [SERVER, '--port', '0', '--db', db, ...given.args], {
+      env: { ...process.env, ...env, COOP_TOKEN: given.token },
+      timeout: 5000,
+    });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (output += chunk));
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.doesNotMatch(output, /listening on/);
+    assert.equal(code, 1);
+    assert.match(output, /COOP_TOKEN/);
+    assert.ok(!output.includes(secret) && !output.includes(ADDRESS), 'the invite is not in the log');
+  }
+
+  // Management commands still work when COOP_TOKEN holds the caller's personal invite.
+  const withInviteEnv = (...args) => run(process.execPath, [SERVER, ...args, '--db', db], { env: { ...env, COOP_TOKEN: line } });
+  assert.equal((await withInviteEnv('invite', 'ben', '--repo', SHOP, '--address', ADDRESS)).code, 0);
+  assert.equal((await withInviteEnv('allow', 'ben', '--repo', DOCS)).code, 0);
+  assert.match((await withInviteEnv('people')).stdout, /ben/);
+  assert.equal((await withInviteEnv('remove', 'ben')).code, 0);
+
+  // An ordinary team token containing `#` continues to work.
+  const started = await relay('team#token');
+  assert.equal((await join1x(t, started, { token: 'team#token', user: 'ana' })).first.t, 'welcome');
+});
