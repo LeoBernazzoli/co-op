@@ -251,6 +251,7 @@ let shape = '';
 let selected = null;        // node id
 let detail = null;          // the daemon's fuller report on the selected node
 const GRAPH_LIST_LIMIT = 40;
+const NO_ANSWER = 'co-op did not answer: see the top of the page.';
 let hovered = null;         // node index
 let personFilter = null;    // person id
 let focus = [];             // node ids asked into the picture by hand
@@ -680,7 +681,7 @@ function renderSide() {
       box.append(h('div', { class: 'sub' }, 'Decided'));
       for (const d of decided) box.append(decisionItem(d, false));
     }
-    if (full?.none) box.append(h('div', { class: 'meta' }, 'The code graph has nothing on this.'));
+    if (full?.message) box.append(h('div', { class: 'meta' }, full.message));
     else if (full) {
       for (const [title, ids] of [['Uses', full.uses], ['Used by', full.usedBy]]) {
         if (!ids.length) continue;
@@ -751,8 +752,8 @@ async function select(id) {
   try {
     const report = await api(`/graph?q=${encodeURIComponent(id)}`);
     // A path the graph does not know can find another file that ends the same way.
-    if (selected === id) detail = report.node?.id === id ? report.node : { id, none: true };
-  } catch { if (selected === id) detail = { id, none: true }; }
+    if (selected === id) detail = report.node?.id === id ? report.node : { id, message: 'The code graph has nothing on this.' };
+  } catch { if (selected === id) detail = { id, message: NO_ANSWER }; }
   if (selected === id) renderSide();
 }
 
@@ -768,13 +769,14 @@ async function search(q) {
   const box = $('results');
   if (!q.trim()) return hideResults();
   let report;
-  try { report = await api(`/graph?q=${encodeURIComponent(q.trim())}`); } catch { return hideResults(); }
+  try { report = await api(`/graph?q=${encodeURIComponent(q.trim())}`); } catch { report = null; }
   if ($('search').value.trim() !== q.trim()) return;
   box.hidden = false;
-  if (!report.available) box.replaceChildren(h('div', { class: 'none' }, report.loading ? 'The code graph is still being read.' : 'The code graph is off for this checkout.'));
+  if (!report) box.replaceChildren(h('div', { class: 'none' }, NO_ANSWER));
+  else if (!report.available) box.replaceChildren(h('div', { class: 'none' }, report.loading ? 'The code graph is still being read.' : 'The code graph is off for this checkout.'));
   else if (report.matches.length === 0) box.replaceChildren(h('div', { class: 'none' }, 'No name or path with that text in the code graph, which reads TypeScript, JavaScript, Python, Go, Java, C# and Rust files. Type a part of a path or of a name, or a whole path#Name.'));
   else box.replaceChildren(...report.matches.map((id) => h('button', { onclick: () => { closeSearch(); select(id); } }, id)));
-  const count = report.available ? report.matches.length : 0;
+  const count = report?.available ? report.matches.length : 0;
   const capped = count >= GRAPH_LIST_LIMIT;
   if (capped) box.append(h('div', { class: 'none' }, 'There may be more results. Type more of the name to narrow the search.'));
   announceSearch(count ? `${count}${capped ? '+' : ''} result${count === 1 ? '' : 's'} for ${q.trim()}.` : box.textContent);

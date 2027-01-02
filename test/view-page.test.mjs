@@ -205,6 +205,42 @@ test('the board page uses singular "file" for one file in the code graph', async
   assert.match($('status').textContent, /Reading the code: 1 of 2 files\b/);
 });
 
+test('a selection distinguishes no answer from a graph that has nothing on the file', async () => {
+  const { $, page, poll, graph } = open();
+  const node = { id: 'cart.ts', path: 'cart.ts', kind: 'file', lights: [] };
+  await poll(board({ nodes: [node] }));
+  await poll(null);
+  await page.select(node.id);
+  assert.match($('side').textContent, /co-op did not answer: see the top of the page\./);
+  assert.doesNotMatch($('side').textContent, /nothing on this/);
+
+  await graph({ node: null });
+  await page.select(node.id);
+  assert.match($('side').textContent, /The code graph has nothing on this\./);
+  assert.doesNotMatch($('side').textContent, /co-op did not answer/);
+});
+
+test('an unanswered search replaces old results with a message, announced but not selectable', async () => {
+  const { $, page, poll, search } = open();
+  await poll(board());
+  await search('cart', ['cart.ts']);
+  await poll(null);
+  await page.search('cart');
+  const results = $('results');
+  assert.equal(results.hidden, false);
+  assert.equal(results.textContent, 'co-op did not answer: see the top of the page.');
+  assert.equal($('search-status').textContent, results.textContent);
+  assert.ok(!all(results).some((el) => el.tag === 'button'));
+
+  $('search').value = '';
+  await page.search('');
+  assert.equal(results.hidden, true);
+  assert.equal($('search-status').textContent, '');
+  await search('cart', ['cart.ts']);
+  assert.equal(results.textContent, 'cart.ts');
+  assert.equal($('search-status').textContent, '1 result for cart.');
+});
+
 test('search announces a summary once, without reading out every path', async () => {
   const { $, poll, search } = open();
   await poll(board());
