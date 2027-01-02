@@ -200,58 +200,6 @@ function withPlainTypeArguments(source: string, parser: Parser): string {
   return out + source.slice(done);
 }
 
-/** `f<[string?]>()` as `f<[(string)?]>()`: a grammar error only when the tuple has one optional element, and only in a call. */
-function withParenthesizedOptionalTuples(source: string, parser: Parser, failed: Tree | null): string {
-  if (!failed) return source;
-  const texts = failed.rootNode
-    .descendantsOfType(['comment', 'string_fragment', 'regex', 'regex_pattern', 'jsx_text'])
-    .map((node) => [node.startIndex, node.endIndex] as const)
-    .sort((left, right) => left[0] - right[0]);
-  const edits: { at: number; text: string }[] = [];
-  const prefix = 'type _ = _';
-  let textIndex = 0;
-  for (const { index } of source.matchAll(/(?<=[\p{L}\p{N}_$)\]])</gu)) {
-    while (textIndex < texts.length && texts[textIndex]![1] <= index) textIndex++;
-    if (textIndex < texts.length && texts[textIndex]![0] <= index) continue;
-    const end = typeArgumentsEnd(source, index);
-    if (end < 0) continue;
-    const call = /\s*\(/uy;
-    call.lastIndex = end;
-    if (!call.test(source)) continue;
-    const text = source.slice(index, end);
-    if (!text.includes('?') || !text.includes('[')) continue;
-    const argsTree = parser.parse(`${prefix}${text}`, null, { progressCallback: ({ hasError }) => hasError });
-    if (!argsTree) {
-      parser.reset();
-      continue;
-    }
-    try {
-      if (argsTree.rootNode.hasError) continue;
-      const args = argsTree.rootNode.descendantsOfType('type_arguments')[0];
-      if (!args) continue;
-      for (const tuple of args.descendantsOfType('tuple_type')) {
-        const elements = named(tuple).filter((child) => !child.type.endsWith('comment'));
-        if (elements.length !== 1 || elements[0]!.type !== 'optional_type') continue;
-        const optional = elements[0]!;
-        const type = optional.namedChildren.find((child): child is Node => child !== null && !child.type.endsWith('comment'));
-        if (!type || type.type === 'parenthesized_type') continue;
-        const open = index + type.startIndex - prefix.length;
-        const close = index + optional.endIndex - 1 - prefix.length;
-        if (source[close] !== '?') continue;
-        edits.push({ at: open, text: '(' }, { at: close, text: ')' });
-      }
-    } finally {
-      argsTree.delete();
-    }
-  }
-  if (!edits.length) return source;
-  let out = source;
-  for (const edit of edits.sort((left, right) => right.at - left.at)) {
-    out = out.slice(0, edit.at) + edit.text + out.slice(edit.at);
-  }
-  return out;
-}
-
 /** What `withPlainImportTypes` goes over as a whole: comments and texts, one without an end too, or each would be looked for to the end of the file; an import type, with the bracket after it; a list of types that is not written to its end; and the brackets. */
 const IMPORT_TYPE_PARTS =
   /\/\/.*|\/\*[^]*?(?:\*\/|$)|\b(?:keyof|readonly)(?=\s+import\()|\bimport\(\s*(?:'[^'\n]*'|"[^"\n]*")\s*\)((?:\s*\.\s*[\p{L}\p{N}_$]+)+)(?:(?=\[)|(<)(?!\s*>))|'[^'\n]*'|"[^"\n]*"|`[^`]*(?:`|$)|=>|[<,]\s*>|[<>()[\]{}]/gu;
@@ -499,7 +447,7 @@ function withPlainUsing(source: string): string {
 }
 
 /** The same code, as long, without what a grammar takes for an error although the language does not. */
-function readable(source: string, grammar: Grammar, parser: Parser, failed: Tree | null = null): string {
+function readable(source: string, grammar: Grammar, parser: Parser): string {
   // `len` takes any value, and is no name of the package either.
   if (grammar === 'go') return source.replace(GO_NEW_VALUE, 'len(');
   if (grammar === 'python') return withoutDefaults(withoutLazy(source));
@@ -507,8 +455,8 @@ function readable(source: string, grammar: Grammar, parser: Parser, failed: Tree
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
-  const tuples = withParenthesizedOptionalTuples(source, parser, failed);
-  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(tuples.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *')))), parser);
+  // `f<[string?]>()`, a call with a tuple of one element: a `?` in front of a `]` says nothing else (#1241).
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\?(?=\s*\])/g, ' ').replace(/\bexport type \*/g, 'export      *')))), parser);
 }
 
 /** What starts a comment, or a raw string of Rust, and what ends it. */
@@ -574,7 +522,7 @@ export function loadExtractor(): Promise<Extractor> {
       const read = (text: string): Tree | null => {
         const tree = parse(text);
         if (tree && !tree.rootNode.hasError) return tree;
-        const again = readable(text, grammar, parser, tree);
+        const again = readable(text, grammar, parser);
         if (again === text) return tree;
         tree?.delete();
         return parse(again);

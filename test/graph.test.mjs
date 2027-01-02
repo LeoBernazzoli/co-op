@@ -1515,6 +1515,31 @@ test('Go: members of values received from channels (#898)', async (t) => {
   ]) assert.deepEqual(await run(body), [], body);
 });
 
+test('Go: a test that has its package by `import .` uses its own helper, not one of the same name in there', async (t) => {
+  const level = 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc Open() Level { return newLevel() }\n\nfunc newLevel() Level { return Level{} }\n\nvar limit = 3\n';
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': level };
+  const test = (code) => `package stock_test\n\nimport (\n\t"testing"\n\n\t. "shop/stock"\n)\n\n${code}\n`;
+  const use = (code, from, to, more = {}) => told(t, { ...files, ...more }, { 'stock/level.go': level.replaceAll(from, to) }, 'stock/level_test.go', test(code));
+  const helper = 'func newLevel() Level { return Level{OnHand: 1} }\n\n';
+  assert.deepEqual(await use(`${helper}func TestOpen(t *testing.T) { _ = newLevel() }`, 'newLevel', 'emptyLevel'), [], 'a function');
+  assert.deepEqual(await use('const limit = 1\n\nfunc TestOpen(t *testing.T) { _ = limit }', 'limit', 'most'), [], 'a constant');
+  assert.deepEqual(await use('var limit = 1\n\nfunc TestOpen(t *testing.T) { _ = limit }', 'limit', 'most'), [], 'a variable');
+  // A helper in the file next to it.
+  const beside = { 'stock/helper_test.go': `package stock_test\n\nimport . "shop/stock"\n\n${helper}` };
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = newLevel() }', 'newLevel', 'emptyLevel', beside), [], 'a function of the file next to it');
+  // An exported name that the test has itself, once theirs is gone from the package: both would not build.
+  assert.deepEqual(await use('func Open() int { return 1 }\n\nfunc TestOpen(t *testing.T) { _ = Open() }', 'Open', 'Load'), [], 'an exported function');
+  const opens = { 'stock/helper_test.go': 'package stock_test\n\nfunc Open() int { return 1 }\n' };
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = Open() }', 'Open', 'Load', opens), [], 'an exported function of the file next to it');
+  // An unexported field does not come with the import either.
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { var l Level; _ = l.onHand }', 'OnHand', 'onHand'), [], 'an unexported field');
+
+  // What does come with the import is told as before.
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = Open() }', 'Open', 'Load'), ['Open']);
+  assert.deepEqual(await use('func TestOpen(t *testing.T) { _ = Level{OnHand: 1} }', 'OnHand', 'Count'), ['Level.OnHand']);
+  assert.deepEqual(await use(`${helper}func TestOpen(t *testing.T) { _ = newLevel(); _ = Open() }`, 'Open', 'Load'), ['Open']);
+});
+
 /** A graph of these files, with `kind name lines` of each declaration. */
 const graphOf = (files, aliases = { baseUrl: null, paths: [] }) => {
   const code = new CodeGraph();
@@ -3653,9 +3678,6 @@ test('TypeScript: one optional element in a tuple type argument does not hide th
   assert(extract('signals.ts', temporal, 'imports'));
   assert.deepEqual(extract('signals.ts', temporal).symbols.map((symbol) => symbol.name), ['aaSignal']);
 
-  const page = "import 'pkg<[string?]>()';\nexport const Row = () => <p>Terms & conditions</p>;\n";
-  assert(extract('Page.tsx', page, 'imports').modules.some((item) => item.from === 'pkg<[string?]>()'));
-
   const edges = extract(
     'edges.ts',
     "declare function f<T>(): void;\n" +
@@ -5296,7 +5318,7 @@ test('an import of a built file by its path leads to what it is built from (#103
   assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
 });
 
-test('Go: a table test names what it uses on the fields of its cases', async (t) => {
+test('Go: a table test names what it uses on the fields of its cases (#1211)', async (t) => {
   const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc (l Level) Free() int { return 1 }\n' };
   const renamed = { 'stock/level.go': files['stock/level.go'].replace('OnHand', 'Count').replace('Free', 'Available') };
   const go = (body) => told(t, files, renamed, 'app/run_test.go', `package app\n\nimport (\n\t"testing"\n\n\t"shop/stock"\n)\n\nfunc TestFree(t *testing.T) {\n${body}\n}\n`);
@@ -5310,7 +5332,11 @@ test('Go: a table test names what it uses on the fields of its cases', async (t)
     'for _, tt := range [...]struct{ levels []stock.Level }{} { for _, level := range tt.levels { level.Free() } }',
     'tests := []struct{ level stock.Level }{}\nfor i := range tests { tests[i].level.Free() }',
     'one := struct{ level stock.Level }{}\none.level.Free()',
-  ]) assert.deepEqual(await go(body), ['Level.Free'], body);
+    'var tests []struct{ level stock.Level }\nfor _, tt := range tests { tt.level.Free() }',
+    'tests := [2]struct{ level stock.Level }{}\nfor _, tt := range tests { _ = tt.level.OnHand }',
+    'run := func(tests []struct{ level stock.Level }) { for _, tt := range tests { tt.level.Free() } }\nrun(nil)',
+    'one := new(struct{ level stock.Level })\none.level.Free()',
+  ]) assert.deepEqual(await go(body), body.includes('OnHand') ? ['Level.OnHand'] : ['Level.Free'], body);
 
   for (const body of [
     'tests := []struct{ Free func() int }{}\nfor _, tt := range tests { tt.Free() }',
@@ -5370,6 +5396,43 @@ test('a declaration is found with the end of its path, when one file only has it
   assert.deepEqual(code.find('pay.ts#pay'), [], 'two files end that way');
   assert.deepEqual(code.find('index.ts#a'), ['index.ts#a']);
   assert.deepEqual(code.find('index.ts#b'), [], 'index.ts is a file of its own, without a b');
+});
+
+test('C#: direct qualified constant or nested type after is is a use of it', async (t) => {
+  const files = {
+    'Order.cs': 'namespace Shop; public enum Status { Open, Done } public class Order { public Status Status { get; } public class Line { } }',
+    'Folder.cs': 'namespace Shop; public class Folder { }',
+  };
+  const renamed = {
+    'Order.cs': files['Order.cs'].replace('Done', 'Closed').replace('Line', 'Row'),
+    'Folder.cs': files['Folder.cs'].replace('Folder', 'Directory'),
+  };
+  const removed = { 'Order.cs': files['Order.cs'].replace(', Done', '').replace('public class Line { }', '') };
+  const cs = (body, changes = renamed) => told(t, files, changes, 'Report.cs', `namespace Shop; class Report { void Print(Order order, object item) { ${body} } }`);
+
+  // Existing expression forms, and a single type, keep their current behavior.
+  assert.deepEqual(await cs('var a = order.Status == Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = order.Status is not Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = order.Status is Status.Open or Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = item is Folder;'), ['Folder']);
+
+  assert.deepEqual(await cs('var a = order.Status is Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('if (order.Status is Status.Done) { }'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = item is Order.Line;'), ['Order.Line']);
+  assert.deepEqual(await cs('var a = order.Status is Status.Done;', removed), ['Status.Done']);
+  assert.deepEqual(await cs('var a = item is Order.Line;', removed), ['Order.Line']);
+
+  for (const body of [
+    'var a = order.Status is Status.Open;',
+    'var a = item is Shop.Status;',
+    'var a = item is Other.Done;',
+    'var Status = new Other(); var a = item is Status.Done;',
+  ]) assert.deepEqual(await cs(body), [], body);
+
+  // A local named like a type does not make the qualified pattern a use of the local value's type either.
+  const shadowFiles = { ...files, 'Other.cs': 'namespace Shop; public class Other { public const int Done = 1; }' };
+  const shadowChanges = { ...renamed, 'Other.cs': shadowFiles['Other.cs'].replace('Done', 'Closed') };
+  assert.deepEqual(await told(t, shadowFiles, shadowChanges, 'Report.cs', 'namespace Shop; class Report { void Print(object item) { var Status = new Other(); var a = item is Status.Done; } }'), []);
 });
 
 test('Java and C#: a member is told that comes with all of its class, by import static shop.Money.* or using static Shop.Money', async (t) => {

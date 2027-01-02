@@ -5182,21 +5182,28 @@ function extractGo(root, check) {
     const type = text && info2.uses ? goType(text) : null;
     return type && free(type.of || type.name) ? { ...type, steps: [] } : null;
   };
-  const anonymous = (type) => {
-    if (!type || !info2.uses) return null;
-    const many = /^(slice_type|array_type|implicit_length_array_type|map_type)$/.test(type.type);
-    const bare = (child) => child?.type === "pointer_type" ? named(child)[0] : child;
-    const struct = type.type === "struct_type" ? type : many ? bare(named(type).find((child) => ["struct_type", "pointer_type"].includes(child.type))) : void 0;
-    if (struct?.type !== "struct_type") return null;
-    const fields = /* @__PURE__ */ new Map();
-    for (const member of named(named(struct)[0])) {
-      if (member.type !== "field_declaration") continue;
-      const text = member.childForFieldName("type")?.text;
-      const value = text ? typed(text) : null;
-      for (const id of field(member, "name")) fields.set(id.text, value);
+  const typeOf = (node) => {
+    if (!node || !info2.uses) return null;
+    if (node.type === "pointer_type" && named(node)[0]?.type === "struct_type") return typeOf(named(node)[0]);
+    if (node.type === "struct_type") {
+      const fields = /* @__PURE__ */ new Map();
+      for (const member of named(named(node)[0])) {
+        const memberType = member.childForFieldName("type");
+        if (!memberType) continue;
+        const value = typed(memberType.text);
+        for (const id of field(member, "name")) fields.set(id.text, value);
+      }
+      return { of: "", name: "", many: false, fields, steps: [] };
     }
-    const sequence = type.type === "slice_type" ? "slice" : many && type.type !== "map_type" ? "array" : void 0;
-    return { of: "", name: "", many, ...sequence && { sequence }, fields, steps: [] };
+    if (node.type === "slice_type" || node.type === "array_type" || node.type === "implicit_length_array_type") {
+      const element = typeOf(node.childForFieldName("element"));
+      if (element?.fields && !element.many) return { ...element, many: true, sequence: node.type === "slice_type" ? "slice" : "array" };
+    }
+    if (node.type === "map_type") {
+      const element = typeOf(node.childForFieldName("value"));
+      if (element?.fields && !element.many) return { ...element, many: true };
+    }
+    return typed(node.text);
   };
   const step = (value, to) => {
     if (!value || value.many) return null;
@@ -5222,9 +5229,8 @@ function extractGo(root, check) {
       case "unary_expression":
         return node.childForFieldName("operator")?.text === "<-" ? received(valueOf(node.childForFieldName("operand"))) : /^[&*]/.test(node.text) ? valueOf(node.childForFieldName("operand")) : null;
       case "composite_literal":
-        return typed(node.childForFieldName("type")?.text) ?? anonymous(node.childForFieldName("type"));
       case "type_assertion_expression":
-        return typed(node.childForFieldName("type")?.text);
+        return typeOf(node.childForFieldName("type"));
       case "index_expression":
         return elementOf(valueOf(node.childForFieldName("operand")));
       case "slice_expression":
@@ -5238,7 +5244,7 @@ function extractGo(root, check) {
       case "call_expression": {
         const callee = node.childForFieldName("function");
         if (callee?.type === "identifier" && callee.text === "append" && lookup(callee.text) === void 0) return sliceOf(valueOf(named(node.childForFieldName("arguments"))[0]), true);
-        if (callee?.type === "identifier" && (callee.text === "new" || callee.text === "make") && lookup(callee.text) === void 0) return typed(named(node.childForFieldName("arguments"))[0]?.text);
+        if (callee?.type === "identifier" && (callee.text === "new" || callee.text === "make") && lookup(callee.text) === void 0) return typeOf(named(node.childForFieldName("arguments"))[0]);
         if (callee?.type !== "identifier" && callee?.type !== "selector_expression") return null;
         return callee.type === "identifier" && lookup(callee.text) !== void 0 ? null : step(valueOf(callee), "()");
       }
@@ -5255,14 +5261,15 @@ function extractGo(root, check) {
     for (const child of named(node)) visit(child);
   };
   const bindAll = (names, values, type) => {
-    const known = names.map((_, i2) => type ? typed(type) : values.length === names.length || i2 === 0 ? valueOf(values[i2]) : null);
+    const known = names.map((_, i2) => type ? typeOf(type) : values.length === names.length || i2 === 0 ? valueOf(values[i2]) : null);
     names.forEach((name2, i2) => bind(name2.type === "identifier" ? name2.text : void 0, known[i2]));
   };
   const bindParameters = (list) => {
     if (list?.type !== "parameter_list") return;
     for (const { parameter, names } of parametersOf(list)) {
-      const type = parameter.childForFieldName("type")?.text;
-      const value = typed(parameter.type === "variadic_parameter_declaration" ? `[]${type}` : type);
+      const type = parameter.childForFieldName("type");
+      const base = typeOf(type);
+      const value = parameter.type === "variadic_parameter_declaration" ? base?.fields ? { ...base, many: true, sequence: "slice" } : typed(`[]${type?.text}`) : base;
       for (const name2 of names) bind(name2, value);
     }
   };
@@ -5327,7 +5334,7 @@ function extractGo(root, check) {
       case "composite_literal": {
         const type = node.childForFieldName("type");
         if (type) visit(type);
-        return literal(node.childForFieldName("body"), typed(type?.text) ?? anonymous(type), /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(type?.type ?? ""));
+        return literal(node.childForFieldName("body"), typeOf(type), /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(type?.type ?? ""));
       }
       case "short_var_declaration":
       case "receive_statement":
@@ -5347,7 +5354,7 @@ function extractGo(root, check) {
         const [type, value] = [node.childForFieldName("type"), node.childForFieldName("value")];
         if (type) visit(type);
         if (value) visit(value);
-        return bindAll(field(node, "name"), node.type === "var_spec" ? named(value) : [], type?.text);
+        return bindAll(field(node, "name"), node.type === "var_spec" ? named(value) : [], type);
       }
       case "type_spec":
       case "type_alias":
@@ -6662,6 +6669,11 @@ function usesOf2(root, java, info2) {
       if (type) use(type);
       if (node.type !== "generic_name") return;
     }
+    if (!java && node.type === "qualified_name" && parent.type === "is_expression" && parent.childForFieldName("right")?.id === node.id) {
+      const qualifier = node.childForFieldName("qualifier");
+      const name2 = node.childForFieldName("name");
+      if (qualifier && name2?.type === "identifier" && typeAt(qualifier)) member(qualifier, name2.text);
+    }
     if (!java && node.type === "identifier" && (parent.type === "constant_pattern" || /^(is|as)_expression$/.test(parent.type) && parent.childForFieldName("right")?.id === node.id)) {
       const type = typeAt(node);
       if (parent.type === "constant_pattern") wild(node.text);
@@ -6927,53 +6939,6 @@ function withPlainTypeArguments(source, parser) {
   }
   return out2 + source.slice(done);
 }
-function withParenthesizedOptionalTuples(source, parser, failed) {
-  if (!failed) return source;
-  const texts = failed.rootNode.descendantsOfType(["comment", "string_fragment", "regex", "regex_pattern", "jsx_text"]).map((node) => [node.startIndex, node.endIndex]).sort((left, right) => left[0] - right[0]);
-  const edits = [];
-  const prefix = "type _ = _";
-  let textIndex = 0;
-  for (const { index } of source.matchAll(/(?<=[\p{L}\p{N}_$)\]])</gu)) {
-    while (textIndex < texts.length && texts[textIndex][1] <= index) textIndex++;
-    if (textIndex < texts.length && texts[textIndex][0] <= index) continue;
-    const end = typeArgumentsEnd(source, index);
-    if (end < 0) continue;
-    const call = /\s*\(/uy;
-    call.lastIndex = end;
-    if (!call.test(source)) continue;
-    const text = source.slice(index, end);
-    if (!text.includes("?") || !text.includes("[")) continue;
-    const argsTree = parser.parse(`${prefix}${text}`, null, { progressCallback: ({ hasError }) => hasError });
-    if (!argsTree) {
-      parser.reset();
-      continue;
-    }
-    try {
-      if (argsTree.rootNode.hasError) continue;
-      const args2 = argsTree.rootNode.descendantsOfType("type_arguments")[0];
-      if (!args2) continue;
-      for (const tuple of args2.descendantsOfType("tuple_type")) {
-        const elements = named2(tuple).filter((child) => !child.type.endsWith("comment"));
-        if (elements.length !== 1 || elements[0].type !== "optional_type") continue;
-        const optional = elements[0];
-        const type = optional.namedChildren.find((child) => child !== null && !child.type.endsWith("comment"));
-        if (!type || type.type === "parenthesized_type") continue;
-        const open = index + type.startIndex - prefix.length;
-        const close = index + optional.endIndex - 1 - prefix.length;
-        if (source[close] !== "?") continue;
-        edits.push({ at: open, text: "(" }, { at: close, text: ")" });
-      }
-    } finally {
-      argsTree.delete();
-    }
-  }
-  if (!edits.length) return source;
-  let out2 = source;
-  for (const edit of edits.sort((left, right) => right.at - left.at)) {
-    out2 = out2.slice(0, edit.at) + edit.text + out2.slice(edit.at);
-  }
-  return out2;
-}
 var IMPORT_TYPE_PARTS = /\/\/.*|\/\*[^]*?(?:\*\/|$)|\b(?:keyof|readonly)(?=\s+import\()|\bimport\(\s*(?:'[^'\n]*'|"[^"\n]*")\s*\)((?:\s*\.\s*[\p{L}\p{N}_$]+)+)(?:(?=\[)|(<)(?!\s*>))|'[^'\n]*'|"[^"\n]*"|`[^`]*(?:`|$)|=>|[<,]\s*>|[<>()[\]{}]/gu;
 function withPlainImportTypes(source) {
   const open = [];
@@ -7166,14 +7131,13 @@ function withPlainUsing(source) {
   }
   return out2;
 }
-function readable(source, grammar, parser, failed = null) {
+function readable(source, grammar, parser) {
   if (grammar === "go") return source.replace(GO_NEW_VALUE, "len(");
   if (grammar === "python") return withoutDefaults(withoutLazy(source));
   if (grammar === "java") return withoutUnsupportedJava(source);
   if (grammar === "rust") return readableRust(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
-  const tuples = withParenthesizedOptionalTuples(source, parser, failed);
-  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(tuples.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *")))), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\?(?=\s*\])/g, " ").replace(/\bexport type \*/g, "export      *")))), parser);
 }
 var COMMENT = { start: /\/\*/g, end: "*/" };
 var RAW_STRING = { start: /r#+(?=")/g, end: '"#' };
@@ -7219,7 +7183,7 @@ function loadExtractor() {
       const read = (text2) => {
         const tree2 = parse(text2);
         if (tree2 && !tree2.rootNode.hasError) return tree2;
-        const again = readable(text2, grammar, parser, tree2);
+        const again = readable(text2, grammar, parser);
         if (again === text2) return tree2;
         tree2?.delete();
         return parse(again);
