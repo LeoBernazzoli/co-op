@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+81a13927b1" : "dev";
+var BUILD = true ? "2.0.9+4871f4c971" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6737,7 +6737,10 @@ ${state2}`;
       else delete peer.as;
     }
   };
-  const whose = (raw) => text(raw, LIMITS.maxUserLength + 1 + LIMITS.maxBranchLength);
+  const whose = (raw) => {
+    const name = text(raw, LIMITS.maxUserLength + 1 + LIMITS.maxBranchLength);
+    return name.startsWith("@") && !called(name).length ? name.slice(1) : name;
+  };
   const nobodyCalled = (from) => `nobody called ${from} is on the board (coop who lists who is)`;
   const called = (from) => {
     const of = (user) => [...peers.values()].filter((peer) => peer.user.toLowerCase() === personName(sanitizeUser(user)).toLowerCase());
@@ -8882,8 +8885,8 @@ ${toLf(theirs.text)}
   };
   const locate = (node) => {
     const clean = node.trim().replace(/^\.\//, "");
-    if (clean.includes("#")) return splitNodeId(clean);
     const isChanged = [...peers.values()].some((peer) => peer.lights.some((light) => light.path === clean)) || own.lights.some((light) => light.path === clean);
+    if (!isChanged && clean.includes("#")) return splitNodeId(clean);
     if (isChanged || clean.includes("/")) return { path: clean, symbol: "" };
     const ids = code?.code.find(clean, 2) ?? [];
     return ids.length === 1 && ids[0] ? splitNodeId(ids[0]) : { path: clean, symbol: "" };
@@ -9962,7 +9965,7 @@ ${toLf(theirs.text)}
           reply(res, board2());
         } else if (route === "POST /note") {
           const body = JSON.parse(await readBody(req));
-          const [name, text2] = [String(body.to ?? ""), String(body.text ?? "")];
+          const [name, text2] = [body.to === "@all" ? "@all" : whose(body.to), String(body.text ?? "")];
           const colon = name.lastIndexOf(":");
           let peer = called(whose(name))[0];
           let branch = peer && name.endsWith(`:${peer.branch}`) ? peer.branch : "";
@@ -10576,6 +10579,7 @@ async function changedHere(typed2, use) {
   const same = changed.has(path) ? [] : [...changed].filter((other) => other.toLowerCase() === path.toLowerCase());
   return same.length === 1 ? nodeId(same[0], symbol) : node;
 }
+var howToName = (error, paths, more2 = "") => /unmerged changes? to/.test(error) && paths.some((path) => !isFileHere(path)) ? `${error.endsWith(".") ? "" : "."} Name a file as coop who lists it${more2}` : "";
 function trace(input, output, unanswered) {
   const file = process.env.COOP_TRACE;
   if (!file) return;
@@ -11033,7 +11037,7 @@ async function show(args) {
   if (!rest[0]) throw new Error("usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]");
   const node = await changedHere(rest[0], "show");
   const r = await request(await daemonHere(), "POST", "/show", { node, from: flags.get("--from") ?? "", diff: flags.has("--diff") }, 12e3);
-  if (!r.ok) throw new Error(`${r.error ?? "no answer"}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`);
+  if (!r.ok) throw new Error(`${r.error ?? "no answer"}${howToName(r.error ?? "", [r.path], ", and whose version with --from <user>")}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`);
   const what = r.symbol ? `\`${r.symbol}\` in ${r.path}` : r.path;
   const where = r.lines ? `, lines ${r.lines[0]}-${r.lines[1]} of their file` : "";
   const kind = r.status === "deleted" ? `${r.user} deleted ${r.path}` : r.diff ? `what ${r.user} changed in ${what}` : `${r.user}'s unmerged version of ${what}`;
@@ -11172,7 +11176,7 @@ async function adopt(args) {
   const waiting2 = r.skipped.find((one) => one.waits);
   const byName = waiting2 ? [`If you were stopped on a file that waits, take it now, by name: coop adopt ${shellPath(waiting2.path)} --from ${shellName(r.user)}. The build here can then fail until ${safeName(waiting2.waits ?? "")} comes.`] : [];
   if (!r.ok) {
-    const lines2 = [`${r.error ?? "no answer"}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`];
+    const lines2 = [`${r.error ?? "no answer"}${howToName(r.error ?? "", rest, ": coop adopt takes whole files, or with --all --from <user> all that one teammate changed")}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`];
     lines2.push(...left);
     for (const conflict of r.conflicts) lines2.push(`  ${safeName(conflict.path)}: ${conflict.count ? count(conflict.count, "conflict") : "main has part of their version already, and git puts that in twice, without a conflict"}`);
     if (r.conflicts.some((conflict) => conflict.upstream)) {
@@ -11509,6 +11513,7 @@ async function main() {
   }
 }
 main().catch((error) => {
-  console.error(`coop: ${error instanceof Error ? error.message : String(error)}`);
+  const said = error instanceof Error ? error.message : String(error);
+  console.error(`coop: ${said.replace("not connected to the relay", "$& (coop status says why)")}`);
   process.exitCode = 1;
 });

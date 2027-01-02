@@ -1572,8 +1572,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
   };
 
-  /** `--from` as it was given: a user name, or `user:branch`. */
-  const whose = (raw: unknown): string => cleanText(raw, LIMITS.maxUserLength + 1 + LIMITS.maxBranchLength);
+  /** `--from` as it was given: a user name, or `user:branch`. `@maya` is maya, unless somebody has the @ in their name. */
+  const whose = (raw: unknown): string => {
+    const name = cleanText(raw, LIMITS.maxUserLength + 1 + LIMITS.maxBranchLength);
+    return name.startsWith('@') && !called(name).length ? name.slice(1) : name;
+  };
   const nobodyCalled = (from: string): string => `nobody called ${from} is on the board (coop who lists who is)`;
 
   /** The checkouts `--from` names: a user's, or with `user:branch` the one on that branch. A user name can hold a colon, a branch cannot. */
@@ -4359,8 +4362,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** `path#Symbol`, a path, or a declaration's name that this checkout's graph knows exactly once. */
   const locate = (node: string): { path: string; symbol: string } => {
     const clean = node.trim().replace(/^\.\//, '');
-    if (clean.includes('#')) return splitNodeId(clean);
+    // First: a file can have a # in its name.
     const isChanged = [...peers.values()].some((peer) => peer.lights.some((light) => light.path === clean)) || own.lights.some((light) => light.path === clean);
+    if (!isChanged && clean.includes('#')) return splitNodeId(clean);
     if (isChanged || clean.includes('/')) return { path: clean, symbol: '' };
     const ids = code?.code.find(clean, 2) ?? [];
     return ids.length === 1 && ids[0] ? splitNodeId(ids[0]) : { path: clean, symbol: '' };
@@ -5686,7 +5690,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           reply(res, board());
         } else if (route === 'POST /note') {
           const body = JSON.parse(await readBody(req)) as { to?: unknown; text?: unknown; about?: unknown };
-          const [name, text] = [String(body.to ?? ''), String(body.text ?? '')];
+          const [name, text] = [body.to === '@all' ? '@all' : whose(body.to), String(body.text ?? '')];
           const colon = name.lastIndexOf(':');
           let peer = called(whose(name))[0];
           let branch = peer && name.endsWith(`:${peer.branch}`) ? peer.branch : '';

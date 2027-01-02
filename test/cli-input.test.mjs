@@ -455,6 +455,25 @@ test('a changed file typed in another case is the changed file', async () => {
   assert.match((await bob.coop('show', 'src/Theirs.css')).stdout, /^coop: alice's unmerged version of src\/theirs\.css/);
 });
 
+test('a name with an @ is that person, and a name that is no file is refused with what to type', async () => {
+  assert.equal((await bob.coop('show', 'src/a.css', '--from', '@alice')).code, 0);
+  assert.equal((await bob.coop('msg', 'send', '@alice', 'hello')).code, 0);
+  assert.match((await bob.coop('show', 'src/a.css', '--from', '@zed')).stderr, /nobody called zed is on the board/);
+
+  for (const name of ['src', 'alice', 'src/a.css#a', 'alice:src/a.css']) {
+    const { code, stderr } = await bob.coop('adopt', name, '--from', 'alice');
+    assert.equal(code, 1, name);
+    assert.match(stderr, /[^.]\. Name a file as coop who lists it: coop adopt takes whole files, or with --all --from <user> all/, name);
+  }
+  assert.match((await bob.coop('show', 'alice')).stderr, /no teammate has unmerged changes to alice\. Name a file as coop who lists it, and whose version with --from/);
+  assert.doesNotMatch((await bob.coop('show', 'b.ts')).stderr, /Name a file/);
+
+  write(alice, 'src/n#1.css', 'n {}\n');
+  await alice.who();
+  await waitFor(async () => (await bob.who()).peers.some((peer) => peer.lights.some((light) => light.path === 'src/n#1.css')), { what: 'a file with a # in its name' });
+  assert.match((await bob.coop('show', 'src/n#1.css')).stdout, /^coop: alice's unmerged version of src\/n#1\.css/);
+});
+
 test('with --json, adopt --drop and decisions answer in JSON, also when something is wrong', async () => {
   const dropped = await bob.coop('adopt', '--drop', 'b.ts', '--json');
   assert.deepEqual(JSON.parse(dropped.stdout), { dropped: [] });

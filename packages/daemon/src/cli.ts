@@ -212,6 +212,10 @@ async function changedHere(typed: string, use: 'file' | 'show'): Promise<string>
   return same.length === 1 ? nodeId(same[0] as string, symbol) : node;
 }
 
+/** After "no unmerged change to <that>", when it is no file here but a folder, a declaration, a teammate or a slip: what does name one. */
+const howToName = (error: string, paths: string[], more = ''): string =>
+  /unmerged changes? to/.test(error) && paths.some((path) => !isFileHere(path)) ? `${error.endsWith('.') ? '' : '.'} Name a file as coop who lists it${more}` : '';
+
 /**
  * Debugging aid: with COOP_TRACE=<file>, append every hook call exactly as
  * Claude Code sent it, and what coop answered. A call that coop could not answer
@@ -779,7 +783,7 @@ async function show(args: string[]): Promise<void> {
   if (!rest[0]) throw new Error('usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]');
   const node = await changedHere(rest[0], 'show');
   const r = await request<ShowResult>(await daemonHere(), 'POST', '/show', { node, from: flags.get('--from') ?? '', diff: flags.has('--diff') }, 12_000);
-  if (!r.ok) throw new Error(`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`);
+  if (!r.ok) throw new Error(`${r.error ?? 'no answer'}${howToName(r.error ?? '', [r.path], ', and whose version with --from <user>')}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`);
 
   const what = r.symbol ? `\`${r.symbol}\` in ${r.path}` : r.path;
   const where = r.lines ? `, lines ${r.lines[0]}-${r.lines[1]} of their file` : '';
@@ -925,7 +929,7 @@ async function adopt(args: string[]): Promise<void> {
   const waiting = r.skipped.find((one) => one.waits);
   const byName = waiting ? [`If you were stopped on a file that waits, take it now, by name: coop adopt ${shellPath(waiting.path)} --from ${shellName(r.user)}. The build here can then fail until ${safeName(waiting.waits ?? '')} comes.`] : [];
   if (!r.ok) {
-    const lines = [`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`];
+    const lines = [`${r.error ?? 'no answer'}${howToName(r.error ?? '', rest, ': coop adopt takes whole files, or with --all --from <user> all that one teammate changed')}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`];
     lines.push(...left);
     for (const conflict of r.conflicts) lines.push(`  ${safeName(conflict.path)}: ${conflict.count ? count(conflict.count, 'conflict') : 'main has part of their version already, and git puts that in twice, without a conflict'}`);
     if (r.conflicts.some((conflict) => conflict.upstream)) {
@@ -1317,6 +1321,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(`coop: ${error instanceof Error ? error.message : String(error)}`);
+  const said = error instanceof Error ? error.message : String(error);
+  console.error(`coop: ${said.replace('not connected to the relay', '$& (coop status says why)')}`);
   process.exitCode = 1;
 });
