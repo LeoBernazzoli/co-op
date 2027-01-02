@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { before, test } from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -3670,6 +3670,95 @@ test('a file that is again as it was before its last change, as after a switch o
   assert.deepEqual(names(one, 4), ['one']);
   assert.deepEqual(names(two, 5), ['two']);
   assert.deepEqual(parsed, [one, one, two]);
+});
+
+test('the files that say how imports resolve are read again only when one of them is another, comes or goes', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (file, text) => (mkdirSync(dirname(join(root, file)), { recursive: true }), writeFileSync(join(root, file), typeof text === 'string' ? text : JSON.stringify(text)));
+  const paths = (to) => ({ compilerOptions: { paths: { '@/*': [`${to}/*`] } } });
+  write('.gitignore', '.nuxt\n');
+  write('.nuxt/tsconfig.json', paths('./a'));
+  write('tsconfig.json', { extends: './.nuxt/tsconfig.json' });
+  write('package.json', { imports: { '#lib/*': './a/*' } });
+  write('go/go.mod', 'module shop\n');
+  write('py/pyproject.toml', '');
+  write('a/money.ts', 'export const cents = 1;\n');
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const graph = new LocalGraph({ root }, graphModule, extract, assert.fail);
+  await graph.sync();
+  const set = t.mock.method(graph.code, 'setAliases');
+  /** How often they were read for a change. */
+  const readFor = async (change) => {
+    const before = set.mock.callCount();
+    change();
+    await graph.sync();
+    if (set.mock.callCount() > before) assert.deepEqual(set.mock.calls.at(-1).arguments[0], loadAliases(root, execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: root, encoding: 'utf8' }).split('\n').filter((file) => existsSync(join(root, file)))));
+    return set.mock.callCount() - before;
+  };
+  assert.equal(await readFor(() => {}), 0);
+  assert.equal(await readFor(() => write('a/money.ts', 'export const euros = 100;\n')), 0);
+  for (const [what, change] of Object.entries({
+    'one that is read for a moved package first': () => (write('package.json', { imports: { '#lib/*': './other/*' } }), graph.inMovedPackage('a.ts', 'b.ts', [], new Map())),
+    'one that git does not list': () => write('.nuxt/tsconfig.json', paths('./other')),
+    'one that was not there': () => write('go/go.work', 'use .\n'),
+    'a package': () => write('packages/ui/package.json', { name: '@shop/ui' }),
+    'a Python module': () => write('py/src/shop.py', ''),
+    'one that goes': () => rmSync(join(root, 'tsconfig.json')),
+  })) assert.equal(await readFor(change), 1, what);
+});
+
+test('what one daemon read of the code is not parsed again by the next, in another worktree either, unless the text, the build or the file it is kept in is another', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-shared-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [main, tree] = [join(dir, 'main'), join(dir, 'tree')];
+  const git = (...args) => execFileSync('git', ['-C', main, '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', ...args]);
+  mkdirSync(main);
+  git('init', '-q');
+  const names = Array.from({ length: 120 }, (_, i) => `f${i}.ts`);
+  for (const [i, name] of names.entries()) writeFileSync(join(main, name), `import { v${i + 1} } from './f${i + 1}';\nexport const v${i} = () => v${i + 1};\n`);
+  // The same text says another thing in another language.
+  for (const name of ['same.ts', 'same.py']) names.push(name), writeFileSync(join(main, name), 'x = 1\n');
+  git('add', '.');
+  git('commit', '-qm', 'all');
+  git('worktree', 'add', '-q', tree);
+  const kept = join(main, '.git/coop/graph.jsonl');
+  /** What the graph of a daemon that starts there has of each file, and which it parsed. */
+  const start = async (root, gitDir, unread) => {
+    const parsed = [];
+    const graph = new LocalGraph({ root, gitDir }, graphModule, (path, text) => (parsed.push(path), path === unread ? null : extract(path, text)), assert.fail);
+    await graph.sync();
+    while (!graph.complete) await new Promise((done) => setTimeout(done, 5));
+    return { parsed, read: names.map((name) => graph.code.file(name)) };
+  };
+  // First in a worktree, in whose clone co-op never ran.
+  const own = join(main, '.git/worktrees/tree/coop');
+  mkdirSync(own);
+  // In a clone of another user it leaves nothing: the next one parses all.
+  const user = process.getuid && t.mock.method(process, 'getuid', () => -1);
+  await start(tree, dirname(own));
+  user?.mock.restore();
+  const first = await start(tree, dirname(own));
+  assert.equal(first.parsed.length, 122);
+  assert.notDeepEqual(first.read[120].symbols, first.read[121].symbols);
+  while (!existsSync(kept)) await new Promise((done) => setTimeout(done, 5));
+  const second = await start(main, join(main, '.git'));
+  assert.deepEqual(second, { parsed: [], read: first.read });
+
+  writeFileSync(join(tree, 'f7.ts'), 'export const other = 1;\n');
+  const third = await start(tree, dirname(own));
+  assert.deepEqual([third.parsed, third.read[7].symbols.map(({ name }) => name), third.read[8]], [['f7.ts'], ['other'], first.read[8]]);
+
+  const whole = readFileSync(kept, 'utf8');
+  for (const broken of [whole.slice(0, whole.length / 2), whole.replace(/^.*/, 'another build')]) {
+    writeFileSync(kept, broken);
+    // One that could not be read is not taken for read by the next.
+    const again = await start(main, join(main, '.git'), 'f5.ts');
+    assert.deepEqual([again.parsed.length, again.read[5], again.read[6]], [122, null, first.read[6]]);
+    while (readFileSync(kept, 'utf8') === broken) await new Promise((done) => setTimeout(done, 5));
+    assert.deepEqual(await start(main, join(main, '.git')), { parsed: ['f5.ts'], read: first.read });
+  }
+  assert.deepEqual([own, dirname(kept)].map((folder) => readdirSync(folder)), [[], ['graph.jsonl']]);
 });
 
 test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
