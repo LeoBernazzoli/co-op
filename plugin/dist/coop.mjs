@@ -1365,7 +1365,16 @@ function mentionedFiles(text2, files) {
     );
     return matchCandidate(unwrapped);
   };
-  const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => found.size < LIMITS.maxPlanNodes && tryToken(inner.trim()) ? " " : span);
+  const rest = text2.replace(/`([^`\n]+)`/g, (span, inner) => {
+    if (found.size >= LIMITS.maxPlanNodes) return span;
+    const token = inner.trim();
+    const root = token.replaceAll("\\", "/").replace(/^\.\//, "");
+    if (!root.includes(".") && !root.includes("/") && exact.has(root)) {
+      found.add(root);
+      return " ";
+    }
+    return tryToken(token) ? " " : span;
+  });
   for (const raw of rest.replaceAll("](", " ").match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
     if (!tryToken(raw)) {
@@ -1656,7 +1665,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.1.0+5f7328df35" : "dev";
+var BUILD = true ? "2.1.0+7e28c6dc89" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
