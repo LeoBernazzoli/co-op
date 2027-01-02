@@ -161,7 +161,7 @@ export interface FileInfo {
   modules?: { from: string; names: string[] }[];
   /** Only for an export check. `?`: there may be others that are not here. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field, or one of a TypeScript class that only the class can use. */
   namedExports?: Map<string, Set<string> | null>;
-  /** TypeScript, Python, only for an export check: the exported enums of which every member is known. In TypeScript also the classes, with their static members. */
+  /** TypeScript, Python, only for an export check: the exported enums of which every member is known. In TypeScript also the classes, with their static members, and the constants that are an object, with its keys. */
   enums?: Map<string, Set<string>>;
   /** Python, only for an export check: the classes of which every method and attribute is known. `name?`: a method of it uses `self.name`, so it may have it. */
   classes?: Map<string, Set<string>>;

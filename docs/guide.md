@@ -977,6 +977,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - The same where the value is a field of the class that the code is in (`this.cart.total()`): one with a type, one made in place (`cart = new Cart()`), or a parameter of its constructor (`constructor(private readonly cart: Cart)`).
 - The same fields where the file takes the value out of a typed object, as a component does with its props (`function Row({ doc }: { doc: DocumentItem })`), out of React state (`useState<DocumentItem>()`), or takes the field itself with a pattern (`const { kind } = doc`).
 - Members of an enum imported from such a file: `Status.Active`.
+- Keys of an object that such a file declares as a constant, with or without `as const` or `satisfies`: `ROUTES.cart` of `export const ROUTES = { home: '/', cart: '/cart' } as const`.
 - Members of a class imported from such a file: its fields, methods and getters on a value typed with it (`cart.total()` where `cart: Cart`) or made by it (`const cart = new Cart()`), and its static ones on the class itself (`Cart.of()`).
 - Fields given or left out by an object written by hand, when the file names its type and imports it from such a file. The type is on the variable (`const line: Line = { sku, total }`), on the parameter that the object is the default of, or is what the function returns.
 - The same for an object in an array or inside another object (`quote: { lines: [{ ... }] }`), as far as the declarations name the types.
@@ -1074,7 +1075,8 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
   - It is only declared (`declare class`), shares its name with an interface or a namespace, or its file gives it more from outside (`Object.assign(Cart.prototype, more)`).
 - A member of a class that became `private` or `protected`, and a parameter that a method now requires.
 - A member read on a field that the class has from its base class (`this.cart.total()`), on a value typed with type arguments (`box: Box<Item>`), or after a check that may say more of the value than its type (`cart instanceof Order`, `isOrder(cart)`).
-- A member of an enum that is only declared (`declare enum`), is written in two parts, shares its name with a namespace, or became something else, such as an object.
+- A member of an enum that is only declared (`declare enum`), is written in two parts, shares its name with a namespace, or became something else, such as a type or the result of a call.
+- A key of a constant object whose text does not tell every key it has: with a spread, a computed key, a type of its own (`const ROUTES: Routes = { ... }`, `as Routes`), made by a call, or that its file adds to (`ROUTES.cart = 1`, `Object.assign(ROUTES, more)`). Also the keys of an object inside it (`ROUTES.shop.cart`), `ROUTES['cart']`, and a key taken with a pattern (`const { cart } = ROUTES`).
 
 **Python**
 

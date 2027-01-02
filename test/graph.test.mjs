@@ -2658,7 +2658,7 @@ test('TypeScript: a member of an enum that a teammate renamed is told, and never
   assert.deepEqual(await use(was, his, 'log(api.Status.Active);', "import * as api from './status';"), []);
   assert.deepEqual(await use(was, was.replace('Paused', 'Held'), 'log(Status[Status.Active]);'), []);
   for (const other of [
-    "export const Status = { Enabled: 'enabled' } as const;\n",
+    "export const Status: Other = { Enabled: 'enabled' };\n",
     "export type Status = 'enabled' | 'paused';\n",
     "export { Status } from './other';\n",
     was.replace('Active', "'Active'"),
@@ -2669,6 +2669,7 @@ test('TypeScript: a member of an enum that a teammate renamed is told, and never
     `${his}export declare namespace Status { const Active: 1; }\n`,
     his.replace('enum', 'declare enum'),
   ]) assert.deepEqual(await use(was, other, code), [], other);
+  assert.deepEqual(await use(was, "export const Status = { Enabled: 'enabled' } as const;\n", code), ['Status.Active'], 'an object that is all there (#1079)');
   assert.deepEqual(await use(was.replace('enum', 'declare enum'), his.replace('enum', 'declare enum'), code), []);
   for (const hidden of [
     'function f(Status: any) { return Status.Active; }',
@@ -4320,4 +4321,42 @@ test('Java: a member used on a constant of an enum is told', async (t) => {
   assert.deepEqual(await use('return Status.PAID.name();', 'shop/Status.java', 'label', 'text'), []);
   const asClass = 'package shop;\npublic class Status { public static final Status OPEN = new Status(), PAID = new Status(); public String label() { return ""; } }\n';
   assert.deepEqual(await use('return Status.PAID.label();', 'shop/Status.java', status, asClass), [], 'a class by now');
+});
+
+test('TypeScript: a renamed key of a constant object is told, as a member of an enum is', async (t) => {
+  const use = (was, now = was.replaceAll('cart', 'basket'), code = 'export const link = ROUTES.cart;') => told(t, { 'src/routes.ts': was }, { 'src/routes.ts': now }, 'src/menu.ts', `import { ROUTES } from './routes';\n${code}\n`);
+  // As today.
+  assert.deepEqual(await use("export enum ROUTES { home = '/', cart = '/cart' }"), ['ROUTES.cart']);
+
+  const plain = "export const ROUTES = { home: '/', cart: '/c' };";
+  for (const was of [
+    "export const ROUTES = { home: '/', cart: '/c' } as const;",
+    plain,
+    "export const ROUTES = { cart: '/c' } satisfies Record<string, string>;",
+    "export const ROUTES = { cart: '/c' } as const satisfies Record<string, string>;",
+    "const ROUTES = { cart: '/c' };\nexport { ROUTES };",
+    "export const ROUTES = {\n  // Where one pays.\n  'cart': '/c',\n};",
+    'export const ROUTES = { cart() { return 1; }, home: () => 2 };',
+    'const cart = 1;\nexport const ROUTES = { cart };',
+  ]) assert.deepEqual(await use(was), ['ROUTES.cart'], was);
+  assert.deepEqual(await use(plain, undefined, 'if (ROUTES.cart.length) ROUTES.home.trim();'), ['ROUTES.cart']);
+
+  // The object may have more than the text says.
+  for (const was of [
+    "export const ROUTES = { ...more, cart: '/c' };",
+    "export const ROUTES = { [key]: 1, cart: '/c' };",
+    "export const ROUTES: Record<string, string> = { cart: '/c' };",
+    "export const ROUTES = { cart: '/c' } as Routes;",
+    "export const ROUTES = make({ cart: '/c' });",
+    "export let ROUTES = { cart: '/c' };",
+  ]) assert.deepEqual(await use(was), [], was);
+  for (const now of ["{ home: '/', ...more };", 'make();', "{ home: '/' };\nROUTES.cart = '/c';", "{ home: '/' };\nROUTES['cart'] = '/c';", "{ home: '/' };\nObject.assign(ROUTES, more);"]) assert.deepEqual(await use(plain, `export const ROUTES = ${now}`), [], now);
+  for (const later of ["(ROUTES as any).cart = '/c';", "(<any>ROUTES)['cart'] ??= '/c';", "Object.defineProperty(ROUTES, 'cart', { value: 1 });"]) assert.deepEqual(await use(plain, `export const ROUTES = { home: '/' };\n${later}`), [], later);
+  for (const other of ["ROUTES.home.at = '/c';", 'const at = Object.values(ROUTES);', "const more = Object.assign({ cart: 1 }, ROUTES);", "MORE.cart = '/c';"]) assert.deepEqual(await use(plain, `export const ROUTES = { home: {} };\n${other}`), ['ROUTES.cart'], other);
+  assert.deepEqual(await use(plain, "export const ROUTES = { home: '/', __proto__: more };"), [], '__proto__');
+  // An object, then an enum.
+  assert.deepEqual(await use(plain, "export enum ROUTES { home = '/' }"), ['ROUTES.cart']);
+  // Another ROUTES, another key, and what every object has.
+  for (const code of ['export const link = (ROUTES: any) => ROUTES.cart;', 'export function link() { const ROUTES = load(); return ROUTES.cart; }', 'export const link = ROUTES.home;']) assert.deepEqual(await use(plain, undefined, code), [], code);
+  assert.deepEqual(await use('export const ROUTES = { toString: () => 1 };', 'export const ROUTES = { text: () => 1 };', 'ROUTES.toString();'), [], 'toString');
 });
