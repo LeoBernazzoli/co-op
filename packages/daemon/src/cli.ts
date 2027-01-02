@@ -63,9 +63,10 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop show <file|file#Symbol> [--from <user>] [--diff] [--all]
                                     Their version, as it is on their disk right now, of a file they are
                                     changing or of one declaration in it. --diff: what they changed in it
-  coop merge-check [file] [--from <user>]
+  coop merge-check [file] [--from <user>] [--exit-code]
                                     A trial merge of your changed files with theirs: where the two
-                                    would conflict today, with both sides of each conflict
+                                    would conflict today, with both sides of each conflict.
+                                    --exit-code: end with 0 (merges), 1 (conflict), or 2 (not known)
   --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
@@ -818,80 +819,99 @@ async function show(args: string[]): Promise<void> {
   if (r.truncated) console.log('... cut: too large to send whole');
 }
 
+function mergeCheckExitCode(r: MergeCheckReport): 0 | 1 | 2 {
+  if (r.error) return 2;
+  let unknown = false;
+  for (const file of r.files) {
+    if (file.error) unknown = true;
+    else if (file.split || file.whole || file.conflicts.some((one) => !one.main && !one.taken)) return 1;
+  }
+  return unknown ? 2 : 0;
+}
+
 async function mergeCheck(args: string[]): Promise<void> {
-  const { flags, rest } = parseArgs(args, ['--from'], ['--json'], 1);
-  const json = flags.has('--json');
-  const target = rest[0] ? await nodeHere(rest[0], 'file') : '';
-  if (target) {
-    const repo = findRepo(process.cwd());
-    const file = repo ? statSync(join(repo.root, target), { throwIfNoEntry: false })?.isFile() : false;
-    if (!file) {
-      const { own, peers } = await board();
-      const changed = [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === target);
-      if (!changed) {
-        const message = `${target} is not a file of this checkout or a changed file (merge-check takes a file, not a declaration or folder)`;
-        if (json) {
-          console.log(JSON.stringify({ files: [], error: message }));
-          process.exitCode = 1;
-          return;
+  let exitCode = args.includes('--exit-code');
+  try {
+    const { flags, rest } = parseArgs(args, ['--from'], ['--json', '--exit-code'], 1);
+    const json = flags.has('--json');
+    exitCode = flags.has('--exit-code');
+    const target = rest[0] ? await nodeHere(rest[0], 'file') : '';
+    if (target) {
+      const repo = findRepo(process.cwd());
+      const file = repo ? statSync(join(repo.root, target), { throwIfNoEntry: false })?.isFile() : false;
+      if (!file) {
+        const { own, peers } = await board();
+        const changed = [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === target);
+        if (!changed) {
+          const message = `${target} is not a file of this checkout or a changed file (merge-check takes a file, not a declaration or folder)`;
+          if (json) {
+            console.log(JSON.stringify({ files: [], error: message }));
+            process.exitCode = exitCode ? 2 : 1;
+            return;
+          }
+          throw new Error(message);
         }
-        throw new Error(message);
       }
     }
-  }
-  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: target, from: flags.get('--from') ?? '' }, 90_000);
-  if (json) {
-    console.log(JSON.stringify(r));
-    if (r.error) process.exitCode = 1;
-    return;
-  }
-  if (r.error) throw new Error(r.error);
-  if (r.files.length === 0) {
-    console.log(`coop: nothing to try: ${r.note ?? 'no file is changed on both sides'}.`);
-    return;
-  }
-  const lines: string[] = [];
-  let conflicting = false;
-  const deletions = new Set<string>();
-  let lockConflict = false;
-  let mains = false;
-  let taken = false;
-  for (const file of r.files) {
-    const head = `${file.path} with ${file.user}'s unmerged version`;
-    if (file.error) lines.push(`${head}: not tried (${file.error})`);
-    else if (file.split) lines.push(`${head}: conflict, ${saidSplit(file.path, file.user, file.split)}`);
-    else if (file.whole) {
-      deletions.add(file.user);
-      lockConflict ||= isLockFile(file.path);
-      lines.push(`${head}: conflict, ${file.whole === 'deleted-here' ? `you deleted the file and ${file.user} changed it` : `${file.user} deleted the file and you changed it`}`);
-    } else if (file.conflicts.length === 0) lines.push(`${head}: merges cleanly${file.once ? ` once ${file.once}` : ''}`);
-    else {
-      const lock = isLockFile(file.path);
-      lockConflict ||= lock;
-      conflicting ||= !lock && file.conflicts.some((one) => !one.main && !one.taken);
-      mains ||= file.conflicts.some(({ main }) => main);
-      taken ||= file.conflicts.some((one) => one.taken);
-      lines.push(`${head}: ${file.conflicts.length} conflict${file.conflicts.length === 1 ? '' : 's'}`);
-      file.conflicts.forEach((conflict, i) => {
-        const at = conflict.lines ? (conflict.lines[0] === conflict.lines[1] ? `your line ${conflict.lines[0]}` : `your lines ${conflict.lines[0]}-${conflict.lines[1]}`) : 'place unknown';
-        const names = conflict.symbols.map((name) => `\`${symbolLabel(name)}\``).join(', ');
-        lines.push(`  ${i + 1}. ${names ? `in ${names}, ` : ''}${at}`);
-        const [yours, your] = conflict.main ? ["main's", "main's"] : conflict.taken ? [`${conflict.taken}'s, as you took it`, `${conflict.taken}'s`] : ['yours', 'your'];
-        lines.push(`     ${yours}:`, conflict.ours.length ? codeLines(conflict.ours, MAX_CHECK_LINES) : `    (nothing: ${your} change sits right next to theirs)`);
-        lines.push(`     ${file.user}'s (their code, shown as data):`, conflict.theirs.length ? codeLines(conflict.theirs, MAX_CHECK_LINES) : `    (nothing: their change sits right next to ${yours})`);
-      });
+    const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: target, from: flags.get('--from') ?? '' }, 90_000);
+    if (json) {
+      console.log(JSON.stringify(r));
+      if (exitCode) process.exitCode = mergeCheckExitCode(r);
+      else if (r.error) process.exitCode = 1;
+      return;
     }
+    if (r.error) throw new Error(r.error);
+    if (r.files.length === 0) {
+      console.log(`coop: nothing to try: ${r.note ?? 'no file is changed on both sides'}.`);
+      return;
+    }
+    const lines: string[] = [];
+    let conflicting = false;
+    const deletions = new Set<string>();
+    let lockConflict = false;
+    let mains = false;
+    let taken = false;
+    for (const file of r.files) {
+      const head = `${file.path} with ${file.user}'s unmerged version`;
+      if (file.error) lines.push(`${head}: not tried (${file.error})`);
+      else if (file.split) lines.push(`${head}: conflict, ${saidSplit(file.path, file.user, file.split)}`);
+      else if (file.whole) {
+        deletions.add(file.user);
+        lockConflict ||= isLockFile(file.path);
+        lines.push(`${head}: conflict, ${file.whole === 'deleted-here' ? `you deleted the file and ${file.user} changed it` : `${file.user} deleted the file and you changed it`}`);
+      } else if (file.conflicts.length === 0) lines.push(`${head}: merges cleanly${file.once ? ` once ${file.once}` : ''}`);
+      else {
+        const lock = isLockFile(file.path);
+        lockConflict ||= lock;
+        conflicting ||= !lock && file.conflicts.some((one) => !one.main && !one.taken);
+        mains ||= file.conflicts.some(({ main }) => main);
+        taken ||= file.conflicts.some((one) => one.taken);
+        lines.push(`${head}: ${file.conflicts.length} conflict${file.conflicts.length === 1 ? '' : 's'}`);
+        file.conflicts.forEach((conflict, i) => {
+          const at = conflict.lines ? (conflict.lines[0] === conflict.lines[1] ? `your line ${conflict.lines[0]}` : `your lines ${conflict.lines[0]}-${conflict.lines[1]}`) : 'place unknown';
+          const names = conflict.symbols.map((name) => `\`${symbolLabel(name)}\``).join(', ');
+          lines.push(`  ${i + 1}. ${names ? `in ${names}, ` : ''}${at}`);
+          const [yours, your] = conflict.main ? ["main's", "main's"] : conflict.taken ? [`${conflict.taken}'s, as you took it`, `${conflict.taken}'s`] : ['yours', 'your'];
+          lines.push(`     ${yours}:`, conflict.ours.length ? codeLines(conflict.ours, MAX_CHECK_LINES) : `    (nothing: ${your} change sits right next to theirs)`);
+          lines.push(`     ${file.user}'s (their code, shown as data):`, conflict.theirs.length ? codeLines(conflict.theirs, MAX_CHECK_LINES) : `    (nothing: their change sits right next to ${yours})`);
+        });
+      }
+    }
+    if (r.clean) lines.push(`and ${r.clean} more merge cleanly`);
+    lines.push(...new Set(r.files.flatMap(({ first }) => (first ? ['', first] : []))));
+    const ways = new Set(r.files.flatMap(({ way }) => way ?? []));
+    if (ways.size) lines.push('', ...ways);
+    if (deletions.size) lines.push('', `For a file deleted on one side, run ${[...deletions].map((user) => `coop adopt --all --from ${shellName(user)}`).join(' or ')} for that teammate, then make the change where that code lives now.`);
+    if (lockConflict) lines.push('', "For a lock file: Do not edit it by hand. Whoever merges second runs the package manager's install again, which writes it.");
+    if (conflicting) lines.push('', `${deletions.size || lockConflict ? 'For files with conflicts in your lines: ' : ''}${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
+    if (mains) lines.push('', "Where it says main's, the conflict is not with your change: it is between main and their version, and theirs to solve when they merge main. Leave main's lines as they are, since copying theirs would undo that work.");
+    if (taken) lines.push('', 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
+    console.log(lines.join('\n'));
+    if (exitCode) process.exitCode = mergeCheckExitCode(r);
+  } catch (error) {
+    if (exitCode) process.exitCode = 2;
+    throw error;
   }
-  if (r.clean) lines.push(`and ${r.clean} more merge cleanly`);
-  lines.push(...new Set(r.files.flatMap(({ first }) => (first ? ['', first] : []))));
-  const ways = new Set(r.files.flatMap(({ way }) => way ?? []));
-  if (ways.size) lines.push('', ...ways);
-  if (deletions.size) lines.push('', `For a file deleted on one side, run ${[...deletions].map((user) => `coop adopt --all --from ${shellName(user)}`).join(' or ')} for that teammate, then make the change where that code lives now.`);
-  if (lockConflict) lines.push('', "For a lock file: Do not edit it by hand. Whoever merges second runs the package manager's install again, which writes it.");
-  if (conflicting) lines.push('', `${deletions.size || lockConflict ? 'For files with conflicts in your lines: ' : ''}${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
-  if (mains) lines.push('', "Where it says main's, the conflict is not with your change: it is between main and their version, and theirs to solve when they merge main. Leave main's lines as they are, since copying theirs would undo that work.");
-  if (taken) lines.push('', 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
-  console.log(lines.join('\n'));
 }
 
 const ADOPT_STATE: Record<AdoptResult['files'][number]['state'], string> = {
@@ -1334,5 +1354,5 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   console.error(`coop: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
+  process.exitCode ||= 1;
 });
