@@ -145,6 +145,9 @@ const LANGUAGES = {
       'src/store.rs': 'pub mod ledger;\npub mod level;\n',
       'src/store/ledger.rs': 'pub struct Ledger { pub name: String }\n\npub struct Page;\n\nimpl Ledger {\n    pub fn new(name: String) -> Self { Ledger { name } }\n    pub fn title(&self) -> u32 { 1 }\n    pub fn pages(&self) -> u32 { 1 }\n}\n',
       'src/store/level.rs': 'pub struct Level {\n    pub on_hand: u32,\n    pub reserved: u32,\n}\n\npub fn clean(level: &Level) {}\n',
+      // Another crate has types of these names: what they keep is theirs.
+      'till/Cargo.toml': '[package]\nname = "till"\n',
+      'till/src/lib.rs': 'pub struct Level { pub reserved: u32 }\n\npub struct Ledger;\n\nimpl Ledger {\n    pub fn pages(&self) -> u32 { 1 }\n}\n',
     },
     his: {
       // `title` moves to an `impl` in another file, `Page` to another module that lib.rs names, `pages` gets a new name.
@@ -152,6 +155,7 @@ const LANGUAGES = {
       'src/store/ledger.rs': 'pub struct Ledger { pub name: String }\n\nimpl Ledger {\n    pub fn new(size: u32, name: String) -> Self { Ledger { name } }\n    pub fn leaves(&self) -> u32 { 1 }\n}\n',
       'src/text.rs': 'use crate::store::ledger::Ledger;\n\npub struct Page;\n\nimpl Ledger {\n    pub fn title(&self) -> u32 { 1 }\n}\n',
       'src/store/level.rs': 'pub struct Level {\n    pub on_hand: u32,\n    pub held: u32,\n}\n\npub fn tidy(level: &Level) {}\n',
+      'till/src/lib.rs': 'pub struct Level { pub reserved: u32 }\n\npub struct Ledger;\n\nimpl Ledger {\n    pub fn pages(&self) -> u32 { 1 }\n}\n\npub fn shut() {}\n',
     },
     fits: ['src/desk.rs', 'use crate::{Ledger, Page, store::level::Level};\n\nfn ok(ledger: &Ledger, page: Page, level: Level) -> u32 { ledger.title() + level.on_hand }\n'],
     breaks: ['src/desk.rs', 'use crate::{Ledger, store::level::{self, Level}};\n\nfn desk(ledger: &Ledger, level: Level) -> u32 { level::clean(&level); Ledger::new(name).pages(); ledger.pages() + level.reserved }\n'],

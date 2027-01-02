@@ -4245,7 +4245,7 @@ function signatures(root, shapes) {
 var SAME_FIELDS = /^(React\.)?(Readonly|Required|Promise|PropsWithChildren)$/;
 function importedFields(root, imports) {
   const direct = /* @__PURE__ */ new Map();
-  if (imports.length === 0 && !/\brequire\b/.test(root.text)) return direct;
+  if (imports.length === 0 && !/\b(?:require|import)\b/.test(root.text)) return direct;
   const byName = new Map(imports.map((item) => [item.local, item]));
   const bindings = /* @__PURE__ */ new Map();
   const scopes = [];
@@ -4451,7 +4451,18 @@ function importedFields(root, imports) {
         if (!needed()) (whole.spared ??= []).push(property.text);
       }
       if (of?.item?.imported === "*" && !needed()) unsure.add(`${of.item.local}.${property?.text}`);
-      if (!maybe && object?.type === "call_expression" && property && needed()) direct.set(object.id, property.text);
+      let target = object;
+      let isAwaited = false;
+      while (target?.type === "parenthesized_expression") target = target.firstNamedChild;
+      if (target?.type === "await_expression") {
+        isAwaited = true;
+        target = target.firstNamedChild;
+        while (target?.type === "parenthesized_expression") target = target.firstNamedChild;
+      }
+      const isImport = target?.type === "call_expression" && target.childForFieldName("function")?.type === "import";
+      if (property && needed() && (isImport ? isAwaited || inType(node) : !maybe && object?.type === "call_expression")) {
+        direct.set(target.id, property.text);
+      }
     } else if (kind === "nested_type_identifier" || kind === "nested_identifier") {
       const node = cursor.currentNode;
       const [object, property] = [node.childForFieldName("module") ?? node.childForFieldName("object"), node.childForFieldName("name") ?? node.childForFieldName("property")];
@@ -4539,6 +4550,17 @@ function spared(node) {
   }
   if (node.type === "binary_expression" && !/^(&&|\|\||\?\?)$/.test(node.childForFieldName("operator")?.text ?? "") && !/^(undefined|null)$/.test(node.childForFieldName("right")?.type ?? "")) return null;
   return node.childForFieldName("left") ?? node.childForFieldName("condition") ?? node.childForFieldName("argument") ?? node.firstNamedChild;
+}
+function inType(node) {
+  for (let up = node.parent, child = node; up; child = up, up = up.parent) {
+    if (up.type === "type_query" || up.type === "type_annotation" || up.type === "type_predicate_annotation" || up.type === "asserts_annotation" || up.type === "type_arguments" || up.type === "constraint" || up.type === "default_type" || up.type === "implements_clause") return true;
+    if (up.type === "type_alias_declaration") return up.childForFieldName("value")?.id === child.id;
+    if (up.type === "as_expression" || up.type === "satisfies_expression") {
+      return up.namedChildren.filter((part) => part && part.type !== "comment").at(-1)?.id === child.id;
+    }
+    if (!/(?:_type|type_)/.test(up.type) && up.type !== "asserts") return false;
+  }
+  return false;
 }
 var isChained = (node) => node.children.some((child) => child?.type === "?." || child?.type === "optional_chain");
 var SPARES = /* @__PURE__ */ new Set(["call_expression", "member_expression", "subscript_expression", "binary_expression", "ternary_expression", "unary_expression", "parenthesized_expression", "assignment_expression"]);
@@ -6527,7 +6549,7 @@ var JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[
 var JAVA_ANNOTATION = /@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?/yu;
 var JAVA_SPACE = /\s*/y;
 function withoutUnsupportedJava(source) {
-  let inType = false;
+  let inType2 = false;
   const beforeVarargs = /* @__PURE__ */ new Map();
   const scanVarargs = (start2) => {
     let pos = start2;
@@ -6556,8 +6578,8 @@ function withoutUnsupportedJava(source) {
     if (token.startsWith("@")) {
       return (beforeVarargs.has(offset) ? beforeVarargs.get(offset) : scanVarargs(offset)) ? token.replace(/./g, " ") : token;
     }
-    inType ||= token === "{";
-    return token.startsWith("import") && !inType ? token.replace(/./g, " ") : token;
+    inType2 ||= token === "{";
+    return token.startsWith("import") && !inType2 ? token.replace(/./g, " ") : token;
   });
 }
 var RUST_TOKEN = /\/\/.*|\/\*[^]*?\*\/|\b(?:b|c)?r(#*)"[^]*?"\1|(?:\b(?:b|c))?"(?:\\[^]|[^"\\])*"|(?:\bb)?'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|[^])|[^'\\\n])'|\bunsafe(?=\s+extern(?:\s+"[^"\n]*")?\s*\{)|\bsafe(?=\s+(?:fn|static)\b)|&+(?=raw\b(?!\s+(?:const|mut)\b))/gu;
@@ -7035,7 +7057,8 @@ function extract(root, check) {
       for (const name2 of ["default", info2.defaultExport]) if (!info2.namedExports.has(name2)) info2.signatures.set(name2, main);
     }
     for (const item of info2.reexports) info2.namedExports.set(item.exported, null);
-    if (!named2(root).some((node) => node.type === "export_statement")) for (const name2 of commonNames(root)) info2.namedExports.set(name2, null);
+    const isModule = named2(root).some((node) => node.type === "export_statement");
+    if (!isModule || /\bexports\b/.test(root.text)) for (const name2 of commonNames(root)) info2.namedExports.set(isModule ? "?" : name2, null).set("?", null);
     info2.repeated = repeated(root);
   }
   return info2;

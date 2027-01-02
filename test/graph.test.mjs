@@ -3490,6 +3490,7 @@ test('a name behind `export *` is gone when no file the index leads to gives it,
   const index = { 'index.ts': "export * from './a';\nexport * from './b';\n", 'a.ts': 'export const sum = 1;\n' };
   assert.equal(await given({ ...index, 'b.ts': 'export const other = 1;\n' }), false);
   assert.equal(await given({ ...index, 'b.ts': "export * from './index';\nexport { sum as all } from './a';\n" }), false, 'a circle');
+  for (const text of ["// eslint-disable-next-line no-restricted-exports\nexport { sum as default } from './a';\n", "export { sum as all } from './lib/exports/sum';\n", '/** Used by all exports, also of SVG. */\nexport const x = (pkg) => pkg.exports;\n']) assert.equal(await given({ ...index, 'b.ts': text }), false, text);
   for (const [file, text] of [
     ['b.ts', 'export function total() {}\n'],
     ['b.ts', 'const x = 1;\nexport { x as total };\n'],
@@ -3498,11 +3499,18 @@ test('a name behind `export *` is gone when no file the index leads to gives it,
     ['b.ts', 'export const total = ;\n'],
     ['b.ts', "export * from 'some-package';\n"],
     ['b.js', 'module.exports = { total: 1 };\n'],
+    ['b.js', 'module.exports = { ...rest };\n'],
+    ['b.js', 'exports.total = 1;\n'],
+    ['b.ts', 'export const x = 1;\nexports.total = 1;\n'],
+    ['b.ts', 'export const x = 1;\nmodule.exports = { ...rest };\n'],
+    ['b.ts', 'export const x = 1;\nObject.assign(exports, rest);\n'],
+    ['b.ts', 'class Api {}\nexport = Api;\n'],
     ['b.d.ts', 'declare const total: number;\n'],
     ['c.ts', ''],
   ]) assert.equal(await given({ ...index, [file]: text }), true, `${file} ${text}`);
   const python = { '__init__.py': 'from .a import *\nfrom .b import *\n', 'a.py': 'sum = 1\n' };
   assert.equal(await given({ ...python, 'b.py': 'x = 1\n' }), false);
+  assert.equal(await given({ ...python, 'b.py': 'x = 1  # what the package exports\n' }), false);
   for (const text of ['def total(): pass\n', 'from .a import sum as total\n', 'def __getattr__(name): ...\n', 'from package import *\n']) assert.equal(await given({ ...python, 'b.py': text }), true, text);
 });
 
@@ -4248,6 +4256,49 @@ test('Python: what a name is can be asked first with match, or with type', async
   ]) {
     assert.deepEqual(await use(body), ['Order.total'], body);
   }
+});
+
+test("TypeScript, JavaScript: a name read straight on import('./api') is told when a teammate removed it", async (t) => {
+  const api = 'export function load(id: string) {}\nexport interface Row { id: string }\nexport default 1;\n';
+  const his = api.replace('load', 'fetchRow').replace('Row {', 'Line {');
+  const use = (code) => told(t, { 'src/api.ts': api, 'src/other.ts': api, 'src/page.ts': '' }, { 'src/api.ts': his }, 'src/page.ts', `${code}\n`);
+  for (const code of [
+    "export let row: import('./api').Row | null;",
+    "export function show(rows: Map<string, import('./api').Row>) {}",
+    "export type Row = import('./api').Row;",
+    "export type Row = import/* c */('./api').Row;",
+    "export const row = {} as import('./api').Row;",
+    "export const row = {} satisfies import('./api').Row;",
+    "export function isRow(x: unknown): x is import('./api').Row { return true; }",
+    "export function assertRow(x: unknown): asserts x is import('./api').Row {}",
+    "export type Row<T extends import('./api').Row> = T;",
+    "export type Row<T = import('./api').Row> = T;",
+    "export class Row implements import('./api').Row {}",
+  ]) assert.deepEqual(await use(code), ['Row'], code);
+  for (const code of [
+    "export let load: typeof import('./api').load;",
+    "export async function page() { return (await import('./api')).load('a'); }",
+    "export async function page() { return ((await import('./api'))).load('a'); }",
+    "export async function page() { return (await (import('./api'))).load('a'); }",
+    "export const load = (await import('./api')).load;",
+    "export const open = async () => ({ open: (await import('./api')).load });",
+    "export async function page() { return (await import('./api')).load('a').then((row) => row); }",
+  ]) assert.deepEqual(await use(code), ['load'], code);
+  for (const code of [
+    // The code works without it.
+    "export async function page() { return (await import('./api')).load?.('a'); }",
+    "export async function page() { return (await import('./api')).load ?? null; }",
+    "export async function page() { if ((await import('./api')).load) return 1; }",
+    // Not a name of that file, or none that can be told.
+    "export const page = () => import('./api').then(show).catch(show).finally(show);",
+    "export const page = () => import('./api').load;",
+    "export const page = import('./api').load as any;",
+    "export async function page() { return (await import('./api')).default; }",
+    "export async function page(load: string) { return (await import('./api'))[load]; }",
+    "export async function page() { return (await import('./other')).load('a'); }",
+    "export async function page() { return (await fetch('./api')).load; }",
+    "// import('./api').Row\nexport const text = \"import('./api').Row\";",
+  ]) assert.deepEqual(await use(code), [], code);
 });
 
 test('Java: a member used on a constant of an enum is told', async (t) => {

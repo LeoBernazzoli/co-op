@@ -9,6 +9,7 @@ const TOKEN = 'test-token';
 const BUTTON = 'src/Button.tsx';
 const TOOLBAR = 'src/Toolbar.tsx';
 const README = 'README.md';
+const CLOCK = 'src/clock.ts';
 
 const FILES = {
   [README]: '# Notes app\n',
@@ -25,6 +26,7 @@ const FILES = {
     '}',
     '',
   ].join('\n'),
+  [CLOCK]: 'function pad(n: number) {\n  return String(n);\n}\n\nexport function clock(h: number) {\n  return pad(h);\n}\n\nexport function zone() {\n  return 0;\n}\n',
 };
 
 let world;
@@ -99,6 +101,14 @@ test('a decision one step away in the graph is told too, with how it relates', a
   const isDependedOn = context(await editing(bob, 'bob-3b', BUTTON, 'return <button'));
   assert.match(isDependedOn, /decision about `Button` in src\/Button\.tsx \(by alice/);
   assert.match(isDependedOn, /decision about `Toolbar` in src\/Toolbar\.tsx, which uses `Button` \(by alice/);
+});
+
+test('one step away in the same file counts too, and what is further off does not', async () => {
+  assert.equal((await alice.coop('decide', `${CLOCK}#pad`, 'Always two digits.')).code, 0);
+  await listed(bob, CLOCK, /two digits/);
+  assert.equal((await editing(bob, 'bob-3c', CLOCK, 'return 0;')).stdout, '', 'zone does not use pad');
+  assert.match(context(await editing(bob, 'bob-3c', CLOCK, 'return pad(h);')), /decision about `pad` in src\/clock\.ts, which `clock` uses \(by alice/);
+  assert.equal((await editing(bob, 'bob-3c', CLOCK, 'return String(n);')).stdout, '', 'once per session');
 });
 
 test('files the graph cannot read still carry decisions, per file', async () => {

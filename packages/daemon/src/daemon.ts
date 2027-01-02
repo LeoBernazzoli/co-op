@@ -2022,8 +2022,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const decision of decisions.values()) {
       if (s.seen.has(`decision|${decision.id}`)) continue;
       const at = splitNodeId(decision.node);
-      if (at.path === path) {
-        if (!at.symbol || !targets?.length || targets.some((target) => symbolsOverlap(target, at.symbol))) candidates.push({ decision, relation: 'same', mine: '' });
+      if (at.path === path && (!at.symbol || !targets?.length || targets.some((target) => symbolsOverlap(target, at.symbol)))) {
+        candidates.push({ decision, relation: 'same', mine: '' });
       } else if (at.symbol) {
         const root = nodeId(at.path, rootSymbol(at.symbol));
         const uses = relations.find((r) => r.uses.has(decision.node) || r.uses.has(root));

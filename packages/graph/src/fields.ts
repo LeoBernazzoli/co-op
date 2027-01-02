@@ -282,7 +282,7 @@ const SAME_FIELDS = /^(React\.)?(Readonly|Required|Promise|PropsWithChildren)$/;
  */
 export function importedFields(root: Node, imports: ImportInfo[]): Map<number, string> {
   const direct = new Map<number, string>();
-  if (imports.length === 0 && !/\brequire\b/.test(root.text)) return direct;
+  if (imports.length === 0 && !/\b(?:require|import)\b/.test(root.text)) return direct;
   const byName = new Map(imports.map((item) => [item.local, item]));
   /** A value of an import, or of an object type of this file, by what its fields hold. */
   type Binding = { item?: ImportInfo; fields?: Map<string, Binding | null>; array: boolean };
@@ -515,7 +515,18 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
         if (!needed()) (whole.spared ??= []).push(property.text);
       }
       if (of?.item?.imported === '*' && !needed()) unsure.add(`${of.item.local}.${property?.text}`);
-      if (!maybe && object?.type === 'call_expression' && property && needed()) direct.set(object.id, property.text);
+      let target = object;
+      let isAwaited = false;
+      while (target?.type === 'parenthesized_expression') target = target.firstNamedChild;
+      if (target?.type === 'await_expression') {
+        isAwaited = true;
+        target = target.firstNamedChild;
+        while (target?.type === 'parenthesized_expression') target = target.firstNamedChild;
+      }
+      const isImport = target?.type === 'call_expression' && target.childForFieldName('function')?.type === 'import';
+      if (property && needed() && (isImport ? (isAwaited || inType(node)) : (!maybe && object?.type === 'call_expression'))) {
+        direct.set(target!.id, property.text);
+      }
     } else if (kind === 'nested_type_identifier' || kind === 'nested_identifier') {
       // `api.Options`, and the `api.ui` of `api.ui.Props`.
       const node = cursor.currentNode;
@@ -611,6 +622,19 @@ function spared(node: Node): Node | null {
   }
   if (node.type === 'binary_expression' && !/^(&&|\|\||\?\?)$/.test(node.childForFieldName('operator')?.text ?? '') && !/^(undefined|null)$/.test(node.childForFieldName('right')?.type ?? '')) return null;
   return node.childForFieldName('left') ?? node.childForFieldName('condition') ?? node.childForFieldName('argument') ?? node.firstNamedChild;
+}
+
+/** Whether `node` is in a TypeScript type position (not a runtime expression). */
+function inType(node: Node): boolean {
+  for (let up = node.parent, child = node; up; child = up, up = up.parent) {
+    if (up.type === 'type_query' || up.type === 'type_annotation' || up.type === 'type_predicate_annotation' || up.type === 'asserts_annotation' || up.type === 'type_arguments' || up.type === 'constraint' || up.type === 'default_type' || up.type === 'implements_clause') return true;
+    if (up.type === 'type_alias_declaration') return up.childForFieldName('value')?.id === child.id;
+    if (up.type === 'as_expression' || up.type === 'satisfies_expression') {
+      return up.namedChildren.filter((part) => part && part.type !== 'comment').at(-1)?.id === child.id;
+    }
+    if (!/(?:_type|type_)/.test(up.type) && up.type !== 'asserts') return false;
+  }
+  return false;
 }
 const isChained = (node: Node): boolean => node.children.some((child) => child?.type === '?.' || child?.type === 'optional_chain');
 const SPARES = new Set(['call_expression', 'member_expression', 'subscript_expression', 'binary_expression', 'ternary_expression', 'unary_expression', 'parenthesized_expression', 'assignment_expression']);

@@ -56,7 +56,7 @@ test('an option that is not one, or has no value, is refused before anything is 
     [['show', 'src/a.ts', '--form=alice'], 'unknown option --form'],
     [['merge-check', '--all'], 'unknown option --all'],
     [['msg', 'send', 'alice', 'hi', '--about'], '--about needs a value'],
-    ...['who', 'plan', 'graph', 'decisions', 'diff', 'stack', 'view', 'status', 'stop'].map((command) => [[command, '--nope'], 'unknown option --nope']),
+    ...['who', 'plan', 'graph', 'decisions', 'diff', 'stack', 'view', 'status', 'stop', 'version'].map((command) => [[command, '--nope'], 'unknown option --nope']),
   ]) {
     const { code, stdout, stderr } = await bob.coop(...args);
     assert.deepEqual([code, stdout, stderr], [1, '', `coop: ${said} (see coop help)\n`], args.join(' '));

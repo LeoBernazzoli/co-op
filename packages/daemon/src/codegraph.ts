@@ -974,16 +974,20 @@ export class LocalGraph {
     const has = (one: FileInfo, name: string) => one.symbols.some((symbol) => symbol.name === name);
     if (type === name) return uses.some((item) => item.imported === name && !stands(item));
     if (!this.complete) return false;
+    // While every version of `source` declares the type, one of that name in another file is another (each crate has its `Config`), with members of its own.
+    const sole = versions.every(({ file, one }) => file !== source || has(one, type));
+    const its = versions.filter(({ file, one }) => file === source || !sole || !has(one, type));
     // `type Level = Stock<u32>`: its members are those of the other.
-    if (versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === 'type'))) return false;
+    if (its.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === 'type'))) return false;
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
     // A variant is written in the enum, or nowhere: a derive that co-op does not know gives the type functions, not variants.
-    if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || (one.open?.includes(type) && !(one.variants?.some((each) => rootSymbol(each) === type) && variants().has(name))) || one.symbols.some((owner) => owner.kind === 'interface' && has(one, `${owner.name}.${last}`)))) return false;
+    if (its.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || (one.open?.includes(type) && !(one.variants?.some((each) => rootSymbol(each) === type) && variants().has(name))))) return false;
+    if (versions.some(({ one }) => one.symbols.some((owner) => owner.kind === 'interface' && has(one, `${owner.name}.${last}`)))) return false;
     // A trait gives more functions than an `impl` of it writes: those of one of this repository are known by name, of another (`Iterator`) not.
-    const traits = versions.flatMap(({ one }) => one.bases?.[type] ?? []).filter((trait) => !PLAIN_TRAITS.test(trait));
+    const traits = its.flatMap(({ one }) => one.bases?.[type] ?? []).filter((trait) => !PLAIN_TRAITS.test(trait));
     const known = (trait: string): boolean => versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === trait && symbol.kind === 'interface')) || this.graph.find(trait, 200).some((id) => this.graph.symbol(id)?.kind === 'interface');
     if (!traits.every(known)) return false;
-    const elsewhere = [`${type}.${last}`, `${type}.deref`].flatMap((name) => this.graph.find(name)).some((id) => !id.startsWith(`${source}#`));
+    const elsewhere = [`${type}.${last}`, `${type}.deref`].flatMap((name) => this.graph.find(name, 200)).some((id) => !id.startsWith(`${source}#`) && !(sole && this.graph.symbol(nodeId(splitNodeId(id).path, type))));
     return !elsewhere && !this.graph.find(last, 200).some((id) => this.graph.symbol(id.slice(0, id.lastIndexOf('.')))?.kind === 'interface');
   }
 
@@ -1201,8 +1205,7 @@ export class LocalGraph {
     if (!texts) return true;
     for (const text of texts) {
       const info = this.inspect(path, text, 'exports');
-      // What a file gives through CommonJS is not read.
-      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has('?') || /\bexports\b|\bexport =/.test(text)) return true;
+      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has('?') || /\bexport =/.test(text)) return true;
       // `ui.Button`: what the file behind `export * as ui from './ui'` gives.
       const [space, member] = name.split('.');
       if (member) {
