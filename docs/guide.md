@@ -1261,6 +1261,8 @@ It reads your source files with the parser tree-sitter: `.ts`, `.tsx`, `.js`, `.
 
 Other files, and checkouts where the graph is [off](#settings), are handled per file. There an edit anywhere in a file someone is changing counts as the same spot.
 
+The code inside a `.vue`, `.svelte` or `.astro` file is not read either. When a teammate renames a function that only such a file uses, co-op says nothing. Nor does it know which code uses a class of a `.css` file or a key of a `.json` file.
+
 - **How much is read:** up to 8,000 source files of at most 512 KB each. `coop status` says how many are left out past that number.
 - **When:** as the daemon first reaches the relay. Where there is no relay, at the first `coop` command or look at the live view.
 
@@ -1268,7 +1270,7 @@ Other files, and checkouts where the graph is [off](#settings), are handled per 
 
 Any repository works, because co-op tries real git merges on whole files. How much more it understands depends on the language:
 
-| | TypeScript, JavaScript, Python, Go, Java, C#, Rust | Everything else |
+| | TypeScript, JavaScript, Python, Go, Java, C#, Rust | Everything else: PHP, Ruby, Kotlin, Swift, C, C++, `.vue`, `.svelte`, `.astro`, SQL, CSS, JSON, YAML and so on |
 | --- | --- | --- |
 | Who is changing which file, plans, notes, decisions | yes | yes |
 | Trying the merge before an edit, `coop adopt`, `coop restack` | yes | yes |

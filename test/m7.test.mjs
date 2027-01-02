@@ -11,10 +11,12 @@ const TOKEN = 'test-token';
 const TOOLBAR = 'src/Toolbar.tsx';
 const BUTTON = 'src/Button.tsx';
 const README = 'README.md';
+const STYLE = 'src/style.css';
 
 const line = (label) => `      <Button label="${label}" onClick={onNew} />\n`;
 const FILES = {
   [README]: '# Notes app\n',
+  [STYLE]: '.card {\n  color: red;\n  margin: 0;\n  padding: 0;\n}\n',
   [BUTTON]: 'export function Button({ label, onClick }: { label: string; onClick: () => void }) {\n  return <button onClick={onClick}>{label}</button>;\n}\n',
   [TOOLBAR]: [
     "import { Button } from './Button';",
@@ -325,4 +327,18 @@ test('a link a teammate made is not followed out of their repository', { skip: p
   assert.equal(shown.code, 1);
   assert.match(shown.stderr, /notes\.txt is not a regular file/);
   assert.doesNotMatch(shown.stdout + shown.stderr, /kept at home/);
+});
+
+test('in a file that co-op does not read, a line both delete is no conflict, and a name in it is not called missing', async () => {
+  writeFileSync(join(bob.clone, STYLE), source(bob, STYLE).replace('  margin: 0;\n', ''));
+  await bob.hook('PostToolUse', { tool: 'Edit', file: STYLE });
+  await waitFor(async () => (await peerOf(alice, 'bob'))?.lights.some((l) => l.path === STYLE), { what: "bob's style" });
+  // Claude Code takes the line break after a deleted text too.
+  const same = await editing(alice, 'style-1', '  margin: 0;', '', STYLE);
+  assert.equal(denied(same), '');
+  assert.match(context(same), /A trial merge says this edit, as written, merges with their version/);
+
+  const named = await alice.coop('show', `${STYLE}#card`, '--from', 'bob');
+  assert.equal(named.code, 1);
+  assert.match(named.stderr, /co-op cannot find a declaration in bob's src\/style\.css, a kind of file it does not read: ask for the whole file/);
 });

@@ -104,13 +104,16 @@ export function nameList(symbols: string[]): string {
   return shown.join(', ') + (symbols.length > shown.length ? ` and ${symbols.length - shown.length} more` : '');
 }
 
+/** Whether both sides say which declarations they are at. */
+const placed = (targets: string[] | null | undefined, light: Light): targets is string[] => !!targets?.length && !!light.symbols?.length && light.symbols.length < LIMITS.maxSymbols;
+
 /**
  * Whether an edit of `targets` lands where `light` is. Unknown on either side
  * (no code graph, an unsupported language, a whole-file write, a list
  * cut at its limit) means yes.
  */
 export function sameSpot(targets: string[] | null | undefined, light: Light): boolean {
-  if (!targets?.length || !light.symbols?.length || light.symbols.length >= LIMITS.maxSymbols) return true;
+  if (!placed(targets, light)) return true;
   return targets.some((mine) => light.symbols?.some((theirs) => symbolsOverlap(mine, theirs)));
 }
 
@@ -517,10 +520,11 @@ export function gateEdit(
     }
     const who = shown.map((hit) => `- ${describe(hit, now, session, true)}`).join('\n') + (more ? `\n- and ${more} more teammates` : '');
     const see = [...new Set(shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
+    const known = shown.some((hit) => placed(targets, hit.light));
     return {
       deny:
-        `coop: stop before editing ${path}. Another developer's agent is changing ${targets?.length ? 'the same code' : 'this file'} right now:\n${who}\n` +
-        `Your copy does not contain their changes, so an edit here is likely to conflict at merge time. ` +
+        `coop: stop before editing ${path}. Another developer's agent is changing ${known ? 'the same code' : 'this file'} right now:\n${who}\n` +
+        `Your copy does not contain their changes, ${known ? 'so an edit here is likely to conflict at merge time' : 'and co-op cannot tell which part of the file they are in: an edit next to them conflicts at merge time'}. ` +
         (see.length
           ? `Read their version first: ${see.join(' ; ')}\n${MERGE_RULE} Write your change so that it does not touch their lines, or copy theirs exactly where you need the same thing. `
           : `Prefer another part of your task first, or tell your user about the overlap. `) +

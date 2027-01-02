@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+c3958e0436" : "dev";
+var BUILD = true ? "2.0.9+c647bac7c2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3300,15 +3300,15 @@ var LocalGraph = class _LocalGraph {
    * version, or `base` where it has none, does the same: that one is theirs to bring up to date. `changed`: also files that git was not told of.
    */
   nowhere(all, consumer, whose, changed, base) {
-    const placed = inMerge(all, consumer);
+    const placed2 = inMerge(all, consumer);
     const other = all[whose === "ours" ? "theirs" : "ours"];
-    if (!placed || whose === "ours" && [...other.keys()].some((path) => posix2.basename(path) === ".gitignore")) return [];
-    const { at } = placed;
+    if (!placed2 || whose === "ours" && [...other.keys()].some((path) => posix2.basename(path) === ".gitignore")) return [];
+    const { at } = placed2;
     const either = [.../* @__PURE__ */ new Set([...all.files.keys(), ...changed])];
     const gone = new Set(either.filter((path) => all.files.get(path) === null));
     const there = other.get(at);
     const theirs = there == null ? this.lost(consumer, other.get(consumer) ?? base ?? "", gone, either) : this.lost(at, there, gone, either);
-    return [...this.lost(at, placed.text, gone, either, consumer)].filter((source) => all[whose].get(source) !== null && !theirs.has(source)).map((source) => gone.has(source) ? { source } : { source, at });
+    return [...this.lost(at, placed2.text, gone, either, consumer)].filter((source) => all[whose].get(source) !== null && !theirs.has(source)).map((source) => gone.has(source) ? { source } : { source, at });
   }
   mayExport(path, name) {
     const exports = this.inspect(path, readFileSync6(join5(this.repo.root, path), "utf8"), "exports")?.namedExports;
@@ -3859,8 +3859,9 @@ function nameList(symbols) {
   const shown = symbols.slice(0, MAX_NAMES_SHOWN).map((name) => name === TOP_LEVEL ? "imports and top-level code" : asCode(name));
   return shown.join(", ") + (symbols.length > shown.length ? ` and ${symbols.length - shown.length} more` : "");
 }
+var placed = (targets, light) => !!targets?.length && !!light.symbols?.length && light.symbols.length < LIMITS.maxSymbols;
 function sameSpot(targets, light) {
-  if (!targets?.length || !light.symbols?.length || light.symbols.length >= LIMITS.maxSymbols) return true;
+  if (!placed(targets, light)) return true;
   return targets.some((mine) => light.symbols?.some((theirs) => symbolsOverlap(mine, theirs)));
 }
 function ago(ms) {
@@ -4080,10 +4081,11 @@ If this edit is still needed as it is, retry it: it will go through and they wil
     const who3 = shown.map((hit) => `- ${describe(hit, now, session, true)}`).join("\n") + (more2 ? `
 - and ${more2} more teammates` : "");
     const see2 = [...new Set(shown.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
+    const known = shown.some((hit) => placed(targets, hit.light));
     return {
-      deny: `coop: stop before editing ${path}. Another developer's agent is changing ${targets?.length ? "the same code" : "this file"} right now:
+      deny: `coop: stop before editing ${path}. Another developer's agent is changing ${known ? "the same code" : "this file"} right now:
 ${who3}
-Your copy does not contain their changes, so an edit here is likely to conflict at merge time. ` + (see2.length ? `Read their version first: ${see2.join(" ; ")}
+Your copy does not contain their changes, ${known ? "so an edit here is likely to conflict at merge time" : "and co-op cannot tell which part of the file they are in: an edit next to them conflicts at merge time"}. ` + (see2.length ? `Read their version first: ${see2.join(" ; ")}
 ${MERGE_RULE} Write your change so that it does not touch their lines, or copy theirs exactly where you need the same thing. ` : `Prefer another part of your task first, or tell your user about the overlap. `) + `If this edit is still needed, retry it: it will go through and they will be notified.`,
       overlapWith: []
     };
@@ -7873,6 +7875,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const info = code?.code.file(request2.path);
       const found = info?.symbols.find((symbol) => symbol.name === request2.symbol);
       if (!found) {
+        if (!code?.isSupported(request2.path)) return send({ error: `co-op cannot find a declaration in ${me}'s ${request2.path}, ${code ? "a kind of file it does not read" : "since there is no code graph there"}: ask for the whole file` });
         const names = (info?.symbols ?? []).filter((symbol) => !symbol.name.includes(".")).map((symbol) => symbol.name).slice(0, 12).join(", ");
         return send({ error: `no declaration named ${request2.symbol} in ${me}'s ${request2.path}${names ? ` (it declares: ${names})` : ""}` });
       }
@@ -8362,17 +8365,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (split) return { ...trial, whole: "split", split, at: "" };
       return { ...trial, at: unread(own.lights, all?.ours) || unread(peer.lights, all?.theirs) ? null : "" };
     }
-    const placed = all && inMerge(all, path);
-    if (!placed || sharedSnapshot(placed.at, peer) !== void 0) return { ...trial, at: all ? placed?.at ?? "" : null };
-    for (const { peer: other, light } of mine === null ? [] : sharingOn(placed.at)) {
+    const placed2 = all && inMerge(all, path);
+    if (!placed2 || sharedSnapshot(placed2.at, peer) !== void 0) return { ...trial, at: all ? placed2?.at ?? "" : null };
+    for (const { peer: other, light } of mine === null ? [] : sharingOn(placed2.at)) {
       if (other.lights.some((one) => one.kind === "edit" && one.path === path)) continue;
       const reply2 = await Promise.race([theirVersion(other, light), wait]);
       if (!reply2?.ok) return { ...trial, at: null };
-      if (reply2.status === "added" && !buildsOn(other).some((on) => on.files.some((file) => file.path === placed.at))) continue;
-      if (conflictCount(await trialMerge(placed.text, all.theirs.get(placed.at) ?? null, reply2.status === "deleted" ? null : reply2.text, driver))) return { ...trial, at: placed.at };
+      if (reply2.status === "added" && !buildsOn(other).some((on) => on.files.some((file) => file.path === placed2.at))) continue;
+      if (conflictCount(await trialMerge(placed2.text, all.theirs.get(placed2.at) ?? null, reply2.status === "deleted" ? null : reply2.text, driver))) return { ...trial, at: placed2.at };
     }
-    const each = [all.ours, all.theirs].map((side) => side.get(placed.at) ?? side.get(path) ?? "");
-    return { conflicts: [], merged: placed.text, moved: { to: placed.at, sides: each }, at: placed.at };
+    const each = [all.ours, all.theirs].map((side) => side.get(placed2.at) ?? side.get(path) ?? "");
+    return { conflicts: [], merged: placed2.text, moved: { to: placed2.at, sides: each }, at: placed2.at };
   };
   const markTaken = async (path, peer, trial) => {
     const item = takenAt(path).find((entry) => entry.from !== peer.clientId || hasLeft(peer, path));
@@ -8687,8 +8690,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
               }
               if (!hits.length || reply2.base === ownBase && toLf(await checkedOutAt(repo.root, reply2.base, source)) !== toLf(local)) return [];
               const all = await crossed(peer, deadline) ? await mergeFor(consumer, peer) : void 0;
-              const placed = all && inMerge(all, consumer);
-              if (placed) return without(await against(graph2.mergedImports(placed.at, placed.text, placed.sides, [], placed.from).get(source) ?? [], placed.text, placed.at), placed.text, all.theirs.get(placed.at) ?? await startOfTheirs(consumer, peer, reply2), placed.at);
+              const placed2 = all && inMerge(all, consumer);
+              if (placed2) return without(await against(graph2.mergedImports(placed2.at, placed2.text, placed2.sides, [], placed2.from).get(source) ?? [], placed2.text, placed2.at), placed2.text, all.theirs.get(placed2.at) ?? await startOfTheirs(consumer, peer, reply2), placed2.at);
               const changed = (by) => by?.lights.find((l) => l.kind === "edit" && l.path === consumer);
               const from = changed(peer) ? void 0 : buildsOn(peer).find((on) => on.clientId !== clientId && on.files.some((file) => file.path === consumer));
               const holder = from ? peers.get(from.clientId) : peer;
@@ -8800,9 +8803,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const moves = await crossed(peer, deadline);
           const all = moves || graph2.lost(light.path, text2, deleted, [...mine]).size ? await mergeWith(peer) : void 0;
           for (const { source, at: at2 } of all ? await leadNowhere(graph2, all, light.path, "theirs", peer) : []) hits.push({ consumer: light.path, source, peer, missing: [""], adoptable: true, ...at2 ? { at: at2 } : {}, ...apart ? { apart } : {} });
-          const placed = moves && all ? inMerge(all, light.path) : void 0;
-          if (placed) ({ text: text2, sides } = placed);
-          const { at, from } = placed ?? { at: light.path, from: light.path };
+          const placed2 = moves && all ? inMerge(all, light.path) : void 0;
+          if (placed2) ({ text: text2, sides } = placed2);
+          const { at, from } = placed2 ?? { at: light.path, from: light.path };
           const how = { adoptable: true, ...apart ? { apart } : {} };
           const [here = "", other] = sides;
           const gone2 = other !== void 0 && mine.has(from) ? await undeclaredBy(graph2, at, text2, other, here, () => fileAt(repo.root, base, from)) : [];
@@ -9849,12 +9852,13 @@ ${toLf(theirs.text)}
     const report = { ...graphState(), now: serverNow(), query, matches: [], part: false, node: null };
     if (!code) return report;
     report.matches = code.code.find(query, MAX_GRAPH_LIST);
-    if (!report.matches.length) {
+    const unread = !report.matches.length && !code.isSupported(query) && (await knownFiles(repo.root)).includes(query);
+    if (!report.matches.length && !unread) {
       report.matches = code.code.containing(query, MAX_GRAPH_LIST);
       report.part = report.matches.length > 0;
       return report;
     }
-    const id = report.matches.length === 1 ? report.matches[0] : void 0;
+    const id = unread ? query : report.matches.length === 1 ? report.matches[0] : void 0;
     if (!id) return report;
     const { path, symbol } = splitNodeId(id);
     code.refresh(path);
@@ -9875,6 +9879,7 @@ ${toLf(theirs.text)}
       path,
       symbol,
       kind: found?.kind ?? "file",
+      ...unread ? { unread: true } : {},
       lines: found ? [found.startLine, found.endLine] : null,
       exported: found?.exported ?? false,
       declares: symbol ? [] : (info?.symbols ?? []).slice(0, MAX_GRAPH_LIST).map((s) => ({ name: s.name, kind: s.kind, lines: [s.startLine, s.endLine], changing: activityOn(path, s.name).filter((a) => a.symbols.length > 0) })),
@@ -11101,7 +11106,7 @@ var GRAPH_WAIT_MS = 15e3;
 var GRAPH_LIST_LIMIT = 40;
 var MAX_IDS_SHOWN = 12;
 function idList(ids) {
-  if (ids.length === 0) return "nothing in this repository";
+  if (ids.length === 0) return "nothing in the files that co-op reads";
   const shown = ids.slice(0, MAX_IDS_SHOWN).join(", ");
   if (ids.length >= GRAPH_LIST_LIMIT) return `${shown} and more (list capped at ${GRAPH_LIST_LIMIT})`;
   return shown + (ids.length > MAX_IDS_SHOWN ? ` and ${ids.length - MAX_IDS_SHOWN} more` : "");
@@ -11123,7 +11128,8 @@ function graphLines(r) {
   }
   const lines = [];
   const range = (l) => l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]}-${l[1]}`;
-  if (node.symbol) lines.push(`${node.id}  ${node.kind}, ${node.lines ? range(node.lines) : "unknown lines"}${node.exported ? ", exported" : ""}`);
+  if (node.unread) lines.push(`${node.id}  a kind of file that co-op does not read: what it declares and uses is not known`);
+  else if (node.symbol) lines.push(`${node.id}  ${node.kind}, ${node.lines ? range(node.lines) : "unknown lines"}${node.exported ? ", exported" : ""}`);
   else {
     const moreDeclarations = node.declares.length >= GRAPH_LIST_LIMIT ? "+" : "";
     lines.push(`${node.id}  file, ${node.declares.length}${moreDeclarations} declaration(s)`);
@@ -11133,8 +11139,7 @@ function graphLines(r) {
       lines.push(`  ${d.name.padEnd(width)}  ${d.kind.padEnd(9)}  ${range(d.lines)}${by}`);
     }
   }
-  lines.push(`  uses:      ${idList(node.uses)}`);
-  lines.push(`  used by:   ${idList(node.usedBy)}`);
+  if (!node.unread) lines.push(`  uses:      ${idList(node.uses)}`, `  used by:   ${idList(node.usedBy)}`);
   if (node.changing.length) lines.push(`  changing:  ${node.changing.map((a) => activityLabel(a, r.now)).join("; ")}`);
   else lines.push("  changing:  nobody");
   for (const near of node.near) {
