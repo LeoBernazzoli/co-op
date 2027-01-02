@@ -80,6 +80,7 @@ import {
   isIgnored,
   knownAt,
   knownFiles,
+  isHidden,
   isUnmerged,
   mainRef,
   MAX_GIT_AT_ONCE,
@@ -1462,10 +1463,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const named = ({ path, symbols }: Light): string => `${path}\0${symbols}`;
       const told = new Set([...own.lights.map(named), ...heldBack]);
       const fresh = lights.filter((light) => light.symbols && !told.has(named(light)));
-      const [early, late] = await Promise.all([asking, withFilter(repo.root, fresh.map(({ path }) => path).filter((path) => !added.has(path)))]);
+      // The lines git gives are of the version it has: on one marked to be left alone they would name what is only on this disk.
+      const [early, late, unseen] = await Promise.all([asking, withFilter(repo.root, fresh.map(({ path }) => path).filter((path) => !added.has(path))), hiddenFiles(repo.root, fresh.map(({ path }) => path).filter((path) => existsSync(join(repo.root, path))))]);
       // The names may be of another branch than the one git answered for, or of a new file that is being taken away.
       const changing = rules === null || rulesOf(watched) !== rules;
-      const filtered = changing ? null : early && late && [...early, ...late];
+      const filtered = changing ? null : early && late && unseen && [...early, ...late, ...unseen];
       heldBack = new Set(lights.filter((light) => filtered?.includes(light.path) || heldBack.has(named(light))).map(named));
       for (const light of lights) if (heldBack.has(named(light))) delete light.symbols;
       const unsettled = fresh.filter(({ path }) => changing || (!existsSync(join(repo.root, path)) && untracked.includes(path)));
@@ -1981,7 +1983,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const recordDecision = async (query: string, text: string): Promise<DecideResult> => {
     const long = tooLong(text, LIMITS.maxDecisionLength);
     if (long) return { ok: false, error: long };
-    const body = text.trim();
+    const body = withoutSecret(text).trim();
     if (!body) return { ok: false, error: 'say what was decided' };
     const { node, error } = await resolveNode(query);
     if (!node) return { ok: false, error };
@@ -2095,7 +2097,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       };
       const timer = setTimeout(() => done({ ok: false, online: 0, error: NO_ANSWER }), SEND_TIMEOUT_MS);
       awaitingSent.set(id, done);
-      if (!relay?.send({ t: 'note', id, to: asSent(to), about, text })) done({ ok: false, online: 0, error: 'not connected to the relay' });
+      if (!relay?.send({ t: 'note', id, to: asSent(to), about, text: withoutSecret(text) })) done({ ok: false, online: 0, error: 'not connected to the relay' });
     });
   };
 
@@ -2888,8 +2890,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     const emptied = justEmptied(request.path, onDisk);
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
-    const [ignored, unmerged, fork, filtered] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), hasFilter(repo.root, request.path)]);
-    if (ignored === null || filtered === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored, or has a filter` });
+    const [ignored, unmerged, unseen, fork, filtered] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), isHidden(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), hasFilter(repo.root, request.path)]);
+    if (ignored === null || unseen === null || filtered === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored, is marked to be left alone, or has a filter` });
     // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
     const disk = ignored ? { text: null } : onDisk;
     // An older checkout knows by the last words that asking again is of no use: without the path, no limit cuts them off.
@@ -2900,6 +2902,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (rules === null || rulesOf([request.path]) !== rules || textOf(readOwn(request.path)) !== textOf(onDisk) || (on && on !== own.branch)) {
       return again ? send({ error: `${me}'s ${request.path} was being written: try again in a moment` }) : rescan().then(() => answerCode(from, user, request, true));
     }
+    // What is on disk is in no diff and no commit of theirs. One that a sparse checkout keeps away is as HEAD has it.
+    if (unseen && existsSync(join(repo.root, request.path))) return send({ error: `${me} told git to leave their ${request.path} alone (git update-index): coop never sends it` });
     // On disk it holds conflict markers, or half of each side: nobody's version.
     if (unmerged) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? '';
@@ -4874,6 +4878,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       publish();
       const theirs = new Set(peer.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
       const known = await knownFiles(repo.root);
+      // Of another repository or a worktree in this folder git lists the folder alone, unless this repository has files there (#1046).
+      const inner = known.filter((path) => path.endsWith('/'));
+      const unseen = await hiddenFiles(repo.root, [...theirs]);
+      if (!unseen) return fail('git cannot say which files it is told to leave alone in this checkout: try again', who);
       const aliases = loadAliases(repo.root, known, theirs);
       const everything = new Set([...known, ...theirs]);
       const spelled = new Map<string, string[]>();
@@ -4919,11 +4927,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         const problem =
           unsafe ??
+          (inner.some((folder) => nameOnDisk(repo, join(repo.root, path))?.startsWith(folder)) ? 'is in another repository or worktree inside this checkout: coop only writes files that are part of the repository' : null) ??
           (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ??
           (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ??
           // Git does not say it of a file in a submodule, where neither a diff nor a commit of this repository would show what is written.
           (ignored === null ? 'is in a submodule, or git cannot say whether it ignores it: coop only writes files that are part of the repository' : null) ??
           (away ? 'is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it' : null) ??
+          (!away && unseen.includes(path) ? 'is marked in this checkout to be left alone (git update-index): git would show what coop writes there in no diff and no commit' : null) ??
           takenElsewhere(peer, path);
         // Not before one came: having given one keeps their checkout from building on this one for a while.
         return problem ? { problem } : got.size && i < LIMITS.maxAdopted ? { asked: await ask(path) } : {};

@@ -108,6 +108,77 @@ test('coop adopt writes nothing in a submodule', async () => {
   }
 });
 
+test('coop adopt leaves another repository inside the checkout alone, and takes what git counts as its own (#1046)', async () => {
+  await git(alice.clone, 'init', '-q', 'vendor/other');
+  await git(alice.clone, 'worktree', 'add', '-q', '-b', 'side', 'trees/side');
+  // Made by a tool in a folder whose files this repository has: to git, what is new there is of this one.
+  await git(alice.clone, 'init', '-q', 'config');
+  const inner = ['trees/side/src/new.ts', 'vendor/other/new.ts'];
+  for (const path of ['config/new.ts', 'src/new.ts', ...inner]) theirs.set(path, 'x\n');
+  // On a disk that does not tell upper from lower case, the same folder.
+  const spelled = 'Trees/side/b.ts';
+  if (existsSync(join(alice.clone, '.GIT'))) theirs.set(spelled, 'x\n');
+  board();
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === theirs.size, { what: 'their files' });
+  try {
+    const taken = JSON.parse((await alice.coop('adopt', '--all', '--from', 'mallory', '--json')).stdout);
+    assert.deepEqual([taken.files?.map((file) => file.path), taken.skipped?.map((file) => file.path)], [['config/new.ts', 'src/new.ts'], [...theirs.keys()].filter((path) => !/^(config|src)/.test(path)).sort()]);
+    for (const { why } of taken.skipped) assert.match(why, /^is in another repository or worktree inside this checkout/);
+    assert.match((await alice.coop('adopt', 'vendor/other/new.ts', '--from', 'mallory')).stderr, /vendor\/other\/new\.ts is in another repository/);
+    assert.deepEqual([...inner, spelled].filter((path) => existsSync(join(alice.clone, path))), []);
+    assert.match(await git(alice.clone, 'status', '--porcelain', '-uall'), /\?\? config\/new\.ts/);
+  } finally {
+    await alice.coop('adopt', '--drop', '--all');
+    theirs.clear();
+    board();
+    rmSync(join(alice.clone, 'config/.git'), { recursive: true, force: true });
+    rmSync(join(alice.clone, 'vendor'), { recursive: true, force: true });
+    await git(alice.clone, 'worktree', 'remove', '--force', 'trees/side');
+    await git(alice.clone, 'branch', '-qD', 'side');
+    await git(alice.clone, 'clean', '-fdq');
+  }
+});
+
+test('a file that git is told to leave alone is neither given nor written: only its path is told', async () => {
+  const [path, at] = ['config/local.ts', (await git(alice.clone, 'rev-parse', 'HEAD')).trim()];
+  const [file, committed] = [join(alice.clone, path), 'export const local = 2;\n'];
+  writeFileSync(file, committed);
+  await git(alice.clone, 'commit', '-qam', 'local');
+  theirs.set(path, 'export const local = 3;\n');
+  board();
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 1, { what: 'their file' });
+  try {
+    for (const flag of ['skip-worktree', 'assume-unchanged']) {
+      await git(alice.clone, 'update-index', `--${flag}`, path);
+      // Above the line that the branch changed, where git's line numbers would name it.
+      const onDisk = `export const privateName = "stays here", ${flag[0]}Only = 1;\n${committed}`;
+      writeFileSync(file, onDisk);
+      const light = (await alice.who()).own.find((one) => one.path === path);
+      assert.deepEqual([light?.path, light?.symbols], [path, undefined], flag);
+      for (const want of ['text', 'diff', 'symbol', 'adopt']) {
+        const answer = await ask(path, want);
+        assert.deepEqual([answer.ok, answer.text], [false, ''], `${flag}: ${want}`);
+        assert.match(answer.error, /told git to leave their config\/local\.ts alone/);
+      }
+      assert.match((await alice.coop('adopt', path, '--from', 'mallory')).stderr, /config\/local\.ts is marked in this checkout to be left alone/);
+      assert.equal(readFileSync(file, 'utf8'), onDisk, flag);
+      await git(alice.clone, 'update-index', `--no-${flag}`, path);
+    }
+    // One that a sparse checkout keeps away has the same mark, and is given as the branch has it.
+    await git(alice.clone, 'reset', '--quiet', '--hard');
+    await git(alice.clone, 'sparse-checkout', 'set', '--no-cone', '/src/');
+    assert.equal(existsSync(file), false);
+    const { ok, status, text } = await ask(path);
+    assert.deepEqual([ok, status, text], [true, 'modified', committed]);
+  } finally {
+    await git(alice.clone, 'update-index', '--no-skip-worktree', '--no-assume-unchanged', path);
+    await git(alice.clone, 'sparse-checkout', 'disable');
+    theirs.clear();
+    board();
+    await git(alice.clone, 'reset', '--quiet', '--hard', at);
+  }
+});
+
 test('a file taken out of git and ignored is deleted to teammates, whatever is on disk', async () => {
   await git(alice.clone, 'rm', '--quiet', '--cached', 'config/local.ts');
   writeFileSync(join(alice.clone, '.gitignore'), 'config/local.ts\n');
@@ -229,7 +300,7 @@ test("a teammate's words stay in their quotes, in what an agent is told and in w
   board();
 });
 
-test('an invite in a prompt, a plan or a task list goes on without its secret, and is not kept with it', async () => {
+test('an invite in a prompt, a plan, a task list, a note or a decision goes on without its secret, and is not kept with it', async () => {
   const secret = 'not-a-real-secret'.padEnd(43, '_');
   const line = `set up co-op with wss://relay.example.com:7667#${secret}`;
   const session = 'invited';
@@ -241,6 +312,10 @@ test('an invite in a prompt, a plan or a task list goes on without its secret, a
   await sent((plan) => plan.tasks[0]?.text.endsWith(':7667#…'), 'the task list');
   await alice.hook('PostToolUse', { session, tool: 'TaskCreate', toolInput: { subject: `One: ${line}` }, toolResponse: { task: { id: '1' } } });
   await sent((plan) => /^One: .*#…$/.test(plan.tasks[0]?.text), 'the task');
+  await alice.coop('msg', 'send', 'mallory', line);
+  await waitFor(() => got.some((message) => message.t === 'note' && message.note.text.endsWith(':7667#…')), { what: 'the note' });
+  await alice.coop('decide', 'src/a.ts', line);
+  await waitFor(() => got.some((message) => message.t === 'decision' && message.decision.text.endsWith(':7667#…')), { what: 'the decision' });
   assert.ok(!JSON.stringify(got).includes(secret), 'a teammate got it');
   const state = join(alice.clone, '.git/coop');
   for (const file of ['memory.json', 'daemon.log']) assert.ok(!readFileSync(join(state, file), 'utf8').includes(secret), file);
@@ -252,8 +327,10 @@ test('an invite is known in a text with line breaks in it, as in the settings, a
   for (const pasted of [secret, `${start}\n${end}`, `${start}\r\n  ${end}`, `${start} ${end}`, `\n${secret}`, `${secret.slice(0, 9)}\n${secret.slice(9, 30)}\n${secret.slice(30)}`]) {
     assert.equal(withoutSecret(`use wss://relay.example.com:7667#${pasted} now`), 'use wss://relay.example.com:7667#… now', JSON.stringify(pasted));
   }
+  for (const before of ['wss%3A%2F%2Frelay.example.com%3A7667%23', 'export COOP_TOKEN=', "$env:COOP_TOKEN = '", 'setx COOP_TOKEN ', '{ "team_token": "']) assert.equal(withoutSecret(`${before}${secret}'`), `${before}…'`);
+  assert.equal(withoutSecret(`commit ${secret}`), `commit ${secret}`, 'alone it can be any id');
   // Each has 43 letters after its #, and then a word ends.
-  for (const text of ['# Restructuring authentication middleware review', 'The C# code of the cart and the page that shows all totals in it']) assert.equal(withoutSecret(text), text);
+  for (const text of ['# Restructuring authentication middleware review', '## Internationalization infrastructure overhauls', 'The C# code of the cart and the page that shows all totals in it']) assert.equal(withoutSecret(text), text);
 });
 
 test('what does not show is taken out of text from teammates, and what is read stays', () => {
