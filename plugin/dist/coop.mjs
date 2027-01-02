@@ -1154,6 +1154,7 @@ import { once } from "node:events";
 import { isIP as isIP2 } from "node:net";
 import { connect } from "node:tls";
 var LIVENESS = { pingAfterMs: 2e4, pongWithinMs: 1e4, openWithinMs: 15e3, welcomeWithinMs: 6e4 };
+var SLEPT_MS = 2e4;
 var REFUSALS = {
   auth: "wrong team token (it was started with one, and takes no invites)",
   unknown: "it does not know your invite",
@@ -1322,9 +1323,12 @@ var Relay = class {
         this.problem = null;
         this.attempts = 0;
         this.handlers.log(`relay: connected to ${this.url}`);
+        let looked2 = Date.now();
         this.watch(socket, () => {
           if (this.socket !== socket || !this.connected) return "gone";
           const now = Date.now();
+          if (Math.abs(now - looked2) >= SLEPT_MS) return "slept";
+          looked2 = now;
           if (asked2 !== null && answers && now - asked2 >= this.liveness.pongWithinMs) return "dead";
           if (asked2 === null && now - heard >= this.liveness.pingAfterMs) {
             asked2 = now;
@@ -1344,7 +1348,7 @@ var Relay = class {
       }
       this.handlers.onMessage(message);
     });
-    const down = (silent = false) => {
+    const down = (silent = false, slept = false) => {
       clearTimeout(opening);
       if (this.socket !== socket) return;
       this.socket = null;
@@ -1352,7 +1356,7 @@ var Relay = class {
       this.watchdog = null;
       const wasConnected = this.connected;
       this.connected = false;
-      if (!refused) {
+      if (!refused && !slept) {
         if (silent) this.problem = "it stopped answering: the network may have changed, or this machine slept";
         else if (wasConnected) this.problem = "the connection was lost";
         else if (opened) this.problem = "it closed the connection before letting this checkout in";
@@ -1362,13 +1366,14 @@ var Relay = class {
         }
       }
       if (wasConnected) {
-        this.handlers.log(silent ? "relay: no answer to a ping, dropping the link" : "relay: connection lost");
+        this.handlers.log(slept ? "relay: this machine slept or its clock was set, opening the link again" : silent ? "relay: no answer to a ping, dropping the link" : "relay: connection lost");
         this.handlers.onDown();
       }
-      this.retryLater(refused);
+      if (slept) this.open();
+      else this.retryLater(refused);
     };
-    this.dropSilent = () => {
-      down(true);
+    this.dropSilent = (slept) => {
+      down(true, slept);
       try {
         socket.close();
       } catch {
@@ -1390,13 +1395,13 @@ var Relay = class {
   /** Drops the current link as dead; set for each socket by open(). */
   dropSilent = () => {
   };
-  /** Checks the link every so often; `check` says whether it is alive, dead, or already gone. */
+  /** Checks the link every so often; `check` says whether it is alive, dead, to be opened again after a sleep, or already gone. */
   watch(socket, check) {
     if (this.watchdog) clearInterval(this.watchdog);
     const every = Math.max(50, Math.min(this.liveness.pingAfterMs, this.liveness.pongWithinMs) / 4);
     this.watchdog = setInterval(() => {
       const state = check();
-      if (state === "dead" && this.socket === socket) this.dropSilent();
+      if ((state === "dead" || state === "slept") && this.socket === socket) this.dropSilent(state === "slept");
       else if (state === "gone" && this.watchdog) {
         clearInterval(this.watchdog);
         this.watchdog = null;
@@ -1422,7 +1427,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+869d49ee08" : "dev";
+var BUILD = true ? "2.0.9+d27408973f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -9901,6 +9906,7 @@ ${toLf(theirs.text)}
             plans.clear();
             takers.clear();
             lostLink = true;
+            joinedAt = Date.now();
             for (const { lost } of awaitingCode.values()) lost?.();
             for (const done of awaitingSent.values()) done({ ok: false, online: 0, error: "the relay did not answer" });
             for (const done of awaitingDecided.values()) done("the relay did not answer");

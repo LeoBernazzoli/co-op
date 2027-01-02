@@ -2333,6 +2333,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * The call that started this daemon comes before the relay's board, and would find nobody on it (#201). It waits
    * for the configuration, and then while the link is opening, `forMs` at most: a later call finds that over and never waits.
+   * So does the first after a sleep, when the link is opened again. One that was lost has a problem by then, and nobody waits for it.
    */
   const firstBoard = async (forMs: number, mostMs = Number.POSITIVE_INFINITY): Promise<void> => {
     const until = Date.now() + mostMs;
@@ -5605,6 +5606,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             plans.clear();
             takers.clear();
             lostLink = true;
+            joinedAt = Date.now();
             // What was asked over this link gets no answer any more: nobody waits for one, or takes the teammate for silent.
             for (const { lost } of awaitingCode.values()) lost?.();
             for (const done of awaitingSent.values()) done({ ok: false, online: 0, error: 'the relay did not answer' });
