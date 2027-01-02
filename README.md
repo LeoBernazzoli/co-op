@@ -95,7 +95,7 @@ With co-op the job was between 17% cheaper and 6% dearer, and between 57 seconds
 
 With five agents at once, in three runs, each with a newer build, 4, 4 and all 5 branches merged without a conflict.
 
-This was in December 2026, before version 1.5: 2.0 has not been measured. [Numbers and raw reports](bench/README.md#results-so-far).
+This was in December 2026, before version 1.5: 2.x has not been measured. [Numbers and raw reports](bench/README.md#results-so-far).
 
 ## Try it alone
 
@@ -210,6 +210,8 @@ The relay first, on its machine:
 cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install
 ```
 
+If the relay runs in a container, use the commands in [The relay in a container](docs/guide.md#the-relay-in-a-container) instead of the service command above.
+
 On Windows, run this in Git Bash without the last command, `install`, and then [update the relay's task](docs/guide.md#on-each-system).
 
 Then each person runs these and starts Claude Code again ([other agents](docs/guide.md#updating-going-back-and-removing)):
@@ -228,6 +230,6 @@ claude plugin marketplace remove coop
 
 [Removing the relay, older versions, what stays on your disk](docs/guide.md#updating-going-back-and-removing).
 
-This is co-op 2.0, under the [MIT license](LICENSE). Tell us [what breaks](https://github.com/LeoBernazzoli/co-op/issues), or [send a change](CONTRIBUTING.md).
+This is co-op 2.1, under the [MIT license](LICENSE). Tell us [what breaks](https://github.com/LeoBernazzoli/co-op/issues), or [send a change](CONTRIBUTING.md).
 
 If co-op saved you a merge conflict, a star helps other teams find it.

@@ -508,3 +508,44 @@ for (const again of ['a newer version', 'the same version']) test(`${again} take
   await w.write(bob, LIST, FILES[LIST].replace('  second,\n', ''));
   assert.deepEqual(await w.own(bob), ['-  second,', '-  hers,', '-  alsoHers,']);
 });
+
+test('more lines of his own than of hers, written after hers were undone, then a newer version taken and undone by git reset --hard: coop diff shows only his, and the restack keeps hers (#1233)', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  const WITHOUT = FILES[LIST].replace('  fifth,\n', '');
+  const his = (text) => text.replace('  first,\n', '  first,\n  his,\n  alsoHis,\n  hisToo,\n');
+  const hers = WITHOUT.replace('  second,\n', '  second,\n  hers,\n');
+  await w.write(alice, LIST, hers);
+  await w.commit(alice);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  await g('checkout', '-q', 'origin/main', '--', LIST);
+  assert.deepEqual(await w.stack(bob), {}, 'put back as main has it');
+  // Both take the same line out: with her version as the base of the merge, only her own line would go.
+  await w.write(bob, LIST, his(WITHOUT));
+  await w.commit(bob);
+  const OWN = ['+  his,', '+  alsoHis,', '+  hisToo,', '-  fifth,'];
+  assert.deepEqual(await w.own(bob), OWN);
+
+  await w.write(alice, LIST, hers.replace('  hers,\n', '  hers,\n  newer,\n'));
+  await w.adopt(bob, LIST, '--from', 'alice');
+  // With only a part of hers left, a stash brings it back as hers all the same.
+  await w.write(bob, LIST, his(WITHOUT.replace('  second,\n', '  second,\n  newer,\n')));
+  assert.deepEqual(await w.own(bob), [...OWN.slice(0, 3), '-  hers,'], 'taken');
+  await g('stash', '-q');
+  assert.deepEqual(await w.own(bob), OWN, 'stashed');
+  await g('stash', 'pop', '-q');
+  assert.deepEqual(await w.own(bob), [...OWN.slice(0, 3), '-  hers,'], 'popped');
+  await g('reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), OWN, 'undone');
+  // Also with a new daemon.
+  await bob.stop();
+  assert.deepEqual(await w.own(bob), OWN);
+  assert.deepEqual(await w.stack(bob), {});
+
+  await w.land(alice);
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(bob, LIST), his(hers), 'as git merges it');
+});

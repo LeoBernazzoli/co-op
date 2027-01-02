@@ -5246,6 +5246,30 @@ test('an import of a built file by its path leads to what it is built from (#103
   assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
 });
 
+test('Go: a table test names what it uses on the fields of its cases', async (t) => {
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc (l Level) Free() int { return 1 }\n' };
+  const renamed = { 'stock/level.go': files['stock/level.go'].replace('OnHand', 'Count').replace('Free', 'Available') };
+  const go = (body) => told(t, files, renamed, 'app/run_test.go', `package app\n\nimport (\n\t"testing"\n\n\t"shop/stock"\n)\n\nfunc TestFree(t *testing.T) {\n${body}\n}\n`);
+  // As today.
+  assert.deepEqual(await go('level := stock.Level{}\nlevel.Free()'), ['Level.Free']);
+
+  for (const body of [
+    'tests := []struct{ name string; level stock.Level }{{"a", stock.Level{}}}\nfor _, tt := range tests { tt.level.Free() }',
+    'tests := []struct{ name string; level, other *stock.Level }{}\nfor _, tt := range tests { t.Run(tt.name, func(t *testing.T) { tt.other.Free() }) }',
+    'tests := map[string]struct{ level stock.Level }{}\nfor name, tt := range tests { t.Log(name, tt.level.Free()) }',
+    'for _, tt := range [...]struct{ levels []stock.Level }{} { for _, level := range tt.levels { level.Free() } }',
+    'tests := []struct{ level stock.Level }{}\nfor i := range tests { tests[i].level.Free() }',
+    'one := struct{ level stock.Level }{}\none.level.Free()',
+  ]) assert.deepEqual(await go(body), ['Level.Free'], body);
+
+  for (const body of [
+    'tests := []struct{ Free func() int }{}\nfor _, tt := range tests { tt.Free() }',
+    'tests := []struct{ level Other }{}\nfor _, tt := range tests { tt.level.Free() }',
+    'tests := []struct{ level stock.Level }{}\nfor _, tt := range tests { level := other(tt); level.Free() }',
+    'stock := 1\ntests := []struct{ level stock.Level }{}\nfor _, tt := range tests { tt.level.Free() }',
+  ]) assert.deepEqual(await go(body), [], body);
+});
+
 test('Rust: a loop over a list that is declared in the function gives its elements', async (t) => {
   const files = {
     'Cargo.toml': '[package]\nname = "shop"\nversion = "0.1.0"\nedition = "2024"\n',
@@ -5296,4 +5320,44 @@ test('a declaration is found with the end of its path, when one file only has it
   assert.deepEqual(code.find('pay.ts#pay'), [], 'two files end that way');
   assert.deepEqual(code.find('index.ts#a'), ['index.ts#a']);
   assert.deepEqual(code.find('index.ts#b'), [], 'index.ts is a file of its own, without a b');
+});
+
+test('Java and C#: a member is told that comes with all of its class, by import static shop.Money.* or using static Shop.Money', async (t) => {
+  const files = {
+    'Money.cs': 'namespace Shop; public static class Money { public const int Max = 1; public static int Round(int n) => n; }',
+    'Base.cs': 'namespace Shop; public class Base { protected int Round(int n) => n; }',
+    'shop/Money.java': 'package shop; public class Money { public static final int MAX = 1; public static int round(int n) { return n; } }',
+    'shop/Base.java': 'package shop; public class Base { protected int round(int n) { return n; } }',
+    'shop/Kind.java': 'package shop; public enum Kind { OPEN, CLOSED }',
+  };
+  const renamed = {
+    'Money.cs': files['Money.cs'].replace('Max', 'Limit').replace('Round', 'Whole'),
+    'shop/Money.java': files['shop/Money.java'].replace('MAX', 'LIMIT').replace('round', 'whole'),
+    'shop/Kind.java': files['shop/Kind.java'].replace('OPEN', 'OPENED'),
+  };
+  const java = (body, of = '', names = '*') => told(t, files, renamed, 'web/Page.java', `package web; import static shop.Money.${names}; import static shop.Kind.*; import shop.Base; class Page${of} { ${body} }`);
+  const cs = (body, of = '') => told(t, files, renamed, 'Page.cs', `using static Shop.Money; using Shop; namespace Web; class Page${of} { ${body} }`);
+  assert.deepEqual(await java('int a() { return round(2); }', '', 'round'), ['Money.round'], 'by its name, as today');
+  const typeStars = { 'foreign/Outer.java': 'package foreign; public class Outer { public static final int VALUE = 1; public static class Inner { } }' };
+  assert.deepEqual(await told(t, typeStars, { 'foreign/Outer.java': typeStars['foreign/Outer.java'].replace('VALUE', 'LIMIT') }, 'web/Page.java', 'package web; import foreign.Outer.*; class Page { int a() { return VALUE; } }'), [], 'a type import brings no member');
+  const shadowed = { ...files, 'shop/Kind.java': 'package shop; public enum Kind { OPEN, MAX }' };
+  assert.deepEqual(await told(t, shadowed, { 'shop/Kind.java': shadowed['shop/Kind.java'].replace('MAX', 'LIMIT') }, 'web/Page.java', 'package web; import static shop.Money.MAX; import static shop.Kind.*; class Page { int a() { return MAX; } }'), [], 'a named import is nearer');
+
+  assert.deepEqual(await java('int a() { return round(2); }'), ['Money.round']);
+  assert.deepEqual(await java('int a(int n) { return n > MAX ? 1 : n; }'), ['Money.MAX']);
+  assert.deepEqual(await java('Object a() { return OPEN; }'), ['Kind.OPEN'], 'an enum');
+  assert.deepEqual(await cs('int A() => Round(2);'), ['Money.Round']);
+  assert.deepEqual(await cs('int A() { return 2 * Max; }'), ['Money.Max']);
+
+  // Nearer than that class: what the file declares, and what its class may have from its base.
+  for (const [body, of] of [
+    ['int a() { return round(2); } int round(int n) { return n; }'], ['int a(int MAX) { return MAX; }'], ['int a() { int MAX = 2; return MAX; }'], ['static final int MAX = 2; int a() { return MAX; }'],
+    ['int a() { return round(2); }', ' extends Base'], ['int a(Other other) { return other.round(2) + other.MAX; }'],
+    ['int a(Door door) { switch (door) { case OPEN: return 1; default: return 0; } }'], ['int a(Door door) { return switch (door) { case OPEN -> 1; default -> 0; }; }'],
+  ]) assert.deepEqual(await java(body, of), [], body + (of ?? ''));
+  for (const [body, of] of [
+    ['int A() => Round(2); int Round(int n) => n;'], ['int A(int Max) => Max;'], ['const int Max = 2; int A() => Max;'], ['int A() => Round(2);', ' : Base'],
+    ['int A(Other other) => other.Round(2) + other.Max;'], ['int A() => F(Max: 1);'], ['Other A() => new Other { Max = 1 };'],
+    ['object A() => new { Max = 1 };'], ['Other A(Other other) => other with { Max = 1 };'], ['bool A(Other other) => other is { Max: 1 };'], ['[Limit(Max = 1)] int A() => 1;'],
+  ]) assert.deepEqual(await cs(body, of), [], body + (of ?? ''));
 });

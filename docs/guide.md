@@ -234,6 +234,8 @@ What is the same for all of them but Claude Code:
 
 A [new version](https://github.com/LeoBernazzoli/co-op/releases) changes nothing until you ask for it. Update the relay first, then people in any order: the [README](../README.md#update-or-remove-it) has the commands for the relay and for Claude Code.
 
+**If the relay runs in a container:** use the commands in [The relay in a container](#the-relay-in-a-container) instead of the service command from the README.
+
 - **Codex:** quit it, then `codex plugin marketplace upgrade coop && codex plugin add coop@coop`. Start it again and trust the hooks once more in `/hooks`.
 - **The other agents:** their [sections](#which-agent-does-what) say how to update and how to remove co-op.
 - **Your `coop` script is from before 2.0.** Replace it with the one in your agent's setup prompt, which also tells co-op which agent you use.
@@ -1013,12 +1015,13 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **Go**
 
 - Names of the file's own package and of the packages it imports.
-- Fields and methods of their types, where the declarations say the type of what comes before the dot. In `l.OnHand`, that is a parameter, a receiver, a variable, an element of a slice or a map (`levels[0].OnHand`, or in a `for ... range`), also of one whose type has a name (`type Levels []Level`), of a part of a slice or array (`levels[1:]`), or of the slice the builtin `append` gives. It can be a value received from a channel (`<-jobs` or `for job := range jobs`). It can also be what a function returns: `stock.New().Find("a").OnHand`.
+- Fields and methods of their types, where the declarations say the type of what comes before the dot. In `l.OnHand`, that is a parameter, a receiver, a variable, an element of a slice or a map (`levels[0].OnHand`, or in a `for ... range`), also of one whose type has a name (`type Levels []Level`), of a part of a slice or array (`levels[1:]`), or of the slice the builtin `append` gives. It can be a value received from a channel (`<-jobs` or `for job := range jobs`). It can also be what a function returns: `stock.New().Find("a").OnHand`. The same on a field of a struct written without a name, as the cases of a table test hold it (`tests := []struct{ level stock.Level }{...}`, then `tt.level.Free()`, `tests[i].level.Free()`, in a `for ... range` over a slice, array or map of one, or inside `t.Run`).
 - Structs written without field names (`Row{"a", 1}`), which have to give every field.
 
 **Java and C#**
 
 - Types of this repository, and the fields, methods and types inside them. co-op follows them on the type itself (`Ledger.MAX`). It also follows them on a field, a parameter or a variable that is declared with the type (`Ledger ledger`). The same goes for one made by it (`var ledger = new Ledger()`) or cast to it.
+- A method, constant or enum constant that a file has from all of a class (`import static shop.Money.*`, `using static Shop.Money`), unless something of the file or a possible base member is nearer. It says nothing for a member read on a value (`other.round(2)`), a named argument or an initializer.
 - A member used on the element of a list or array in `for (var line : order.lines())` or `foreach (var line in order.Lines)`, when the declaration gives its element type.
 - In C#, also what an initializer sets: `new Ledger { Name = "a" }`.
 - An `@Override` or `override` of a method that is gone.
@@ -1794,6 +1797,16 @@ docker compose -f deploy/compose.yml exec relay coop-server invite maya --repo g
 ```
 
 The invite then says `wss://relay.example.com`. The relay itself is not reachable from outside, only through Caddy. Both containers come back after a restart, and the database is in the volume `coop_board`. To see that the relay works: `docker compose -f deploy/compose.yml ps` says `healthy` for it while it answers `/health`, and `caddy` starts only once it does.
+
+To update a relay that already runs in a container, pull the newer source and rebuild it in place:
+
+```bash
+cd <the co-op clone>
+git pull
+docker compose -f deploy/compose.yml up -d --build
+```
+
+Compose reuses the existing `coop_board` volume, so the invited people, decisions and the rest of the database stay. `docker compose -f deploy/compose.yml exec relay coop-server people` names the same people before and after the update. `docker compose -f deploy/compose.yml logs relay` shows the new version in its `coop-server <version> listening on` line.
 
 - **The log:** `docker compose -f deploy/compose.yml logs relay`. It warns about plain WebSocket all the same, since the relay cannot know that it is behind Caddy.
 - **The image alone:** `docker build -f deploy/Dockerfile -t coop-relay .` makes it. It listens on 7667, keeps its database in `/data`, and lets in only people who were invited. Set another port and the certificate through the environment (`COOP_PORT`, `COOP_TLS_CERT` and `COOP_TLS_KEY`), since the check behind `healthy` does not see options given to `coop-server`.
