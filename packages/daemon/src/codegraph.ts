@@ -847,10 +847,18 @@ export class LocalGraph {
       const isImported = info!.imports.some((item) => item.local === first || rootSymbol(item.imported) === first);
       if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && isType(symbol))) continue;
       const dot = imported.lastIndexOf('.');
-      const isMember = steps || (dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split('.').at(-1) !== imported.slice(dot + 1));
+      const java = path.endsWith('.java');
+      // What the types above an interface or an abstract class ask, a class made on it has to have too.
+      const asking = new Set<string>();
+      if (java && heir && !calls) this.follow(files, imported, [''], asking);
+      for (const at of [...asking].slice(1).map(splitNodeId)) {
+        const spaces = [this.graph.symbol(nodeId(at.path, at.symbol))?.namespace ?? ''];
+        if (at.path !== path) result.set(at.path, [...(result.get(at.path) ?? []), { local: first, imported: at.symbol, from: '', spaces, heir: { ...heir!, bases: [...heir!.bases, name] }, through: name, indirect: true }]);
+      }
+      const isMember = steps || (dot > 0 && (!heir || (java && calls)) && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split('.').at(-1) !== imported.slice(dot + 1));
       if (isMember) {
         const at = this.follow(files, steps ? imported : imported.slice(0, dot), steps ?? [imported.slice(dot + 1)]);
-        if (at && at.path !== path) result.set(at.path, [...(result.get(at.path) ?? []), { local: first, imported: at.name, from: '', spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ''], calls, via: at.via, ...(at.through && { through: at.through }), ...(beside && { beside }) }]);
+        if (at && at.path !== path) result.set(at.path, [...(result.get(at.path) ?? []), { local: first, imported: at.name, from: '', spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ''], calls, via: at.via, ...(heir && { heir }), ...(at.through && { through: at.through }), ...(beside && { beside }) }]);
         if (steps) continue;
       }
       // One that is nowhere may have been in what changed here, in one of those namespaces.
@@ -863,9 +871,10 @@ export class LocalGraph {
   /**
    * Java, C#, Rust: the member that `steps` lead to from a value of the type `name`, or in Rust from the function of that
    * name, by the types this checkout's declarations are written with; null when one does not tell. `through`: the type
-   * at the end, when it has the member from one it extends.
+   * at the end, when it has the member from one it extends. `asking`: filled with that type and those it extends, up to a
+   * class that is not abstract, which has what they ask.
    */
-  private follow(files: string[], name: string, steps: string[]): { path: string; name: string; via: NonNullable<ImportInfo['via']>; through?: string } | null {
+  private follow(files: string[], name: string, steps: string[], asking?: Set<string>): { path: string; name: string; via: NonNullable<ImportInfo['via']>; through?: string } | null {
     const via: NonNullable<ImportInfo['via']> = [];
     const rust = files[0]?.endsWith('.rs') === true;
     const isType = (symbol: SymbolInfo | null): boolean => /^(class|interface|enum)$/.test(symbol?.kind ?? '');
@@ -885,7 +894,8 @@ export class LocalGraph {
       }
       // `Store`, `Store<T>` and `Store<T, K>` are one name here, each made on the next.
       const key = `${at.files[0]}#${at.type}`;
-      if (rust || seen.has(key)) return null;
+      const own = asking && this.graph.symbol(key);
+      if (rust || seen.has(key) || (own && own.kind !== 'interface' && !own.isAbstract)) return null;
       seen.add(key);
       for (const path of at.files) {
         for (const base of this.graph.file(path)?.bases?.[at.type] ?? []) {
@@ -942,7 +952,7 @@ export class LocalGraph {
       at = typeAt(path, owner, text);
     }
     const last = steps.at(-1) as string;
-    const found = at && member(at, last);
+    const found = at && member(at, last, asking);
     return found?.symbols.length ? { path: found.path, name: `${found.type}.${last}`, via, ...(found.type !== at?.type && { through: at?.type }) } : null;
   }
 
@@ -1252,11 +1262,19 @@ export class LocalGraph {
     };
     /** Whether `type` may have the member from a type it extends; in C# any of that name will do, and a class does not lend those of its interfaces. */
     const inheritsMember = (one: FileInfo, type: string, lent = java || isInterface(one, type), depth = 0): boolean => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth, one, type));
+    /** Whether `lends` came by the type that asks. */
+    let isAbove = false;
     const lends = (base: string, member: string, lent: boolean, depth = 0, from?: FileInfo, owner = ''): boolean => {
       // One that this file declares is not among the versions, but another type of its name may be.
       const [all, type] = depth < 8 ? (java && from ? meant(base, from, owner) : [declares(info, base) ? [] : versions(base), base]) : [[], base];
+      // The type that asks for it does not give it.
+      if (type === name && all[0] && versionsOf(source).includes(all[0])) {
+        isAbove = true;
+        return false;
+      }
       if (all.length) return all.some((other) => ((lent || !isInterface(other, type)) && declares(other, `${type}.${member}`)) || (other.bases?.[type] ?? []).some((next) => lends(next, member, lent, depth + 1, other, type)));
-      if (Object.hasOwn(GIVEN, base)) return (GIVEN[base] as string).split(' ').includes(member);
+      const given = java && base === 'Object' ? 'java.lang.Object' : base;
+      if (Object.hasOwn(GIVEN, given)) return (GIVEN[given] as string).split(' ').includes(member);
       return lent || ENUMERABLE.test(base) || !/(^|\.)I\p{Lu}/u.test(base);
     };
     if (declares(info, rootSymbol(name))) return false;
@@ -1266,9 +1284,13 @@ export class LocalGraph {
     const holding = versions(held).filter((one) => declares(one, held, spaces));
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
     // What a type has to write, not the method it writes over one: that has `calls`.
-    const heirs = uses.flatMap((item) => (item.calls ? [] : (item.heir ?? [])));
+    const heirs = uses.flatMap(({ calls, heir, through }) => (calls || !heir ? [] : [{ ...heir, through }]));
     if (asks?.has(name) && heirs.length) {
-      const parts = (asks.get(name) as string[]).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ''), java, 0, info))));
+      const parts = (asks.get(name) as string[]).filter((part) => heirs.some((heir) => {
+        // The base in between may be made on another type by now.
+        isAbove = !heir.through;
+        return lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ''), java, 0, info)) && isAbove;
+      }));
       asks.set(name, parts);
       return parts.length > 0;
     }
@@ -1515,7 +1537,8 @@ export class LocalGraph {
     const missing = new Set<string>();
     const fits = (form: Form, count: number): boolean => form.min <= count && count <= form.max;
     for (const { imported, calls = [], heir, spaces } of imports) {
-      const next = now?.takes?.get(imported);
+      // Java: a field of that name is no method.
+      const next = now?.takes?.get(imported) ?? (path.endsWith('.java') && after.has(imported) ? [] : undefined);
       if (!next || !inSpaces(was, imported, spaces)) continue;
       for (const count of calls) {
         const old = was?.takes?.get(imported)?.find((form) => fits(form, count));

@@ -1979,6 +1979,54 @@ test('Java: of two types of one name, the one that the file means says what a cl
   assert.deepEqual(await use('class Report extends Mid implements Asks { }', 'import far.Mid;\n', 'Asks'), [], 'the base has it');
 });
 
+test('Java: what a type asks is asked of a class made on it through another, up to one that is not abstract', async (t) => {
+  const java = (path, code, imports = '') => [`${path}.java`, `package ${path.slice(0, path.indexOf('/'))};\n${imports}${code}\n`];
+  const files = Object.fromEntries([
+    java('shop/Plugin', 'public interface Plugin { void start(int a); default void stop() { } }'),
+    java('base/Plugin', 'public interface Plugin { }'),
+    java('base/Basic', 'public abstract class Basic implements Plugin { public void log() { } }', 'import shop.Plugin;\n'),
+    java('base/Timed', 'public abstract class Timed extends Basic { }'),
+    java('base/Remote', 'public interface Remote extends shop.Plugin { }'),
+    java('base/Near', 'public interface Near extends Plugin { }', 'import shop.Plugin;\n'),
+    java('base/Whole', 'public class Whole implements Plugin { public void start(int a) { } }', 'import shop.Plugin;\n'),
+    java('base/Old', 'public abstract class Old extends Object implements Plugin { }', 'import shop.Plugin;\n'),
+    java('base/Other', 'public abstract class Other extends lib.Thing implements Plugin { }', 'import shop.Plugin;\n'),
+    java('base/Starts', 'public interface Starts { default void stop() { } }'),
+  ]);
+  const use = (head, body, from, to, more = {}) => told(t, files, { 'shop/Plugin.java': files['shop/Plugin.java'].replace(from, to), ...more }, 'web/Zip.java', `package web;\nimport base.*;\n${head} { ${body} }\n`);
+  const start = '@Override public void start(int a) { }';
+  const begun = (head, body = 'public void start(int a) { }', more) => use(head, body, 'start', 'begin', more);
+
+  for (const base of ['extends Basic', 'extends Timed', 'implements Near', 'extends Old', 'extends Basic implements Near']) {
+    assert.deepEqual(await begun(`class Zip ${base}`), ['Plugin without begin(a)'], base);
+    assert.deepEqual(await begun(`class Zip ${base}`, start), ['Plugin.start', 'Plugin without begin(a)'], base);
+  }
+  assert.deepEqual(await use('class Zip extends Timed', '@Override public void stop() { }', 'stop', 'end'), ['Plugin.stop'], 'one that is not asked');
+  assert.deepEqual(await begun('class Zip { Object a = new Timed()', 'public void start(int a) { } }; '), ['Plugin without begin(a)'], 'a class without a name');
+  assert.deepEqual(await use('class Zip extends Timed', start, 'start(int a)', 'start(int a, int b)'), ['Plugin without start(a, b)'], 'one more parameter');
+
+  // It has it, or may have it, or is not asked.
+  assert.deepEqual(await begun('class Zip extends Timed', 'public void begin(int a) { }'), []);
+  assert.deepEqual(await begun('abstract class Zip extends Timed'), []);
+  assert.deepEqual(await begun('class Zip extends Whole'), [], 'Whole has to have it itself');
+  assert.deepEqual(await begun('class Zip extends Other'), [], 'a base that is not here');
+  assert.deepEqual(await use('class Zip extends Timed implements Starts', '@Override public void stop() { }', 'stop', 'end'), [], 'an interface beside it');
+  assert.deepEqual(await use('class Zip extends Timed', 'public void start(int a) { }', 'interface Plugin', 'interface Addon'), [], 'it does not name that one');
+  const basic = files['base/Basic.java'];
+  assert.deepEqual(await begun('class Zip extends Timed', undefined, { 'base/Basic.java': basic.replace('log()', 'begin(int a)') }), [], 'a class in between by now');
+  assert.deepEqual(await begun('class Zip extends Timed', undefined, { 'base/Basic.java': basic.replace('implements Plugin', '') }), [], 'nothing leads to it any more');
+});
+
+test('Java: a method that is gone is told when a field of its name is left', async (t) => {
+  const files = { 'shop/Order.java': 'package shop;\npublic class Order { private final int total; Order next; Order(int total) { this.total = total; } public int total() { return total; } }\n' };
+  const use = (body, to) => told(t, files, { 'shop/Order.java': files['shop/Order.java'].replace(/public int total.*/, to) }, 'shop/Report.java', `package shop;\nclass Report { int f(Order order) { return ${body}; } }\n`);
+  const sum = 'public int sum() { return total; } }';
+  for (const body of ['order.total()', 'order.next.total()']) assert.deepEqual(await use(body, sum), ['Order.total()'], body);
+  assert.deepEqual(await use('order.total', sum), [], 'the field');
+  assert.deepEqual(await use('order.total()', 'public int total() { return 2 * total; } }'), []);
+  assert.deepEqual(await told(t, files, { 'shop/Order.java': 'package shop;\npublic record Order(int total, Order next) { }\n' }, 'shop/Report.java', 'package shop;\nclass Report { int f(Order order) { return order.total(); } }\n'), [], 'a record gives it');
+});
+
 test('C#: the statements of a file without a class are read as a method, apart from the types below them (#897)', async (t) => {
   const files = { 'Ledger.cs': 'namespace Shop;\n\npublic class Ledger\n{\n    public int Count() => 1;\n}\n', 'Other.cs': 'namespace Shop;\n\npublic class Other\n{\n    public int Count() => 1;\n}\n' };
   const his = { 'Ledger.cs': files['Ledger.cs'].replace('Count', 'Total') };
