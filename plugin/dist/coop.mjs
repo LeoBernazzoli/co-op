@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+e7ca43f8ee" : "dev";
+var BUILD = true ? "2.0.9+6a33fa20b7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8332,7 +8332,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const runTrials = async (path, afterOwnEdit = false, atOnce = afterOwnEdit !== false) => {
     if (!existsSync6(join10(repo.root, path)) && !ownGone.has(path) && !hidden.has(path)) await rescan();
-    const on = branchOnDisk(repo.gitDir);
+    const [on, index] = [branchOnDisk(repo.gitDir), indexStamp()];
     const mine = readOwn(path);
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
     const start = startOf(path);
@@ -8357,7 +8357,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (shared2 === null && theirs.status === "deleted" && toldTrial.get(key3)?.text === text2) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       await markTaken(path, peer, trial);
-      if (branchOnDisk(repo.gitDir) !== on) return queueTrial(path);
+      if (branchOnDisk(repo.gitDir) !== on || gitWrites() || indexStamp() !== index) return queueTrial(path);
       if (toldTrial.has(key3) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === void 0) moving.delete(key3);
       else moving.set(key3, trial.at ?? moving.get(key3) ?? "");

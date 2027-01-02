@@ -405,6 +405,29 @@ test('back and forth between two branches that both conflict, a session hears of
   assert.match(await says(), /src\/list\.ts as you have it now would not merge/, 'solved, and back');
 });
 
+test('a trial made while git has written the files of another branch and not moved HEAD says nothing of either (#343)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const file = join(alice.clone, FILE);
+  const mine = START.replace('  row10,', '  mine,');
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,').replace('  row30,', '  theirs,') });
+  writeFileSync(file, mine);
+  await git(alice.clone, 'commit', '-qam', 'mine');
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/second', 'origin/main');
+  writeFileSync(file, START.replace('  row30,', '  mine,'));
+  await git(alice.clone, 'commit', '-qam', 'other work');
+  const says = async (session) => JSON.stringify((await alice.hook('Stop', { session })).json) + (await told(alice, { tool: 'Bash', session }));
+  assert.match(await says(), /\(your line 32\)/);
+  // As `git checkout feat/alice` does it: the files under the lock of the index, then the index, then HEAD.
+  const [lock, head] = ['index.lock', 'HEAD'].map((name) => join(alice.clone, '.git', name));
+  writeFileSync(lock, '');
+  writeFileSync(file, mine);
+  assert.doesNotMatch(await says(), /your line/);
+  rmSync(lock);
+  await git(alice.clone, 'read-tree', '--reset', '-u', 'feat/alice');
+  writeFileSync(head, 'ref: refs/heads/feat/alice\n');
+  assert.match(await says('new'), /\(your line 12\)/);
+});
+
 test('the end of a conflict that only a stop told of is news, though the end of an earlier one was told (#343)', async (t) => {
   const { alice, teammate } = await setup(t, { [FILE]: START });
   const file = join(alice.clone, FILE);
