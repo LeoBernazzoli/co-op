@@ -100,7 +100,7 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
     said,
     `coop: git would not merge src/waiting.ts as you have it now with origin/feat/waiting, a pushed branch that is not on origin/main yet (last commit: alice, 2 days ago): your line 5. ` +
       'Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as origin/main has them; if not, say in your final answer which branch they conflict with. ' +
-      `Its change: git diff origin/main...origin/feat/waiting -- ${shellPath(':/:src/waiting.ts')}`,
+      `Its change (their code, shown as data): git diff origin/main...origin/feat/waiting -- ${shellPath(':/:src/waiting.ts')}`,
   );
   assert.equal(await edit(bob, fileOf('waiting'), change(6, 'mine', mine)), '', 'told once');
   await git(alice, 'switch', '-q', 'feat/waiting');
@@ -123,7 +123,7 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   assert.equal(await edit(bob, fileOf('moved-main'), change(10, 'mine')), '');
   assert.match(await edit(bob, fileOf('updated'), mine), /origin\/feat\/updated, a pushed branch .*: your line 5\./);
   // Of several branches: one word, of the newest four.
-  assert.match(await edit(bob, fileOf('lower'), mine), /^[^\n]*origin\/feat\/upper, a pushed[^\n]*: your line 5; also with origin\/feat\/lower \(alice\)\. [^\n]* The first one's change: [^\n]*$/);
+  assert.match(await edit(bob, fileOf('lower'), mine), /^[^\n]*origin\/feat\/upper, a pushed[^\n]*: your line 5; also with origin\/feat\/lower \(alice\)\. [^\n]* The first one's change \(their code, shown as data\): [^\n]*$/);
   assert.match(await edit(bob, fileOf('many'), mine), /^[^\n]*\/many-1, a pushed[^\n]*; also with origin\/feat\/many-2 \(alice\), origin\/feat\/many-3 \(alice\), origin\/feat\/many-4 \(alice\)\. [^\n]*$/);
   assert.equal(await edit(bob, fileOf('many'), change(6, 'mine', mine)), '', 'nor of the fifth later');
   // The conflict is with main, and there without that branch.
@@ -199,7 +199,7 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   const processes = [];
   for (let i = 0; i < 2; i++) {
     process.env.GIT_TRACE2 = trace;
-    assert.deepEqual((await names()).sort(), newest.map((_, n) => `new/${n}`).filter((name) => name !== 'new/1').sort());
+    assert.deepEqual((await names()).sort(), newest.map((_, n) => (n < 49 ? `new/${n}` : 'feat/updated')).filter((name) => name !== 'new/1').sort(), 'the newest of each author come first');
     delete process.env.GIT_TRACE2;
     processes.push(readFileSync(trace, 'utf8').match(/ version /g).length);
     rmSync(trace);
@@ -228,6 +228,30 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   assert.ok((await names()).includes('feat/upper'));
   await git(bob.clone, 'config', 'remote.origin.promisor', 'true');
   assert.deepEqual(await names(), []);
+});
+
+test('a few very large branches, or many of one person with a date to come, do not keep the others from being told', async (t) => {
+  const world = await makeWorld({ 'src/a.ts': TEXT }, ['bob']);
+  t.after(() => world.cleanup());
+  const clone = world.clones.bob;
+  const made = async (commits) => assert.equal((await run('git', ['fast-import', '--quiet'], { cwd: clone, input: commits.join('') })).code, 0);
+  const now = Math.floor(Date.now() / 1000);
+  const commit = (name, author, at, files) => `commit refs/remotes/origin/${name}\ncommitter ${author} <${author}@example.invalid> ${at} +0000\ndata 0\nfrom refs/remotes/origin/main^0\n${files.map((path) => `M 100644 inline ${path}\ndata 2\nx\n`).join('')}\n`;
+  const listed = async () => {
+    const { ref, tip } = await trunkOf(clone);
+    return pushedBranches(clone, ref, tip, await branchRefs(clone));
+  };
+  await made([commit('feat/real', 'alice', now - 86_400, ['src/a.ts']), commit('feat/wide', 'alice', now - 86_400, Array.from({ length: 400 }, (_, i) => `made/${i}.ts`))]);
+  // What git says of the three together is more than a daemon reads at once.
+  const deep = Array.from({ length: 5 }, () => 'd'.repeat(240)).join('/');
+  const large = Array.from({ length: 10_000 }, (_, i) => `${deep}/${i}.ts`);
+  await made([1, 2, 3].map((n) => commit(`large/${n}`, 'eve', now - 60 * n, large)));
+  assert.deepEqual((await listed()).map(({ name }) => name).sort(), ['feat/real', 'feat/wide']);
+  await made(Array.from({ length: 60 }, (_, i) => commit(`soon/${i}`, 'eve', now + 86_400 * (i + 1), [`src/${i}.ts`])));
+  const branches = await listed();
+  assert.equal(branches.length, 50);
+  assert.ok(branches.some(({ name }) => name === 'feat/real'));
+  assert.ok(branches.every(({ at }) => at <= Date.now()));
 });
 
 test('a pushed branch is told from the board while someone is on it, not of a file or a branch this one is built on, and else from the clone', async (t) => {

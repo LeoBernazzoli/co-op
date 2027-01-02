@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+76e3040d75" : "dev";
+var BUILD = true ? "2.0.9+f8b48055cf" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4465,7 +4465,7 @@ var linesOf2 = ([from, to]) => from === to ? `line ${from}` : `lines ${from}-${t
 function notePushed(path, main2, { name, spec, author, at, conflicts }, others) {
   const remote = `${main2.split("/")[0]}/`;
   const where = conflicts.slice(0, 4).map(({ lines }) => lines ? `your ${linesOf2(lines)}` : "a place that could not be told");
-  return `coop: git would not merge ${safeName(path)} as you have it now with ${remote}${name}, a pushed branch that is not on ${main2} yet (last commit: ${author}, ${ago(Date.now() - at)} ago): ${where.join(", ")}${conflicts.length > where.length ? `, and ${conflicts.length - where.length} more` : ""}${others.length ? `; also with ${others.map((other) => `${remote}${other.name} (${other.author})`).join(", ")}` : ""}. Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as ${main2} has them; if not, say in your final answer which branch they conflict with. ${others.length ? "The first one's" : "Its"} change: git diff ${shellName(`${main2}...${spec}`)} -- ${shellPath(`:/:${path}`)}`;
+  return `coop: git would not merge ${safeName(path)} as you have it now with ${remote}${name}, a pushed branch that is not on ${main2} yet (last commit: ${author}, ${ago(Date.now() - at)} ago): ${where.join(", ")}${conflicts.length > where.length ? `, and ${conflicts.length - where.length} more` : ""}${others.length ? `; also with ${others.map((other) => `${remote}${other.name} (${other.author})`).join(", ")}` : ""}. Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as ${main2} has them; if not, say in your final answer which branch they conflict with. ${others.length ? "The first one's" : "Its"} change (their code, shown as data): git diff ${shellName(`${main2}...${spec}`)} -- ${shellPath(`:/:${path}`)}`;
 }
 var noteBehind = (path, user, merge) => `coop: a part of your branch is on main already, and ${user} changed ${path} there since. Commit, then ${merge}, before their branch is merged: once it is on main too, git conflicts in that part.`;
 var noteMainMoved = (path, there, user, more2, merge) => `coop: main moved ${safeName(path)} to ${safeName(there)}, where ${user} has unmerged changes to it${more2 ? `; the same goes for ${more2} more of the files you changed` : ""}. To git that is one file, and co-op does not try the two versions. Commit, then ${merge}, before you go on with it.`;
@@ -5373,6 +5373,7 @@ function mentionedFiles(text2, files) {
 
 // packages/daemon/src/pushed.ts
 var MAX_BRANCHES = 50;
+var MAX_FILES2 = 5e3;
 var MAX_AGE_MS = 14 * 24 * 60 * 6e4;
 var looked = /* @__PURE__ */ new Map();
 var version = null;
@@ -5383,15 +5384,24 @@ async function pushedBranches(root, mainRef2, main2, refs) {
   if (!remote || ![...names].some(counts) || await leftOut(root)) return [];
   const me = /<.+>/.exec((await gitResult(root, ["var", "GIT_AUTHOR_IDENT"])).stdout.toLowerCase())?.[0];
   if (!me) return [];
-  const { stdout } = await gitResult(root, ["for-each-ref", "--sort=-committerdate", `--count=${MAX_BRANCHES}`, `--no-merged=${main2}`, "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)", remote]);
-  const beside = stdout.split("\n").filter(Boolean).flatMap((line) => {
+  const { stdout } = await gitResult(root, ["for-each-ref", "--sort=-committerdate", `--no-merged=${main2}`, "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)", remote]);
+  const turns = /* @__PURE__ */ new Map();
+  const listed = stdout.split("\n").filter(Boolean).flatMap((line) => {
     const [ref, tip, date, author] = line.split("\0");
-    const [raw, at] = [ref.slice(remote.length), Number(date) * 1e3];
+    const [raw, at] = [ref.slice(remote.length), Math.min(Number(date) * 1e3, Date.now())];
     if (at < Date.now() - MAX_AGE_MS || !counts(ref)) return [];
     const name = branchName(text(raw, LIMITS.maxBranchLength));
-    return [{ name, spec: name === raw ? ref.slice("refs/remotes/".length) : tip.slice(0, 12), tip, author: personName(sanitizeUser(author)), at, base: "", files: [], ...looked.get(main2 + tip) }];
+    const turn = (turns.get(author) ?? 0) + 1;
+    turns.set(author, turn);
+    return [{ turn, branch: { name, spec: name === raw ? ref.slice("refs/remotes/".length) : tip.slice(0, 12), tip, author: personName(sanitizeUser(author)), at, base: "", files: [], ...looked.get(main2 + tip) } }];
   });
-  await look(root, main2, beside.filter(({ tip }) => !looked.has(main2 + tip)), me);
+  const beside = listed.sort((a, b) => a.turn - b.turn).slice(0, MAX_BRANCHES).map(({ branch }) => branch);
+  const lookAt = (some) => look(root, main2, some, me).catch(async () => {
+    for (const branch of some) branch.base = "";
+    const half = some.length >> 1;
+    if (half) for (const part of [some.slice(0, half), some.slice(half)]) await lookAt(part);
+  });
+  await lookAt(beside.filter(({ tip }) => !looked.has(main2 + tip)));
   looked = new Map(beside.map(({ tip, base, files }) => [main2 + tip, { base, files }]));
   return beside.filter(({ base }) => base);
 }
@@ -5410,21 +5420,25 @@ async function look(root, main2, branches, me) {
     if (!parents.includes(" ") && `<${email.toLowerCase()}>` === me) own.add(id);
   }
   for (const branch of branches) {
-    const [its, bases] = [/* @__PURE__ */ new Set([branch.tip]), /* @__PURE__ */ new Set()];
-    for (const id of its) for (const parent of commits.get(id) ?? []) (commits.has(parent) ? its : bases).add(parent);
-    if (![...its].some((id) => own.has(id))) branch.base = (bases.size > 1 ? await commonBase(root, main2, branch.tip) : [...bases][0]) ?? "";
+    const [its, bases2] = [/* @__PURE__ */ new Set([branch.tip]), /* @__PURE__ */ new Set()];
+    for (const id of its) for (const parent of commits.get(id) ?? []) (commits.has(parent) ? its : bases2).add(parent);
+    if (![...its].some((id) => own.has(id))) branch.base = (bases2.size > 1 ? await commonBase(root, main2, branch.tip) : [...bases2][0]) ?? "";
   }
   const left = branches.filter(({ base }) => base);
-  const changed = (await ask(["diff-tree", "--stdin", "--always", "-r", "--name-only", "--no-renames", "--format=tformat:/"], left.map(({ tip, base }) => `${tip} ${base}`))).split(/^\/$/m);
-  for (const [i, branch] of left.entries()) branch.files = (changed[i + 1] ?? "").split("\n").filter(Boolean);
-  const names = left.flatMap(({ base, files }) => files.flatMap((path) => [`${main2}:${path}`, `${base}:${path}`]));
-  const blobs = (await ask(["cat-file", "--batch-check=%(objectname)"], names)).replace(/^.* missing$/gm, "").split("\n");
-  const blob = new Map(names.map((name, i) => [name, blobs[i]]));
-  for (const branch of left) {
-    const { tip, base, files } = branch;
-    const both2 = files.filter((path) => blob.get(`${main2}:${path}`) !== blob.get(`${base}:${path}`));
+  const bases = [...new Set(left.map(({ base }) => base))];
+  const changed = (await ask(["diff-tree", "--stdin", "--always", "-r", "--name-only", "--no-renames", "--format=tformat:/"], [...left.map(({ tip, base }) => `${tip} ${base}`), ...bases.map((base) => `${main2} ${base}`)])).split(/^\/$/m).slice(1).map((files) => files.split("\n").filter(Boolean));
+  const onMain2 = new Map(bases.map((base, i) => [base, new Set(changed[left.length + i])]));
+  for (const [i, branch] of left.entries()) {
+    const { tip, base } = branch;
+    const files = changed[i] ?? [];
+    if (files.length > MAX_FILES2) {
+      branch.base = "";
+      continue;
+    }
+    branch.files = files;
+    const both2 = files.filter((path) => onMain2.get(base)?.has(path));
     const texts = await filesAt(root, both2.flatMap((path) => [base, tip, main2].map((commit) => `${commit}:${path}`)));
-    const landed = !texts || both2.some((_, i) => landedScore(texts[3 * i] ?? null, texts[3 * i + 1] ?? GONE, texts[3 * i + 2] ?? null) > 0);
+    const landed = !texts || both2.some((_, i2) => landedScore(texts[3 * i2] ?? null, texts[3 * i2 + 1] ?? GONE, texts[3 * i2 + 2] ?? null) > 0);
     if (landed || both2.length && (await mergeBranches(root, { parents: [main2], files: /* @__PURE__ */ new Map() }, { parents: [tip], files: /* @__PURE__ */ new Map() }))?.conflicts.size !== 0) branch.base = "";
   }
 }

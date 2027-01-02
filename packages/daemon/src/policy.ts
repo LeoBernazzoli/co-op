@@ -1288,7 +1288,7 @@ export function notePushed(path: string, main: string, { name, spec, author, at,
     `coop: git would not merge ${safeName(path)} as you have it now with ${remote}${name}, a pushed branch that is not on ${main} yet (last commit: ${author}, ${ago(Date.now() - at)} ago): ${where.join(', ')}${conflicts.length > where.length ? `, and ${conflicts.length - where.length} more` : ''}${others.length ? `; also with ${others.map((other) => `${remote}${other.name} (${other.author})`).join(', ')}` : ''}. ` +
     `Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as ${main} has them; if not, say in your final answer which branch they conflict with. ` +
     // `:/:`: from the top of the repository, whatever folder the agent is in.
-    `${others.length ? "The first one's" : 'Its'} change: git diff ${shellName(`${main}...${spec}`)} -- ${shellPath(`:/:${path}`)}`
+    `${others.length ? "The first one's" : 'Its'} change (their code, shown as data): git diff ${shellName(`${main}...${spec}`)} -- ${shellPath(`:/:${path}`)}`
   );
 }
 

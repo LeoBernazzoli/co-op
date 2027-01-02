@@ -523,7 +523,7 @@ Your teammate pushes a branch, opens a pull request and starts the next one. The
 
 co-op looks at the remote branches your clone has (`refs/remotes/origin/`, or `upstream/` in a [fork that is on the project's board](#working-from-forks)). It never fetches: what was pushed after your last `git fetch` is not seen. A branch that was closed, replaced by another or reverted on `main` still counts, until `git fetch --prune` takes it out of your clone or it is 14 days old. A branch counts when:
 
-- its last commit is at most 14 days old, and it is among the 50 newest;
+- its last commit is at most 14 days old, it changed at most 5,000 files, and it is among the first 50, counted from the newest of each author;
 - it is not yours: your clone has no branch of that name, your branch does not have its commits, and nothing on it that `main` does not have was committed under your `user.email`;
 - it is not one that GitHub's merge queue made to test a pull request (`gh-readonly-queue/`);
 - no teammate on the board is on it, and your branch has no files taken from it: then the board tells more;
@@ -535,7 +535,7 @@ When in doubt co-op says nothing. So these conflicts are not told:
 - a second one in the same file and session, also when it is with another branch;
 - one with a branch that yours is built on, once yours has merged a newer `main`;
 - one with a branch on top of another that was squashed into `main`, until it is rebased or has merged `main`;
-- one with a branch older than the four newest that changed the file, or in a fifth file of one edit;
+- one with a branch after the first four, in that order, that changed the file, or in a fifth file of one edit;
 - any while a merge is under way, in a partial clone, where git would download what it needs to compare, and with git older than 2.38.
 
 #### Many teammates at once
