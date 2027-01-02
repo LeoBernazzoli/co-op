@@ -169,7 +169,7 @@ function spawnDaemon(repo: Repo, script: string, origin: Origin): ChildProcess {
   return child;
 }
 
-/** Replacements a session starting may make while it waits for its daemon (see below). */
+/** Replacements a caller may make while it waits for its daemon (see below). */
 const MAX_RESPAWNS = 2;
 
 /**
@@ -230,9 +230,9 @@ export async function ensureDaemon(
     if (found && (await fits(found))) return found.state;
     if (found && (await options.spares?.(found))) return null;
     if (failed && !found) return null;
-    if (!starting) continue;
+    if (!starting && !found) continue;
     // Between the stop above and the new daemon taking the checkout, a hook of another session open
-    // here, or a `coop` command, can find no daemon and start one with its own settings. That one is
+    // here, or a `coop` command, can find no daemon and start one with its own settings, or an older one. That one is
     // replaced too, a bounded number of times. One started by another session starting at the same
     // moment is not, unless its git is too old: of two sessions that start together with different settings, one has to win.
     // One that was here before, and was only slow to answer the first ping, did not start with us.
