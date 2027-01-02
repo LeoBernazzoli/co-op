@@ -272,7 +272,7 @@ async function main(): Promise<void> {
   if (command === 'uninstall') return uninstall(dbPath);
   if (command !== undefined && !installing) {
     try {
-      return manage(command, names, dbPath, values.repo ?? [], address ?? addressOf(kept) ?? '');
+      return manage(command, names, dbPath, values.repo ?? [], address ?? (command === 'invite' ? addressOf(kept) : undefined) ?? '');
     } catch (error) {
       throw databaseError(error, dbPath);
     }

@@ -1015,7 +1015,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **Rust**
 
 - What a path names in another file: `use crate::store::open`, `store::open(1)`.
-- What `use crate::store::*` or `use super::*` brings, when the file has one such line and the name in no other way.
+- What `use crate::store::*` or `use super::*` brings, when the file has the name in no other way. With two or more such lines, exactly one of the modules has to have the name. co-op says nothing when one of them cannot be read to the end: another crate, the standard library, the variants of an enum, a module with a macro or with `pub use serde::*`.
 - The functions, variants and fields of its types: `Loan::new`, `Loan { due }`. Also `loan.due`, where a parameter, a variable or a field of `self` is declared `Loan`, `&Loan` or `Box<Loan>`.
 - Members of a name bound directly by `Some(x)` or `Ok(x)` in `if let`, `while let`, `let ... else` or `match`, where the type of the value can be followed and the constructor is not shadowed by another import.
 - A module that is deleted or moved takes its names with it.
@@ -1102,7 +1102,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that is assigned twice, unless it is gone altogether.
 - In a file with an `import *` or a `__getattr__` of the module: a class above the `import *`, every class when the file writes names by code (`globals()[name] = ...`, `setattr(sys.modules[__name__], ...)`), and a parameter that a function no longer has.
 - A field that a dataclass now requires, in a call that makes one without it.
-- A name or a file that is gone, when its import is in a `try` whose `except` catches `ImportError`.
+- A name or a file that is gone, when its import is in a `try` whose `except` catches `ImportError`, or in a `with` that has `suppress(ImportError)`, `pytest.raises(ImportError)` or `self.assertRaises(ImportError)`.
 
 **Go**
 

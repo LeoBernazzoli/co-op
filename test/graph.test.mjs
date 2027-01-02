@@ -1822,6 +1822,26 @@ test('C#: what a file uses, by the types it declares; silent where the text does
   assert.deepEqual(extract('A.cs', 'struct A { } enum B { C } record D(int E); record struct F(int G);').bases, { A: ['System.Object', 'System.Nullable'], B: ['System.Object', 'System.Enum', 'System.Nullable'], D: ['System.Object', 'record'], F: ['System.Object', 'System.Nullable', 'record'] });
 });
 
+test('C#: a type in a type test (is, as, case, switch) is a use, unless declared as a constant (#842)', async (t) => {
+  const files = { 'Folder.cs': 'namespace Shop;\npublic class Folder { }\n' };
+  const renamed = { 'Folder.cs': 'namespace Shop;\npublic class Directory { }\n' };
+  const check = (body, head = 'public class Cleaner') => told(t, files, renamed, 'Cleaner.cs', `namespace Shop;\n${head} { ${body} }\n`);
+  for (const [body, head] of [
+    ['bool Keep(object item) => item is Folder;'],
+    ['bool Keep(object item) => item is not Folder;'],
+    ['bool Keep(object item) => item is Folder or File;'],
+    ['object Keep(object item) => item as Folder;'],
+    ['void Keep(object item) { switch (item) { case Folder: break; } }'],
+    ['int Keep(object item) => item switch { Folder => 1, _ => 0 };'],
+    ['bool Keep(object item) => item is Folder;', 'public class Cleaner : Base'],
+    ['int Keep(object item) => item switch { Folder => 1, _ => 0 };', 'public class Cleaner : Base'],
+  ]) assert.deepEqual(await check(body, head), ['Folder'], `${head ?? 'class Cleaner'}: ${body}`);
+  assert.deepEqual(await check('const int Folder = 1; bool Keep(object item) => item is Folder;'), []);
+  assert.deepEqual(await check('bool Keep(object item) { const int Folder = 1; return item is Folder; }'), []);
+  assert.deepEqual(usedTypes('Cleaner.cs', 'class Cleaner { void Keep(object item) { _ = item is null; _ = item is 3; switch (item) { case Kind.Open: break; } } }'), ['Kind', 'Kind.Open']);
+  assert.deepEqual(usedTypes('Cleaner.java', 'class Cleaner { boolean keep(Object item) { return item instanceof Folder; } }'), ['Object', 'Folder']);
+});
+
 test('Java and C#: a type that a class has from its base is nearer than one of the package', async (t) => {
   const files = {
     'shop/Base.java': 'package shop;\npublic class Base extends Root implements Named {\n  public Base() { }\n  public static class Line { public int count() { return 1; } }\n  private static class Row { }\n}\n',
@@ -4837,4 +4857,72 @@ test('Vue, Svelte: the script parts of a component are read, each on its lines, 
   graph.known = ['data.ts', 'Card.vue'];
   graph.graph.setUniverse(graph.known);
   assert.deepEqual([...graph.lost('Card.vue', "<script>\nimport data from './data';\n</script>\n", new Set(['data.ts']), ['data.ts', 'data.vue'])], []);
+});
+
+test('Rust: of two lines with a `*`, the one whose module has the name is told', async (t) => {
+  const stock = 'pub fn open(a: u32) {}\npub struct Level { pub on_hand: u32 }\n';
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod both;\npub mod cart;\npub mod far;\npub mod other;\npub mod stock;\n',
+    'src/both.rs': 'pub fn open(a: u32) {}\n',
+    'src/far.rs': 'pub use serde::*;\n',
+    'src/other.rs': 'pub fn close() {}\npub enum Kind { In, Out }\n',
+    'src/stock.rs': stock,
+  };
+  const use = (text, from = 'open', to = 'load', more = {}, here = {}) => {
+    const all = { ...files, ...here };
+    return told(t, all, { 'src/stock.rs': all['src/stock.rs'].replace(from, to), ...more }, 'src/cart.rs', text);
+  };
+  const open = 'fn f() { open(1); }\n';
+  // As today.
+  assert.deepEqual(await use(`use crate::stock::*;\n${open}`), ['open']);
+  for (const head of ['use crate::stock::*;\nuse crate::other::*;\n', 'use crate::other::*;\nuse crate::stock::*;\n']) {
+    assert.deepEqual(await use(head + open), ['open'], head);
+    assert.deepEqual(await use(`${head}fn f(level: &Level) -> u32 { level.on_hand }\n`, 'on_hand', 'count'), ['Level.on_hand'], head);
+  }
+  // Another one has it too, or may have it.
+  for (const line of ['use crate::both::*;', 'use crate::far::*;', 'use serde::*;', 'use crate::other::Kind::*;']) assert.deepEqual(await use(`use crate::stock::*;\n${line}\n${open}`), [], line);
+  assert.deepEqual(await use(`use crate::stock::*;\nuse crate::other::*;\n${open}`, 'open', 'load', { 'src/other.rs': 'pub fn open(a: u32) {}\n' }), [], 'he moved it there');
+  assert.deepEqual(await use(`use crate::stock::*;\nuse crate::other::*;\nfn open(a: u32) {}\n${open}`), [], 'its own');
+  const two = 'use crate::stock::*;\nuse crate::other::*;\n';
+  assert.deepEqual(await use(`${two}use crate::helpers::*;\n${open}`, 'open', 'load', {}, { 'src/helpers.rs': 'pub fn wait() {}\n' }), ['open'], 'three');
+  assert.deepEqual(await use(two + open, 'a: u32', 'a: u32, b: u32'), ['open without b'], 'asks for more');
+  assert.deepEqual(await use(two + open, 'a: u32', 'a: u32, b: u32', { 'src/other.rs': 'pub fn open(a: u32) {}\n' }), [], 'asks for more, and another one has it');
+  assert.deepEqual(await use(`${two}fn f() { Level::new(1); }\n`, 'new', 'make', {}, { 'src/stock.rs': `${stock}impl Level { pub fn new(a: u32) {} }\n` }), ['Level.new'], 'a function of a type');
+  assert.deepEqual(await use(two + open, 'open', 'load', { 'src/other.rs': 'pub use crate::stock::load as open;\n' }), [], 'he passes it on there');
+  assert.deepEqual(await use(two + open, 'open', 'load', {}, { 'src/other.rs': 'make! { open }\n' }), [], 'a macro may write it');
+  assert.deepEqual(await use(`use crate::stock::*;\nuse crate::gone::*;\n${open}`), [], 'a module that is not there');
+  assert.deepEqual(await use(`${two}fn f() { print!("{}", open); }\n`), [], 'given to a macro');
+});
+
+test('Python: an import in `with suppress(ImportError)` is no break, nor one that a test wants to fail', async (t) => {
+  const files = { 'shop/fast.py': 'def total():\n    return 1\n' };
+  const use = (code) => told(t, files, { 'shop/fast.py': 'def sum_up():\n    return 1\n' }, 'shop/cart.py', `${code}\n`);
+  const inside = (head) => `${head}\n    from .fast import total`;
+  for (const head of [
+    'with suppress(ImportError):',
+    'with contextlib.suppress(ImportError):',
+    'with contextlib.suppress(ImportError, AttributeError):',
+    'with suppress(\n    AttributeError,\n    ModuleNotFoundError,\n):',
+    'with suppress(Exception):',
+    'with pytest.raises(ImportError):',
+    'with pytest.raises(ImportError, match="total"):',
+    'with lock, suppress(ImportError):',
+    'with pytest.raises((ValueError, ImportError)) as error:',
+  ]) assert.deepEqual(await use(inside(head)), [], head);
+  assert.deepEqual(await use('class TestFast:\n    def test_gone(self):\n        with self.assertRaises(ImportError):\n            from .fast import total'), []);
+  assert.deepEqual(await use('with suppress(ImportError):\n    if fast:\n        from .fast import total'), []);
+  // A file that is gone is the same.
+  const modules = (code) => extract('shop/cart.py', `${code}\n`, 'imports').modules.map((item) => item.from);
+  assert.deepEqual(modules(`${inside('with suppress(ImportError):')}\nfrom .tax import rate`), ['./tax']);
+
+  for (const code of [
+    'from .fast import total',
+    inside('with suppress(ValueError):'),
+    inside('with suppress(ValueError):  # not an ImportError'),
+    inside('with open("ImportError.txt") as file:'),
+    inside('with pytest.raises(ValueError, match="ImportError"):'),
+    'with suppress(ImportError):\n    import fastjson\nfrom .fast import total',
+    'with suppress(ImportError):\n    import fastjson\n\ndef f():\n    from .fast import total',
+  ]) assert.deepEqual(await use(code), ['total'], code);
 });

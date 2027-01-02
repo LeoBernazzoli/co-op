@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { launchdPlist, systemdUnit } from '../packages/server/src/service.ts';
+import { addressOf, launchdPlist, systemdUnit } from '../packages/server/src/service.ts';
 import { SERVER, removeTree, run, waitFor } from './helpers.mjs';
 
 const MAC = process.platform === 'darwin';
@@ -407,4 +407,75 @@ test('install takes no address at which the relay cannot answer (#851)', { skip 
   const moved = await install('--port', next);
   assert.equal(moved.code, 0);
   assert.match(moved.stdout + moved.stderr, new RegExp(`^.*:${port}\\b.*\\b${next}\\b`, 'm'), 'one line says that the address has the old port');
+});
+
+test('when network interfaces cannot be listed, an explicit host still works and a wildcard asks for --address (#1105)', async (t) => {
+  let calls = 0;
+  const refused = () => {
+    calls++;
+    const error = new Error('A system error occurred: uv_interface_addresses returned Unknown system error 1 (Unknown system error 1)');
+    error.code = 'ERR_SYSTEM_ERROR';
+    throw error;
+  };
+  assert.equal(addressOf({ host: '127.0.0.1', port: '7667' }, refused), 'ws://127.0.0.1:7667');
+  assert.equal(addressOf({ host: '::1', port: '7667' }, refused), 'ws://[::1]:7667');
+  assert.equal(addressOf({ host: '0.0.0.0', port: '7667', address: 'ws://10.0.0.5:7667' }, refused), 'ws://10.0.0.5:7667');
+  assert.equal(addressOf({ host: '0.0.0.0', port: '7667', 'tls-cert': 'cert.pem' }, refused), undefined);
+  assert.equal(calls, 0, 'non-wildcard hosts, explicit addresses, and TLS do not inspect interfaces');
+  assert.equal(addressOf({ host: '0.0.0.0', port: '7667' }, refused), undefined);
+  assert.equal(addressOf({ host: '::', port: '7667' }, refused), undefined);
+  assert.equal(calls, 2);
+
+  const info = (address, internal = false) => ({ address, netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal, cidr: `${address}/24` });
+  assert.equal(
+    addressOf({ host: '0.0.0.0', port: '7667' }, () => ({
+      lo: [info('127.0.0.1', true)],
+      docker0: [info('172.17.0.1')],
+      eth0: [info('169.254.1.2'), info('10.0.0.5')],
+    })),
+    'ws://10.0.0.5:7667',
+  );
+  assert.equal(addressOf({ host: '0.0.0.0', port: '7667' }, () => ({ lo: [info('127.0.0.1', true)] })), undefined);
+
+  // End-to-end with the bundled server when os.networkInterfaces() throws ERR_SYSTEM_ERROR.
+  const m = machine(t);
+  const patch = join(m.home, 'no-interfaces.cjs');
+  writeFileSync(
+    patch,
+    "const os = require('node:os');\nos.networkInterfaces = () => { const e = new Error('A system error occurred: uv_interface_addresses returned Unknown system error 1'); e.code = 'ERR_SYSTEM_ERROR'; throw e; };\n",
+  );
+  const server = (...args) => run(process.execPath, ['-r', patch, SERVER, ...args], { env: m.env, cwd: m.home });
+
+  const coop = join(m.home, '.coop');
+  const db = join(m.home, 'board.db');
+  mkdirSync(coop);
+  writeFileSync(join(coop, 'service.json'), JSON.stringify({ host: '0.0.0.0', port: '7667', db }));
+  const noAddr = await server('invite', 'maya', '--repo', 'github.com/acme/shop');
+  assert.equal(noAddr.code, 1);
+  assert.match(noAddr.stderr, /say where teammates reach the relay: --address/);
+  assert.doesNotMatch(noAddr.stderr, /uv_interface_addresses/);
+  const withAddr = await server('invite', 'maya', '--repo', 'github.com/acme/shop', '--address', 'ws://10.0.0.5:7667');
+  assert.equal(withAddr.code, 0, withAddr.stderr);
+  assert.match(withAddr.stdout, /^ws:\/\/10\.0\.0\.5:7667#[\w-]{43}\n$/);
+  const listed = await server('people');
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.match(listed.stdout, /^maya\n/);
+  rmSync(coop, { recursive: true });
+
+  if (supported) {
+    const port = await freePort();
+    const wildcard = await server('install', '--host', '0.0.0.0', '--port', port);
+    assert.equal(wildcard.code, 1);
+    assert.match(wildcard.stderr, /say where teammates reach the relay: --address ws:\/\//);
+    assert.doesNotMatch(wildcard.stderr, /uv_interface_addresses/);
+    assert.ok(!existsSync(m.file) && !existsSync(coop));
+
+    const explicit = await server('install', '--host', '127.0.0.1', '--port', port);
+    assert.equal(explicit.code, 0, explicit.stderr);
+    assert.ok(explicit.stdout.includes(`ws://127.0.0.1:${port}\n`));
+    const invite = await run(process.execPath, ['-r', patch, join(coop, 'coop-server.cjs'), 'invite', 'zoe', '--repo', 'github.com/acme/shop'], { env: m.env, cwd: m.home });
+    assert.equal(invite.code, 0, invite.stderr);
+    assert.match(invite.stdout, new RegExp(`^ws://127\\.0\\.0\\.1:${port}#[\\w-]{43}\\n$`));
+    assert.equal((await run(process.execPath, ['-r', patch, join(coop, 'coop-server.cjs'), 'uninstall'], { env: m.env, cwd: m.home })).code, 0);
+  }
 });
