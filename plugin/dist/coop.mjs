@@ -1081,8 +1081,9 @@ async function* readTogether(root, commits, items) {
   const most = Math.floor(MAX_TEXTS_AT / (commits.length + 1));
   for (let at = 0; at < items.length; at += most) {
     const some = items.slice(at, at + most);
-    const texts = await filesAt(root, some.flatMap(({ path }) => commits.map((commit) => `${commit}:${path}`)));
-    if (texts && !texts.some((text2) => text2?.includes("\uFFFD"))) for (const { path } of some) for (const commit of commits) knownAt(root, commit, path, texts.shift());
+    const unread = some.filter(({ path }) => commits.some((commit) => !textsAt.has(`${root}|${commit}|${path}`)));
+    const texts = await filesAt(root, unread.flatMap(({ path }) => commits.map((commit) => `${commit}:${path}`)));
+    if (texts && !texts.some((text2) => text2?.includes("\uFFFD"))) for (const { path } of unread) for (const commit of commits) knownAt(root, commit, path, texts.shift());
     yield* some;
   }
 }
@@ -1665,7 +1666,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.1.0+4883be1b50" : "dev";
+var BUILD = true ? "2.1.0+d731876041" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7146,6 +7147,32 @@ async function runDaemon(repo, origin) {
     const [first] = both2;
     if (first && id === `${behindId()}|moved`) addNotice(id, noteMainMoved(first.path, mainMoved.now?.get(first.path), fromName(first.peer), both2.length - 1, mergeMain()));
   };
+  let squashed = { from: "", tip: "", changed: /* @__PURE__ */ new Set(), files: /* @__PURE__ */ new Map() };
+  let lookingForSquashed = Promise.resolve();
+  const lookForSquashed = async (from, tip, paths) => {
+    const last = squashed.from === from ? squashed : null;
+    const changed = last?.tip === tip ? last.changed : new Set(await leftOut(repo.root) ? [] : (await gitResult(repo.root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, tip])).stdout.split("\0"));
+    const files = /* @__PURE__ */ new Map();
+    const fresh = [];
+    for (const path of paths.filter((path2) => changed.has(path2))) {
+      const mine = readOwn(path);
+      if ("error" in mine || mine.text === null) continue;
+      const known = last?.files.get(path);
+      const text2 = textOf2(mine);
+      if (last?.tip === tip && known?.text === text2) files.set(path, known);
+      else files.set(path, { text: text2, all: false }), fresh.push({ path, text: mine.text });
+    }
+    const [ours, main2] = [/* @__PURE__ */ new Map(), /* @__PURE__ */ new Map()];
+    for await (const { path, text: text2 } of readTogether(repo.root, [from, tip], fresh)) {
+      const [before = null, now = null] = await Promise.all([from, tip].map((commit) => fileAt(repo.root, commit, path)));
+      if (landedScore(before, text2, now) === 1) ours.set(path, text2), main2.set(path, now);
+    }
+    const merged = ours.size ? await mergeBranches(repo.root, { parents: [from], files: ours }, { parents: [tip], files: /* @__PURE__ */ new Map() }) : void 0;
+    for (const [path, now] of main2) if (merged && !merged.conflicts.has(path) && merged.files.get(path) === now) files.get(path).all = true;
+    const news = /* @__PURE__ */ new Set([...files.keys(), ...last?.files.keys() ?? []]);
+    squashed = { from, tip, changed, files };
+    if ([...news].some((path) => !!files.get(path)?.all !== !!last?.files.get(path)?.all)) void rescan();
+  };
   let pushed = { refs: "", ref: "", tip: "", branches: [] };
   const lookAtPushed = async (refs, { ref, tip }) => {
     if (!refs || !ref || !tip || refs === pushed.refs && ref === pushed.ref) return;
@@ -7210,11 +7237,13 @@ async function runDaemon(repo, origin) {
       const reading = readCommits(fork, at, look2);
       reading.catch(() => {
       });
+      const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
+      const landed = new Set(moved && squashed.from === fork ? [...squashed.files].flatMap(([path, { text: text2, all }]) => all && textOf2(readOwn(path)) === text2 ? path : []) : []);
       const key3 = `${base}
 ${trunk?.tip}
-${state2}`;
+${state2}
+${[...landed]}`;
       const known = diffed?.key === key3 ? diffed : null;
-      const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
       let tracked = known || !base ? { files: [], gone: [], added: [] } : await changedFiles(repo.root, base);
       let [untracked, latest] = [listed2, state2];
       for (const settled = new Set(ownGone); base && tracked?.gone.some((path) => !settled.has(path)); ) {
@@ -7229,7 +7258,13 @@ ${state2}`;
       const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
       const away = known?.away ?? unlanded?.added.filter((path) => tracked?.files.includes(path) && !tracked.added.includes(path)) ?? [];
       const taken2 = stack.adopted(branch);
-      const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files, ...untracked, ...taken2.map((item) => item.path)]);
+      if (unlanded && fork && moved) {
+        const paths = unlanded.files.filter((path) => !taken2.some((item) => item.path === path));
+        lookingForSquashed = lookingForSquashed.then(() => lookForSquashed(fork, moved, paths)).catch((error) => log(`could not look for landed work: ${String(error)}`));
+        if (branch !== own2.branch) await lookingForSquashed;
+        if (branch !== own2.branch && again > 0 && [...squashed.files.values()].filter(({ all }) => all).length > landed.size) return scanOnce(calm, again - 1);
+      }
+      const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files.filter((path) => !landed.has(path)), ...untracked, ...taken2.map((item) => item.path)]);
       const [left, there] = [tracked?.gone.filter((path) => mine && !mine.has(path)) ?? [], tracked?.added.filter((path) => mine?.has(path)) ?? []];
       if (base && left.length && there.length) for (const path of (await movedBetween(repo.root, base, null, [...left, ...there])).keys()) mine?.add(path);
       const names = new Set(left.length ? untracked.map((path) => basename3(path)) : []);
