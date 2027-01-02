@@ -1035,7 +1035,7 @@ test('one person cannot fill a board, and the others go on', async (t) => {
   assert.equal((await join1x(t, relay, { token: maya })).first.t, 'welcome');
 });
 
-test('#1015: a page of Azure DevOps or of a Bitbucket Server is refused with the address to write', async (t) => {
+test('#962: a page of Azure DevOps or of a Bitbucket Server is refused with the address to write', async (t) => {
   const { command } = folder(t);
   assert.equal((await command('invite', 'maya', '--repo', SHOP, '--address', ADDRESS)).code, 0);
   const before = (await command('people')).stdout;
@@ -1045,6 +1045,7 @@ test('#1015: a page of Azure DevOps or of a Bitbucket Server is refused with the
     ['https://dev.azure.com/acme/_git/shop/pullrequest/12', 'write dev.azure.com/acme/shop/shop\n'],
     ['https://bitbucket.example.com/projects/SHOP/repos/cart/browse', 'write bitbucket.example.com/shop/cart\n'],
     ['https://dev.azure.com/acme/Web', 'not the address of a repository'],
+    ['https://dev.azure.com/acme/Web/_workitems/edit/12', 'write it as in `git remote get-url origin`'],
     ['https://dev.azure.com/acme', 'not the address of a repository'],
   ]) {
     for (const cmd of [['invite', 'bob', '--repo', repo, '--address', ADDRESS], ['allow', 'maya', '--repo', repo]]) {

@@ -212,13 +212,22 @@ test('search announces a summary once, without reading out every path', async ()
   const status = $('search-status');
   const paths = Array.from({ length: 40 }, (_, i) => `file-${i}.ts`);
   await search('file', paths);
-  assert.equal(status.textContent, '40 results for file.');
-  assert.equal($('results').children.length, 40);
+  assert.equal(status.textContent, '40+ results for file.');
+  const results = $('results');
+  assert.equal(results.children.length, 41);
+  assert.ok(results.children.slice(0, 40).every((item) => item.tag === 'button'));
+  const note = results.children.at(-1);
+  assert.equal(note.tag, 'div');
+  assert.match(note.textContent, /more results.*type more of the name/i);
   const writes = status.writes;
   await search('file', paths);
   assert.equal(status.writes, writes);
   await search('seven', ['file-7.ts']);
   assert.equal(status.textContent, '1 result for seven.');
+  assert.equal(results.textContent, 'file-7.ts');
+  await search('file', paths.slice(0, 39));
+  assert.equal(status.textContent, '39 results for file.');
+  assert.equal(results.children.length, 39);
   await search('missing', []);
   assert.match(status.textContent, /^No name or path with that text/);
   assert.equal(status.textContent, $('results').textContent);
@@ -239,4 +248,17 @@ test('two checkouts of one person are told apart where the page says who is on w
     assert.match(first, /^bob\b.*feat\/bob.*changing now$/, id);
     assert.match(second, /^bob\b.*fix\/rounding.*changing now$/, id);
   }
+});
+
+test('the author of a decision stands by itself, in whatever direction the name is written', async () => {
+  const { $, page, poll } = open();
+  const now = Date.now();
+  const author = '\u05d0\u05d1\u05d9 \u05db\u05d4\u05df';
+  const alone = () => all($('side')).filter((el) => el.tag === 'bdi' && el.textContent === author).length;
+  await poll(board({ now, decisions: [{ id: 'd1', node: 'cart.ts#total', text: 'in cents', author, at: now - 180_000, changes: 2 }] }));
+  const line = all($('side')).find((el) => el.className === 'meta');
+  assert.equal(line.textContent, `${author} · 3 min ago · 2 commits to the file since`, 'what it says stays');
+  assert.equal(alone(), 1, 'under Decisions');
+  await page.select('cart.ts#total');
+  assert.equal(alone(), 2, 'under Selected too');
 });

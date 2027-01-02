@@ -73,7 +73,8 @@ function azureAddress(url: string): { write: string; page: boolean } | null {
   // `org/_git/repo` has the name of the repository twice: once as the project, once as the repository.
   const git = path.indexOf('_git');
   const [org, project, repo] = git === 1 ? [path[0], path[2], path[2]] : git === 2 ? [path[0], path[1], path[3]] : [path[0], path[1], path[2]];
-  if (!org || !project || !repo) return { write: '', page: false };
+  // What starts with `_` there is a page of the project: `_workitems/edit/12`.
+  if (!org || !project || !repo || (git < 0 && !remote.ssh && repo.startsWith('_'))) return { write: '', page: false };
   return { write: `dev.azure.com/${org}/${project}/${repo}`, page: path.length !== (git === 2 ? 4 : 3) };
 }
 

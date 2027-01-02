@@ -1303,6 +1303,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 - Imports are followed inside the repository, relative and absolute ones. For an absolute one, co-op looks in the folders above the importing file and in the `src/` of each, the nearest first, up to the root. The file's own folder comes last.
 - After those, it looks in the other Python projects of the repository, as in a uv workspace: in the `src/` of each folder with a `pyproject.toml`, or in that folder itself when it has no `src/`. A name that two projects have at their top leads nowhere, unless a deeper namespace folder on the import's path (such as `acme/core` for `acme.core.price`) is in one project only and no nearer folder has a package (`__init__.py`) for that top name.
 - A folder with an `__init__.py` does not count: in a package `import typing` is never the `typing.py` next to the file.
+- `import openai` does not lead to an `openai.py` that imports `openai` itself: that is a library.
 
 **Go**
 
