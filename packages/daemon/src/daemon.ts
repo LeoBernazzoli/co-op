@@ -614,6 +614,8 @@ interface LocalSession extends SessionState {
   /** Its subagents, by `agent_id`. Each has a context of its own, so what one was told no other knows. */
   subagents?: Map<string, LocalSession>;
   isSubagent?: true;
+  /** It came after a `/clear`. */
+  cleared?: true;
 }
 
 interface Notice {
@@ -887,8 +889,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const adoptedChecks = new Map<string, NodeJS.Timeout>();
   let version = 0;
   let lastPublished = '';
-  /** `begun`: the files it names that have been changed since it was written. Once merged they are not planned any more. */
-  let ownPlan: (OwnPlan & { at: number; sessionId: string; isSubagent?: boolean; symbols: Map<string, string[]>; begun: Set<string> }) | null = null;
+  /** `begun`: the files it names that have been changed since it was written. Once merged they are not planned any more. `goesOnIn`: see `goOnWithPlan`. */
+  type LocalPlan = OwnPlan & { at: number; sessionId: string; goesOnIn?: string; isSubagent?: boolean; symbols: Map<string, string[]>; begun: Set<string> };
+  let ownPlan: LocalPlan | null = null;
   /** The code graph of this checkout; null until loaded, and for good when it cannot be. */
   let code: LocalGraph | null = null;
   let graphLoading = true;
@@ -968,6 +971,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (Array.isArray(pair) && typeof pair[0] === 'string' && Array.isArray(pair[1])) symbols.set(pair[0], pair[1].filter((name): name is string => typeof name === 'string'));
         }
         ownPlan = { title: plan.title, text: plan.text, tasks: plan.tasks, nodes: plan.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? ''), isSubagent: saved.plan.isSubagent === true };
+        if (typeof saved.plan.goesOnIn === 'string') ownPlan.goesOnIn = saved.plan.goesOnIn;
         // Up to 1.6 the tasks were saved without their ids, which count from 1, nor whose they are: '' until one goes on with them.
         if (!saved.tasks && !lists.size) lists.set('', new Map(plan.tasks.map((task, i) => [String(i + 1), task])));
       }
@@ -1086,6 +1090,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let scanNext: Promise<void> | null = null;
   let scanTimer: NodeJS.Timeout | null = null;
 
+  const doerOf = (plan: LocalPlan): string => plan.goesOnIn ?? plan.sessionId;
+  /** Its session began it and has done all its tasks: what is left was only named. A new task brings it back. */
+  const isDone = (plan: LocalPlan): boolean => {
+    const tasks = [...(lists.get(doerOf(plan))?.values() ?? [])];
+    return plan.begun.size > 0 && tasks.length > 0 && tasks.every((task) => task.status === 'completed');
+  };
+
   /** Files the plan names and that nobody here has changed since. They stop glowing when the planning session is gone. */
   const intentLights = (edited: Set<string>): Light[] => {
     if (!ownPlan) return [];
@@ -1097,11 +1108,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const node of begins) begun.add(node);
     if (begins.length) remember();
     if (!config?.sharePlan) return [];
-    const author = sessions.get(ownPlan.sessionId);
-    if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
-    // Its session began it and has done all its tasks: what is left was only named. A new task brings it back.
-    const tasks = [...(lists.get(ownPlan.sessionId)?.values() ?? [])];
-    if (begun.size && tasks.length && tasks.every((task) => task.status === 'completed')) return [];
+    const doer = sessions.get(doerOf(ownPlan));
+    if (!doer || Date.now() - doer.lastSeen > INTENT_TTL_MS || isDone(ownPlan)) return [];
     const named = ownPlan.symbols;
     // A subagent's plan is news to its session and to the others of it.
     const by = ownPlan.isSubagent ? undefined : planner(ownPlan.sessionId);
@@ -1533,6 +1541,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     publishPlan();
     // The look puts the plan's files on the board; whether to stop the plan does not depend on it.
     await Promise.race([rescan(), sleep(TRIAL_WAIT_MS)]);
+  };
+
+  /**
+   * `/clear`, which Claude Code can also do when a plan is accepted, gives the session another id. Whether it goes on with
+   * the plan or with something else shows in a prompt that holds the plan, or in an edit of a file the plan has yet to change.
+   */
+  const goOnWithPlan = (sessionId: string, prompt: string, edits: string[]): void => {
+    if (!sessions.get(sessionId)?.cleared || !ownPlan?.text.trim() || sessions.has(doerOf(ownPlan))) return;
+    const { text, nodes, begun } = ownPlan;
+    if (!withoutSecret(prompt).includes(text.trim()) && (isDone(ownPlan) || !edits.some((path) => nodes.includes(path) && !begun.has(path)))) return;
+    ownPlan.goesOnIn = sessionId;
+    remember();
   };
 
   const setPlanTasks = (sessionId: string, tasks: PlanTask[]): void => {
@@ -2546,9 +2566,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     switch (input.hook_event_name) {
       case 'SessionStart':
         if (input.source === 'resume') s.began = 0;
+        if (input.source === 'clear') s.cleared = true;
         return null;
       case 'UserPromptSubmit': {
         if (typeof input.prompt === 'string' && !isSystemPrompt(input.prompt)) {
+          goOnWithPlan(sessionId, input.prompt, []);
           s.prompt = withoutSecret(input.prompt).replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           // The limit is there for a turn to end. In some agents a hold comes back as a prompt: that one is still the same turn.
@@ -2646,6 +2668,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         // The hook allows for two waits of this length in one call: the other is for the trial merges.
         if (edits.length) {
+          goOnWithPlan(sessionId, '', edits.map((edit) => edit.path));
           const until = Date.now() + TRIAL_WAIT_MS;
           await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
           if (relay?.connected) await readFirst(edits.map((edit) => edit.path), until);

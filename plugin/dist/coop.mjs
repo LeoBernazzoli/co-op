@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+46319638d0" : "dev";
+var BUILD = true ? "2.0.9+21db0c7243" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6278,6 +6278,7 @@ async function runDaemon(repo, origin) {
           if (Array.isArray(pair) && typeof pair[0] === "string" && Array.isArray(pair[1])) symbols.set(pair[0], pair[1].filter((name) => typeof name === "string"));
         }
         ownPlan = { title: plan2.title, text: plan2.text, tasks: plan2.tasks, nodes: plan2.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? ""), isSubagent: saved.plan.isSubagent === true };
+        if (typeof saved.plan.goesOnIn === "string") ownPlan.goesOnIn = saved.plan.goesOnIn;
         if (!saved.tasks && !lists.size) lists.set("", new Map(plan2.tasks.map((task, i) => [String(i + 1), task])));
       }
     } catch {
@@ -6363,6 +6364,11 @@ async function runDaemon(repo, origin) {
   let scan = null;
   let scanNext = null;
   let scanTimer = null;
+  const doerOf = (plan2) => plan2.goesOnIn ?? plan2.sessionId;
+  const isDone = (plan2) => {
+    const tasks = [...lists.get(doerOf(plan2))?.values() ?? []];
+    return plan2.begun.size > 0 && tasks.length > 0 && tasks.every((task) => task.status === "completed");
+  };
   const intentLights = (edited2) => {
     if (!ownPlan) return [];
     const { begun, nodes } = ownPlan;
@@ -6371,10 +6377,8 @@ async function runDaemon(repo, origin) {
     for (const node of begins) begun.add(node);
     if (begins.length) remember();
     if (!config?.sharePlan) return [];
-    const author = sessions.get(ownPlan.sessionId);
-    if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
-    const tasks = [...lists.get(ownPlan.sessionId)?.values() ?? []];
-    if (begun.size && tasks.length && tasks.every((task) => task.status === "completed")) return [];
+    const doer = sessions.get(doerOf(ownPlan));
+    if (!doer || Date.now() - doer.lastSeen > INTENT_TTL_MS || isDone(ownPlan)) return [];
     const named3 = ownPlan.symbols;
     const by = ownPlan.isSubagent ? void 0 : planner(ownPlan.sessionId);
     return nodes.filter((node) => !edited2.has(node) && !begun.has(node)).map((node) => ({ nodeId: node, path: node, kind: "intent", areas: [], ...named3.has(node) ? { symbols: named3.get(node) } : {}, touchedAt: at, by }));
@@ -6706,6 +6710,13 @@ ${state2}`;
     remember();
     publishPlan();
     await Promise.race([rescan(), sleep2(TRIAL_WAIT_MS)]);
+  };
+  const goOnWithPlan = (sessionId, prompt, edits) => {
+    if (!sessions.get(sessionId)?.cleared || !ownPlan?.text.trim() || sessions.has(doerOf(ownPlan))) return;
+    const { text: text2, nodes, begun } = ownPlan;
+    if (!withoutSecret(prompt).includes(text2.trim()) && (isDone(ownPlan) || !edits.some((path) => nodes.includes(path) && !begun.has(path)))) return;
+    ownPlan.goesOnIn = sessionId;
+    remember();
   };
   const setPlanTasks = (sessionId, tasks) => {
     ownPlan = ownPlan ? { ...ownPlan, tasks } : { title: "", text: "", tasks, nodes: [], symbols: /* @__PURE__ */ new Map(), begun: /* @__PURE__ */ new Set(), at: Date.now(), sessionId };
@@ -7480,9 +7491,11 @@ ${state2}`;
     switch (input.hook_event_name) {
       case "SessionStart":
         if (input.source === "resume") s.began = 0;
+        if (input.source === "clear") s.cleared = true;
         return null;
       case "UserPromptSubmit": {
         if (typeof input.prompt === "string" && !isSystemPrompt(input.prompt)) {
+          goOnWithPlan(sessionId, input.prompt, []);
           s.prompt = withoutSecret(input.prompt).replace(/\s+/g, " ").trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           if (!input.prompt.trimStart().startsWith("coop:")) s.holds = 0;
@@ -7563,6 +7576,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           return decision.deny ? deny(decision.deny) : null;
         }
         if (edits.length) {
+          goOnWithPlan(sessionId, "", edits.map((edit) => edit.path));
           const until = Date.now() + TRIAL_WAIT_MS;
           await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
           if (relay?.connected) await readFirst(edits.map((edit) => edit.path), until);
