@@ -3467,7 +3467,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const reply = theirVersions.get(`${peer.clientId}|${path}`)?.reply;
       if (!fork || !reply?.base || typeof reply.text !== 'string' || sharedSnapshot(path, peer) !== undefined) return;
       const met = await commonBase(repo.root, fork, reply.base);
-      if (!met) return { text: `coop: first run \`${await fetchMain(repo.root)}\`, then \`${mergeMain()}\` (commit first if git asks for it), and make this edit on what that gives: a teammate's branch starts from a commit of main that this clone does not have, and the lines it collides with may be main's.` };
+      if (!met) return { text: `coop: first run \`${await fetchStart(repo.root)}\`, then \`${mergeMain()}\` (commit first if git asks for it), and make this edit on what that gives: a teammate's branch starts from a commit of main that this clone does not have, and the lines it collides with may be main's.` };
       if (met !== fork || reply.base === fork || (await commonBase(repo.root, reply.base, trunk)) !== reply.base) return;
       const [was, now, driver] = await Promise.all([checkedOutAt(repo.root, fork, path), checkedOutAt(repo.root, reply.base, path), mergeAttribute(repo.root, path)]);
       if (was === null || now === null) return;

@@ -398,6 +398,11 @@ test('in a shallow clone, which no fetch brings the start of an older branch, a 
   await git(clone, 'checkout', '-q', '-b', 'feat/bob');
   const bob = (w.devs.bob = developer('bob', clone, w.relay, TOKEN, { COOP_SHARE_CODE: 'true' }));
   await bob.hook('SessionStart');
+  await w.write(alice, LIST, FILES[LIST].replace('third', 'hers'));
+  await waitFor(async () => (await bob.who()).peers.some((p) => p.lights.some((l) => l.path === LIST)), { what: "alice's change" });
+  const stop = (await bob.hook('PreToolUse', { tool: 'Edit', file: LIST, toolInput: { old_string: 'third', new_string: 'his' } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+  assert.match(stop, /^coop: first run `git fetch --unshallow`, then `git merge origin\/main`/);
+  await w.write(alice, LIST, FILES[LIST]);
   await w.write(bob, FLOW, FILES[FLOW].replace('load()', 'load(tax)'));
   await w.commit(bob);
   await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(rate)'));
