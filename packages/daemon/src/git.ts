@@ -1,6 +1,6 @@
 import { execFile, type ExecFileException, type ExecFileOptions, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
@@ -102,7 +102,7 @@ const settings = async (root: string): Promise<string[]> => {
   return ['-C', root, '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', '-c', 'log.showSignature=false', '-c', 'diff.interHunkContext=0', '-c', `core.fsmonitor=${await monitor}`];
 };
 
-async function git(root: string, args: string[]): Promise<string> {
+async function git(root: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   const before = await settings(root);
   return new Promise((resolve, reject) => {
     runGit(
@@ -112,7 +112,7 @@ async function git(root: string, args: string[]): Promise<string> {
         timeout: 15_000,
         // This runs in the background while the developer and the agent use git:
         // never take the index lock out from under them.
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...env },
       },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
@@ -143,9 +143,47 @@ export async function gitResult(root: string, args: string[], options: { input?:
 }
 
 /** Like `git`, but null instead of throwing: most questions here have "no" as a normal answer. */
-const tryGit = (root: string, args: string[]): Promise<string | null> => git(root, args).then((out) => out, () => null);
+const tryGit = (root: string, args: string[], env?: Record<string, string>): Promise<string | null> => git(root, args, env).then((out) => out, () => null);
 
 const splitNul = (out: string | null): string[] => (out ? out.split('\0').filter(Boolean) : []);
+
+/** Another one each time git writes the index, as a commit, a reset or a switch of branch does: after the files, and until then there is a lock. */
+export function indexStamp(gitDir: string): string {
+  const index = statSync(join(gitDir, 'index'), { throwIfNoEntry: false });
+  return [index?.ino, index?.mtimeMs, index?.size].join();
+}
+
+let copied = '';
+let copying = false;
+/**
+ * For a look at the working tree: git's index as it is now, in a copy of co-op's own that has the times of the files. In git's own many are missing or
+ * old, as of nearly all files of a new worktree, and git reads each of those at every look until it writes that index, which co-op never makes it do.
+ * Nobody waits for the copy: until it is there a look uses git's own.
+ */
+function ownIndex(root: string): Record<string, string> {
+  const gitDir = findRepo(root)?.gitDir ?? root;
+  const [index, own, of] = [join(gitDir, 'index'), join(gitDir, 'coop', 'scan.index'), gitDir + indexStamp(gitDir)];
+  // Without the file git would take every file for deleted.
+  if (of === copied && existsSync(own)) return { GIT_INDEX_FILE: own };
+  const copy = async (): Promise<void> => {
+    // A file as old as the index, to the second, may have changed after it: git looks at its text, and has to do so in the copy too.
+    const at = Math.floor(statSync(index).mtimeMs / 1000);
+    // In the second in which git wrote the files, the copy would be as old as they are: a later look makes it.
+    if (Date.now() / 1000 < at + 1) return;
+    copyFileSync(index, `${own}.new`);
+    utimesSync(`${own}.new`, at, at);
+    // Without the developer's hook for a written index. It fails where files have changed, and writes the others all the same.
+    await gitResult(root, ['-c', 'core.splitIndex=false', '-c', `core.hooksPath=${join(gitDir, 'coop')}`, 'update-index', '-q', '--refresh'], { env: { GIT_INDEX_FILE: `${own}.new` } });
+    // Another git may be reading the last one.
+    renameSync(`${own}.new`, own);
+    copied = of;
+  };
+  if (!copying) {
+    copying = true;
+    void copy().catch(() => {}).finally(() => (copying = false));
+  }
+  return {};
+}
 
 /** The working tree as one `git status` sees it. */
 export interface TreeStatus {
@@ -278,7 +316,7 @@ function statOf(path: string) {
 const isFile = (root: string) => (path: string): boolean => !statOf(join(root, path))?.isDirectory();
 
 export async function treeStatus(root: string): Promise<TreeStatus> {
-  const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
+  const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z'], ownIndex(root));
   const untracked: string[] = [];
   const tracked: string[] = [];
   let head: string | null = null;
@@ -651,7 +689,8 @@ function commandLines(args: string[]): string[][] {
 export async function changedFiles(root: string, base: string, among: string[] = []): Promise<{ files: string[]; gone: string[]; added: string[] } | null> {
   const names = among.join(' ');
   const paths = names.length > MAX_PATHS_LENGTH || !staysItself(names) ? [] : among;
-  const list = (...count: string[]) => tryGit(root, ['--literal-pathspecs', 'diff', '--raw', '--no-abbrev', ...count, '--no-renames', '-z', base, '--', ...paths]);
+  const index = ownIndex(root);
+  const list = (...count: string[]) => tryGit(root, ['--literal-pathspecs', 'diff', '--raw', '--no-abbrev', ...count, '--no-renames', '-z', base, '--', ...paths], index);
   const counts = await list('--numstat');
   // One file that git cannot read (no permission, a filter that is not installed) fails the count of all: listed without it.
   const out = counts ?? (await list());
