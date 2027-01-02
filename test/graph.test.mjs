@@ -2302,6 +2302,16 @@ test('Rust: a type that became an alias, a crate or a macro that moved, and a `u
   assert.deepEqual(await told(t, app, asks, 'src/desk.rs', 'fn f() { use crate::fake::open; open(1); }\nfn g() { use crate::store::open; open(1, 2); }\n'), []);
 });
 
+test('Rust: a field, a variant, a method or an associated type does not hide what the file brings by that name', async (t) => {
+  const app = { 'src/lib.rs': 'pub mod desk;\npub mod level;\n', 'src/desk.rs': '\n', 'src/level.rs': 'pub enum Level { Low, High }\npub fn load(a: u32) {}\n' };
+  const his = { 'src/level.rs': 'pub enum Level { Low, Top }\npub fn load(a: u32, b: u32) {}\n' };
+  const uses = 'fn f() { g(Level::High); level::load(1); }\n';
+  const desk = (own, more = '') => told(t, app, his, 'src/desk.rs', `use crate::level::{self, Level};\n${more}${own}\n${uses}`);
+  for (const own of ['enum Shelf { Level(Level) }', 'struct Shelf { level: Level }', 'impl Shelf { fn level(&self) {} }', 'impl Rack for Shelf { type Level = Level; }']) assert.deepEqual(await desk(own), ['Level.High', 'load without b'], own);
+  assert.deepEqual(await desk('enum Shelf { Level(Level) }', 'use Shelf::*;\n'), ['load without b'], 'here the variant is a name of the file');
+  assert.deepEqual(await told(t, app, his, 'src/desk.rs', 'enum Level { High }\nfn f() { g(Level::High); }\n'), []);
+});
+
 test('Java, C#: what a record or a class gives by itself beside what is written, and an extension block, are no break', async (t) => {
   const java = (type) => ({ 'shed/Level.java': `package shed;\n\npublic ${type}\n` });
   const total = 'package shed;\n\nclass Desk { int f(Level l) { return l.total(); } }\n';
