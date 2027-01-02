@@ -426,6 +426,16 @@ function rebasedBranch(gitDir) {
   }
   return null;
 }
+async function stillToCome(root, gitDir) {
+  let todo;
+  try {
+    todo = readFileSync2(join2(gitDir, "rebase-merge", "git-rebase-todo"), "utf8");
+  } catch {
+    return [];
+  }
+  const commits = [...todo.matchAll(/^(?:p|pick|r|reword|e|edit|s|squash|f|fixup)(?: -[cC])? ([0-9a-f]+)/gm)].map(([, commit]) => commit);
+  return commits.length ? splitNul(await tryGit(root, ["show", "--format=", "--name-only", "--no-renames", "-z", ...commits])) : [];
+}
 var headAsked = { at: "", name: "" };
 function branchOnDisk(gitDir) {
   try {
@@ -1638,7 +1648,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+60fb59d90b" : "dev";
+var BUILD = true ? "2.0.9+671d9a420b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2874,6 +2884,7 @@ function loadAliases(root, files = [], theirs = []) {
 }
 var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
 var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
+var isType = (symbol) => /^(class|interface|enum|type)$/.test(symbol.kind);
 var GIVEN = {
   "java.lang.Object": "equals hashCode toString getClass notify notifyAll wait",
   "java.lang.Enum": "name ordinal compareTo getDeclaringClass describeConstable values valueOf",
@@ -3167,14 +3178,18 @@ var LocalGraph = class _LocalGraph {
     const result = /* @__PURE__ */ new Map();
     const info = this.inspect(path, text2, "imports");
     const before = [...also].filter((file) => file !== path && posix2.extname(file) === posix2.extname(path));
-    const above = new Set(Object.entries(info?.bases ?? {}).flatMap(([own2, bases2]) => bases2.includes("?") ? [own2, ...bases2] : bases2));
+    const above = new Set(Object.entries(info?.bases ?? {}).flatMap(([own3, bases2]) => bases2.includes("?") ? [own3, ...bases2] : bases2));
     const bases = [...above].map((type) => ({ type, files: this.graph.declarers(path, rootSymbol(type), info) }));
     const inherited = /* @__PURE__ */ new Map();
     const lent = (name) => {
       if (!inherited.has(name)) inherited.set(name, bases.flatMap(({ type, files }) => this.follow(files, type, [name]) ?? []).flatMap((at) => this.graph.symbol(nodeId(at.path, at.name)) ?? []));
       return inherited.get(name);
     };
-    for (const { name, calls, bare, heir, steps, beside } of info?.uses ?? []) {
+    const own2 = new Set(info?.symbols.filter(isType).map((symbol) => symbol.name.split(".").at(-1)));
+    const others = (types) => types.map((type) => own2.has(rootSymbol(type)) || lent(rootSymbol(type)).some(isType) ? "?" : type);
+    for (const { name, calls, bare, steps, ...use } of info?.uses ?? []) {
+      const heir = use.heir && path.endsWith(".java") ? { ...use.heir, bases: others(use.heir.bases) } : use.heir;
+      const beside = use.beside && others(use.beside);
       const [first = "", ...rest] = name.split(".");
       const imported = [info.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join(".");
       const root = rootSymbol(imported);
@@ -3182,12 +3197,12 @@ var LocalGraph = class _LocalGraph {
       const files = this.graph.declarers(path, root, info).filter((file) => file !== path && !this.graph.file(file)?.broken);
       const declared = (symbol) => files.flatMap((file) => this.graph.symbol(nodeId(file, symbol)) ?? []);
       if (bare && !declared(root).some((symbol) => symbol.kind === "enum")) {
-        const members = rest.length ? [name] : info.uses.filter((use) => use.bare && use.name.startsWith(`${first}.`)).map((use) => use.name);
+        const members = rest.length ? [name] : info.uses.filter((use2) => use2.bare && use2.name.startsWith(`${first}.`)).map((use2) => use2.name);
         if (!declared(root).some((symbol) => symbol.isStatic) || !members.some((member) => declared(root + member.slice(first.length)).length)) continue;
         if (lent(first).length) continue;
       }
       const isImported = info.imports.some((item) => item.local === first || rootSymbol(item.imported) === first);
-      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && /^(class|interface|enum|type)$/.test(symbol.kind))) continue;
+      if (files.length && !isImported && lent(first).some((symbol) => symbol.exported && isType(symbol))) continue;
       const dot = imported.lastIndexOf(".");
       const isMember = steps || dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split(".").at(-1) !== imported.slice(dot + 1);
       if (isMember) {
@@ -3208,7 +3223,7 @@ var LocalGraph = class _LocalGraph {
   follow(files, name, steps) {
     const via = [];
     const rust = files[0]?.endsWith(".rs") === true;
-    const isType = (symbol) => /^(class|interface|enum)$/.test(symbol?.kind ?? "");
+    const isType2 = (symbol) => /^(class|interface|enum)$/.test(symbol?.kind ?? "");
     const member = (at2, step, seen = /* @__PURE__ */ new Set()) => {
       const [last2, isCall] = [step.replace("()", ""), step.endsWith("()")];
       for (const path2 of at2.files) {
@@ -3247,7 +3262,7 @@ var LocalGraph = class _LocalGraph {
         const origin = source ? this.graph.origin(source, item.imported) : null;
         return origin?.symbol ? { files: [origin.path], type: origin.symbol } : null;
       }
-      for (let around = owner2; around; around = around.slice(0, Math.max(0, around.lastIndexOf(".")))) if (isType(this.graph.symbol(nodeId(path2, `${around}.${bare}`)))) return { files: [path2], type: `${around}.${bare}` };
+      for (let around = owner2; around; around = around.slice(0, Math.max(0, around.lastIndexOf(".")))) if (isType2(this.graph.symbol(nodeId(path2, `${around}.${bare}`)))) return { files: [path2], type: `${around}.${bare}` };
       const files2 = this.graph.declarers(path2, rootSymbol(bare));
       return files2.length ? { files: files2, type: bare } : null;
     };
@@ -3263,7 +3278,7 @@ var LocalGraph = class _LocalGraph {
       else {
         const found2 = !at ? null : step === "()" ? member({ files, type: "" }, `${name}()`) : member(at, step);
         const first = found2?.symbols[0];
-        if (found2 && first && isType(first)) {
+        if (found2 && first && isType2(first)) {
           at = { files: [found2.path], type: first.name };
           continue;
         }
@@ -3518,10 +3533,27 @@ var LocalGraph = class _LocalGraph {
       return found.filter((one) => declares(one, type));
     };
     const isInterface = (one, type) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "interface");
-    const inheritsMember = (one, type, lent = java || isInterface(one, type), depth = 0) => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
-    const lends = (base, member, lent, depth = 0) => {
-      const from = depth < 8 && !declares(info, base) ? versions(base) : [];
-      if (from.length) return from.some((other) => (lent || !isInterface(other, base)) && declares(other, `${base}.${member}`) || (other.bases?.[base] ?? []).some((next) => lends(next, member, lent, depth + 1)));
+    const meant2 = (type, from, owner2) => {
+      const [, space, short = type] = /^((?:[^\p{Lu}.][^.]*\.)+)(.+)$/u.exec(type) ?? [];
+      const root = rootSymbol(short);
+      const up = (name3) => name3.slice(0, Math.max(0, name3.lastIndexOf(".")));
+      for (let around = space ? "" : up(owner2); around; around = up(around)) {
+        if (from.symbols.some((symbol) => symbol.name === `${around}.${root}` && isType(symbol))) return [[from], `${around}.${short}`];
+        const found = this.follow(this.graph.named(source, rootSymbol(owner2)).filter((file) => versionsOf(file).includes(from)), around, [root]);
+        if (found && isType(this.graph.symbol(nodeId(found.path, found.name)))) return [[], type];
+      }
+      const item = space ? { from: space.slice(0, -1), imported: root } : from.imports.find((one) => one.local === root);
+      const name2 = (item?.imported ?? root) + short.slice(root.length);
+      for (const place of item ? [item.from] : [...from.sees ?? [], "java.lang"]) {
+        const all = versions(name2).filter((one) => declares(one, name2, /* @__PURE__ */ new Set([place])));
+        if (all.length || declares(info, name2, /* @__PURE__ */ new Set([place]))) return [all, name2];
+      }
+      return [[], name2];
+    };
+    const inheritsMember = (one, type, lent = java || isInterface(one, type), depth = 0) => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth, one, type));
+    const lends = (base, member, lent, depth = 0, from, owner2 = "") => {
+      const [all, type] = depth < 8 ? java && from ? meant2(base, from, owner2) : [declares(info, base) ? [] : versions(base), base] : [[], base];
+      if (all.length) return all.some((other) => (lent || !isInterface(other, type)) && declares(other, `${type}.${member}`) || (other.bases?.[type] ?? []).some((next) => lends(next, member, lent, depth + 1, other, type)));
       if (Object.hasOwn(GIVEN, base)) return GIVEN[base].split(" ").includes(member);
       return lent || ENUMERABLE.test(base) || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(base);
     };
@@ -3532,13 +3564,13 @@ var LocalGraph = class _LocalGraph {
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
     const heirs = uses.flatMap((item) => item.calls ? [] : item.heir ?? []);
     if (asks?.has(name) && heirs.length) {
-      const parts = asks.get(name).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ""), java))));
+      const parts = asks.get(name).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ""), java, 0, info))));
       asks.set(name, parts);
       return parts.length > 0;
     }
     if (others.flatMap(versionsOf).some((one) => one?.extensions?.includes(last))) return false;
     if (!owner) return true;
-    if (uses.every((item) => [...item.through ? [item.through] : [], ...item.heir?.bases ?? [], ...item.beside ?? []].some((base) => lends(base, last, java)))) return false;
+    if (uses.every((item) => item.through && lends(item.through, last, java) || [...item.heir?.bases ?? [], ...item.beside ?? []].some((base) => lends(base, last, java, 0, info)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
     if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(splitNodeId(id).path)?.extensions?.includes(last))) return false;
     const bare = uses.some((item) => item.calls?.includes(0));
@@ -6048,6 +6080,7 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
   const carriedFrom = /* @__PURE__ */ new Map();
   const lower = /* @__PURE__ */ new Map();
   const waits = /* @__PURE__ */ new Map();
+  const mayChange = (owner, path) => isDetached(owner.branch) || owner.lights.length >= LIMITS.maxLights || owner.lights.some((light) => light.kind === "edit" && light.path === path);
   const deletions = [];
   const shareOf = (item, atFork, versions, atTarget) => {
     const last2 = item.role === "taken" && stack.recorded(branch).find((entry) => entry.path === item.path && entry.hash !== item.hash && entry.before.some((old) => old.hash === item.hash && old.baseHash === item.baseHash));
@@ -6207,11 +6240,13 @@ async function restack(checkout, onto, force, whose, last = /* @__PURE__ */ new 
       if (count2 > 0) await put(versions[count2 - 1]);
       const file = files.at(-1);
       if (file && text2 === GONE && atTarget !== null && atHead === null) deletions.push({ item, file });
+      const owner = checkout.peers.get(item.from);
+      if (file && text2 !== GONE && item.branch !== "" && owner?.branch === item.branch && !mayChange(owner, item.path)) file.gone = true;
     }
   }
   const back = deletions.filter(({ item }) => {
     const owner = checkout.peers.get(item.from);
-    if (owner && (isDetached(owner.branch) || owner.lights.length >= LIMITS.maxLights || owner.lights.some((light) => light.kind === "edit" && light.path === item.path))) return false;
+    if (owner && mayChange(owner, item.path)) return false;
     return landed.some((one) => one.from === item.from) || item.branch !== "" && owner?.branch === item.branch;
   });
   for (const { file } of back) file.back = true;
@@ -7196,12 +7231,13 @@ ${state2}`;
       for (const light of filtered2 ? unsettled : fresh) delete light.symbols;
       if (unsettled.length) lookSoon();
       const switched = branch !== own2.branch;
+      const rebased = own2.rebasing !== null && !rebasing;
       own2 = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       asTaken = unchanged;
       ownGone = gone;
       scannedAt = started;
       forgetEnded();
-      for (const { path } of changed) queueTrial(path);
+      for (const { path } of rebased ? lights : changed) queueTrial(path);
       queueMoved();
       if (switched) for (const peer of peers.values()) {
         noteBuilder(peer);
@@ -8370,6 +8406,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     if (unseen && existsSync6(join10(repo.root, request2.path))) return send({ error: `${me} told git to leave their ${request2.path} alone (git update-index): coop never sends it` });
     if (unmerged2) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
+    const toCome = await stillToCome(repo.root, repo.gitDir);
+    if (toCome.includes(request2.path) || toCome.length && request2.want === "adopt") return send({ error: `${me} is in the middle of a rebase, and ${toCome.includes(request2.path) ? "a part of that file" : "a part of their work"} is not there yet: try again when it is done` });
     const base = fork ?? "";
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request2.path) : null;
     if (emptied && (before !== null || basename3(request2.path) !== "__init__.py")) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
@@ -9004,6 +9042,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const [on, index] = [branchOnDisk(repo.gitDir), indexStamp(repo.gitDir)];
     const mine = readOwn(path);
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
+    if ((await stillToCome(repo.root, repo.gitDir)).includes(path)) return;
     const start = startOf(path);
     const untried = (peer, why) => {
       const key3 = `${peer.clientId}|${path}`;
@@ -9172,7 +9211,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const theirs = new Map(tree);
     const lost = missing.map((name) => name.replace(/\(.*/s, ""));
     const hit = uses.filter((item) => lost.includes(item.imported) || gained.has(item.imported));
-    const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...item.heir?.bases ?? [], ...item.through ? [item.through] : []]).map(rootSymbol));
+    const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...item.heir?.bases ?? [], ...item.through ? [item.through] : [], ...(item.beside ?? []).map((type) => type.replace(/^([^\p{Lu}.][^.]*\.)+/u, ""))]).map(rootSymbol));
     const lastOf = (name) => name.slice(name.lastIndexOf(".") + 1);
     const hidden2 = /\.(cs|rs)$/.test(source) && missing.some((name) => name.includes("."));
     const lasts = /* @__PURE__ */ new Set([...hit.map((item) => lastOf(item.imported)), ...[...gained.values()].flat().map((part) => part.replace(/\(.*/s, ""))]);
@@ -9556,6 +9595,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (at !== path && (mine.text === null || next === null)) return;
     const start = startOf(path);
     const half = sleep2(TRIAL_WAIT_MS / 2).then(() => void 0);
+    const toCome = (await stillToCome(repo.root, repo.gitDir)).includes(at);
     const unsure = await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
@@ -9579,13 +9619,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const text2 = `
 ${toLf(theirs.text)}
 `;
+          const open = toCome ? before.conflicts.length : 0;
           const shown = beside.length && beside.every((conflict) => text2.includes(["", ...conflict.theirs, ""].join("\n"))) ? beside : added;
           forecasts.set(peer.clientId, {
             from: digest(mine.text ?? "\0"),
             to: digest(next ?? "\0"),
-            before: conflictCount(before),
-            after: beside.length ? before.conflicts.length + beside.length : conflictCount(after),
-            ...beside.length ? { count: conflictCount(after) } : {},
+            before: conflictCount(before) - open,
+            after: (beside.length ? before.conflicts.length + beside.length : conflictCount(after)) - open,
+            ...beside.length ? { count: conflictCount(after) - open } : {},
             // One of main's is not told from hers once git has made one of both.
             mains: mainsIn(beside.length ? before : after),
             once: onceOf(after),
@@ -9654,11 +9695,12 @@ ${toLf(theirs.text)}
     const paths = own2.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
     const until = Date.now() + 6 * CODE_TIMEOUT_MS;
+    const toCome = await stillToCome(repo.root, repo.gitDir);
     for (const path of paths) {
       const start = startOf(path);
       const cut = (lines) => lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES - 1), `... (${lines.length - MAX_CHECK_LINES + 1} more lines)`] : lines;
       const check = async ({ peer, light }) => {
-        const mine = readOwn(path);
+        const mine = toCome.includes(path) ? { error: "not all there yet: first finish the rebase that is under way" } : readOwn(path);
         const theirs = "error" in mine ? null : await theirVersion(peer, light);
         if ("error" in mine || !theirs?.ok) {
           return { path, user: fromName(peer), error: "error" in mine ? `your ${safeName(path)} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] };
@@ -12150,12 +12192,16 @@ async function restack2(args) {
   const nowhere = absent.length ? [
     `${absent.slice(0, MAX_FILES_SHOWN).join(", ")}${absent.length > MAX_FILES_SHOWN ? ` and ${absent.length - MAX_FILES_SHOWN} more` : ""}: not on ${r.onto} at all. If all of the branch it was taken from is merged, it was renamed or dropped there: move what you changed in it, and what uses it here, to where that code is now, then delete it and run coop adopt --drop <file>. If not, it comes with that merge.`
   ] : [];
+  const gone = r.files.filter((file) => file.gone && !(r.ok && file.absent));
+  const givenUp = gone.length ? [
+    `${gone.slice(0, MAX_FILES_SHOWN).map((file) => safeName(file.path)).join(", ")}${gone.length > MAX_FILES_SHOWN ? ` and ${gone.length - MAX_FILES_SHOWN} more` : ""}: as far as this checkout knows, ${[...new Set(gone.map((file) => personName(file.user)))].join(" and ")} no longer changes ${gone.length === 1 ? "it" : "them"}, and ${r.onto} does not have what you took. If it is merged by now: ${await fetchHere()} and run this again. If it was given up, it reaches ${r.onto} with your branch: take out what nothing here needs, then run coop adopt --drop <file>.`
+  ] : [];
   const back = r.files.filter((file) => file.back);
   const deletes = back.length ? [
     `Landing your branch deletes ${back.map((file) => safeName(file.path)).join(", ")} on ${r.onto}. You took that deletion or move from ${[...new Set(back.map((file) => personName(file.user)))].join(" and ")}, whose branch, as far as this checkout knows, does not have it any more or was merged without it. To keep what is on ${r.onto}: git checkout ${r.onto} -- ${back.map((file) => shellPath(file.path)).join(" ")} && git commit -m "keep what ${r.onto} has"`
   ] : [];
   if (r.ok) {
-    const waiting2 = r.files.filter((file) => file.role === "taken" && !file.landed && !file.absent && !file.back).length;
+    const waiting2 = r.files.filter((file) => file.role === "taken" && !file.landed && !file.absent && !file.back && !file.gone).length;
     console.log(
       [
         `coop: merged ${r.onto} into your branch (${(r.commit ?? "").slice(0, 10)}), on top of the versions that were shared:`,
@@ -12179,6 +12225,7 @@ async function restack2(args) {
         }),
         ...lacking,
         ...nowhere,
+        ...givenUp,
         ...deletes,
         ...r.undone.filter((file) => file.yours).map(({ path, user, kept }) => kept ? `${safeName(path)}: ${personName(user)} built on lines of yours and merged without them. The merge has them, because co-op cannot tell whether that was meant or git did it (a reset, a checkout). They are yours: keep them, or ask ${personName(user)}. git diff ${r.onto} -- ${shellPath(path)} shows them.` : `${safeName(path)}: lines of yours are not in the merge. ${r.onto} has most of the version that ${personName(user)} built on, without them: that branch was merged so, or an earlier pull request of yours, changed on its way. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
         ...r.moved.length ? [
@@ -12207,14 +12254,14 @@ async function restack2(args) {
   if (r.status === "waiting" && r.files.length) {
     const several = new Set(r.files.map((file) => file.user)).size > 1 ? " <user>" : "";
     const above = r.files.every((file) => file.role === "given");
-    lines.push(above ? `Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.` : `The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`);
+    if (above || !r.files.every((file) => file.role === "given" || file.gone)) lines.push(above ? `Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.` : `The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`);
     const named2 = r.conflicts.filter(({ count: count2 }) => count2).map(({ path, deleted }) => `${safeName(path)}${deleted === "there" ? ` (deleted on ${r.onto}: make your change where that code lives now, and delete the old file)` : ""}`);
     if (named2.length) lines.push(`That merge conflicts in ${named2.join(", ")}. Nobody else will solve it: do it in that merge, on your branch.`);
     const twice = r.conflicts.filter(({ count: count2 }) => !count2).map(({ path }) => safeName(path));
     if (twice.length) lines.push(`In ${twice.join(", ")} that merge leaves lines twice that your branch and ${r.onto} both have, without a conflict. Make it with git merge --no-commit ${r.onto}, and where that is the same code twice, take one copy out before you commit.`);
     lines.push(`If ${above ? "their" : "that"} work is on ${r.onto} in another shape, say so: ${landed}${several}.`);
     if (flags.has("--landed")) lines.push(...nowhere);
-    lines.push(...deletes);
+    lines.push(...givenUp, ...deletes);
   }
   if (r.status === "conflicts") {
     for (const conflict of r.conflicts) if (conflict.count) lines.push(`  ${safeName(conflict.path)}: ${count(conflict.count, "conflict")}`);
