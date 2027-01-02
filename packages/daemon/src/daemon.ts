@@ -286,7 +286,7 @@ export interface HookInput {
   /** Copilot's name for it. */
   tool_result?: unknown;
   prompt?: unknown;
-  /** Set by the hook when the call is another agent's: what it amounts to (translate.ts). */
+  /** Set by the hook when the call does not say it, or is another agent's: what it amounts to (translate.ts). */
   calls?: ToolCall[];
   /** Set by the hook: which agent called, when what it can be told differs from Claude Code. */
   agent?: 'cursor' | 'copilot';
