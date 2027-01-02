@@ -7057,7 +7057,8 @@ function extract(root, check) {
       for (const name2 of ["default", info2.defaultExport]) if (!info2.namedExports.has(name2)) info2.signatures.set(name2, main);
     }
     for (const item of info2.reexports) info2.namedExports.set(item.exported, null);
-    if (!named2(root).some((node) => node.type === "export_statement")) for (const name2 of commonNames(root)) info2.namedExports.set(name2, null);
+    const isModule = named2(root).some((node) => node.type === "export_statement");
+    if (!isModule || /\bexports\b/.test(root.text)) for (const name2 of commonNames(root)) info2.namedExports.set(isModule ? "?" : name2, null).set("?", null);
     info2.repeated = repeated(root);
   }
   return info2;

@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+971e83cd6f" : "dev";
+var BUILD = true ? "2.0.9+e960af4c6f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3269,7 +3269,7 @@ var LocalGraph = class _LocalGraph {
     if (!texts) return true;
     for (const text2 of texts) {
       const info = this.inspect(path, text2, "exports");
-      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has("?") || /\bexports\b|\bexport =/.test(text2)) return true;
+      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has("?") || /\bexport =/.test(text2)) return true;
       const [space, member] = name.split(".");
       if (member) {
         const from = info.reexports.find((one) => one.imported === "*" && one.exported === space)?.from;

@@ -3490,6 +3490,7 @@ test('a name behind `export *` is gone when no file the index leads to gives it,
   const index = { 'index.ts': "export * from './a';\nexport * from './b';\n", 'a.ts': 'export const sum = 1;\n' };
   assert.equal(await given({ ...index, 'b.ts': 'export const other = 1;\n' }), false);
   assert.equal(await given({ ...index, 'b.ts': "export * from './index';\nexport { sum as all } from './a';\n" }), false, 'a circle');
+  for (const text of ["// eslint-disable-next-line no-restricted-exports\nexport { sum as default } from './a';\n", "export { sum as all } from './lib/exports/sum';\n", '/** Used by all exports, also of SVG. */\nexport const x = (pkg) => pkg.exports;\n']) assert.equal(await given({ ...index, 'b.ts': text }), false, text);
   for (const [file, text] of [
     ['b.ts', 'export function total() {}\n'],
     ['b.ts', 'const x = 1;\nexport { x as total };\n'],
@@ -3498,11 +3499,18 @@ test('a name behind `export *` is gone when no file the index leads to gives it,
     ['b.ts', 'export const total = ;\n'],
     ['b.ts', "export * from 'some-package';\n"],
     ['b.js', 'module.exports = { total: 1 };\n'],
+    ['b.js', 'module.exports = { ...rest };\n'],
+    ['b.js', 'exports.total = 1;\n'],
+    ['b.ts', 'export const x = 1;\nexports.total = 1;\n'],
+    ['b.ts', 'export const x = 1;\nmodule.exports = { ...rest };\n'],
+    ['b.ts', 'export const x = 1;\nObject.assign(exports, rest);\n'],
+    ['b.ts', 'class Api {}\nexport = Api;\n'],
     ['b.d.ts', 'declare const total: number;\n'],
     ['c.ts', ''],
   ]) assert.equal(await given({ ...index, [file]: text }), true, `${file} ${text}`);
   const python = { '__init__.py': 'from .a import *\nfrom .b import *\n', 'a.py': 'sum = 1\n' };
   assert.equal(await given({ ...python, 'b.py': 'x = 1\n' }), false);
+  assert.equal(await given({ ...python, 'b.py': 'x = 1  # what the package exports\n' }), false);
   for (const text of ['def total(): pass\n', 'from .a import sum as total\n', 'def __getattr__(name): ...\n', 'from package import *\n']) assert.equal(await given({ ...python, 'b.py': text }), true, text);
 });
 

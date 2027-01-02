@@ -1201,8 +1201,7 @@ export class LocalGraph {
     if (!texts) return true;
     for (const text of texts) {
       const info = this.inspect(path, text, 'exports');
-      // What a file gives through CommonJS is not read.
-      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has('?') || /\bexports\b|\bexport =/.test(text)) return true;
+      if (!info?.namedExports || info.namedExports.has(name) || info.namedExports.has('?') || /\bexport =/.test(text)) return true;
       // `ui.Button`: what the file behind `export * as ui from './ui'` gives.
       const [space, member] = name.split('.');
       if (member) {

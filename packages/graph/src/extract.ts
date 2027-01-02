@@ -866,7 +866,9 @@ function extract(root: Node, check?: Check): FileInfo {
     const main = info.defaultExport && asked.get(info.defaultExport);
     if (main) for (const name of ['default', info.defaultExport!]) if (!info.namedExports.has(name)) info.signatures.set(name, main);
     for (const item of info.reexports) info.namedExports.set(item.exported, null);
-    if (!named(root).some((node) => node.type === 'export_statement')) for (const name of commonNames(root)) info.namedExports.set(name, null);
+    const isModule = named(root).some((node) => node.type === 'export_statement');
+    // `?`: what CommonJS gives is not compared behind an index. Its code says so: the word alone may be in a comment or a path, `from './exports/svg'`.
+    if (!isModule || /\bexports\b/.test(root.text)) for (const name of commonNames(root)) info.namedExports.set(isModule ? '?' : name, null).set('?', null);
     info.repeated = repeated(root);
   }
   return info;
