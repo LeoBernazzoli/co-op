@@ -720,7 +720,7 @@ const GRAPH_LIST_LIMIT = 40;
 const MAX_IDS_SHOWN = 12;
 
 function idList(ids: string[]): string {
-  if (ids.length === 0) return 'nothing in this repository';
+  if (ids.length === 0) return 'nothing in the files that co-op reads';
   const shown = ids.slice(0, MAX_IDS_SHOWN).join(', ');
   if (ids.length >= GRAPH_LIST_LIMIT) return `${shown} and more (list capped at ${GRAPH_LIST_LIMIT})`;
   return shown + (ids.length > MAX_IDS_SHOWN ? ` and ${ids.length - MAX_IDS_SHOWN} more` : '');
@@ -744,7 +744,8 @@ function graphLines(r: GraphReport): string[] {
   }
   const lines: string[] = [];
   const range = (l: [number, number]) => (l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]}-${l[1]}`);
-  if (node.symbol) lines.push(`${node.id}  ${node.kind}, ${node.lines ? range(node.lines) : 'unknown lines'}${node.exported ? ', exported' : ''}`);
+  if (node.unread) lines.push(`${node.id}  a kind of file that co-op does not read: what it declares and uses is not known`);
+  else if (node.symbol) lines.push(`${node.id}  ${node.kind}, ${node.lines ? range(node.lines) : 'unknown lines'}${node.exported ? ', exported' : ''}`);
   else {
     const moreDeclarations = node.declares.length >= GRAPH_LIST_LIMIT ? '+' : '';
     lines.push(`${node.id}  file, ${node.declares.length}${moreDeclarations} declaration(s)`);
@@ -754,8 +755,7 @@ function graphLines(r: GraphReport): string[] {
       lines.push(`  ${d.name.padEnd(width)}  ${d.kind.padEnd(9)}  ${range(d.lines)}${by}`);
     }
   }
-  lines.push(`  uses:      ${idList(node.uses)}`);
-  lines.push(`  used by:   ${idList(node.usedBy)}`);
+  if (!node.unread) lines.push(`  uses:      ${idList(node.uses)}`, `  used by:   ${idList(node.usedBy)}`);
   if (node.changing.length) lines.push(`  changing:  ${node.changing.map((a) => activityLabel(a, r.now)).join('; ')}`);
   else lines.push('  changing:  nobody');
   for (const near of node.near) {
