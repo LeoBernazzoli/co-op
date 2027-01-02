@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+4fea04537b" : "dev";
+var BUILD = true ? "2.0.9+b502c1bc65" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7409,6 +7409,8 @@ ${state2}`;
     await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
     const added = [...forecasts].flatMap(([id, { before, after }]) => after > before ? peers.get(id) ?? [] : []);
     const first = await Promise.race([fetchFirst(path, added), deadline.then(() => void 0)]);
+    const disk = added.length && !first ? readOwn(path) : { text: null };
+    const newer = "error" in disk ? void 0 : await Promise.race([mainFirst(path, afterEdit(tool, call, disk.text), added), deadline.then(() => void 0)]);
     return () => {
       s.unheard?.delete(path);
       const hits = hitsOf(path, now, s);
@@ -7422,7 +7424,8 @@ ${state2}`;
           const said = !forecast.unsure || decision.deny.includes("This edit conflicts at merge time");
           if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? forecast.count ?? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
         }
-        return { path, deny: [first, decision.deny].filter(Boolean).join("\n"), notes: [], overlapWith: [] };
+        const mains = newer?.sure && hits.every(({ peer }) => forecasts.has(peer.clientId));
+        return { path, deny: mains ? newer.text : [first ?? (newer?.sure ? void 0 : newer?.text), decision.deny].filter(Boolean).join("\n"), notes: [], overlapWith: [] };
       }
       return {
         path,
@@ -8084,6 +8087,23 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const base = theirVersions.get(`${peer.clientId}|${path}`)?.reply.base;
       if (base && sharedSnapshot(path, peer) === void 0 && !await commonBase(repo.root, ownFork, base)) return `coop: first run \`${await fetchMain(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
     }
+  };
+  const mainFirst = async (path, next, those) => {
+    if (!those.length || next == null || ownCommits.last.has(path) || stack.adopted(own.branch).length) return;
+    const trunk = ownMain ?? "main";
+    const fork = await commonBase(repo.root, "HEAD", trunk);
+    for (const peer of those) {
+      const reply2 = theirVersions.get(`${peer.clientId}|${path}`)?.reply;
+      if (!fork || !reply2?.base || typeof reply2.text !== "string" || sharedSnapshot(path, peer) !== void 0) return;
+      const met = await commonBase(repo.root, fork, reply2.base);
+      if (!met) return { text: `coop: first run \`${await fetchMain(repo.root)}\`, then \`${mergeMain()}\` (commit first if git asks for it), and make this edit on what that gives: a teammate's branch starts from a commit of main that this clone does not have, and the lines it collides with may be main's.` };
+      if (met !== fork || reply2.base === fork || await commonBase(repo.root, reply2.base, trunk) !== reply2.base) return;
+      const [was, now, driver] = await Promise.all([checkedOutAt(repo.root, fork, path), checkedOutAt(repo.root, reply2.base, path), mergeAttribute(repo.root, path)]);
+      if (was === null || now === null) return;
+      const [mains, theirs] = await Promise.all([now, reply2.text].map(async (text2) => (await trialMerge(next, was, text2, driver)).conflicts.map((one) => one.theirs.join("\n"))));
+      if (!theirs.length || !theirs.every((lines) => mains.includes(lines))) return;
+    }
+    return { sure: true, text: `coop: stop before editing ${safeName(path)}. This edit, as written, would not merge with main: main has changed the same lines since this branch left it. Run \`${mergeMain()}\` first (commit first if git asks for it), then make the edit on what that gives. If it is still needed as it is, retry it: it will go through, and the conflict stays for merge time.` };
   };
   const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {
     await lookForGiven(path);
