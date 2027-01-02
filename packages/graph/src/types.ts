@@ -33,6 +33,9 @@ const MEMBERS: Record<string, SymbolKind> = {
 /** What stands around members without being one. */
 const AROUND = new Set(['enum_body_declarations', 'preproc_if', 'preproc_elif', 'preproc_else', 'declaration_list', 'ERROR']);
 
+/** What a Java class has from Object, for itself and for those made on it: gone from a base it still compiles there, not on a value. */
+const FOR_HEIRS = /^(clone|finalize)$/;
+
 const plain = (text: string): string => text.replace(/\s+/g, '').replace(/^global::/, '');
 /** `a.b.Outer.Inner` in Java, where only a type has a capital: the package, and the type in it. */
 const splitType = (path: string): [string, string] => {
@@ -314,14 +317,16 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   }
   let scopes: Scope[] = [];
   let locals: Names = new Map();
-  /** Nesting depth of the bodies of classes without a name (`new Other() { ... }`), whose base is not told. */
-  let anonymous = 0;
+  /** How many are around the place of what has methods that no one writes here: the body of a class without a name (`new Other() { ... }`), an enum (`name()`). */
+  let untold = 0;
+  /** Java: the types of `import static shop.Tools.*`. */
+  const starred = java ? named(root).flatMap((child) => (child.type === 'import_declaration' && /\bstatic\b.*\*/s.test(child.text) ? splitType(plain(named(child)[0]?.text ?? ''))[1] : [])) : [];
 
-  const use = (path: string, calls?: number, bare?: true): void => {
+  const use = (path: string, calls?: number, bare?: true, beside: string[] = []): void => {
     const [name = '', ...steps] = path.split(' ');
     if (own.has(name.split('.', 1)[0] as string)) return;
-    const key = `${path}${bare ?? ''}`;
-    if (!uses.has(key)) uses.set(key, { of: '', name, ...(bare && { bare }), ...(steps.length && { steps }) });
+    const key = `${path}${bare ?? ''}${beside}`;
+    if (!uses.has(key)) uses.set(key, { of: '', name, ...(bare && { bare }), ...(steps.length && { steps }), ...(beside.length && { beside }) });
     if (calls !== undefined) (uses.get(key)!.calls ??= []).push(calls);
   };
   /** The type a node names, without what it is made of; null for a list, an array or a name with its namespace. */
@@ -465,17 +470,19 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   /**
    * Java: `check(order)`, `this.check(order)` and `super.check(order)` on a class of this file, which has it from the one
    * it is made on. Told only when that is the one place it can come from: one of the classes around the place has one
-   * base and no interface beside it, no class here writes a method of that name, and no static import brings one.
+   * base and no interface beside it, none of them writes a method of that name, and no static import names one. Whether
+   * `import static shop.Tools.*` brings one, `typeSettled` tells.
    */
   const fromAbove = (name: string, aside: 'this' | 'super' | '', calls?: number): void => {
-    if (anonymous) return;
+    if (untold || FOR_HEIRS.test(name)) return;
     const open = scopes.filter((scope) => scope.open);
     const above = open.length === 1 ? open[0]?.above : undefined;
     // `super` is the base of the class it is written in; what a class around that one has is not it.
     if (!above || (aside === 'super' && open[0] !== scopes[0]) || own.has(rootSymbol(above))) return;
-    // What may be another one of that name: a method written here, or one that a static import brings.
-    if (aside !== 'super' && (info.imports.some((item) => item.local === name) || info.symbols.some((symbol) => symbol.name.endsWith(`.${name}`)))) return;
-    use(`${above}.${name}`, calls);
+    // What may be another one of that name: a static import, a method written around the place, a part of a record.
+    if (!aside && info.imports.some((item) => item.local === name)) return;
+    if (aside !== 'super' && scopes.some(({ fields }) => fields.has(`${name}()`) || fields.has(name))) return;
+    use(`${above}.${name}`, calls, undefined, aside ? [] : starred);
   };
 
   const visit = (node: Node, parent: Node): void => {
@@ -485,6 +492,12 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       const type = typeName(node);
       if (type) use(type);
       if (node.type !== 'generic_name') return;
+    }
+    if (!java && node.type === 'identifier' && (parent.type === 'constant_pattern' || (/^(is|as)_expression$/.test(parent.type) && parent.childForFieldName('right')?.id === node.id))) {
+      // A name declared here (e.g. `const int Folder = 1;`) is a constant, not a type.
+      const type = typeAt(node);
+      if (type) use(type);
+      return;
     }
     if (java && node.type === 'switch_label') {
       // Both a switch rule and a statement group put the label directly under the switch block's child.
@@ -530,9 +543,9 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     }
     for (const child of named(node)) {
       const body = node.type === 'object_creation_expression' && child.type === 'class_body';
-      if (body) anonymous++;
+      if (body) untold++;
       visit(child, node);
-      if (body) anonymous--;
+      if (body) untold--;
     }
   };
   /** What a type of this file has to have, or says it takes over, from each type it is made on. */
@@ -546,6 +559,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       const heir = { members: members.map(({ label }) => shapeOf(label)), bases: [...bases.filter((other) => other !== base), ...given] };
       if (whole) heirs.push({ of: '', name: base, heir });
       for (const { node: member, label } of members) {
+        if (java && FOR_HEIRS.test(label.replace(/\(.*/s, ''))) continue;
         const only = named(member).find((child) => child.type === 'explicit_interface_specifier');
         if (only ? plain(only.text).replace(/<.*|\.$/s, '') === base : (java ? /@Override\b/ : /\boverride\b/).test(modifiersOf(member))) heirs.push({ of: '', name: `${base}.${label.replace(/\(.*/s, '')}`, heir, ...(label.endsWith(')') && { calls: [Number(shapeOf(label).split('/')[1])] }) });
       }
@@ -556,7 +570,8 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   };
   const declare = (node: Node): void => {
     if (scopes.length > MAX_NESTED) return;
-    const before = { scopes, locals };
+    const before = { scopes, locals, untold };
+    if (node.type === 'enum_declaration') untold++;
     inherit(node, basesOf(node, java), givenBy(node, java));
     const fields: Names = new Map();
     const body = node.childForFieldName('body');
@@ -581,7 +596,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       else if (!TYPES[item.type]) for (const child of named(item)) for (const inner of named(child)) collect(inner, locals);
       visit(item, body as Node);
     }
-    ({ scopes, locals } = before);
+    ({ scopes, locals, untold } = before);
   };
   /** The names a field declaration gives, without those its value declares. */
   const collectOwn = (node: Node, names: Names): void => {

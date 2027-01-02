@@ -1,6 +1,6 @@
 import { execFile, type ExecFileException, type ExecFileOptions, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, statfsSync, utimesSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
@@ -102,7 +102,7 @@ const settings = async (root: string): Promise<string[]> => {
   return ['-C', root, '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', '-c', 'log.showSignature=false', '-c', 'diff.interHunkContext=0', '-c', `core.fsmonitor=${await monitor}`];
 };
 
-async function git(root: string, args: string[]): Promise<string> {
+async function git(root: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   const before = await settings(root);
   return new Promise((resolve, reject) => {
     runGit(
@@ -112,7 +112,7 @@ async function git(root: string, args: string[]): Promise<string> {
         timeout: 15_000,
         // This runs in the background while the developer and the agent use git:
         // never take the index lock out from under them.
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...env },
       },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
@@ -143,9 +143,68 @@ export async function gitResult(root: string, args: string[], options: { input?:
 }
 
 /** Like `git`, but null instead of throwing: most questions here have "no" as a normal answer. */
-const tryGit = (root: string, args: string[]): Promise<string | null> => git(root, args).then((out) => out, () => null);
+const tryGit = (root: string, args: string[], env?: Record<string, string>): Promise<string | null> => git(root, args, env).then((out) => out, () => null);
 
 const splitNul = (out: string | null): string[] => (out ? out.split('\0').filter(Boolean) : []);
+
+/** Another one each time git writes the index, as a commit, a reset or a switch of branch does: after the files, and until then there is a lock. */
+export function indexStamp(gitDir: string): string {
+  const index = statSync(join(gitDir, 'index'), { throwIfNoEntry: false });
+  return [index?.ino, index?.mtimeMs, index?.size].join();
+}
+
+let copied = '';
+let copying = false;
+/** Whether the time of a folder says that a file is new in it. Asked once: a process works on one checkout. */
+let folders: Promise<boolean> | null = null;
+// On Windows, also seen from WSL (9p), that time may come later than the file: git's own `scalar` does not rely on it there either.
+const timedFolders = async (root: string): Promise<boolean> =>
+  process.platform !== 'win32' && statfsSync(root).type !== 0x01021997 && (await gitResult(root, ['config', '--type=bool', '--get', 'core.untrackedCache'])).stdout.trim() !== 'false';
+
+/** The copy of git's index that `lookAt` makes, while git's own is the one it was made of. */
+function ownIndex(root: string): Record<string, string> {
+  const gitDir = findRepo(root)?.gitDir ?? root;
+  const own = join(gitDir, 'coop', 'scan.index');
+  // Without the file git would take every file for deleted.
+  return gitDir + indexStamp(gitDir) === copied && existsSync(own) ? { GIT_INDEX_FILE: own } : {};
+}
+
+/**
+ * `git status` with git's index as it is now, in a copy of co-op's own where git writes what it found: the times of the files, which in git's own are missing
+ * or old for nearly all files of a new worktree, and the new files of each folder. Without them git reads each of those files and opens every folder at every look,
+ * until it writes its own index, which co-op never makes it do.
+ */
+async function lookAt(root: string, args: string[]): Promise<string> {
+  const gitDir = findRepo(root)?.gitDir ?? root;
+  const [index, own, of] = [join(gitDir, 'index'), join(gitDir, 'coop', 'scan.index'), gitDir + indexStamp(gitDir)];
+  // A file as old as the index, to the second, may have changed after it: git looks at its text, and has to do so in the copy too.
+  const at = Math.floor((statOf(index)?.mtimeMs ?? Infinity) / 1000);
+  // In the second in which git wrote the files, the copy would be as old as they are: a later look makes it.
+  if (!copying && Date.now() / 1000 >= at + 1 && !ownIndex(root).GIT_INDEX_FILE) {
+    copying = true;
+    try {
+      copyFileSync(index, `${own}.new`);
+      utimesSync(`${own}.new`, at, at);
+      const cache = (await (folders ??= timedFolders(root))) ? ['-c', 'core.untrackedCache=true', '-c', 'status.showUntrackedFiles=all'] : [];
+      // git would write the index of a submodule as well, which is the developer's.
+      const modules = existsSync(join(root, '.gitmodules'));
+      const start = Math.floor(Date.now() / 1000);
+      // Without the developer's hook for a written index.
+      const out = await git(root, [...cache, '-c', 'core.splitIndex=false', '-c', `core.hooksPath=${join(gitDir, 'coop')}`, ...args, ...(modules ? ['--ignore-submodules=all'] : [])], { GIT_INDEX_FILE: `${own}.new`, GIT_OPTIONAL_LOCKS: '1' });
+      // git compares whole seconds: what changed after git had looked at it, in the same one, has to count as changed.
+      utimesSync(`${own}.new`, start, start);
+      // Another git may be reading the last one.
+      renameSync(`${own}.new`, own);
+      copied = of;
+      if (!modules) return out;
+    } catch {
+      // No room on the disk, or Windows does not replace a file that another git reads: git's own index does.
+    } finally {
+      copying = false;
+    }
+  }
+  return git(root, args, ownIndex(root));
+}
 
 /** The working tree as one `git status` sees it. */
 export interface TreeStatus {
@@ -218,17 +277,13 @@ export const headMark = async (root: string): Promise<string> => (await headLog(
 /**
  * Of `branches`, those that a commit of `base..head` brought whole: the commit each was at when HEAD last left it (`tip`), deleted since or not, and the files it changed.
  * Such a commit is what git makes of its parent and that one, merged or squashed, with nothing left out or added.
- * shortcut: the oldest five that changed the very files of the branch are tried, and none is found where part of its work was on main before, or in the reftable format, whose log only git can read.
+ * shortcut: the oldest five that changed the very files of the branch are tried, and none is found where part of its work was on main before.
  */
-export async function broughtWhole({ root, gitDir }: Repo, base: string, head: string, branches: string[]): Promise<{ tip: string; files: string[] }[]> {
+export async function broughtWhole({ root }: Repo, base: string, head: string, branches: string[]): Promise<{ tip: string; files: string[] }[]> {
   const names = ['--no-renames', '--name-only'];
-  let left: string[] = [];
-  try {
-    left = readFileSync(join(gitDir, 'logs', 'HEAD'), 'utf8').split('\n');
-  } catch {
-    // No log is kept here.
-  }
-  const tips = new Set(branches.flatMap((branch) => left.findLast((line) => line.includes(`\tcheckout: moving from ${branch} to `))?.split(' ')[0] ?? []));
+  // Asked of git: in the reftable format no file holds the log. What HEAD was on when it left a branch is the entry before that one.
+  const left = branches.length ? await headLog(root, 10_000) : [];
+  const tips = new Set(branches.flatMap((branch) => left.find((_, i) => left[i - 1]?.includes(`\tcheckout: moving from ${branch} to `))?.split('\t')[0] ?? []));
   if (!tips.size) return [];
   const own = tryGit(root, ['log', '--first-parent', '-n', '50', ...names, '--format=%x00%H %T', `${base}..${head}`, '--']);
   const found = [...tips].map(async (tip) => {
@@ -266,7 +321,7 @@ export const branchNow = async (root: string): Promise<string> => (await tryGit(
 export const isDetached = (branch: string): boolean => branch.startsWith('detached@');
 
 /** What is at a path; undefined also for a link that leads round in a circle or into a closed folder, which git lists like any other. */
-function statOf(path: string) {
+export function statOf(path: string) {
   try {
     return statSync(path);
   } catch {
@@ -278,7 +333,7 @@ function statOf(path: string) {
 const isFile = (root: string) => (path: string): boolean => !statOf(join(root, path))?.isDirectory();
 
 export async function treeStatus(root: string): Promise<TreeStatus> {
-  const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
+  const out = await lookAt(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
   const untracked: string[] = [];
   const tracked: string[] = [];
   let head: string | null = null;
@@ -523,6 +578,8 @@ interface Trunk {
   /** The commit that branch is at. */
   tip: string | null;
   base: string;
+  /** Of a release branch: the commit that the main it was made from is at. */
+  cutFrom?: string;
 }
 /** The last answer, by the commits it was worked out from: this is asked at every scan and hook. */
 let lastTrunk: { key: string; trunk: Trunk } | null = null;
@@ -541,7 +598,7 @@ export function merging(root: string): string[] {
 }
 
 /**
- * The main branch, or `develop` or another with a main's name when this checkout forked from that. Which one is told by their first-parent
+ * The main branch, or `develop`, a release branch or another with a main's name when this checkout forked from that. Which one is told by their first-parent
  * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
  * from main and merged into develop to be tried there is not on that history, so it still counts against main.
  * Null when there is no commit at all. `knownHead`: HEAD, `knownRefs`: `branchRefs`, when these are being asked for already.
@@ -552,12 +609,18 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
   const remoteHead = `refs/remotes/${remote}/HEAD`;
   const [mainRefs, developRefs] = [refsOf(remote, ['main', 'master', 'trunk']), refsOf(remote, ['develop', 'dev'])];
   const wanted = [remoteHead, ...mainRefs, ...developRefs];
+  const release = `refs/remotes/${remote}/release`;
+  const releaseRefs = [release, `${release}s`, `${release}-*`];
   const [head, refs] = await Promise.all([
     knownHead ?? headCommit(root),
-    knownRefs ?? tryGit(root, [...REFS, ...wanted]),
+    knownRefs ?? tryGit(root, [...REFS, ...wanted, ...releaseRefs]),
   ]);
   if (!head) return null;
-  const listed = (refs ?? '').split('\n').filter((line) => wanted.includes(line.split(' ', 1)[0] as string)).join('\n');
+  // A branch that is itself called so may be the preparation of a release: a change like any other, until it is merged.
+  const itself = `refs/remotes/${remote}/${branchOnDisk(findRepo(root)?.gitDir ?? '')}`;
+  const isRelease = (ref: string): boolean => ref.startsWith(release) && /^(?:s?\/|-)./.test(ref.slice(release.length)) && ref !== itself;
+  const counts = (ref: string): boolean => wanted.includes(ref) || isRelease(ref);
+  const listed = (refs ?? '').split('\n').filter((line) => counts(line.split(' ', 1)[0] as string)).join('\n');
   // What main brings in a merge that is not committed yet is not this checkout's change.
   const heads = [head, ...merging(root)];
   const key = `${heads}\n${listed}`;
@@ -616,6 +679,19 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
   }
   // Not remembered: in a shallow clone a fetch can bring the common commit without moving any branch.
   if (!trunk.base) return { ...trunk, base: head };
+  // A fix for a release goes there: what only that branch has is not this checkout's change, and a teammate on main is not to take it along.
+  const onto = trunk.tip;
+  const first = onto && trunk.base !== head && [...tips.keys()].some(isRelease) ? (await tryGit(root, ['rev-list', '--first-parent', `${onto}..${head}`]))?.trim().split('\n').pop() : '';
+  const having = first ? await tryGit(root, ['for-each-ref', '--sort=version:refname', '--format=%(refname)', `--contains=${first}`, ...releaseRefs]) : '';
+  let least = Infinity;
+  for (const ref of (having ?? '').split('\n').filter((name) => isRelease(name) && tips.has(name))) {
+    const tip = tips.get(ref) as string;
+    // Only merged there, as into a staging branch, it still counts against main. Of a release made from another, the nearer one.
+    const here = await leftAt(tip, ['--exclude-first-parent-only', `^${head}`]);
+    if (!here || (await gitResult(root, ['merge-base', '--is-ancestor', here, onto as string])).code !== 1) continue;
+    const ahead = Number(await tryGit(root, ['rev-list', '--count', `${tip}..${head}`]));
+    if (ahead < least) [least, trunk] = [ahead, { ref, tip, base: await mergeBase(tip), cutFrom: onto as string }];
+  }
   lastTrunk = { key, trunk };
   return trunk;
 }
@@ -625,6 +701,18 @@ export const baseCommit = async (root: string): Promise<string | null> => (await
 
 /** The main branch, or the develop this checkout forked from, as last seen on the remote; else the local one. */
 export const mainRef = async (root: string): Promise<string | null> => (await trunkOf(root))?.ref ?? null;
+
+/**
+ * Whether a branch that started at `base` goes to another one than `trunk`, which is not to get its work with a fix: to main where this is a release, to develop where
+ * this is main. By the commits that one has on its own first-parent history, as in `trunkOf`. `refs`: `branchRefs`.
+ */
+export async function startsElsewhere(root: string, { ref, cutFrom }: Pick<Trunk, 'ref' | 'cutFrom'>, base: string, refs: string): Promise<boolean> {
+  const isOwn = async (of: string, other: string): Promise<boolean | undefined> => (await tryGit(root, ['rev-list', '--first-parent', of, '--exclude-first-parent-only', `^${other}`]))?.includes(base);
+  if (!ref) return false;
+  if (cutFrom) return (await isOwn(ref, cutFrom)) === false;
+  for (const develop of refsOf(await mainRemote(root), ['develop', 'dev'])) if (develop !== ref && refs.includes(`${develop} `) && (await isOwn(develop, ref))) return true;
+  return false;
+}
 
 /** How long the paths on one command line may be together: Windows takes 32,767 characters for all of it. */
 const MAX_PATHS_LENGTH = 24_000;
@@ -654,7 +742,8 @@ function commandLines(args: string[]): string[][] {
 export async function changedFiles(root: string, base: string, among: string[] = []): Promise<{ files: string[]; gone: string[]; added: string[] } | null> {
   const names = among.join(' ');
   const paths = names.length > MAX_PATHS_LENGTH || !staysItself(names) ? [] : among;
-  const list = (...count: string[]) => tryGit(root, ['--literal-pathspecs', 'diff', '--raw', '--no-abbrev', ...count, '--no-renames', '-z', base, '--', ...paths]);
+  const index = ownIndex(root);
+  const list = (...count: string[]) => tryGit(root, ['--literal-pathspecs', 'diff', '--raw', '--no-abbrev', ...count, '--no-renames', '-z', base, '--', ...paths], index);
   const counts = await list('--numstat');
   // One file that git cannot read (no permission, a filter that is not installed) fails the count of all: listed without it.
   const out = counts ?? (await list());
@@ -723,6 +812,8 @@ async function indexFlags(root: string, paths: string[]): Promise<{ hidden: stri
 }
 const flagsOf = askTogether(indexFlags);
 export const isUnmerged = async (root: string, path: string): Promise<boolean> => (await flagsOf(root, path))?.unmerged.includes(path) ?? false;
+/** The same of any file. */
+export const hasUnmerged = async (root: string): Promise<boolean> => !!(await tryGit(root, ['ls-files', '--unmerged', '-z']));
 export const isHidden = async (root: string, path: string): Promise<boolean | null> => (await flagsOf(root, path))?.hidden.includes(path) ?? null;
 export const hiddenFiles = async (root: string, paths: string[]): Promise<string[] | null> => (await indexFlags(root, paths))?.hidden ?? null;
 
@@ -744,9 +835,10 @@ export async function untrackedFiles(root: string): Promise<string[]> {
   return splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z'])).filter(isFile(root));
 }
 
-/** Every file git knows in the working tree, tracked or new (ignored files excluded). */
-export async function knownFiles(root: string): Promise<string[]> {
-  return splitNul(await tryGit(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']));
+/** Every file git knows in the working tree, tracked or new (ignored files excluded). `untracked`: the new ones, where they are known: looking for them takes nearly all of the time. */
+export async function knownFiles(root: string, untracked?: string[]): Promise<string[]> {
+  // One that was added to git since is in both.
+  return [...new Set([...(untracked ?? []), ...splitNul(await tryGit(root, ['ls-files', '--cached', ...(untracked ? [] : ['--others', '--exclude-standard']), '-z']))])];
 }
 
 /**
@@ -1036,16 +1128,24 @@ export function attributesOf(root: string, paths: string[]): string {
   }).join('|');
 }
 
-/** What .gitattributes says of merging a file, by `root|path`, for as long as those that count for it are as they were (`state`). */
-const mergeAttributes = new Map<string, { state: string; value: Promise<string> }>();
+/** What .gitattributes says of merging a file and of who writes it, by `root|path`, for as long as those that count for it are as they were (`state`). */
+const mergeAttributes = new Map<string, { state: string; values: Promise<string[]> }>();
 
-/** The `merge` attribute of a file: `union`, `unset` (`-merge` and `binary`: git merges no line of it), `unspecified`, or a driver's name. */
-export async function mergeAttribute(root: string, path: string): Promise<string> {
+const attributes = (root: string, path: string): Promise<string[]> => {
   const state = attributesOf(root, [path]);
   const key = `${root}|${path}`;
   let known = mergeAttributes.get(key);
-  if (known?.state !== state) mergeAttributes.set(key, (known = { state, value: tryGit(root, ['check-attr', '-z', 'merge', '--', path]).then((out) => out?.split('\0')[2] ?? '') }));
-  return known.value;
+  if (known?.state !== state) mergeAttributes.set(key, (known = { state, values: tryGit(root, ['check-attr', '-z', 'merge', 'linguist-generated', '--', path]).then((out) => out?.split('\0') ?? []) }));
+  return known.values;
+};
+
+/** The `merge` attribute of a file: `union`, `unset` (`-merge` and `binary`: git merges no line of it), `unspecified`, or a driver's name. */
+export const mergeAttribute = async (root: string, path: string): Promise<string> => (await attributes(root, path))[2] ?? '';
+
+/** Whether a tool writes the file, as GitHub is told it (`linguist-generated`); undefined when nothing is said of it. */
+export async function generatedAttribute(root: string, path: string): Promise<boolean | undefined> {
+  const value = (await attributes(root, path))[5] ?? '';
+  return /^(set|true)$/.test(value) ? true : /^(unset|false)$/.test(value) ? false : undefined;
 }
 
 /** The files that these `<commit>:<path>` name, null for one that is not there, by one git process. Null when it cannot be told. */

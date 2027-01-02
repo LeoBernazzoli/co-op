@@ -178,6 +178,30 @@ test('of more files than the board holds, the ones changed last stay on it when 
   assert.ok(after.includes('zz/new.txt') && after.includes('zz/last.txt'));
 });
 
+test('a file that a teammate changed too stays on a board that leaves files out, and a command does not say of the others that they are unchanged', async (t) => {
+  const many = Array.from({ length: 510 }, (_, i) => `src/f${String(i).padStart(3, '0')}.ts`);
+  const text = 'export const a = 1;\nexport const b = 2;\n';
+  const { alice, bob } = await start(t, Object.fromEntries(many.map((path) => [path, text])));
+  const [both, other] = many;
+  writeFileSync(join(bob.clone, both), text.replace('1', '10'));
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'true' } });
+  await waitFor(async () => (await seesOf(alice, 'bob')()).includes(both), { what: "bob's file" });
+  // The first ones longest ago: those are left out.
+  const at = Date.now() - 3_600_000;
+  many.forEach((path, i) => {
+    writeFileSync(join(alice.clone, path), text.replaceAll(';', ''));
+    utimesSync(join(alice.clone, path), new Date(at + i * 1000), new Date(at + i * 1000));
+  });
+  await alice.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'fmt' } });
+  let listed = [];
+  await waitFor(async () => (listed = await seesOf(bob, 'alice')()).length === 500, { timeoutMs: 60_000, what: "alice's 500 files" });
+  assert.ok(listed.includes(both));
+  assert.ok(!listed.includes(other));
+  let told = '';
+  await waitFor(async () => (told += context(await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'true' } }))).includes(`${both} as you have it now would not merge`), { timeoutMs: 30_000, what: 'the conflict' });
+  assert.match((await bob.coop('adopt', other, '--from', 'alice')).stderr, /alice has no unmerged change to src\/f001\.ts among the 500 files that coop compares/);
+});
+
 test('a daemon that cannot start costs a hook no wait, and the first one that can start does', async (t) => {
   const { alice } = await start(t, { 'a.txt': 'one\n' });
   await alice.stop();
