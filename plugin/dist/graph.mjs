@@ -4899,7 +4899,10 @@ function importedPythonFields(root, imports) {
         const type = param.childForFieldName("type");
         if (name2?.type === "identifier") bind(name2.text, type && (() => annotated(type, here)));
         else bind(name2?.firstNamedChild?.text);
-        if (kind === "parameters" && here.parent?.isClass && param === params[0] && name2?.text === "self") here.self = true;
+        if (kind === "parameters" && here.parent?.isClass && param === params[0] && name2?.text === "self") {
+          const definition = cursor.currentNode.parent?.parent;
+          here.self = definition?.type !== "decorated_definition" || !children(definition).some((part) => part.type === "decorator" && /^(?:builtins\.)?(?:staticmethod|classmethod)$/.test(part.firstNamedChild?.text ?? ""));
+        }
       }
     } else if (kind === "assignment" || kind === "augmented_assignment" || kind === "for_statement" || kind === "for_in_clause") {
       const node = cursor.currentNode;

@@ -4584,11 +4584,12 @@ test('Python: a field read on self.order is told, where the class body gives ord
   const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
   const files = { 'shop/__init__.py': '', 'shop/order.py': order, 'shop/other.py': 'class Other:\n    total: int\n' };
   const use = (text) => told(t, files, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/mail.py', `from .order import Order\nfrom .other import Other\n\n\n${text}\n`);
-  const mail = (body, line) => `class Mail:\n    ${body}\n\n    def text(self):\n        ${line}`;
+  const mail = (body, line, decorator = '') => `class Mail:\n    ${body}\n\n    ${decorator ? decorator + '\n    ' : ''}def text(self):\n        ${line}`;
   // As today.
   assert.deepEqual(await use('def text(order: Order):\n    return order.total'), ['Order.total']);
   for (const text of [
     mail('order: Order', 'return self.order.total'),
+    mail('order: Order', 'return self.order.total', '@property'),
     mail('order: Order | None = None', 'return self.order.total'),
     mail('order: Order', 'return [self.order.total + n for n in range(3)]'),
     mail('orders: list[Order]', 'return sum(one.total for one in self.orders)'),
@@ -4602,6 +4603,9 @@ test('Python: a field read on self.order is told, where the class body gives ord
     mail('order = Order()', 'return self.order.total'),
     mail('order: Order', 'return [self.order.total for self in others]'),
     mail('order: Order', 'self = other\n        return self.order.total'),
+    mail('order: Order', 'return self.order.total', '@staticmethod'),
+    mail('order: Order', 'return self.order.total', '@classmethod'),
+    mail('order: Order', 'return self.order.total', '@outer\n    @staticmethod'),
     mail('order: Order', 'return self.order.note'),
     mail('order: Order', 'return self.order.parent.total'),
     mail('orders: list[Order]', 'return self.orders.total'),

@@ -1066,7 +1066,11 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
         const type = param.childForFieldName('type');
         if (name?.type === 'identifier') bind(name.text, type && (() => annotated(type, here)));
         else bind(name?.firstNamedChild?.text);
-        if (kind === 'parameters' && here.parent?.isClass && param === params[0] && name?.text === 'self') here.self = true;
+        if (kind === 'parameters' && here.parent?.isClass && param === params[0] && name?.text === 'self') {
+          const definition = cursor.currentNode.parent?.parent;
+          here.self = definition?.type !== 'decorated_definition' || !children(definition).some((part) =>
+            part.type === 'decorator' && /^(?:builtins\.)?(?:staticmethod|classmethod)$/.test(part.firstNamedChild?.text ?? ''));
+        }
       }
     } else if (kind === 'assignment' || kind === 'augmented_assignment' || kind === 'for_statement' || kind === 'for_in_clause') {
       const node = cursor.currentNode;
