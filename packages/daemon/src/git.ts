@@ -218,17 +218,13 @@ export const headMark = async (root: string): Promise<string> => (await headLog(
 /**
  * Of `branches`, those that a commit of `base..head` brought whole: the commit each was at when HEAD last left it (`tip`), deleted since or not, and the files it changed.
  * Such a commit is what git makes of its parent and that one, merged or squashed, with nothing left out or added.
- * shortcut: the oldest five that changed the very files of the branch are tried, and none is found where part of its work was on main before, or in the reftable format, whose log only git can read.
+ * shortcut: the oldest five that changed the very files of the branch are tried, and none is found where part of its work was on main before.
  */
-export async function broughtWhole({ root, gitDir }: Repo, base: string, head: string, branches: string[]): Promise<{ tip: string; files: string[] }[]> {
+export async function broughtWhole({ root }: Repo, base: string, head: string, branches: string[]): Promise<{ tip: string; files: string[] }[]> {
   const names = ['--no-renames', '--name-only'];
-  let left: string[] = [];
-  try {
-    left = readFileSync(join(gitDir, 'logs', 'HEAD'), 'utf8').split('\n');
-  } catch {
-    // No log is kept here.
-  }
-  const tips = new Set(branches.flatMap((branch) => left.findLast((line) => line.includes(`\tcheckout: moving from ${branch} to `))?.split(' ')[0] ?? []));
+  // Asked of git: in the reftable format no file holds the log. What HEAD was on when it left a branch is the entry before that one.
+  const left = branches.length ? await headLog(root, 10_000) : [];
+  const tips = new Set(branches.flatMap((branch) => left.find((_, i) => left[i - 1]?.includes(`\tcheckout: moving from ${branch} to `))?.split('\t')[0] ?? []));
   if (!tips.size) return [];
   const own = tryGit(root, ['log', '--first-parent', '-n', '50', ...names, '--format=%x00%H %T', `${base}..${head}`, '--']);
   const found = [...tips].map(async (tip) => {

@@ -417,14 +417,10 @@ async function cameFrom(root, branch) {
 }
 var headLog = async (root, most) => (await tryGit(root, ["log", "-g", "-n", String(most), "--date=unix", "--format=%H%x09%gd%x09%gs", "HEAD", "--"]) ?? "").split("\n").filter(Boolean);
 var headMark = async (root) => (await headLog(root, 1))[0] ?? "";
-async function broughtWhole({ root, gitDir }, base, head, branches) {
+async function broughtWhole({ root }, base, head, branches) {
   const names = ["--no-renames", "--name-only"];
-  let left = [];
-  try {
-    left = readFileSync2(join2(gitDir, "logs", "HEAD"), "utf8").split("\n");
-  } catch {
-  }
-  const tips = new Set(branches.flatMap((branch) => left.findLast((line) => line.includes(`	checkout: moving from ${branch} to `))?.split(" ")[0] ?? []));
+  const left = branches.length ? await headLog(root, 1e4) : [];
+  const tips = new Set(branches.flatMap((branch) => left.find((_, i) => left[i - 1]?.includes(`	checkout: moving from ${branch} to `))?.split("	")[0] ?? []));
   if (!tips.size) return [];
   const own = tryGit(root, ["log", "--first-parent", "-n", "50", ...names, "--format=%x00%H %T", `${base}..${head}`, "--"]);
   const found = [...tips].map(async (tip) => {
@@ -1422,7 +1418,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+c3958e0436" : "dev";
+var BUILD = true ? "2.0.9+b81bd8e7bc" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6484,7 +6480,10 @@ async function runDaemon(repo, origin) {
     hiddenKey = key3;
   };
   let diffed = null;
-  const headStamp = () => `${branchOnDisk(repo.gitDir)}|${statSync5(join10(repo.gitDir, "logs", "HEAD"), { throwIfNoEntry: false })?.size}`;
+  const headStamp = () => {
+    const [log2, tables] = ["logs/HEAD", "reftable/tables.list"].map((name) => statSync5(join10(repo.gitDir, name), { throwIfNoEntry: false }));
+    return [branchOnDisk(repo.gitDir), log2?.size, tables?.ino, tables?.mtimeMs].join("|");
+  };
   let looks = 0;
   const lookAtHead = () => ({ nr: ++looks, on: headStamp() });
   let looked2 = { nr: 0, on: "" };
@@ -8098,8 +8097,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (!fork || fork === main2) return false;
         const [start, now] = await Promise.all([fork, main2].map((commit) => fileAt(repo.root, commit, path)));
         if (carries(start, asFile(stack.snapshot(hash) ?? ""), now)) return true;
-        const log2 = statSync5(join10(repo.gitDir, "logs", "HEAD"), { throwIfNoEntry: false })?.size;
-        const whole = once2(brought, `${fork}..${main2}|${by}|${log2}`, () => broughtWhole(repo, fork, main2, by));
+        const whole = once2(brought, `${fork}..${main2}|${by}|${headStamp()}`, () => broughtWhole(repo, fork, main2, by));
         const inHistory = await isIn(fork, head ?? "HEAD", path, hash) && await isIn(fork, main2, path, hash);
         return inHistory || (await whole).some(({ files }) => files.includes(path));
       })
