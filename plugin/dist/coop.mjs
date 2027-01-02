@@ -1338,7 +1338,7 @@ var Relay = class {
         if (!this.connected) {
           refused = true;
           const token = this.hello.t === "hello" ? this.hello.token : "";
-          this.problem = message.code === "auth" && !token ? "no invite or team token is set" : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? "for a reason of its own (in the log: git rev-parse --git-path coop/daemon.log says where it is)"}`;
+          this.problem = message.code === "auth" && !token ? "no invite or team token is set for it" : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? "for a reason of its own (in the log: git rev-parse --git-path coop/daemon.log says where it is)"}`;
         }
         this.handlers.log(`relay: refused (${message.code}): ${message.message}`);
       }
@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+6ce2fb62b3" : "dev";
+var BUILD = true ? "2.0.9+6bb99f5e32" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1473,6 +1473,7 @@ function shownAddress(raw) {
   const address = raw.split("#")[0].trim();
   return !raw || /[.:/]/.test(address) && !/[\s\p{C}]/u.test(address) ? address : "(not shown: it does not look like an address)";
 }
+var sameAddress = (a, b) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
 var NOT_IN_OWN_FILE = { server: "server_url", serverUrl: "server_url", teamToken: "team_token", displayName: "display_name", sharePrompt: "share_prompt", sharePlan: "share_plan", shareCode: "share_code" };
 var NOT_IN_REPOSITORY_FILE = { server_url: "server", serverUrl: "server", share_code: "shareCode" };
 var misnamed = (file, names, where) => Object.entries(names).flatMap(([wrong, right]) => file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []);
@@ -1489,6 +1490,7 @@ function ownFile(server) {
   return {
     own,
     ignores: (key2) => read(key2) !== void 0 && own(key2) === void 0,
+    named: named2,
     problem: !file ? FILE_NOT_VALID : read("team_token") && !named2 ? INVITE_NOT_WHOLE : null,
     unknown: misnamed(file, NOT_IN_OWN_FILE, "~/.coop/config.json")
   };
@@ -1498,7 +1500,7 @@ async function resolveConfig(repo) {
   const shared2 = file ?? {};
   const named2 = env("COOP_SERVER") ?? option("server_url");
   const given = env("COOP_TOKEN") ?? option("team_token");
-  const { own, ignores, problem, unknown } = ownFile(inviteOf(given)?.address ?? named2);
+  const { own, ignores, named: filed, problem, unknown } = ownFile(inviteOf(given)?.address ?? named2);
   const setting = (key2) => option(key2) ?? own(key2);
   const token = given ?? own("team_token") ?? "";
   const invite = inviteOf(token);
@@ -1510,7 +1512,11 @@ async function resolveConfig(repo) {
   const share = env("COOP_SHARE_CODE") ?? setting("share_code");
   const teamAsks = share === void 0 && shared2.shareCode === true;
   const teamShares = teamAsks && Boolean(personal) && await sharedOnMain(repo.root);
+  const other = named2 ?? own("server_url");
+  const moved = (to) => `. A secret goes only to the relay it is for. If whoever runs the relay says that it is at ${shownAddress(to)} now, put that in place of the old address (in an invite: what is before its #) and start a new session, or ask them for a new invite. If not, take it out of your settings`;
   const notApplied = [
+    invite && !broken && other && !sameAddress(other, invite.address) && `the relay address ${shownAddress(other)} (server_url, or COOP_SERVER): your invite is for ${shownAddress(invite.address)}, and that one is used${moved(other)}`,
+    !given && named2 && filed && ignores("team_token") && `team_token in ~/.coop/config.json: it is for ${shownAddress(filed)}, and ${shownAddress(named2)} (COOP_SERVER, or the plugin's Relay address) is used without it${moved(named2)}`,
     problem === FILE_NOT_VALID && serverProblem !== problem && `${FILE_NOT_VALID}. Until it is fixed, prompts, plans and code are not shared and coop adopt is off, unless the environment or a plugin option says otherwise`,
     !file && serverProblem !== REPOSITORY_FILE_NOT_VALID && REPOSITORY_FILE_NOT_VALID,
     teamAsks && !teamShares && '"shareCode": true in .coop.json counts only once it is on the main branch of the remote, and for who has set the relay in their own settings: your code is not shared',

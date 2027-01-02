@@ -258,7 +258,7 @@ export class Relay {
           const token = this.hello.t === 'hello' ? this.hello.token : '';
           this.problem =
             message.code === 'auth' && !token
-              ? 'no invite or team token is set'
+              ? 'no invite or team token is set for it'
               : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? 'for a reason of its own (in the log: git rev-parse --git-path coop/daemon.log says where it is)'}`;
         }
         this.handlers.log(`relay: refused (${message.code}): ${message.message}`);
