@@ -35,7 +35,8 @@ test('built on part of a teammate\'s branch, she deleted files he changed: held 
   });
   const held = (await alice.hook('Stop')).json;
   assert.equal(held?.decision, 'block');
-  assert.match(held.reason, /you deleted or moved src\/components\/Row\.tsx, src\/lib\/documents\.ts, which bob changed\./);
+  // Not documents.ts: git carries what he added there to her reducer.ts.
+  assert.match(held.reason, /you deleted or moved src\/components\/Row\.tsx, which bob changed\./);
   assert.match(held.reason, /only you can still fix this.*do not leave it for after their merge.*belong in your version too, also where they change what users see.*`coop adopt --all --from bob`.*coop show <file> --from bob --diff/s);
   assert.doesNotMatch(held.reason, /Tell your user|arrived since/);
   assert.equal((await alice.hook('Stop')).json, null, 'held once');
