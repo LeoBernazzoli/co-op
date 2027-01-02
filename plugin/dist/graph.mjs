@@ -6283,6 +6283,7 @@ function extractTypes(root, language, check) {
     ((info2.bases ??= {})[name2] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
     const symbol = add2(name2, TYPES[node.type], node, space);
     if (!java && node.children.some((child) => child?.type === "modifier" && child.text === "static")) symbol.isStatic = true;
+    if (java && /\babstract\b/.test(modifiersOf(node))) symbol.isAbstract = true;
     if (node.type === "union_declaration") add2(`${name2}.Value`, "field", node, space);
     if (node.type === "record_declaration") {
       const parameters = node.childForFieldName("parameters") ?? named(node).find((child) => child.type === "parameter_list");
