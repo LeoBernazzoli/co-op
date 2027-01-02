@@ -159,7 +159,7 @@ Ask your agent for `coop status` and look at the `relay:` and `board:` lines. Af
 | `setting: NOT applied` | Something is written in a settings file and does not count. The line says what and why. co-op also tells you, once per session. |
 | `NOT connected to … yet` | It is still trying for the first time. Ask again after 15 seconds: then the line says why. |
 | `cannot reach it` | Is the relay's machine on and awake, and are you on its network or VPN? `nc -vz -w 5 <host> 7667` from your machine (on a Mac `-G 5`; on Windows, in PowerShell, `Test-NetConnection <host> -Port 7667`) tells whether the port answers. If not, run `node ~/.coop/coop-server.cjs install` there again, which starts the relay if it had stopped. Then open the port in the firewall there. |
-| `cannot reach it`, and the relay's address has changed | On its machine, run `install` again with `--address`, for the invites to come. The secrets stay good: each person replaces the address in their invite, the part before the `#`, and pastes the line again. A host name, or an IP address reserved for that machine in the router, does not change. |
+| `cannot reach it`, and the relay's address has changed | On its machine, run `install` again with `--address`, for the invites to come. The secrets stay good: each person replaces the address in their invite, the part before the `#`, and pastes the line again. To fill in **Relay address** is not enough: the address in the invite counts. Who no longer has the line asks for a new invite. A host name, or an IP address reserved for that machine in the router, does not change. |
 | `cannot reach it`, where programs go out through a proxy | Node.js has to be told to use the proxy: `NODE_USE_ENV_PROXY=1` and its address in `HTTPS_PROXY`, see [TLS](#through-a-proxy-on-the-way-out). Through a proxy, a certificate that is not trusted says `cannot reach it` too. |
 | `git names no origin and no commit here` | The repository has none yet, or git refuses to work in this folder. Run `git status` there: it says which, and mostly what to do. When the folder belongs to another user, as in a container, that is the `git config --global --add safe.directory …` that it prints. co-op connects by itself once git works. |
 | `its TLS certificate is not trusted on this machine` | Tell Node.js which certificates to trust: `NODE_EXTRA_CA_CERTS`, or `NODE_USE_SYSTEM_CA=1` when this machine already trusts it, see [TLS](#a-certificate-your-machines-do-not-trust). |
@@ -434,7 +434,7 @@ An agent other than Claude Code and Codex may have no invite or token in its own
 
 With a whole invite you set no address: the invite holds it. When you do set one, write it with its `ws://` or `wss://`: without it co-op does not connect, and says so.
 
-- **You reach the relay at another address**, for example through a tunnel. Give that one as the relay address, and only what follows the `#` as the invite. The secret of a whole invite goes to the address in it, also when another one is given in the settings or in `.coop.json`.
+- **You reach the relay at another address**, for example through a tunnel. Give that one as the relay address, and only what follows the `#` as the invite. The secret of a whole invite goes to the address in it, also when another one is given in the settings or in `.coop.json`. When your own settings give another one, `coop status` and the first message of a session name both, and say which one is used.
 - **You pasted an invite as the address.** It is refused: an address is shown and is not kept secret. `coop status` then says where it goes, without showing it.
 - **An invite is in a repository's `.coop.json`.** Everyone with the repository has seen it, so the person it was for has to be removed and invited again.
 
@@ -460,7 +460,7 @@ First come those who changed a file that this branch changed too and with whom n
 
 The same edit sent again passes, and the other side is told: by its own trial merge when this checkout shares its code and the two do not merge, else that the file may conflict. An edit moved to another declaration passes too, and nobody is told.
 
-- **The teammate shares their code.** co-op first makes a **trial merge**: it takes the file as it would be after the edit, merges it with their version, and writes nothing. It stops the edit only if that would add a merge conflict, and shows their lines.
+- **The teammate shares their code.** co-op first makes a **trial merge**: it takes the file as it would be after the edit, merges it with their version, and writes nothing. It stops the edit only if that would add a merge conflict, and shows their lines. When these are not the teammate's own but those of a newer `main` that this branch does not have, the stop says to merge `main` first instead, and to run `git fetch` before that when your clone does not have it either.
 - **Both rewrite the same lines**, so that no placement of the edit merges. The stop says to [build on their version](#building-on-a-teammates-unmerged-work) instead: `coop adopt --all` brings the files they changed into this checkout, merged with its own changes. It says this in full once per teammate, and not at all when a conflict of that file is marked as `main`'s: it cannot be taken then.
 - **Others are changing the same code.** The stop names them too. Where they share code, it says whether the edit fails to merge with theirs.
 - **A plan** is stopped once, when it is presented, if its overlaps could not be told as it was written.
@@ -508,7 +508,7 @@ It is told the files, what is wrong with each, and the way out. That is to run `
 
 - **Neither branch is built on the other.** Cases 3 and 4 count too, once the teammate has changed no file for a minute. Their agent may be done, and then only this one can still fix it. Until then, their agent is told.
 - **The teammate [deleted or moved a file](#a-teammate-deleted-or-moved-the-file-you-are-changing) that this agent changed.** This counts also when neither branch is built on the other, and then once per file. It counts as long as their work can be taken, finished or not, also if the agent was told before.
-- **It deleted a file they are changing.** The note that says so gives the same way out, whether its branch is built on theirs yet or not.
+- **It deleted a file they are changing.** The note that says so gives the same way out, whether its branch is built on theirs yet or not, unless it [leaves the file to the teammate](#you-deleted-or-moved-a-file-he-is-changing).
 - **Several teammates have a version of the same file that does not fit.** The way out is given for one of them, as a rule who changed it last, since the file can be [built on one of them](#building-on-several-teammates). One sentence names the others, at most four and how many more, once and without the command: the agent keeps what their versions use as well, or tells its user which branch has to follow. If the agent deleted the file, the way out is given for all: it can take what each of them changed. Nothing is said of others who deleted a file that the one named deleted too, or added the same test: what is left there is between their branches.
 - **The teammate it is built on added a test** that is not here and uses a declaration changed here. git merges the two, but the test can still fail. The agent is kept once per teammate, and told at most three of those files and three of the files each uses. The way out: run `coop adopt --all`, then run the tests and make both fit.
 
@@ -1098,7 +1098,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that is assigned twice, unless it is gone altogether.
 - In a file with an `import *` or a `__getattr__` of the module: a class above the `import *`, every class when the file writes names by code (`globals()[name] = ...`, `setattr(sys.modules[__name__], ...)`), and a parameter that a function no longer has.
 - A field that a dataclass now requires, in a call that makes one without it.
-- A name or a file that is gone, when its import is in a `try` whose `except` catches `ImportError`.
+- A name or a file that is gone, when its import is in a `try` whose `except` catches `ImportError`, or in a `with` that has `suppress(ImportError)`, `pytest.raises(ImportError)` or `self.assertRaises(ImportError)`.
 
 **Go**
 
@@ -1162,6 +1162,8 @@ co-op never takes a deletion on its own: only `coop adopt` does, when you or you
 #### You deleted or moved a file he is changing
 
 If git carries his change over to where you moved the file, co-op says nothing of it. Otherwise your agent gets a note with the command to run: `coop adopt --all --from bob`. That note too says when git's answer is not known yet. The file stays deleted, and co-op records his version of it as what your branch is built on. So `coop restack` merges the deletion without a conflict once his branch is on `main`. What he changed in the file is yours to make where that code lives now: `coop show <file> --from bob --diff` shows it.
+
+While he is at work, his agent is told to build on yours at the same moment. So yours is told to go on, and gets the command at the end of its turn if the conflict is still there. This holds when he is the only one changing the file and no other file of yours conflicts with his.
 
 **Check that his changes were carried over.** Nothing can tell whether they were, and a clean merge without them would lose his work silently. So both commands say it:
 
@@ -1791,7 +1793,9 @@ docker compose -f deploy/compose.yml exec relay rm /data/copy.db
 
 Stop the relay and put the copy in place of the database, without the `-wal` and `-shm` files that may be next to it. Then start the relay again.
 
-**On a new machine**, [install the relay](#the-relay-once-per-team) there first, without inviting anyone, and give the old one's options again: they are not in the copy. If its address is another one, each person replaces the part before the `#` in their invite. The secrets stay good. Then `uninstall` on the old machine.
+**On a new machine**, `uninstall` the relay on the old one first: that stops it and leaves the database. Make the copy after that. Then [install the relay](#the-relay-once-per-team) on the new machine, without inviting anyone, and give the old one's options again: they are not in the copy. If its address is another one, each person replaces the part before the `#` in their invite. The secrets stay good.
+
+**Do not let both run.** Those who still have the old address would work on there without the others, and co-op cannot tell them: to each side the others look offline. What they write there, such as notes and decisions, is not in the copy. Once the old relay is stopped, they hear that it cannot be reached.
 
 **An old copy brings back the people you removed since**: their secret opens the relay again. So look at what `people` lists before you run the last command, which starts the relay. `remove` them again: that works on a relay that is stopped too.
 

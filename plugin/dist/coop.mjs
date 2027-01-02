@@ -1344,7 +1344,7 @@ var Relay = class {
         if (!this.connected) {
           refused = true;
           const token = this.hello.t === "hello" ? this.hello.token : "";
-          this.problem = message.code === "auth" && !token ? "no invite or team token is set" : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? "for a reason of its own (in the log: git rev-parse --git-path coop/daemon.log says where it is)"}`;
+          this.problem = message.code === "auth" && !token ? "no invite or team token is set for it" : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? "for a reason of its own (in the log: git rev-parse --git-path coop/daemon.log says where it is)"}`;
         }
         this.handlers.log(`relay: refused (${message.code}): ${message.message}`);
       }
@@ -1428,7 +1428,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+87ca0644b0" : "dev";
+var BUILD = true ? "2.0.9+f32595b4ea" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1479,6 +1479,7 @@ function shownAddress(raw) {
   const address = raw.split("#")[0].trim();
   return !raw || /[.:/]/.test(address) && !/[\s\p{C}]/u.test(address) ? address : "(not shown: it does not look like an address)";
 }
+var sameAddress = (a, b) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
 var NOT_IN_OWN_FILE = { server: "server_url", serverUrl: "server_url", teamToken: "team_token", displayName: "display_name", sharePrompt: "share_prompt", sharePlan: "share_plan", shareCode: "share_code" };
 var NOT_IN_REPOSITORY_FILE = { server_url: "server", serverUrl: "server", share_code: "shareCode" };
 var misnamed = (file, names, where) => Object.entries(names).flatMap(([wrong, right]) => file && Object.hasOwn(file, wrong) && !Object.hasOwn(file, right) ? [`"${wrong}" in ${where} does not count: there it is called "${right}"`] : []);
@@ -1495,6 +1496,7 @@ function ownFile(server) {
   return {
     own,
     ignores: (key2) => read(key2) !== void 0 && own(key2) === void 0,
+    named: named2,
     problem: !file ? FILE_NOT_VALID : read("team_token") && !named2 ? INVITE_NOT_WHOLE : null,
     unknown: misnamed(file, NOT_IN_OWN_FILE, "~/.coop/config.json")
   };
@@ -1504,7 +1506,7 @@ async function resolveConfig(repo) {
   const shared2 = file ?? {};
   const named2 = env("COOP_SERVER") ?? option("server_url");
   const given = env("COOP_TOKEN") ?? option("team_token");
-  const { own, ignores, problem, unknown } = ownFile(inviteOf(given)?.address ?? named2);
+  const { own, ignores, named: filed, problem, unknown } = ownFile(inviteOf(given)?.address ?? named2);
   const setting = (key2) => option(key2) ?? own(key2);
   const token = given ?? own("team_token") ?? "";
   const invite = inviteOf(token);
@@ -1516,7 +1518,11 @@ async function resolveConfig(repo) {
   const share = env("COOP_SHARE_CODE") ?? setting("share_code");
   const teamAsks = share === void 0 && shared2.shareCode === true;
   const teamShares = teamAsks && Boolean(personal) && await sharedOnMain(repo.root);
+  const other = named2 ?? own("server_url");
+  const moved = (to) => `. A secret goes only to the relay it is for. If whoever runs the relay says that it is at ${shownAddress(to)} now, put that in place of the old address (in an invite: what is before its #) and start a new session, or ask them for a new invite. If not, take it out of your settings`;
   const notApplied = [
+    invite && !broken && other && !sameAddress(other, invite.address) && `the relay address ${shownAddress(other)} (server_url, or COOP_SERVER): your invite is for ${shownAddress(invite.address)}, and that one is used${moved(other)}`,
+    !given && named2 && filed && ignores("team_token") && `team_token in ~/.coop/config.json: it is for ${shownAddress(filed)}, and ${shownAddress(named2)} (COOP_SERVER, or the plugin's Relay address) is used without it${moved(named2)}`,
     problem === FILE_NOT_VALID && serverProblem !== problem && `${FILE_NOT_VALID}. Until it is fixed, prompts, plans and code are not shared and coop adopt is off, unless the environment or a plugin option says otherwise`,
     !file && serverProblem !== REPOSITORY_FILE_NOT_VALID && REPOSITORY_FILE_NOT_VALID,
     teamAsks && !teamShares && '"shareCode": true in .coop.json counts only once it is on the main branch of the remote, and for who has set the relay in their own settings: your code is not shared',
@@ -4575,6 +4581,9 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   if (report.whole === "deleted-here") {
     const said = `coop: you deleted ${path}, which ${user} is changing`;
     const from = `--from ${shellName(user)}`;
+    if (adopt2 === "theirs") {
+      return `${said}: ${atMerge} You are both at work now, and it is for ${user} to build on your version and move that change to where the code lives now: go on. Only if it still conflicts when the rest of your task is done, run \`coop adopt --all ${from}\` (the file stays deleted) and move it yourself.`;
+    }
     if (adopt2 !== "no") {
       return `${said}: ${atMerge} To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) where that code lives now in your files. Your branch is then merged after theirs: say so in your final answer.`;
     }
@@ -6382,6 +6391,7 @@ async function runDaemon(repo, origin) {
           if (Array.isArray(pair) && typeof pair[0] === "string" && Array.isArray(pair[1])) symbols.set(pair[0], pair[1].filter((name) => typeof name === "string"));
         }
         ownPlan = { title: plan2.title, text: plan2.text, tasks: plan2.tasks, nodes: plan2.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? ""), isSubagent: saved.plan.isSubagent === true };
+        if (typeof saved.plan.goesOnIn === "string") ownPlan.goesOnIn = saved.plan.goesOnIn;
         if (!saved.tasks && !lists.size) lists.set("", new Map(plan2.tasks.map((task, i) => [String(i + 1), task])));
       }
     } catch {
@@ -6465,6 +6475,11 @@ async function runDaemon(repo, origin) {
   let scan = null;
   let scanNext = null;
   let scanTimer = null;
+  const doerOf = (plan2) => plan2.goesOnIn ?? plan2.sessionId;
+  const isDone = (plan2) => {
+    const tasks = [...lists.get(doerOf(plan2))?.values() ?? []];
+    return plan2.begun.size > 0 && tasks.length > 0 && tasks.every((task) => task.status === "completed");
+  };
   const intentLights = (edited2) => {
     if (!ownPlan) return [];
     const { begun, nodes } = ownPlan;
@@ -6473,8 +6488,8 @@ async function runDaemon(repo, origin) {
     for (const node of begins) begun.add(node);
     if (begins.length) remember();
     if (!config?.sharePlan) return [];
-    const author = sessions.get(ownPlan.sessionId);
-    if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
+    const doer = sessions.get(doerOf(ownPlan));
+    if (!doer || Date.now() - doer.lastSeen > INTENT_TTL_MS || isDone(ownPlan)) return [];
     const named3 = ownPlan.symbols;
     const by = ownPlan.isSubagent ? void 0 : planner(ownPlan.sessionId);
     return nodes.filter((node) => !edited2.has(node) && !begun.has(node)).map((node) => ({ nodeId: node, path: node, kind: "intent", areas: [], ...named3.has(node) ? { symbols: named3.get(node) } : {}, touchedAt: at, by }));
@@ -6807,6 +6822,13 @@ ${state2}`;
     publishPlan();
     await Promise.race([rescan(), sleep2(TRIAL_WAIT_MS)]);
   };
+  const goOnWithPlan = (sessionId, prompt, edits) => {
+    if (!sessions.get(sessionId)?.cleared || !ownPlan?.text.trim() || sessions.has(doerOf(ownPlan))) return;
+    const { text: text2, nodes, begun } = ownPlan;
+    if (!withoutSecret(prompt).includes(text2.trim()) && (isDone(ownPlan) || !edits.some((path) => nodes.includes(path) && !begun.has(path)))) return;
+    ownPlan.goesOnIn = sessionId;
+    remember();
+  };
   const setPlanTasks = (sessionId, tasks) => {
     ownPlan = ownPlan ? { ...ownPlan, tasks } : { title: "", text: "", tasks, nodes: [], symbols: /* @__PURE__ */ new Map(), begun: /* @__PURE__ */ new Set(), at: Date.now(), sessionId };
     remember();
@@ -6817,6 +6839,7 @@ ${state2}`;
     noticeIds.add(id);
     notices.push({ id, text: text2, at: Date.now(), hold, ...more2 });
   };
+  const wasTold = (n) => [...sessions.values()].some((s) => [s, ...s.subagents?.values() ?? []].some((one) => one.seen.has(`notice|${n.id}`)));
   const forgetTaken = (peerId, path) => {
     const old = notices.filter((n) => n.id.startsWith(`taken|${peerId}|${path}|`));
     for (const n of old) noticeIds.delete(n.id);
@@ -6926,18 +6949,25 @@ ${state2}`;
     const undone = previous?.branch === peer.branch ? previous.lights.filter((l) => l.kind === "edit" && !theirs.has(l.path)) : [];
     notices = notices.filter((n) => !undone.some((l) => n.id.startsWith(`overlap|${l.path}|${peer.clientId}|`)));
     noteTakenBack(peer, previous);
+    const planText = (paths) => {
+      const shown = paths.slice(0, 6).map(safeName).join(", ") + (paths.length > 6 ? ` and ${paths.length - 6} more` : "");
+      return `coop: ${fromName(peer)} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`;
+    };
+    const onBoard = new Set(peer.lights.map((l) => l.path));
+    for (const n of notices) {
+      if (!n.planned || !n.id.startsWith(`intent|${peer.clientId}|`)) continue;
+      const left = n.planned.filter((path) => onBoard.has(path));
+      if (left.length === n.planned.length) continue;
+      if (!wasTold(n)) for (const id of [n.id, ...n.planned.filter((path) => !onBoard.has(path)).map((path) => `intent|${peer.clientId}|${n.by}|${path}`)]) noticeIds.delete(id);
+      Object.assign(n, { planned: left, text: planText(left) });
+    }
+    notices = notices.filter((n) => n.planned?.length !== 0);
     const by = peer.lights.find((l) => l.kind === "intent")?.by;
     const about = `intent|${peer.clientId}|${by}|`;
     const planned = peer.lights.filter((l) => l.kind === "intent" && mine.has(l.path) && !noticeIds.has(about + l.path)).map((l) => l.path);
     if (planned.length > 0) {
       for (const path of planned) noticeIds.add(about + path);
-      const shown = planned.slice(0, 6).map(safeName).join(", ") + (planned.length > 6 ? ` and ${planned.length - 6} more` : "");
-      addNotice(
-        `${about}${planned.length}|${planned.join(",")}`,
-        `coop: ${fromName(peer)} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
-        false,
-        { by }
-      );
+      addNotice(`${about}${planned.length}|${planned.join(",")}`, planText(planned), false, { by, planned });
     }
     noteBuilder(peer);
     if (peer.online) {
@@ -7310,7 +7340,8 @@ ${state2}`;
   };
   const isTheirs = (n) => {
     const { peer, path } = trialOf(n);
-    return !!n.goOn && !!peer && isCurrent(n) && isAtWork(peer) && !buildsOn(peer).some((on) => on.files.some((file) => file.path === path));
+    if (!n.goOn || !peer || !isCurrent(n) || !isAtWork(peer) || buildsOn(peer).some((on) => on.files.some((file) => file.path === path))) return false;
+    return toldTrial.get(trialKey(n))?.whole !== "deleted-here" || ![...toldTrial].some(([key3, { whole }]) => key3.startsWith(`${peer.clientId}|`) && whole !== "deleted-here");
   };
   const unheardBy = (s) => {
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !(n.at < s.began && endedKey(n)));
@@ -7336,7 +7367,7 @@ ${state2}`;
       const key3 = trialKey(n);
       if (isCurrent(n)) return true;
       if (key3 === null || !toldTrial.has(key3)) return false;
-      if ([...sessions.values()].some((s2) => [s2, ...s2.subagents?.values() ?? []].some((one2) => one2.seen.has(`notice|${n.id}`)))) return true;
+      if (wasTold(n)) return true;
       toldTrial.delete(key3);
       triedAt.delete(key3);
       return false;
@@ -7370,10 +7401,10 @@ ${state2}`;
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
     const lines = [...new Set(fresh.filter((n) => !counted.has(n) && !older.has(n)).map((n) => {
       const { text: text2, again } = n;
-      if (!again) return text2;
       const goOn = !ending && isTheirs(n) ? n.goOn : void 0;
       if (goOn) (s.left ??= /* @__PURE__ */ new Set()).add(trialKey(n));
       else s.left?.delete(trialKey(n) ?? "");
+      if (!again) return goOn ?? text2;
       if (goOn && notices.some((other) => other.again && trialOf(other).path === trialOf(n).path && isCurrent(other) && !isTheirs(other))) return again.text;
       const state2 = goOn ? "left" : again.state;
       if (s.toldLast?.get(again.topic) === state2) return again.text;
@@ -7544,6 +7575,8 @@ ${state2}`;
     await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
     const added = [...forecasts].flatMap(([id, { before, after }]) => after > before ? peers.get(id) ?? [] : []);
     const first = await Promise.race([fetchFirst(path, added), deadline.then(() => void 0)]);
+    const disk = added.length && !first ? readOwn(path) : { text: null };
+    const newer = "error" in disk ? void 0 : await Promise.race([mainFirst(path, afterEdit(tool, call, disk.text), added), deadline.then(() => void 0)]);
     return () => {
       s.unheard?.delete(path);
       const hits = hitsOf(path, now, s);
@@ -7557,7 +7590,8 @@ ${state2}`;
           const said = !forecast.unsure || decision.deny.includes("This edit conflicts at merge time");
           if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? forecast.count ?? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
         }
-        return { path, deny: [first, decision.deny].filter(Boolean).join("\n"), notes: [], overlapWith: [] };
+        const mains = newer?.sure && hits.every(({ peer }) => forecasts.has(peer.clientId));
+        return { path, deny: mains ? newer.text : [first ?? (newer?.sure ? void 0 : newer?.text), decision.deny].filter(Boolean).join("\n"), notes: [], overlapWith: [] };
       }
       return {
         path,
@@ -7604,9 +7638,11 @@ ${state2}`;
       case "SessionStart":
         if (input.source === "resume") s.began = 0;
         s.seen.delete("trial-rule");
+        if (input.source === "clear") s.cleared = true;
         return null;
       case "UserPromptSubmit": {
         if (typeof input.prompt === "string" && !isSystemPrompt(input.prompt)) {
+          goOnWithPlan(sessionId, input.prompt, []);
           s.prompt = withoutSecret(input.prompt).replace(/\s+/g, " ").trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           if (!input.prompt.trimStart().startsWith("coop:")) {
@@ -7690,6 +7726,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           return decision.deny ? deny(decision.deny) : null;
         }
         if (edits.length) {
+          goOnWithPlan(sessionId, "", edits.map((edit) => edit.path));
           const until = Date.now() + TRIAL_WAIT_MS;
           await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
           if (relay?.connected) await readFirst(edits.map((edit) => edit.path), until);
@@ -8226,6 +8263,23 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (base && sharedSnapshot(path, peer) === void 0 && !await commonBase(repo.root, ownFork, base)) return `coop: first run \`${await fetchStart(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
     }
   };
+  const mainFirst = async (path, next, those) => {
+    if (!those.length || next == null || ownCommits.last.has(path) || stack.adopted(own.branch).length) return;
+    const trunk = ownMain ?? "main";
+    const fork = await commonBase(repo.root, "HEAD", trunk);
+    for (const peer of those) {
+      const reply2 = theirVersions.get(`${peer.clientId}|${path}`)?.reply;
+      if (!fork || !reply2?.base || typeof reply2.text !== "string" || sharedSnapshot(path, peer) !== void 0) return;
+      const met = await commonBase(repo.root, fork, reply2.base);
+      if (!met) return { text: `coop: first run \`${await fetchMain(repo.root)}\`, then \`${mergeMain()}\` (commit first if git asks for it), and make this edit on what that gives: a teammate's branch starts from a commit of main that this clone does not have, and the lines it collides with may be main's.` };
+      if (met !== fork || reply2.base === fork || await commonBase(repo.root, reply2.base, trunk) !== reply2.base) return;
+      const [was, now, driver] = await Promise.all([checkedOutAt(repo.root, fork, path), checkedOutAt(repo.root, reply2.base, path), mergeAttribute(repo.root, path)]);
+      if (was === null || now === null) return;
+      const [mains, theirs] = await Promise.all([now, reply2.text].map(async (text2) => (await trialMerge(next, was, text2, driver)).conflicts.map((one) => one.theirs.join("\n"))));
+      if (!theirs.length || !theirs.every((lines) => mains.includes(lines))) return;
+    }
+    return { sure: true, text: `coop: stop before editing ${safeName(path)}. This edit, as written, would not merge with main: main has changed the same lines since this branch left it. Run \`${mergeMain()}\` first (commit first if git asks for it), then make the edit on what that gives. If it is still needed as it is, retry it: it will go through, and the conflict stays for merge time.` };
+  };
   const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {
     await lookForGiven(path);
     const snapshot = sharedSnapshot(path, peer);
@@ -8511,11 +8565,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const how = { between, main: main2, ends: trial.ends, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit").map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
       const note = count2 === 0 && last && endsUntold(key3) ? void 0 : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
-      const goOn = onTop && !report.whole && clientId > peer.clientId && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: "theirs" }) : void 0;
+      const goesOn = report.whole ? report.whole === "deleted-here" && sharingOn(path).length === 1 : clientId > peer.clientId;
+      const goOn = onTop && goesOn && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: "theirs" }) : void 0;
       if (count2 === 0) toldTrial.delete(key3);
       else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2, places: places2, whole: report.whole, names });
       if (trial.at !== null) {
-        for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, "");
+        for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) {
+          for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, "");
+          if (n.goOn) n.goOn = n.goOn.replace(UNLESS_CARRIED, "");
+        }
       }
       if (note) {
         const prefix = `trial|${key3}|`;
@@ -9825,7 +9883,8 @@ ${toLf(theirs.text)}
       return {
         clientId: from,
         user: files[0]?.user ?? "",
-        branch: left ? [...files].sort((a, b) => b.at - a.at)[0]?.branch ?? "" : peer?.branch ?? "",
+        // Who has left the board, as after twelve hours offline, is known by what was taken.
+        branch: left || !peer ? [...files].sort((a, b) => b.at - a.at)[0]?.branch ?? "" : peer.branch,
         ...left ? { left: peer?.branch } : {},
         online: peer?.online ?? false,
         files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, branch: item.branch, added: item.added, changed: changed.has(item.path) })),

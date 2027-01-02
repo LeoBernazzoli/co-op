@@ -1342,6 +1342,12 @@ export function noteTrial(
   if (report.whole === 'deleted-here') {
     const said = `coop: you deleted ${path}, which ${user} is changing`;
     const from = `--from ${shellName(user)}`;
+    if (adopt === 'theirs') {
+      return (
+        `${said}: ${atMerge} You are both at work now, and it is for ${user} to build on your version and move that change to where the code lives now: go on. ` +
+        `Only if it still conflicts when the rest of your task is done, run \`coop adopt --all ${from}\` (the file stays deleted) and move it yourself.`
+      );
+    }
     if (adopt !== 'no') {
       return (
         `${said}: ${atMerge} To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) ` +
