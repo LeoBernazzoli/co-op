@@ -138,6 +138,7 @@ import {
   notePushed,
   noteRead,
   noteTeam,
+  aloneOf,
   noteTrial,
   noteUntried,
   fromName,
@@ -3740,7 +3741,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Taken back while this was tried: `noteTakenBack` has ended what was told by then, and what only a stop said is ended below.
       const undone = !peers.get(peer.clientId)?.lights.some((l) => l.kind === 'edit' && l.path === path);
       if (undone && !stopped) return void triedAt.delete(key);
-      const how = { between, main, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit').map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
+      const how = { between, main, only: aloneOf(peer, path), movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit').map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
       const note = count === 0 && last && endsUntold(key) ? undefined : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? 'first' : 'no' });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: 'again' }) : note;
       // Both hear of it, and one goes on: the one that `answerCode` lets the other build on when both take at once.

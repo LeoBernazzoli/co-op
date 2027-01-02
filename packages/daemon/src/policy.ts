@@ -284,8 +284,10 @@ export function codeLines(lines: readonly string[], max = MAX_CODE_LINES): strin
   return shown.join('\n');
 }
 
-/** The command that builds this branch on everything a teammate changed. */
-const adoptAll = (user: string): string => `coop adopt --all --from ${shellName(user)}`;
+/** The command that builds this branch on everything a teammate changed, or on one file of theirs (`only`). */
+const adoptAll = (user: string, only?: string): string => `coop adopt ${only === undefined ? '--all' : shellPath(only)} --from ${shellName(user)}`;
+/** The file to name in that command, when they changed more than it takes at once: with `--all` it is refused. */
+export const aloneOf = (peer: Presence, path: string): string | undefined => (peer.lights.filter((light) => light.kind === 'edit').length > LIMITS.maxAdopted ? path : undefined);
 
 /** What that command does: never more than this, since it leaves out what conflicts with main and what needs it (#371). */
 const PUTS_FILES = 'puts the files they changed in your working tree, but for those it names as not taken';
@@ -297,16 +299,16 @@ const PUTS_FILES = 'puts the files they changed in your working tree, but for th
  * does not: agents that were only told "your branch then contains their work"
  * left the conflict for a person instead.
  */
-export const buildOnTop = (user: string): string =>
+export const buildOnTop = (user: string, only?: string): string =>
   `Both of you rewrite the same lines here, so no placement of this edit merges, and retrying it leaves a conflict that a person resolves by hand. Build on their version instead, now, before you write more of this file:\n` +
-  `    ${adoptAll(user)}\n` +
-  `It ${PUTS_FILES}, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines, without undoing theirs. ` +
+  `    ${adoptAll(user, only)}\n` +
+  `It ${only === undefined ? PUTS_FILES : 'puts that file as they have it, and the files of theirs it imports, in your working tree'}, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines, without undoing theirs. ` +
   `You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. ` +
   `Your user still reviews your change alone: \`coop diff\` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with \`coop restack\`.`;
 
 /** The same, in one line: for a collision that a placement may still solve, and for the second time. */
-export const buildOnTopHint = (user: string): string =>
-  `If no placement can merge (they rewrote, re-indented or took out the lines yours goes into), build on their version: ${adoptAll(user)}, then make the edit inside their lines; \`coop diff\` still shows your change alone.`;
+export const buildOnTopHint = (user: string, only?: string): string =>
+  `If no placement can merge (they rewrote, re-indented or took out the lines yours goes into), build on their version: ${adoptAll(user, only)}, then make the edit inside their lines; \`coop diff\` still shows your change alone.`;
 
 /**
  * The way out when a teammate deleted or moved the file an agent changes: take
@@ -485,7 +487,7 @@ export function gateEdit(
       return {
         deny:
           head +
-          (again ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) +
+          (again ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer), aloneOf(onTop.peer, path))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer), aloneOf(onTop.peer, path))) +
           undoFirst(onTop) +
           ONLY_IF_NOT +
           also(measured),
@@ -504,7 +506,7 @@ export function gateEdit(
           ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.`
           : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) +
         (see.length ? ` Their version: ${see.join(' ; ')}` : '') +
-        (hint ? `\n${buildOnTopHint(fromName(hint.peer))}${undoFirst(hint)}` : '') +
+        (hint ? `\n${buildOnTopHint(fromName(hint.peer), aloneOf(hint.peer, path))}${undoFirst(hint)}` : '') +
         `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.` +
         also(measured),
       overlapWith: [],
@@ -1314,9 +1316,10 @@ export function noteTrial(
    * `after`: their branch is built on this one, so a file deleted on either side is theirs to settle.
    * `manifests`, for a lock file: what they changed of the files it is written from.
    * `once`: what has to be done before git merges it as cleanly.
+   * `only`: as for `adoptAll`.
    * `between`: whose version this file is built on, when the conflict is between that one and theirs; with `main`, main's.
    */
-  { movedTo = null, adopt = 'no', after = false, manifests = [], once, between, main = false }: { once?: string; between?: string; main?: boolean; movedTo?: string | null; adopt?: 'no' | 'first' | 'again' | 'theirs'; after?: boolean; manifests?: string[] } = {},
+  { movedTo = null, adopt = 'no', after = false, manifests = [], once, between, main = false, only }: { only?: string | undefined; once?: string; between?: string; main?: boolean; movedTo?: string | null; adopt?: 'no' | 'first' | 'again' | 'theirs'; after?: boolean; manifests?: string[] } = {},
 ): string | undefined {
   const count = trialCount(report);
   const { path } = report;
@@ -1368,7 +1371,7 @@ export function noteTrial(
     (adopt === 'first' || adopt === 'theirs'
       ? `\nIf no placement can merge (they rewrote or re-indented the lines yours goes into), ` +
         (adopt === 'first' ? 'build on their version' : `one of you builds on the other's version. You are both at work now, and that is for ${user} to do: leave your change as it is and go on. Only if it still conflicts when the rest of your task is done, do it yourself`) +
-        `: undo your change to those lines, run \`${adoptAll(user)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.`
+        `: undo your change to those lines, run \`${adoptAll(user, only)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.`
       : '')
   );
 }

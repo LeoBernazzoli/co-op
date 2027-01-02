@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import WebSocketClient from 'ws';
-import { describeNotes, gateEdit, gatePlan, hitsOn, newSessionState, noteRead } from '../packages/daemon/src/policy.ts';
+import { buildOnTop, describeNotes, gateEdit, gatePlan, hitsOn, newSessionState, noteRead } from '../packages/daemon/src/policy.ts';
 import { Relay } from '../packages/daemon/src/relay.ts';
 import { startServer } from '../packages/server/src/server.ts';
 import { LIMITS, PROTOCOL_VERSION } from '../packages/protocol/src/index.ts';
@@ -122,6 +122,19 @@ test('a command about more files than fit says so, and merge-check tries them al
   const changed = (paths) => Object.fromEntries(paths.map((path) => [path, files[path].replace('four()', 'theirs()')]));
   await teammate('bob', changed(names));
   await teammate('carol', changed(many));
+
+  // `--all` would be refused: the stop, and the note after the edit, name the file.
+  const [before, last] = many.slice(-2);
+  const edit = (file) => ({ tool: 'Edit', file, toolInput: { old_string: 'four()', new_string: 'mine()' } });
+  const stop = (await alice.hook('PreToolUse', edit(last))).json.hookSpecificOutput.permissionDecisionReason;
+  assert.match(stop, /build on their version: coop adopt f200\.ts --from carol, then make the edit/);
+  writeFileSync(join(alice.clone, before), files[before].replace('four()', 'mine()'));
+  let note = '';
+  await waitFor(async () => (note += (await alice.hook('PostToolUse', edit(before))).json?.hookSpecificOutput?.additionalContext ?? '').includes('coop adopt'), { what: 'the note' }).catch((error) => assert.fail(`${error.message}: ${note}`));
+  assert.match(note, /run `coop adopt f199\.ts --from carol`/);
+  assert.doesNotMatch(stop + note, /adopt --all/);
+  assert.match(buildOnTop('carol', last), /\n {4}coop adopt f200\.ts --from carol\nIt puts that file as they have it, and the files of theirs it imports, in your working tree, merged with your changes/);
+  writeFileSync(join(alice.clone, before), files[before]);
 
   const all = await alice.coop('adopt', '--all', '--from', 'carol');
   assert.equal(all.code, 1);
