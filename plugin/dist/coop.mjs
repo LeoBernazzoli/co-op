@@ -491,8 +491,8 @@ function statOf(path) {
   }
 }
 var isFile = (root) => (path) => !statOf(join2(root, path))?.isDirectory();
-async function treeStatus(root) {
-  const out = await lookAt(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
+async function treeStatus(root, calm = false) {
+  const out = await lookAt(root, [...calm && process.platform === "darwin" ? ["-c", "core.preloadIndex=false"] : [], "-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
   const untracked = [];
   const tracked = [];
   let head = null;
@@ -1638,7 +1638,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+0cf8591538" : "dev";
+var BUILD = true ? "2.0.9+60fb59d90b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4875,6 +4875,18 @@ function noteTeam(session, peers, isBoth = () => false, clashes = /* @__PURE__ *
 ${lines.join("\n")}
 coop tells you by itself when your work touches theirs, so no \`coop who\` is needed now.`;
 }
+function noteStanding(sides, builtOn) {
+  const files = (paths) => paths.slice(0, MAX_TEAM_FILES).map(safeName).join(", ") + (paths.length > MAX_TEAM_FILES ? ` and ${paths.length - MAX_TEAM_FILES} more` : "");
+  const lines = sides.flatMap(({ user, clash, blind }) => [
+    ...clash.length ? [`- not merging with ${user}'s unmerged version: ${files(clash)} (coop merge-check --from ${shellName(user)})`] : [],
+    ...blind.length ? [`- changed by ${user} too, where you were stopped once and went on: ${files(blind)}`] : []
+  ]);
+  if (lines.length > MAX_TEAM_SHOWN) lines.splice(MAX_TEAM_SHOWN, lines.length, "- and more with others: coop who");
+  if (builtOn.length) lines.push(`- this branch is built on unmerged work of ${builtOn.join(" and ")}, which is merged first (coop stack)`);
+  return lines.length ? `coop: from before the compaction, this still stands:
+${lines.join("\n")}
+What is still so when you finish goes in your final answer.` : void 0;
+}
 var MAX_NOTES_SHOWN = 5;
 function describeNotes(notes, now, max = MAX_NOTES_SHOWN) {
   const shown = [...notes].sort((a, b) => Number(a.to === "@all") - Number(b.to === "@all") || b.at - a.at).slice(0, max).sort((a, b) => a.at - b.at);
@@ -6885,9 +6897,9 @@ async function runDaemon(repo, origin) {
     const by = ownPlan.isSubagent ? void 0 : planner(ownPlan.sessionId);
     return nodes.filter((node) => !edited2.has(node) && !begun.has(node)).map((node) => ({ nodeId: node, path: node, kind: "intent", areas: [], ...named3.has(node) ? { symbols: named3.get(node) } : {}, touchedAt: at, by }));
   };
-  const rescan = () => {
+  const rescan = (calm = false) => {
     if (!scan) {
-      scan = scanOnce().finally(() => {
+      scan = scanOnce(calm).finally(() => {
         scan = null;
       });
       return scan;
@@ -7013,15 +7025,15 @@ async function runDaemon(repo, origin) {
     }
     shutdown(true);
   };
-  const scanOnce = async (again = 3) => {
+  const scanOnce = async (calm, again = 3) => {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
       const index = indexStamp(repo.gitDir);
       const look2 = lookAtHead();
       const between = () => gitWrites() || headStamp() !== look2.on;
-      const later = () => again > 0 ? sleep2(100).then(() => scanOnce(again - 1)) : lookSoon();
-      const asked2 = treeStatus(repo.root);
+      const later = () => again > 0 ? sleep2(100).then(() => scanOnce(calm, again - 1)) : lookSoon();
+      const asked2 = treeStatus(repo.root, calm);
       const refs = branchRefs(repo.root);
       const [{ branch, rebasing, head: at, untracked: listed2, state: state2 }, trunk] = await Promise.all([asked2, trunkOf(repo.root, asked2.then((status3) => status3.head), refs)]);
       const fork = trunk?.base ?? null;
@@ -7679,11 +7691,12 @@ ${state2}`;
     return hits;
   };
   const decisionsReport = async (query) => {
-    const report = { ...link(), now: serverNow(), node: null, decisions: [] };
+    const report = { ...link(), now: serverNow(), node: null, decisions: [], more: 0 };
     head = await headCommit(repo.root);
     let chosen = [...decisions.values()];
     if (query.trim()) {
-      const { node, error } = await resolveNode(query);
+      const { node: here, error } = await resolveNode(query);
+      const node = here ?? chosen.flatMap((d) => [d.node, splitNodeId(d.node).path]).find((known) => known === query.trim());
       if (!node) return { ...report, error };
       report.node = node;
       const { path, symbol } = splitNodeId(node);
@@ -7692,8 +7705,9 @@ ${state2}`;
         return at.path === path && (!symbol || !at.symbol || symbolsOverlap(symbol, at.symbol));
       });
     }
-    chosen.sort((a, b) => a.node.localeCompare(b.node) || b.at - a.at);
-    for (const decision of chosen.slice(0, 200)) report.decisions.push(await listed(decision));
+    chosen.sort((a, b) => b.at - a.at);
+    for (const decision of chosen.splice(0, 200)) report.decisions.push(await listed(decision));
+    report.more = chosen.length;
     return report;
   };
   const sendNote = (to, text2, about) => {
@@ -7886,6 +7900,15 @@ ${state2}`;
     if (note || last) s.seen.add("team");
     return note;
   };
+  const stillStands = (s) => {
+    const later = /* @__PURE__ */ new Set([...unheardBy(s).map(trialKey), ...s.left ?? []]);
+    const sides = [...peers.values()].map((peer) => ({
+      user: fromName(peer),
+      clash: [...toldTrial].flatMap(([key3, { ours }]) => key3.startsWith(`${peer.clientId}|`) && ours !== 0 && !later.has(key3) && isCurrent({ id: `trial|${key3}|`, text: "", at: 0, hold: true }) ? key3.slice(peer.clientId.length + 1) : []),
+      blind: peer.code ? [] : peer.lights.flatMap(({ kind, path }) => kind === "edit" && s.seen.has(`gate|${path}|${peer.clientId}`) && !s.pendingAck.has(`${path}|${peer.clientId}`) && own2.lights.some((light) => light.kind === "edit" && light.path === path) ? path : [])
+    }));
+    return noteStanding(sides, [...new Set(stack.adopted(own2.branch).map((item) => fromName(peers.get(item.from) ?? item)))]);
+  };
   const relayProblem = () => {
     if (!config?.server || relay?.connected) return null;
     if (config.serverProblem) return config.serverProblem;
@@ -8064,10 +8087,13 @@ ${state2}`;
     }
     switch (input.hook_event_name) {
       case "SessionStart":
-        if (input.source === "resume") s.began = 0;
+        if (input.source === "resume" || input.source === "fork") s.began = 0;
         s.seen.delete("trial-rule");
         if (input.source === "clear") s.cleared = true;
-        return null;
+        if (input.source !== "compact") return null;
+        await scanBeforeNews(s, relay?.connected);
+        await isThere();
+        return context("SessionStart", [stillStands(s)]);
       case "UserPromptSubmit": {
         if (typeof input.prompt === "string" && !isSystemPrompt(input.prompt)) {
           goOnWithPlan(sessionId, input.prompt, []);
@@ -8703,8 +8729,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const bringing = async (base) => {
     if (!metAt.has(base)) metAt.set(base, Date.now());
     const command = await fetchStart(repo.root);
-    const fetched = statSync5(join10(repo.gitDir, "FETCH_HEAD"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    return fetched > metAt.get(base) && !command.includes("--unshallow") ? void 0 : command;
+    const last = join10(repo.gitDir, "FETCH_HEAD");
+    const fetched = (statSync5(last, { throwIfNoEntry: false })?.mtimeMs ?? 0) > metAt.get(base) && (!ownMain || readFileSync8(last, "utf8").includes(`branch '${mainName}' of `));
+    return fetched && !command.includes("--unshallow") ? void 0 : command;
   };
   const fetchFirst = async (path, those) => {
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own2.branch).some((one) => one.path === path))) return;
@@ -8899,7 +8926,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const tryInTurn = byTurns();
   const tryNow = async (path, mine, theirs, peer, start, deadline) => {
     const [sides, driver, elsewhere] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path), isElsewhere(theirs.base)]);
-    if (elsewhere) notToBuildOn.add(peer.clientId);
+    const lost = !!theirs.base && !!ownFork && !await commonBase(repo.root, ownFork, theirs.base) && !await bringing(theirs.base);
+    if (elsewhere || lost) notToBuildOn.add(peer.clientId);
     else notToBuildOn.delete(peer.clientId);
     let trial = await trialMerge(mine, sides.base, sides.theirs, driver);
     const old = conflictCount(trial) ? await replaced(path, peer) : void 0;
@@ -10761,7 +10789,7 @@ ${toLf(theirs.text)}
   if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? "no origin remote and no commits: cannot join a room yet" : "no relay configured: running local only");
   void rescan();
   setInterval(() => {
-    void rescan();
+    void rescan(true);
     void joinBoard();
   }, RESCAN_MS);
   setInterval(() => {
@@ -11715,7 +11743,7 @@ async function listDecisions(args) {
   if (query.trim() && !await decisionGraphReady(daemon, query)) {
     if (!json) throw new Error(GRAPH_NOT_READY);
     const { server, connected, key: key2, relayProblem, now } = await request(daemon, "GET", "/board", void 0, 1e3);
-    console.log(JSON.stringify({ server, connected, key: key2, relayProblem, now, node: null, decisions: [], error: GRAPH_NOT_READY }));
+    console.log(JSON.stringify({ server, connected, key: key2, relayProblem, now, node: null, decisions: [], more: 0, error: GRAPH_NOT_READY }));
     process.exitCode = 1;
     return;
   }
@@ -11733,10 +11761,13 @@ async function listDecisions(args) {
   }
   const lines = [];
   let node = "";
-  for (const decision of r.decisions) {
+  const shown = r.decisions.slice(0, r.node ? void 0 : MAX_FILES_SHOWN);
+  const more2 = r.decisions.length - shown.length + r.more;
+  for (const decision of shown.sort((a, b) => a.node.localeCompare(b.node) || b.at - a.at)) {
     if (decision.node !== node) lines.push(safeName(node = decision.node));
     lines.push(`  ${decisionLine(decision, r.now)}`);
   }
+  if (more2) lines.push(`... and ${more2} older. All about one file or declaration: coop decisions <file|file#Symbol>`);
   console.log(lines.join("\n"));
 }
 async function view(args) {
