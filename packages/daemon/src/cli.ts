@@ -36,7 +36,7 @@ import {
 import { fetchMain, forkNote, gitUserName, knownFiles, repoKey } from './git.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, branchName, buildsOn, codeLines, fromName, isLockFile, nameList, personName, quoted, restackLanded, safeName, saidSplit, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
-import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal } from './relay.ts';
+import { BAD_ADDRESS, INVITE_NOT_WHOLE, isFinal, NO_ANSWER } from './relay.ts';
 import type { RestackResult } from './restack.ts';
 import { asGit, findRepo, logPath, makeStateDir, realPath, repoRelative, stoppedPath, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate, type ToolCall } from './translate.ts';
@@ -561,6 +561,9 @@ async function plan(args: string[]): Promise<void> {
   );
 }
 
+/** Of a note or a decision: what did not happen and why, or only that nobody knows. */
+const failed = (what: string, error = 'unknown error'): Error => new Error(error === NO_ANSWER ? error : `${what}: ${error}`);
+
 async function msg(args: string[]): Promise<void> {
   const [action, ...rest] = args;
   if (action === 'inbox') {
@@ -585,8 +588,8 @@ async function msg(args: string[]): Promise<void> {
     const about = parseArgs(option, ['--about']).flags.get('--about') ?? '';
     const [to, ...text] = rest;
     if (!to || text.length === 0) throw new Error('usage: coop msg send <user|"@all"> <text> [--about <file>]');
-    const result = await request<SendResult>(await daemonHere(), 'POST', '/note', { to, text: text.join(' '), about: await nodeHere(about) }, 8_000);
-    if (!result.ok) throw new Error(`note not sent: ${result.error ?? 'unknown error'}`);
+    const result = await request<SendResult>(await daemonHere(), 'POST', '/note', { to, text: text.join(' '), about: await nodeHere(about) }, 15_000);
+    if (!result.ok) throw failed('note not sent', result.error);
     console.log(
       result.online > 0
         ? `coop: delivered to ${result.online} online checkout(s)${result.of ? ` of ${result.of}` : ''}. Their agent sees it at its next step, or when their next session starts if this one is over; do not wait for an answer.`
@@ -638,7 +641,7 @@ async function decide(args: string[]): Promise<void> {
   const query = await nodeHere(node);
   if (!(await decisionGraphReady(daemon, query))) throw new Error(`decision not recorded: ${GRAPH_NOT_READY}`);
   const result = await request<DecideResult>(daemon, 'POST', '/decide', { node: query, text: words.join(' ') }, 15_000);
-  if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? 'unknown error'}`);
+  if (!result.ok) throw failed('decision not recorded', result.error);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
 }
 
@@ -653,7 +656,7 @@ async function listDecisions(args: string[]): Promise<void> {
       if (!result.ok) process.exitCode = 1;
       return;
     }
-    if (!result.ok) throw new Error(`not withdrawn: ${result.error ?? 'unknown error'}`);
+    if (!result.ok) throw failed('not withdrawn', result.error);
     console.log(`coop: withdrawn the decision about ${result.node ?? 'that code'}.`);
     return;
   }
