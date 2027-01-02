@@ -1765,15 +1765,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const noteBuilder = (peer: Presence): void => {
     const mine = buildsOn(peer).find((on) => on.clientId === clientId);
     if (!mine || !own.branch) return;
+    const had = new Set(stack.builders(own.branch).flatMap((item) => (item.to === peer.clientId && item.branch === peer.branch ? item.path : [])));
     let news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
     // Confirmed in an earlier run of the daemon does not mean that an agent heard it: the first time in this run, all of it is said.
     const told = `builder|${peer.clientId}`;
     if (!noticeIds.has(told)) news = stack.builders(own.branch).filter((item) => item.to === peer.clientId && mine.files.some((file) => file.path === item.path)).map((item) => item.path);
+    const user = fromName(peer);
+    const order = stack.adopted(own.branch).length ? `merged before ${user}'s, and after the one it is built on` : `merged before ${user}'s`;
+    // That they took a newer version of a file is no news while what was said of it still stands.
+    if (notices.some((n) => n.again?.topic === told && n.again.state === order && isCurrent(n))) news = news.filter((path) => !had.has(path));
     if (news.length === 0) return;
     noticeIds.add(told);
-    const user = fromName(peer);
     const shown = news.slice(0, 4).map(safeName).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
-    const order = stack.adopted(own.branch).length ? `merged before ${user}'s, and after the one it is built on` : `merged before ${user}'s`;
     addNotice(
       `builder|${peer.clientId}|${news.join(',')}`,
       `coop: ${user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
@@ -1781,7 +1784,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         `Your branch is ${order} (then they run coop restack); say so in your final answer. ` +
         `That is about ${user} only: a stop about another teammate's work still counts, and you can still build on another teammate.`,
       false,
-      { again: { topic: `builder|${peer.clientId}`, state: order, text: `coop: ${user} now builds on your unmerged version of ${shown} too.` } },
+      { again: { topic: told, state: order, text: `coop: ${user} now builds on your unmerged version of ${shown} too.` } },
     );
   };
 

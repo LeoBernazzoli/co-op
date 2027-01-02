@@ -165,6 +165,33 @@ test('the one whose work is taken file after file is told in full once, and agai
   assert.match(await give('src/d.ts'), /unmerged version of src\/d\.ts: their branch contains.*merged before alice's, and after the one it is built on/);
 });
 
+test('whose work is taken again hears only of files that were not taken before, until the order of the merge changes (#1052)', async (t) => {
+  const { alice, bob, carol, sees } = await team(t, Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name) => [`src/${name}.ts`, CART])), ['alice', 'bob', 'carol']);
+  await bob.said();
+  let version = 0;
+  const give = async (...names) => {
+    const paths = names.map((name) => `src/${name}.ts`);
+    await bob.put(Object.fromEntries(paths.map((path) => [path, CART.replace('sum = 0', `sum = ${++version}`)])));
+    for (const path of paths) await sees(alice, path);
+    await alice.adopt(...paths, '--from', 'bob');
+  };
+  const builds = (told) => told.match(/alice now builds on your unmerged version of .*?(?= too\.|: their)/g)?.map((line) => line.replace(/.* version of /, ''));
+  await give('a', 'b', 'c');
+  let all = await bob.heard(/now builds on/);
+  await give('a', 'b');
+  await give('b');
+  await give('c', 'd');
+  all += await bob.heard(/src\/d\.ts/);
+  assert.deepEqual(builds(all), ['src/a.ts, src/b.ts, src/c.ts', 'src/d.ts']);
+  assert.deepEqual(builds(await bob.said('PostToolUse', { session: 'later', tool: 'Bash' })), ['src/a.ts, src/b.ts, src/c.ts', 'src/d.ts'], 'and so does a later session');
+
+  await carol.put({ 'src/e.ts': CART.replace('sum = 0', 'sum = 3') });
+  await sees(bob, 'src/e.ts', true, carol);
+  await bob.adopt('src/e.ts', '--from', 'carol');
+  await give('a');
+  assert.match(await bob.heard(/now builds on/), /unmerged version of src\/a\.ts: their branch contains.*merged before alice's, and after the one it is built on/);
+});
+
 test('who builds on this branch is told after a restart of the daemon, and no more once they do not', async (t) => {
   const { alice, bob, sees } = await team(t, Object.fromEntries(['a', 'b'].map((name) => [`src/${name}.ts`, CART])));
   await bob.put({ 'src/a.ts': CART.replace('sum = 0', 'sum = 1'), 'src/b.ts': CART.replace('sum = 0', 'sum = 1') });
