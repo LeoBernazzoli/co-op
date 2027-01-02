@@ -110,6 +110,7 @@ import {
   buildsOn,
   describeNotes,
   gateEdit,
+  gateWrote,
   gatePlan,
   followable,
   followableImports,
@@ -2169,9 +2170,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
   };
 
-  /** The files with changes of teammates to try that were written or deleted here since `at`. Asked after every command, and most only read: the disk is asked, and not git. */
+  /** The files with changes of teammates that were written or deleted here since `at`. Asked after every command, and most only read: the disk is asked, and not git. */
   const changedSince = (at: number): string[] =>
-    [...new Set([...peers.values()].flatMap((peer) => (peer.online && peer.code ? peer.lights.flatMap((light) => (light.kind === 'edit' ? light.path : [])) : [])))].filter((path) => onDiskSince(path) >= at);
+    [...new Set([...peers.values()].flatMap((peer) => (peer.online ? peer.lights.flatMap((light) => (light.kind === 'edit' ? light.path : [])) : [])))].filter((path) => onDiskSince(path) >= at);
 
   /** Looks at the working tree again when there is word of a conflict or of a file taken to tell: a switch of branch, a reset or the command that just ran can have ended it. `always`: also when there is none, for what comes next. `wrote`: files that the command may have changed, which the look tells. */
   const scanBeforeNews = async (s: LocalSession, always = false, wrote: string[] = []): Promise<void> => {
@@ -2694,9 +2695,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           }
         }
         let wrote: string[] = [];
+        const last = s.calledAt;
         if (!NO_WRITE_TOOLS.has(tool)) {
           scheduleRescan();
-          const last = s.calledAt;
           s.calledAt = Date.now();
           if (relay?.connected) wrote = changedSince(last).filter((path) => !edits.some((edit) => edit.path === path));
         }
@@ -2714,9 +2715,24 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         ]);
         const waiting = ((await beside) ?? []).flat();
         const missed = (await unsaid) ?? [];
+        // A rebase dates commits anew, and changes nothing in them. shortcut: an edit made in the same command as one is not told, compare the contents if that is met.
+        const rebased = own.lights.some(({ commit, path }) => commit && wrote.includes(path)) && /^(rebase|pull)\b.*\(finish\): /.test((await headMark(repo.root)).split('\t')[2] ?? '');
         await isThere();
         for (const [key] of waiting) s.seen.add(key);
-        const news = context('PostToolUse', [input.visiting ? undefined : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting.map(([, note]) => note), ...missed.flatMap((tell) => tell()), planNote?.()]);
+        // No trial here tells of a teammate who shares no code, and none there of this checkout when it shares none.
+        // shortcut: what a scan slower than the wait above finds is not told; keep `wrote` for the next call if that is missed.
+        const blind: string[] = [];
+        // A switch of branch writes files of work committed long ago: that is no change made now. git dates a commit in whole seconds.
+        for (const { path, symbols } of own.lights.filter((light) => light.kind === 'edit' && wrote.includes(light.path) && (!light.commit || (!rebased && lastChange(light) > last + clockOffset - 1000)))) {
+          // What is over the limit stays untold on both sides: the next change to it says it.
+          if (blind.length >= MAX_FILES_TOLD) break;
+          const hits = hitsOf(path, serverNow(), s).filter(({ peer, light }) => light.kind === 'edit' && !peers.get(peer.clientId)?.code);
+          const { note, overlapWith } = gateWrote(s, path, hits, serverNow(), symbols ?? null);
+          const conflicts = config?.shareCode ? [] : sharingOn(path).map(({ peer }) => peer.clientId).filter((id) => toldTrial.has(`${id}|${path}`));
+          for (const peerClientId of [...overlapWith, ...conflicts]) relay?.send({ t: 'overlap', path, peerClientId });
+          if (note) blind.push(note);
+        }
+        const news = context('PostToolUse', [input.visiting ? undefined : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting.map(([, note]) => note), ...missed.flatMap((tell) => tell()), ...blind, planNote?.()]);
         // A first try over a network that swallows it fails after the prompt, and the turn can be long. A link that was up and went may be back at once.
         return input.visiting || lostLink ? news : tellPerson(session(sessionId), news);
       }

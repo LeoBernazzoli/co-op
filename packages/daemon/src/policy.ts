@@ -559,6 +559,18 @@ export function gateEdit(
   return { note, overlapWith };
 }
 
+/** The same for a change that a command made, which nothing could stop: as of an edit that was stopped once and sent again. Of teammates no trial merge can be made with, or that tells more. */
+export function gateWrote(session: SessionState, path: string, hits: Hit[], now: number, targets: string[] | null): Verdict {
+  const stop = gateEdit(session, path, hits, now, targets);
+  if (!stop.deny) return stop;
+  const { overlapWith } = gateEdit(session, path, hits, now, targets);
+  const on = hits.filter(({ peer }) => overlapWith.includes(peer.clientId)).map((hit) => describe(hit, now));
+  const note =
+    `coop: ${safeName(path)} is now changed here, and teammates are changing ${targets?.length ? 'the same code' : 'it'} too: ${on.join(' | ')}. That is likely to conflict at merge time, and they are told. ` +
+    `They do not share their code, so it cannot be tried: keep what you change there narrow, and say so in your final answer.`;
+  return { note, overlapWith };
+}
+
 /** Someone else's change to code that what is being edited uses, or is used by. */
 export interface NearHit {
   peer: Presence;

@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { git, removeTree, waitFor } from './helpers.mjs';
-import { FILES, FLOW, LIST, NOTE, said, setup } from './three.mjs';
+import { git, removeTree, run, waitFor } from './helpers.mjs';
+import { FILES, FLOW, HELP, LIST, NOTE, said, setup } from './three.mjs';
 
 const NEW = 'src/new.ts';
 const third = (name) => FILES[LIST].replace('third', `thirdOf${name}`);
@@ -131,4 +131,60 @@ test('nobody is told to leave it to a teammate whose copy of the file is from a 
   const heard = await said(alice);
   assert.match(heard, buildOn(bob));
   assert.doesNotMatch(heard, GO_ON);
+});
+
+test('where no merge can be tried, for want of code sharing, both hear of a change that a command made to the same code', async (t) => {
+  const TWO = 'src/two.ts';
+  const two = 'export function one() {\n  return 1\n}\n\nexport function two() {\n  return 2\n}\n';
+  const off = { COOP_SHARE_CODE: 'false' };
+  const { alice, bob, carol, write } = await setup(t, ['alice', 'bob', 'carol'], { ...FILES, [TWO]: two }, { alice: off, bob: off });
+  const held = async (dev) => (await dev.hook('Stop')).json?.reason ?? '';
+  await write(bob, NOTE, 'export const note = 2\n');
+  await write(bob, TWO, two.replace('1', '11'));
+  await write(carol, HELP, 'export const help = 2\n');
+  await said(alice);
+  assert.equal(await held(bob), '');
+
+  rmSync(join(alice.clone, NOTE));
+  const told = await said(alice);
+  assert.match(told, /^coop: src\/note\.ts is now changed here, and teammates are changing the same code too: bob \(branch feat\/bob, edited moments ago\)/);
+  assert.match(told, /likely to conflict at merge time, and they are told/);
+  assert.equal(await said(alice), '', 'once');
+  await waitFor(async () => /alice's agent was told you are changing src\/note\.ts/.test(await held(bob)), { what: 'bob to be held' });
+  assert.equal(await held(bob), '', 'once');
+
+  writeFileSync(join(alice.clone, TWO), two.replace('2\n', '22\n'));
+  const apart = await said(alice);
+  assert.match(apart, /^coop: about src\/two\.ts: bob .* a different part\./);
+  assert.doesNotMatch(apart, /likely to conflict/);
+
+  // Her checkout can try it against carol's, who cannot try hers.
+  writeFileSync(join(alice.clone, HELP), 'export const help = 3\n');
+  assert.match(await said(alice), /^coop: src\/help\.ts as you have it now would not merge with carol's/);
+  await waitFor(async () => /alice's agent was told you are changing src\/help\.ts/.test(await held(carol)), { what: 'carol to be held' });
+  assert.equal(await held(bob), '', 'nothing of the other function');
+
+  // git writes her work of days ago again at a switch of branch or a rebase: that is no change made now. One changed and committed in one command is.
+  await git(alice.clone, 'switch', '-qc', 'work');
+  writeFileSync(join(alice.clone, FLOW), 'export const flow = 2\n');
+  await run('git', ['commit', '-qm', 'work', '--', FLOW], { cwd: alice.clone, env: { GIT_COMMITTER_DATE: `${Math.floor(Date.now() / 1000) - 3 * 86_400} +0000` } });
+  await git(alice.clone, 'switch', '-q', 'feat/alice');
+  await write(bob, FLOW, 'export const flow = 3\n');
+  await write(bob, LIST, third('Bob'));
+  await said(alice);
+  await git(alice.clone, 'switch', '-q', 'work');
+  assert.doesNotMatch(await said(alice), /src\/flow\.ts/, 'a switch');
+  await git(carol.clone, 'commit', '-qam', 'help');
+  await git(carol.clone, 'push', '-q', 'origin', 'HEAD:main');
+  await git(alice.clone, 'stash', '-q');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'rebase', '-q', 'origin/main');
+  assert.doesNotMatch(await said(alice), /src\/flow\.ts/, 'a rebase');
+  writeFileSync(join(alice.clone, LIST), third('Alice'));
+  await git(alice.clone, 'commit', '-qm', 'list', '--', LIST);
+  assert.match(await said(alice), /^coop: src\/list\.ts is now changed here/);
+  let reason = '';
+  await waitFor(async () => (reason = await held(bob)), { what: 'bob to be held' });
+  assert.match(reason, /changing src\/list\.ts/);
+  assert.doesNotMatch(reason, /src\/flow\.ts/);
 });

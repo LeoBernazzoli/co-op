@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+4fea04537b" : "dev";
+var BUILD = true ? "2.0.9+665cca41d4" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4042,6 +4042,14 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
   const note = quiet.length ? `coop: about ${path}: ${told.shown.map((hit) => session.seen.has(named(path, hit)) ? fromName(hit.peer) : describe(hit, now, session)).join(" | ")}${told.more ? ` | and ${told.more} more teammates` : ""}.${elsewhere}${merges}` + // An edit that merges needs no reading of their version: the pointer would cost a command for nothing.
   (merges ? "" : left || `${apart}${see.length ? ` Their version: ${see.join(" ; ")}` : ""}`) : void 0;
+  return { note, overlapWith };
+}
+function gateWrote(session, path, hits, now, targets) {
+  const stop2 = gateEdit(session, path, hits, now, targets);
+  if (!stop2.deny) return stop2;
+  const { overlapWith } = gateEdit(session, path, hits, now, targets);
+  const on = hits.filter(({ peer }) => overlapWith.includes(peer.clientId)).map((hit) => describe(hit, now));
+  const note = `coop: ${safeName(path)} is now changed here, and teammates are changing ${targets?.length ? "the same code" : "it"} too: ${on.join(" | ")}. That is likely to conflict at merge time, and they are told. They do not share their code, so it cannot be tried: keep what you change there narrow, and say so in your final answer.`;
   return { note, overlapWith };
 }
 var MAX_NEAR_LINES = 3;
@@ -7207,7 +7215,7 @@ ${state2}`;
       return 0;
     }
   };
-  const changedSince = (at) => [...new Set([...peers.values()].flatMap((peer) => peer.online && peer.code ? peer.lights.flatMap((light) => light.kind === "edit" ? light.path : []) : []))].filter((path) => onDiskSince(path) >= at);
+  const changedSince = (at) => [...new Set([...peers.values()].flatMap((peer) => peer.online ? peer.lights.flatMap((light) => light.kind === "edit" ? light.path : []) : []))].filter((path) => onDiskSince(path) >= at);
   const scanBeforeNews = async (s, always = false, wrote = []) => {
     if (!always && !wrote.length && !unheardBy(s).some((n) => /^(trial|overlap|taken|behind)\|/.test(n.id))) return;
     const tried = () => {
@@ -7610,9 +7618,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
           }
         }
         let wrote = [];
+        const last = s.calledAt;
         if (!NO_WRITE_TOOLS.has(tool)) {
           scheduleRescan();
-          const last = s.calledAt;
           s.calledAt = Date.now();
           if (relay?.connected) wrote = changedSince(last).filter((path2) => !edits.some((edit) => edit.path === path2));
         }
@@ -7628,9 +7636,19 @@ If it changes what you are about to hand over, deal with it now or say so in you
         ]);
         const waiting2 = (await beside ?? []).flat();
         const missed2 = await unsaid ?? [];
+        const rebased = own.lights.some(({ commit, path: path2 }) => commit && wrote.includes(path2)) && /^(rebase|pull)\b.*\(finish\): /.test((await headMark(repo.root)).split("	")[2] ?? "");
         await isThere();
         for (const [key3] of waiting2) s.seen.add(key3);
-        const news = context("PostToolUse", [input.visiting ? void 0 : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), ...missed2.flatMap((tell) => tell()), planNote?.()]);
+        const blind = [];
+        for (const { path: path2, symbols } of own.lights.filter((light) => light.kind === "edit" && wrote.includes(light.path) && (!light.commit || !rebased && changedAt(light) > last + clockOffset - 1e3))) {
+          if (blind.length >= MAX_FILES_TOLD) break;
+          const hits = hitsOf(path2, serverNow(), s).filter(({ peer, light }) => light.kind === "edit" && !peers.get(peer.clientId)?.code);
+          const { note, overlapWith } = gateWrote(s, path2, hits, serverNow(), symbols ?? null);
+          const conflicts = config?.shareCode ? [] : sharingOn(path2).map(({ peer }) => peer.clientId).filter((id) => toldTrial.has(`${id}|${path2}`));
+          for (const peerClientId of [...overlapWith, ...conflicts]) relay?.send({ t: "overlap", path: path2, peerClientId });
+          if (note) blind.push(note);
+        }
+        const news = context("PostToolUse", [input.visiting ? void 0 : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), ...missed2.flatMap((tell) => tell()), ...blind, planNote?.()]);
         return input.visiting || lostLink ? news : tellPerson(session(sessionId), news);
       }
       default:
