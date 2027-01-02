@@ -55,6 +55,9 @@ var visible = (value) => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f
 function text(value, max) {
   return typeof value === "string" ? visible(value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")).trim().slice(0, max) : "";
 }
+function pathText(value) {
+  return typeof value === "string" && value.length <= LIMITS.maxPathLength && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) && visible(value) === value ? value : "";
+}
 function sanitizePresenceUpdate(raw) {
   if (typeof raw !== "object" || raw === null) return null;
   const r = raw;
@@ -63,12 +66,12 @@ function sanitizePresenceUpdate(raw) {
   for (const item of r.lights.slice(0, LIMITS.maxLights)) {
     if (typeof item !== "object" || item === null) continue;
     const l = item;
-    const path = text(l.path, LIMITS.maxPathLength);
+    const path = pathText(l.path);
     if (path.split("/").some((part) => part === "" || part === "." || part === "..")) continue;
     const symbols = (Array.isArray(l.symbols) ? l.symbols : []).slice(0, LIMITS.maxSymbols).map((s) => text(s, LIMITS.maxSymbolLength)).filter(Boolean);
     const by = validId(l.by);
     lights.push({
-      nodeId: text(l.nodeId, LIMITS.maxPathLength) || path,
+      nodeId: pathText(l.nodeId) || path,
       path,
       kind: l.kind === "intent" ? "intent" : "edit",
       areas: (Array.isArray(l.areas) ? l.areas : []).slice(0, LIMITS.maxAreas).map((a) => text(a, LIMITS.maxAreaLength)).filter(Boolean),
@@ -103,7 +106,7 @@ function sanitizeBuiltOn(raw, first = true) {
   for (const item of (Array.isArray(r.files) ? r.files : []).slice(0, LIMITS.maxAdopted)) {
     if (typeof item !== "object" || item === null) continue;
     const f = item;
-    const path = text(f.path, LIMITS.maxPathLength);
+    const path = pathText(f.path);
     if (path && isSnapshotHash(f.hash)) files.push({ path, hash: f.hash });
   }
   const also = (first && Array.isArray(r.also) ? r.also : []).slice(0, LIMITS.maxBuiltOn - 1).map((item) => sanitizeBuiltOn(item, false)).filter((item) => item !== null);
@@ -151,7 +154,7 @@ function sanitizeCodeRequest(raw) {
   if (typeof raw !== "object" || raw === null) return null;
   const r = raw;
   const id = validId(r.id);
-  const path = text(r.path, LIMITS.maxPathLength);
+  const path = pathText(r.path);
   if (!id || !path) return null;
   return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === "diff" || r.want === "symbol" || r.want === "adopt" ? r.want : "text", ...r.gone === true ? { gone: true } : {}, ...r.stack === true ? { stack: true } : {}, ...isCommit(r.have) ? { have: r.have } : {} };
 }
@@ -160,6 +163,8 @@ function sanitizeCodeReply(raw) {
   const r = raw;
   const id = validId(r.id);
   if (!id) return null;
+  const path = pathText(r.path);
+  if (r.path && !path) return null;
   const lines = Array.isArray(r.lines) && r.lines.length === 2 && r.lines.every((n) => Number.isInteger(n) && n > 0) ? r.lines : null;
   const body = typeof r.text === "string" ? r.text : "";
   const delta = typeof r.delta === "object" && r.delta !== null ? r.delta : {};
@@ -170,7 +175,7 @@ function sanitizeCodeReply(raw) {
     id,
     ok: r.ok === true && fits,
     error: fits ? text(r.error, 200) : "the answer was too large",
-    path: text(r.path, LIMITS.maxPathLength),
+    path,
     symbol: text(r.symbol, LIMITS.maxSymbolLength),
     status: r.status === "added" || r.status === "deleted" ? r.status : "modified",
     base: isCommit(r.base) ? r.base : "",
@@ -1656,7 +1661,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.1.0+5c7f6aa32c" : "dev";
+var BUILD = true ? "2.1.0+19796ec0da" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7707,7 +7712,8 @@ ${state2}`;
         break;
       case "overlap": {
         const user = fromName(peers.get(message.clientId) ?? { user: person(message.user) || "another developer" });
-        const path = text(message.path, LIMITS.maxPathLength);
+        const path = pathText(message.path);
+        if (!path) break;
         if (own2.branch && !own2.lights.some((light) => light.path === path)) break;
         const about = `overlap|${path}|${message.clientId}|`;
         if (peers.get(message.clientId)?.code && !secretFile(path)) break;
@@ -9787,7 +9793,7 @@ ${toLf(theirs.text)}
     for (const tell of unsure) tell?.();
   };
   const locate = (node) => {
-    const clean = node.trim().replace(/^\.\//, "");
+    const clean = node.replace(/^\.\//, "");
     const isChanged = [...peers.values()].some((peer) => peer.lights.some((light) => light.path === clean)) || own2.lights.some((light) => light.path === clean);
     if (!isChanged && clean.includes("#")) return splitNodeId(clean);
     if (isChanged || clean.includes("/")) return { path: clean, symbol: "" };
@@ -9824,7 +9830,7 @@ ${toLf(theirs.text)}
     await rescan();
     const ids = new Set(called(from).map((peer) => peer.clientId));
     if (from && !ids.size) return failed2(nobodyCalled(from));
-    const wanted = only.trim().replace(/^\.\//, "");
+    const wanted = only.replace(/^\.\//, "");
     const paths = own2.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
     const until = Date.now() + 6 * CODE_TIMEOUT_MS;
@@ -10117,7 +10123,7 @@ ${toLf(theirs.text)}
     };
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)`);
     if (!relay?.connected) return fail("not connected to the relay");
-    const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, "")).filter(Boolean))];
+    const paths = [...new Set(wanted.map((path) => path.replace(/^\.\//, "")).filter(Boolean))];
     const first = paths[0];
     if (all ? !from || first : !first) return fail("say which file: coop adopt <file> --from <user>, or all of theirs: coop adopt --all --from <user>");
     if (paths.length > LIMITS.maxAdopted) return fail(`that is more than ${LIMITS.maxAdopted} files: name fewer`);
@@ -10548,7 +10554,7 @@ ${toLf(theirs.text)}
   };
   const dropAdopted = async (paths, all) => {
     await rescan();
-    const dropped = stack.drop(own2.branch, all ? "all" : paths.map((path) => path.trim().replace(/^\.\//, "")));
+    const dropped = stack.drop(own2.branch, all ? "all" : paths.map((path) => path.replace(/^\.\//, "")));
     if (dropped.length > 0) {
       log(`stack: ${own2.branch} no longer builds on a teammate's version of ${dropped.join(", ")}`);
       lastPublished = "";
