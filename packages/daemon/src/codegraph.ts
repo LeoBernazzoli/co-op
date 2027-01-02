@@ -1342,9 +1342,9 @@ export class LocalGraph {
     return found;
   }
 
-  /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
-  async sync(): Promise<void> {
-    const known = await knownFiles(this.repo.root);
+  /** Look at the whole repository again: new and removed files, and anything changed behind our back. `untracked`: see `knownFiles`. */
+  async sync(untracked?: string[]): Promise<void> {
+    const known = await knownFiles(this.repo.root, untracked);
     this.known = known;
     const sources = known.filter(this.supported);
     const files = sources.slice(0, MAX_FILES);
