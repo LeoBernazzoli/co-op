@@ -107,8 +107,9 @@ export function tlsProblem(url: string, timeoutMs = 5000): Promise<string | null
   } catch {
     return Promise.resolve(null);
   }
-  const secure = target.protocol === 'wss:';
-  if (!secure && target.protocol !== 'ws:') return Promise.resolve(null);
+  // A WebSocket takes https:// for wss://, and http:// for ws://.
+  const secure = /^(wss|https):$/.test(target.protocol);
+  if (!secure && !/^(ws|http):$/.test(target.protocol)) return Promise.resolve(null);
   const host = target.hostname.replace(/^\[|\]$/g, '');
   const port = Number(target.port || (secure ? 443 : 80));
   return new Promise((resolve) => {

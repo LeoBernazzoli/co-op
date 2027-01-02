@@ -120,13 +120,16 @@ test('status says why a wss:// relay cannot be reached, in fixed words', { skip:
 
   const cleartext = await startRelay(join(world.dir, 'cleartext'), TOKEN);
   try {
-    const secure = developer('bob', world.clones.bob, { url: `wss://localhost:${cleartext.port}` }, TOKEN, { NODE_EXTRA_CA_CERTS: pki.relay.cert });
-    await secure.hook('SessionStart');
-    await waitFor(async () => /does not speak TLS/.test(await relayLine(secure)), { what: 'a wss:// address to a plain relay to be reported' });
-    assert.equal(
-      await relayLine(secure),
-      `NOT connected to wss://localhost:${cleartext.port}: it does not speak TLS: its address may have to start with ws:// instead of wss:// (retrying)`,
-    );
+    // A WebSocket takes https:// too, which is what people know.
+    for (const scheme of ['wss', 'https']) {
+      const secure = developer('bob', world.clones.bob, { url: `${scheme}://localhost:${cleartext.port}` }, TOKEN, { NODE_EXTRA_CA_CERTS: pki.relay.cert });
+      await secure.hook('SessionStart');
+      await waitFor(async () => /does not speak TLS/.test(await relayLine(secure)), { what: `a ${scheme}:// address to a plain relay to be reported` });
+      assert.equal(
+        await relayLine(secure),
+        `NOT connected to ${scheme}://localhost:${cleartext.port}: it does not speak TLS: its address may have to start with ws:// instead of wss:// (retrying)`,
+      );
+    }
   } finally {
     await cleartext.stop();
   }
