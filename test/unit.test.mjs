@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
-import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, readable, shellName, shellPath } from '../packages/daemon/src/policy.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, gateWrote, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, readable, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -201,6 +201,14 @@ test('two edits of different tests pass, and with an older version on either sid
   assert.equal(stopped([hers, '(top level)'], [mine, '(top level)']), true, 'both did');
   assert.equal(stopped(['(top level)'], [mine]), true, 'from an older version');
   assert.equal(stopped(['(top level)', hers]), true, 'as an older version reads it');
+});
+
+test('of a change that a command made, different tests are different parts, and the same code is said only where both sides name it', () => {
+  const [mine, hers] = ['test aaaaaa.111111', 'test aaaaaa.222222'];
+  const note = (theirs, ours) => gateWrote(newSessionState(), 'a.test.ts', hitsOn('a.test.ts', [peer({}, { path: 'a.test.ts', symbols: theirs })], NOW), NOW, ours).note;
+  assert.doesNotMatch(note(['(top level)', hers], ['(top level)', mine]), /is now changed here/);
+  assert.match(note(['(top level)', mine], ['(top level)', mine]), /teammates are changing the same code too/);
+  assert.match(note(undefined, ['f']), /teammates are changing it too/);
 });
 
 test('a test is read by its title, and a note is no longer for it than without tests', () => {
