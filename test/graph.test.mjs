@@ -3764,7 +3764,7 @@ test('what one daemon read of the code is not parsed again by the next, in anoth
   const dir = mkdtempSync(join(tmpdir(), 'coop-shared-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const [main, tree] = [join(dir, 'main'), join(dir, 'tree')];
-  const git = (...args) => execFileSync('git', ['-C', main, '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', ...args]);
+  const git = (...args) => execFileSync('git', ['-C', main, '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', '-c', 'core.autocrlf=false', ...args]);
   mkdirSync(main);
   git('init', '-q');
   const names = Array.from({ length: 120 }, (_, i) => `f${i}.ts`);
