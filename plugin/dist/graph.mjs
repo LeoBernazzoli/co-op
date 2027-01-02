@@ -5936,7 +5936,7 @@ function extractTypes(root, language, check) {
       const list = java ? field(node, "declarator") : named(named(node).find((child) => child.type === "variable_declaration")).filter((child) => child.type === "variable_declarator");
       const names = list.length ? list.map((item) => item.childForFieldName("name")?.text) : [node.type === "indexer_declaration" ? "this" : node.childForFieldName("name")?.text];
       const holder = java || !list.length ? node : named(node).find((child) => child.type === "variable_declaration");
-      const result = list.some((item) => item.childForFieldName("dimensions")) || node.type === "indexer_declaration" ? void 0 : (holder?.childForFieldName("returns") ?? holder?.childForFieldName("type"))?.text;
+      const result = list.some((item) => item.childForFieldName("dimensions")) || node.type === "indexer_declaration" ? void 0 : node.type === "enum_constant" ? owner : (holder?.childForFieldName("returns") ?? holder?.childForFieldName("type"))?.text;
       let one;
       for (const [i2, name2] of names.entries()) {
         if (one && name2) info2.symbols.push({ ...one, name: `${owner}.${name2}`, ...i2 * one.refs.length > MAX_TOGETHER && { refs: [] } });

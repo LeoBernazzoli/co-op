@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { sanitizePlanUpdate, sanitizeUser, visible } from '../packages/protocol/src/index.ts';
 import { repoKey, roomFor, withFilter } from '../packages/daemon/src/git.ts';
+import { withoutSecret } from '../packages/daemon/src/plan.ts';
 import { branchName, codeLines, nameList, personName, quoted, safeName } from '../packages/daemon/src/policy.ts';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
@@ -243,6 +244,16 @@ test('an invite in a prompt, a plan or a task list goes on without its secret, a
   assert.ok(!JSON.stringify(got).includes(secret), 'a teammate got it');
   const state = join(alice.clone, '.git/coop');
   for (const file of ['memory.json', 'daemon.log']) assert.ok(!readFileSync(join(state, file), 'utf8').includes(secret), file);
+});
+
+test('an invite is known in a text with line breaks in it, as in the settings, and other text stays as it is', () => {
+  const secret = 'another-line-that-is-none'.padEnd(43, '_');
+  const [start, end] = [secret.slice(0, 20), secret.slice(20)];
+  for (const pasted of [secret, `${start}\n${end}`, `${start}\r\n  ${end}`, `${start} ${end}`, `\n${secret}`, `${secret.slice(0, 9)}\n${secret.slice(9, 30)}\n${secret.slice(30)}`]) {
+    assert.equal(withoutSecret(`use wss://relay.example.com:7667#${pasted} now`), 'use wss://relay.example.com:7667#… now', JSON.stringify(pasted));
+  }
+  // Each has 43 letters after its #, and then a word ends.
+  for (const text of ['# Restructuring authentication middleware review', 'The C# code of the cart and the page that shows all totals in it']) assert.equal(withoutSecret(text), text);
 });
 
 test('what does not show is taken out of text from teammates, and what is read stays', () => {

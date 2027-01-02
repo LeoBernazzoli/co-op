@@ -4,7 +4,7 @@
  * what sits one step away from it.
  */
 import { TOP_LEVEL, nodeId, splitNodeId, symbolsOverlap } from '@coop/graph/model';
-import type { Decision, Light, PlanTask } from '@coop/protocol';
+import { changedAt, type Decision, type Light, type PlanTask } from '@coop/protocol';
 import { ACTIVE_WINDOW_MS } from './policy.ts';
 
 /** The lookups the picture needs from the code graph. */
@@ -153,12 +153,12 @@ export function buildViewGraph(input: { now: number; people: ViewPerson[]; decis
 
   people.forEach((person, index) => {
     for (const light of person.lights) {
-      const active = light.kind === 'edit' && person.online && light.touchedAt > 0 && now - light.touchedAt < ACTIVE_WINDOW_MS;
+      const active = light.kind === 'edit' && person.online && light.touchedAt > 0 && now - changedAt(light) < ACTIVE_WINDOW_MS;
       for (const id of light.symbols?.length ? light.symbols.map((symbol) => nodeId(light.path, symbol)) : [light.path]) {
         const lights = node(id, false).lights;
         const mine = lights.find((l) => l.person === index);
-        if (!mine) lights.push({ person: index, kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
-        else if (mine.kind === 'intent' && light.kind === 'edit') Object.assign(mine, { kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
+        if (!mine) lights.push({ person: index, kind: light.kind, touchedAt: changedAt(light), active, commit: light.commit });
+        else if (mine.kind === 'intent' && light.kind === 'edit') Object.assign(mine, { kind: light.kind, touchedAt: changedAt(light), active, commit: light.commit });
       }
     }
   });

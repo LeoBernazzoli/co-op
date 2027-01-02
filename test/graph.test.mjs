@@ -4249,3 +4249,24 @@ test('Python: what a name is can be asked first with match, or with type', async
     assert.deepEqual(await use(body), ['Order.total'], body);
   }
 });
+
+test('Java: a member used on a constant of an enum is told', async (t) => {
+  const status = 'package shop;\npublic enum Status implements Named {\n  OPEN, PAID { @Override public int rank() { return 2; } };\n  public int code;\n  public int rank() { return 1; }\n  public String label() { return ""; }\n  public Status next() { return PAID; }\n}\n';
+  const files = { 'shop/Status.java': status, 'shop/Named.java': 'package shop;\npublic interface Named { default String title() { return ""; } }\n', 'shop/Order.java': 'package shop;\npublic class Order { public enum Kind { NEW; public int rank() { return 1; } } }\n' };
+  const use = (code, file, from, to) => told(t, files, { [file]: files[file].replaceAll(from, to) }, 'shop/Report.java', `package shop;\nclass Report { Object f() { ${code} } }\n`);
+  // As today.
+  assert.deepEqual(await use('Status status = Status.PAID; return status.label();', 'shop/Status.java', 'label', 'text'), ['Status.label']);
+
+  for (const code of ['return Status.PAID.label();', 'return Status.PAID.next().label();', 'var status = Status.PAID; return status.label();', 'return Status.PAID == null ? "" : Status.PAID.label();']) {
+    assert.deepEqual(await use(code, 'shop/Status.java', 'label', 'text'), ['Status.label'], code);
+  }
+  assert.deepEqual(await use('return Status.PAID.code;', 'shop/Status.java', 'code', 'id'), ['Status.code']);
+  assert.deepEqual(await use('return Order.Kind.NEW.rank();', 'shop/Order.java', 'rank', 'order'), ['Order.Kind.rank'], 'an enum inside a class');
+  assert.deepEqual(await use('return Status.PAID.title();', 'shop/Named.java', 'title', 'text'), ['Named.title'], 'from an interface');
+
+  // Nothing that the code uses is gone.
+  assert.deepEqual(await use('return Status.PAID.label();', 'shop/Status.java', 'code', 'id'), []);
+  assert.deepEqual(await use('return Status.PAID.name();', 'shop/Status.java', 'label', 'text'), []);
+  const asClass = 'package shop;\npublic class Status { public static final Status OPEN = new Status(), PAID = new Status(); public String label() { return ""; } }\n';
+  assert.deepEqual(await use('return Status.PAID.label();', 'shop/Status.java', status, asClass), [], 'a class by now');
+});

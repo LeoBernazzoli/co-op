@@ -348,6 +348,22 @@ test('a commit of his that she has too and he takes back is a change of his, tho
   assert.equal(await stopped(alice, A, 'a = 5', 'a = 6'), true);
 });
 
+test('work committed days ago is that old, also when git has just written its files again at a switch of branch', async (t) => {
+  const { alice, bob } = await start(t, { share: false });
+  put(alice, A, LINE, HERS);
+  const then = Math.floor(Date.now() / 1000) - 6 * 86_400;
+  await run('git', ['commit', '-qam', 'work'], { cwd: alice.clone, env: { GIT_COMMITTER_DATE: `${then} +0000` } });
+  await git(alice.clone, 'switch', '-q', 'main');
+  await git(alice.clone, 'switch', '-q', 'feat/alice');
+  await settled(bob, alice);
+  assert.match((await bob.coop('who')).stdout, /src\/a\.ts {2}edited 6 days ago {2}one/);
+  assert.equal(await stopped(bob, A, LINE, LINE.replace('1;', '2;')), false);
+  // She goes on in it.
+  put(alice, A, HERS, HERS.replace('111', '112'));
+  await settled(bob, alice);
+  assert.equal(await stopped(bob, A, LINE, LINE.replace('1;', '2;')), true);
+});
+
 test('a change she took back is in nobody\'s way, though he goes on in it (#461)', async (t) => {
   const { alice, bob } = await start(t);
   put(alice, A, LINE, HERS);

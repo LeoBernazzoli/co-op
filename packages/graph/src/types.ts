@@ -83,7 +83,7 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
       const names = list.length ? list.map((item) => item.childForFieldName('name')?.text) : [node.type === 'indexer_declaration' ? 'this' : node.childForFieldName('name')?.text];
       const holder = java || !list.length ? node : named(node).find((child) => child.type === 'variable_declaration');
       // `int size[]` in Java: its name says a part of its type.
-      const result = list.some((item) => item.childForFieldName('dimensions')) || node.type === 'indexer_declaration' ? undefined : (holder?.childForFieldName('returns') ?? holder?.childForFieldName('type'))?.text;
+      const result = list.some((item) => item.childForFieldName('dimensions')) || node.type === 'indexer_declaration' ? undefined : node.type === 'enum_constant' ? owner : (holder?.childForFieldName('returns') ?? holder?.childForFieldName('type'))?.text;
       // `int a, b, c`: read once for all of them.
       let one: SymbolInfo | undefined;
       for (const [i, name] of names.entries()) {
