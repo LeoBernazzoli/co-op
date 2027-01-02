@@ -314,6 +314,11 @@ export function text(value: unknown, max: number): string {
   return typeof value === 'string' ? visible(value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')).trim().slice(0, max) : '';
 }
 
+/** A path goes by its exact name, not as words to an agent. Reject rather than trim, truncate or replace a path with another name. */
+export function pathText(value: unknown): string {
+  return typeof value === 'string' && value.length <= LIMITS.maxPathLength && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) && visible(value) === value ? value : '';
+}
+
 /** Clamp an untrusted presence update to the protocol limits. Returns null when it is malformed. */
 export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
   if (typeof raw !== 'object' || raw === null) return null;
@@ -323,7 +328,7 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
   for (const item of r.lights.slice(0, LIMITS.maxLights)) {
     if (typeof item !== 'object' || item === null) continue;
     const l = item as Record<string, unknown>;
-    const path = text(l.path, LIMITS.maxPathLength);
+    const path = pathText(l.path);
     // Not a path inside the repository: nobody's checkout has such a file.
     if (path.split('/').some((part) => part === '' || part === '.' || part === '..')) continue;
     const symbols = (Array.isArray(l.symbols) ? l.symbols : [])
@@ -332,7 +337,7 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
       .filter(Boolean);
     const by = validId(l.by);
     lights.push({
-      nodeId: text(l.nodeId, LIMITS.maxPathLength) || path,
+      nodeId: pathText(l.nodeId) || path,
       path,
       kind: l.kind === 'intent' ? 'intent' : 'edit',
       areas: (Array.isArray(l.areas) ? l.areas : [])
@@ -373,7 +378,7 @@ function sanitizeBuiltOn(raw: unknown, first = true): BuiltOn | null {
   for (const item of (Array.isArray(r.files) ? r.files : []).slice(0, LIMITS.maxAdopted)) {
     if (typeof item !== 'object' || item === null) continue;
     const f = item as Record<string, unknown>;
-    const path = text(f.path, LIMITS.maxPathLength);
+    const path = pathText(f.path);
     if (path && isSnapshotHash(f.hash)) files.push({ path, hash: f.hash });
   }
   const also = (first && Array.isArray(r.also) ? r.also : [])
@@ -449,7 +454,7 @@ export function sanitizeCodeRequest(raw: unknown): CodeRequest | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const r = raw as Record<string, unknown>;
   const id = validId(r.id);
-  const path = text(r.path, LIMITS.maxPathLength);
+  const path = pathText(r.path);
   if (!id || !path) return null;
   return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === 'diff' || r.want === 'symbol' || r.want === 'adopt' ? r.want : 'text', ...(r.gone === true ? { gone: true } : {}), ...(r.stack === true ? { stack: true } : {}), ...(isCommit(r.have) ? { have: r.have } : {}) };
 }
@@ -459,6 +464,9 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
   const r = raw as Record<string, unknown>;
   const id = validId(r.id);
   if (!id) return null;
+  const path = pathText(r.path);
+  // A reply without a path is allowed; a path that was given must not become another name.
+  if (r.path && !path) return null;
   const lines = Array.isArray(r.lines) && r.lines.length === 2 && r.lines.every((n) => Number.isInteger(n) && (n as number) > 0) ? (r.lines as [number, number]) : null;
   // Source text is kept byte for byte, only capped: whoever shows it to an agent cleans it for display.
   const body = typeof r.text === 'string' ? r.text : '';
@@ -470,7 +478,7 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
     id,
     ok: r.ok === true && fits,
     error: fits ? text(r.error, 200) : 'the answer was too large',
-    path: text(r.path, LIMITS.maxPathLength),
+    path,
     symbol: text(r.symbol, LIMITS.maxSymbolLength),
     status: r.status === 'added' || r.status === 'deleted' ? r.status : 'modified',
     base: isCommit(r.base) ? r.base : '',

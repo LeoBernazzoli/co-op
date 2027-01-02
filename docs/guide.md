@@ -1545,6 +1545,7 @@ Text from teammates always says whose it is, and is framed as information. The a
 
 - **All text** is cut at a maximum length. Control characters are taken out, and so are characters that do not show, including those that turn the direction of the text.
 - **Their words** are in quotes, where a `"` of theirs becomes `'`. A path with a space in it is in quotes too, in most messages.
+- **File paths** keep their leading and trailing spaces; a path too long or with control or invisible characters does not go on the board. A relay from before this change still trims it. A name ending in a space is never written by `coop adopt` (Windows reads it as another name).
 - **Their code** is set in, or, where `coop show` and `coop diff` print it to be copied, as it is. There a line that would read as one of co-op's (`coop: ...`) has `> ` in front, and the first line says so.
 - **A name** that does not look like a person's is shown as one word (`Bob_Smith_Acme_`, which commands take).
 - **A branch** has a dash for every sign that is not plain in a sentence and in a shell.
