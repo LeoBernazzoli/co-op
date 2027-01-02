@@ -3747,6 +3747,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const goOn = onTop && !report.whole && clientId > peer.clientId && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: 'theirs' }) : undefined;
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? (ours < count ? ours : undefined) : told?.ours, text, places, whole: report.whole, names });
+      // No news, but it may be at other lines by now: who has yet to hear of it hears where (#343).
+      if (!note && count > 0)
+        for (const n of notices.filter((one) => one.id.startsWith(`trial|${key}|`))) {
+          const now = (adopt: 'first' | 'no' | 'again' | 'theirs', was: string) => noteTrial(report, undefined, { ...how, once: onceOf(trial), adopt }) ?? was;
+          n.text = now(restructure || onTop ? 'first' : 'no', n.text);
+          if (n.again) n.again.text = now('again', n.again.text);
+          if (n.goOn) n.goOn = now('theirs', n.goOn);
+        }
       // Known by now: who has yet to hear of it hears it as it is.
       if (trial.at !== null) for (const n of notices) if (n.id.startsWith(`trial|${key}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, '');
       if (note) {

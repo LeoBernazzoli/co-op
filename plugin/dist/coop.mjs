@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+76e3040d75" : "dev";
+var BUILD = true ? "2.0.9+a1e0cd09f2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8403,6 +8403,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const goOn = onTop && !report.whole && clientId > peer.clientId && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: "theirs" }) : void 0;
       if (count2 === 0) toldTrial.delete(key3);
       else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2, places: places2, whole: report.whole, names });
+      if (!note && count2 > 0)
+        for (const n of notices.filter((one) => one.id.startsWith(`trial|${key3}|`))) {
+          const now = (adopt3, was) => noteTrial(report, void 0, { ...how, once: onceOf(trial), adopt: adopt3 }) ?? was;
+          n.text = now(restructure || onTop ? "first" : "no", n.text);
+          if (n.again) n.again.text = now("again", n.again.text);
+          if (n.goOn) n.goOn = now("theirs", n.goOn);
+        }
       if (trial.at !== null) {
         for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, "");
       }
