@@ -967,7 +967,7 @@ export class LocalGraph {
     for (const { of, name, calls, literals, held, steps = [], builtinAppend } of info.uses) {
       if (builtinAppend && appendShadowed) continue;
       const folder = folderOf(of);
-      if (!of && !held && !steps.length && brought(name)) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
+      if (dots.length && !of && !held && !steps.length && brought(name)) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
       if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
       else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {

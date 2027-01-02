@@ -1656,7 +1656,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+21fe1a5553" : "dev";
+var BUILD = true ? "2.0.9+38aef0f90e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3380,13 +3380,11 @@ var LocalGraph = class _LocalGraph {
       wanted.get(key2).items.push({ local: own2 ? "" : folder, from: folder, ...item });
     };
     const dots = info.imports.filter((item) => item.local === ".").flatMap((item) => this.graph.resolve(path, item.from) ?? []);
-    const beside = (name) => this.graph.filesOf(here).some((file) => file !== path && this.visible(path, info, file, this.graph.file(file), true) && this.graph.symbol(nodeId(file, name)));
-    const appendShadowed = info.uses.some((item) => item.builtinAppend) && (declared.has("append") || info.imports.some((item) => item.local === "append") || beside("append"));
-    const brought = (name) => name.split(".").every((part) => new RegExp("^\\p{Lu}", "u").test(part)) && !declared.has(rootSymbol(name)) && !beside(rootSymbol(name));
+    const appendShadowed = info.uses.some((item) => item.builtinAppend) && (declared.has("append") || info.imports.some((item) => item.local === "append") || this.graph.filesOf(here).some((file) => file !== path && this.visible(path, info, file, this.graph.file(file), true) && this.graph.symbol(nodeId(file, "append"))));
     for (const { of, name, calls, literals, held, steps = [], builtinAppend } of info.uses) {
       if (builtinAppend && appendShadowed) continue;
       const folder = folderOf(of);
-      if (!of && !held && !steps.length && brought(name)) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
+      if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
       if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
       else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {
@@ -12548,7 +12546,8 @@ async function main() {
   }
 }
 main().catch((error) => {
-  const said = error instanceof Error ? error.message : String(error);
+  const gone = error instanceof Error && error.code === "ENOENT" && error.syscall === "uv_cwd";
+  const said = gone ? "the current folder no longer exists; change to a folder that exists and run the command again" : error instanceof Error ? error.message : String(error);
   console.error(`coop: ${said.replace("not connected to the relay", "$& (coop status says why)")}`);
   process.exitCode = process.argv.includes("--exit-code") ? 2 : 1;
 });

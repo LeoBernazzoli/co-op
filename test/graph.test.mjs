@@ -5054,6 +5054,23 @@ test('Java: a method that a class has from its base class is told when it is cal
   ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
 });
 
+test('Java: verify of Mockito gives what it is given', async (t) => {
+  const files = { 'shop/Mail.java': 'package shop; public class Mail { public void send(String to) { } }' };
+  const renamed = { 'shop/Mail.java': files['shop/Mail.java'].replace('send', 'deliver') };
+  const java = (body, brought = 'import static org.mockito.Mockito.*;', more = '') =>
+    told(t, files, renamed, 'shop/OrderTest.java', `package shop; ${brought} class OrderTest { Mail mail; Other other; void sends(Mail given) { ${body} } ${more} }`);
+  // As today.
+  assert.deepEqual(await java('mail.send("bob");'), ['Mail.send']);
+
+  for (const body of ['verify(mail).send("bob");', 'verify(given, times(2)).send("bob");', 'verify(this.mail, never()).send("bob");']) assert.deepEqual(await java(body), ['Mail.send'], body);
+  assert.deepEqual(await java('verify(mail).send("bob");', 'import static org.mockito.Mockito.verify;'), ['Mail.send']);
+  assert.deepEqual(await java('Mockito.verify(mail).send("bob");', 'import org.mockito.Mockito;'), ['Mail.send']);
+
+  assert.deepEqual(await java('verify(other).send("bob");'), []);
+  assert.deepEqual(await java('verify(mail).send("bob");', 'import static shop.Checks.verify;'), [], 'of another class');
+  assert.deepEqual(await java('verify(mail).send("bob");', undefined, 'Other verify(Mail mail) { return null; }'), [], 'of its own');
+});
+
 test("TypeScript, JavaScript: a name used in import('./map').then(...) is told when a teammate removed it", async (t) => {
   const map = 'export function Map() {}\nexport default 1;\n';
   const files = { 'src/map.tsx': map, 'src/other.tsx': map, 'src/page.tsx': '' };
@@ -5252,6 +5269,58 @@ test('an import of a built file by its path leads to what it is built from (#103
   assert.equal(resolve('test/a.test.ts', '../dist/a.js', ['a.ts', 'src/a.ts']), 'src/a.ts', 'in the root, and `src/` first');
   assert.equal(resolve('test/a.test.ts', '../dist/esm/a.js', ['src/a.ts', 'src/esm/a.ts']), 'src/esm/a.ts', 'a folder of the sources with that name');
   assert.equal(resolve('test/a.py', '../dist/a', ['src/a.py']), null, 'not in Python');
+});
+
+test('Go: a table test names what it uses on the fields of its cases', async (t) => {
+  const files = { 'go.mod': 'module shop\n\ngo 1.24\n', 'stock/level.go': 'package stock\n\ntype Level struct{ OnHand int }\n\nfunc (l Level) Free() int { return 1 }\n' };
+  const renamed = { 'stock/level.go': files['stock/level.go'].replace('OnHand', 'Count').replace('Free', 'Available') };
+  const go = (body) => told(t, files, renamed, 'app/run_test.go', `package app\n\nimport (\n\t"testing"\n\n\t"shop/stock"\n)\n\nfunc TestFree(t *testing.T) {\n${body}\n}\n`);
+  // As today.
+  assert.deepEqual(await go('level := stock.Level{}\nlevel.Free()'), ['Level.Free']);
+
+  for (const body of [
+    'tests := []struct{ name string; level stock.Level }{{"a", stock.Level{}}}\nfor _, tt := range tests { tt.level.Free() }',
+    'tests := []struct{ name string; level, other *stock.Level }{}\nfor _, tt := range tests { t.Run(tt.name, func(t *testing.T) { tt.other.Free() }) }',
+    'tests := map[string]struct{ level stock.Level }{}\nfor name, tt := range tests { t.Log(name, tt.level.Free()) }',
+    'for _, tt := range [...]struct{ levels []stock.Level }{} { for _, level := range tt.levels { level.Free() } }',
+    'tests := []struct{ level stock.Level }{}\nfor i := range tests { tests[i].level.Free() }',
+    'one := struct{ level stock.Level }{}\none.level.Free()',
+  ]) assert.deepEqual(await go(body), ['Level.Free'], body);
+
+  for (const body of [
+    'tests := []struct{ Free func() int }{}\nfor _, tt := range tests { tt.Free() }',
+    'tests := []struct{ level Other }{}\nfor _, tt := range tests { tt.level.Free() }',
+    'tests := []struct{ level stock.Level }{}\nfor _, tt := range tests { level := other(tt); level.Free() }',
+    'stock := 1\ntests := []struct{ level stock.Level }{}\nfor _, tt := range tests { tt.level.Free() }',
+  ]) assert.deepEqual(await go(body), [], body);
+});
+
+test('Rust: a loop over a list that is declared in the function gives its elements', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\nversion = "0.1.0"\nedition = "2024"\n',
+    'src/lib.rs': 'pub mod report;\npub mod stock;\n',
+    'src/stock.rs': 'pub struct Level { pub on_hand: u32 }\nimpl Level { pub fn free(&self) -> u32 { 1 } }\n',
+  };
+  const renamed = { 'src/stock.rs': files['src/stock.rs'].replace('on_hand', 'count').replace('free', 'available') };
+  const rust = (parameters, body, before = '') => told(t, files, renamed, 'src/report.rs', `use crate::stock::Level;\n${before}\nfn report(${parameters}) { ${body} }\n`);
+  // As today.
+  assert.deepEqual(await rust('level: &Level', 'level.on_hand;'), ['Level.on_hand']);
+
+  for (const type of ['&[Level]', 'Vec<Level>', '&Vec<Level>', '&mut [Level]', '[Level; 3]', '&[&Level]']) assert.deepEqual(await rust(`levels: ${type}`, 'for level in levels { level.on_hand; }'), ['Level.on_hand'], type);
+  for (const list of ['&levels', '&mut levels', 'levels.iter()', 'levels.iter_mut()', 'levels.into_iter()']) assert.deepEqual(await rust('mut levels: Vec<Level>', `for level in ${list} { level.free(); }`), ['Level.free'], list);
+  assert.deepEqual(await rust('', 'let levels: Vec<Level> = Vec::new(); for level in &levels { level.free(); }'), ['Level.free']);
+
+  for (const [parameters, body] of [
+    ['levels: Vec<Other>', 'for level in levels { level.free(); }'],
+    ['levels: Vec<Option<Level>>', 'for level in levels { level.free(); }'],
+    ['levels: HashMap<String, Level>', 'for level in levels { level.free(); }'],
+    ['levels: Vec<Level>', 'for (i, level) in levels.iter().enumerate() { level.free(); }'],
+    ['levels: Vec<Level>', 'for level in levels.iter().map(other) { level.free(); }'],
+    ['levels: Vec<Level>', 'levels.free();'],
+    ['levels: Vec<Level>', 'let levels = other(levels); for level in levels { level.free(); }'],
+    ['levels: Vec<Level>, level: Other', 'for level in levels { } level.free();'],
+  ]) assert.deepEqual(await rust(parameters, body), [], `${parameters}: ${body}`);
+  assert.deepEqual(await rust('levels: Vec<Level>', 'for level in levels { level.free(); }', 'struct Vec<T>(T);'), [], 'a Vec of its own');
 });
 
 test('a declaration is found with the end of its path, when one file only has it (#1210)', () => {
