@@ -219,7 +219,7 @@ const GRAPH_SYNC_MS = 5 * 60_000;
 const MAX_GRAPH_LIST = 40;
 /** A decision is no longer pushed to agents once its file has had this many commits: it is listed, flagged, instead. */
 const STALE_AFTER_COMMITS = 30;
-/** How many candidate decisions are checked against git at one tool call. */
+/** How many candidate decisions are checked against git at once. */
 const MAX_DECISIONS_CHECKED = 6;
 
 /** How long a teammate's checkout has to answer a request for its code. The tests wait less. */
@@ -485,6 +485,8 @@ export interface DecideResult {
   ok: boolean;
   node?: string;
   id?: string;
+  /** What was decided about the same code before, and no session here was told. */
+  before?: string;
   error?: string;
 }
 
@@ -2101,7 +2103,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     unsureIds.delete(said);
     // Whoever is working here took part in it: it is news only to later sessions and to others.
     for (const s of sessions.values()) for (const one of [s, ...(s.subagents?.values() ?? [])]) one.seen.add(`decision|${id}`);
-    return { ok: true, node, id };
+    // Whether the two agree is not for co-op to say: that there is another one is.
+    const { path, symbol } = splitNodeId(node);
+    const heard = new Set(['decision-rule', ...[...sessions.values()].flatMap((s) => [...s.seen]), `decision|${id}`]);
+    const told = { ...newSessionState(), seen: new Set(heard) };
+    const before = noteDecisions(told, await decisionHits(told, path, symbol ? [symbol] : null, false, sleep(TRIAL_WAIT_MS)), serverNow());
+    for (const seen of told.seen) if (!heard.has(seen)) for (const s of sessions.values()) s.seen.add(seen);
+    return { ok: true, node, id, ...(before ? { before } : {}) };
   };
 
   const forgetDecision = async (prefix: string): Promise<DecideResult> => {
@@ -2120,7 +2128,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const key = `${decision.id}|${head ?? ''}`;
     let changes = changesSince.get(key);
     if (changes === undefined) {
-      changes = decision.commit ? await commitsSince(repo.root, decision.commit, path) : null;
+      changes = await commitsSince(repo.root, decision.commit, decision.at, path);
       if (changesSince.size > 2000) changesSince.clear();
       changesSince.set(key, changes);
     }
@@ -2137,7 +2145,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * `withNeighbours`, on what those declarations use or are used by. Decisions
    * this session has seen, and stale ones, are left out. One whose age git has not told by the `deadline` is told without it.
    */
-  const decisionHits = async (s: LocalSession, path: string, targets: string[] | null, withNeighbours: boolean, deadline: Promise<void>): Promise<DecisionHit[]> => {
+  const decisionHits = async (s: SessionState, path: string, targets: string[] | null, withNeighbours: boolean, deadline: Promise<void>): Promise<DecisionHit[]> => {
     if (decisions.size === 0) return [];
     const relations = withNeighbours ? (code?.relations(path, targets) ?? []) : [];
     const candidates: Omit<DecisionHit, 'changes'>[] = [];
@@ -2159,11 +2167,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     head = (await Promise.race([headCommit(repo.root), deadline])) ?? head;
     // What is about this very code first, then the newest.
     candidates.sort((a, b) => Number(b.relation === 'same') - Number(a.relation === 'same') || b.decision.at - a.decision.at);
-    const hits = await Promise.all(candidates.slice(0, MAX_DECISIONS_CHECKED).map(async (candidate) => {
-      const { changes, gone } = (await Promise.race([listed(candidate.decision), deadline])) ?? { changes: null, gone: false };
-      return gone || (changes ?? 0) >= STALE_AFTER_COMMITS ? [] : [{ ...candidate, changes }];
-    }));
-    return hits.flat();
+    const hits: DecisionHit[] = [];
+    let late = false;
+    void deadline.then(() => (late = true));
+    // Those that no longer count are never told: they would hide the ones after them for good.
+    for (let i = 0; i < candidates.length && hits.length < MAX_DECISIONS_CHECKED && !late; i += MAX_DECISIONS_CHECKED) {
+      const some = await Promise.all(candidates.slice(i, i + MAX_DECISIONS_CHECKED).map(async (candidate) => {
+        const { changes, gone } = (await Promise.race([listed(candidate.decision), deadline])) ?? { changes: null, gone: false };
+        return gone || (changes ?? 0) >= STALE_AFTER_COMMITS ? [] : [{ ...candidate, changes }];
+      }));
+      hits.push(...some.flat());
+    }
+    return hits;
   };
 
   const decisionsReport = async (query: string): Promise<DecisionsReport> => {

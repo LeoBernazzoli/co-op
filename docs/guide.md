@@ -1313,7 +1313,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 
 **TypeScript and JavaScript**
 
-- co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path, and the names in `import('./a').Row`, in `(await import('./a')).load()`, and, inside a function or block, in `const { load } = await import('./a')`.
+- co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path, and the names in `import('./a').Row`, in `(await import('./a')).load()`, in `import('./a').then((m) => m.Row)` (also `({ Row }) =>`, `async` and `function`), and, inside a function or block, in `const { load } = await import('./a')`.
 - It follows the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path or by the name of a package of the repository (`@repo/typescript-config/nextjs.json`), not of one in `node_modules`. A path there that starts with `${configDir}` begins at the folder of that nearest config. When it has neither, those of the first config beside it or in `.nuxt/` that it `references` (`./tsconfig.app.json`, `./.nuxt/tsconfig.app.json`).
 - After those, it looks for a package of the repository by its name (`@acme/ui`, from any `package.json` below the root). The import leads to the file its `exports`, `types` or `main` name. When that file is built and not in git, it leads to the package's `src/index` or `index`.
 - An import of `@acme/ui` leads nowhere when the nearest `package.json` that asks for it does so by a version or a tag (`^2.0.0`, `latest`) and is in no workspace with it, as in an example: the published version is installed there, and its code here is not looked at. Workspaces are read from `workspaces` in a `package.json` and `packages:` in a `pnpm-workspace.yaml`. Where co-op cannot read them, or the package is `private`, the import leads to the one here.
@@ -1400,6 +1400,7 @@ The plugin ships a skill (`coop:board`) that tells the agent when to record one 
 
 - An agent that reads the file, or edits that code or code that uses it or is used by it, sees it once per session, as attributed information. It carries its author, how long ago it was recorded, and how many commits touched the file since.
 - A decision about a whole file is shown only to who reads or edits that file. To reach the code that uses a declaration, record it on the declaration.
+- Who records one about code that already has decisions, which no session in that checkout was shown, sees those in the answer of `coop decide`. co-op does not judge whether they agree.
 - The first time in a session, the agent is told that a decision records a choice already made. When its change goes against one, it is not to stop and ask. It is to finish in a way that merges, and to say so in its final answer.
 
 **How long it counts**

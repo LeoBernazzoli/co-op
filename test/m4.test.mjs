@@ -111,6 +111,17 @@ test('one step away in the same file counts too, and what is further off does no
   assert.equal((await editing(bob, 'bob-3c', CLOCK, 'return String(n);')).stdout, '', 'once per session');
 });
 
+test('who records one about code that a teammate decided about is shown that decision, when no session here was', async () => {
+  const first = await alice.coop('decide', `${CLOCK}#zone`, 'Minutes from UTC.');
+  assert.doesNotMatch(first.stdout, /before yours/, 'nothing was decided about it');
+  await listed(bob, 'zone', /UTC/);
+  await bob.hook('SessionStart', { session: 'bob-beside' });
+  const second = await bob.coop('decide', `${CLOCK}#zone`, 'Hours from UTC.');
+  assert.match(second.stdout, /recorded for src\/clock\.ts#zone\.[^\n]*\ncoop: decision about `zone` in src\/clock\.ts \(by alice, moments ago\): "Minutes from UTC\."\ncoop: that was recorded before yours, and no session here had been shown it\./);
+  assert.doesNotMatch((await bob.coop('decide', `${CLOCK}#zone`, 'Never negative.')).stdout, /before yours/, 'told by now, and the other one is its own');
+  assert.match(context(await read(bob, 'bob-beside', TOOLBAR)), /decision about `Toolbar`/, 'what another session here heard is still news to this one');
+});
+
 test('files the graph cannot read still carry decisions, per file', async () => {
   const recorded = await alice.coop('decide', README, 'Documentation is written in English.');
   assert.match(recorded.stdout, /recorded for README\.md/);
@@ -159,6 +170,36 @@ test('a decision whose declaration is gone is listed as such and no longer pushe
   const told = context(await read(bob, 'bob-6', TOOLBAR));
   assert.match(told, /Keep the toolbar stateless/);
   assert.doesNotMatch(told, /spreadsheets/);
+});
+
+test('decisions that no longer count hide none of the others, also when the commit they were recorded on never came here', async () => {
+  const LIMITS = 'src/limits.ts';
+  const text = (names) => names.map((name) => `export function ${name}(): number {\n  return 1;\n}\n`).join('\n');
+  const old = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
+  for (const dev of [alice, bob]) {
+    writeFileSync(join(dev.clone, LIMITS), text(['holds', ...(dev === alice ? old : [])]));
+    await git(dev.clone, 'add', LIMITS);
+    await git(dev.clone, 'commit', '--quiet', '-m', `limits of ${dev.name}`);
+    await dev.hook('PostToolUse', { tool: 'Write', file: LIMITS });
+  }
+  await waitFor(async () => (await alice.coop('decisions', `${LIMITS}#a6`)).code === 0, { what: 'her file to be read' });
+  for (const name of ['holds', ...old]) {
+    const recorded = await alice.coop('decide', `${LIMITS}#${name}`, `About ${name}.`);
+    assert.equal(recorded.code, 0, recorded.stderr);
+  }
+  await listed(bob, '', /About a6/);
+  const told = context(await read(bob, 'bob-old', LIMITS));
+  assert.match(told, /About holds/);
+  assert.doesNotMatch(told, /About a\d/, 'not declared here');
+
+  // As after a squash: her commit is on no branch here, and the file goes on changing.
+  for (let i = 0; i < 30; i++) {
+    writeFileSync(join(bob.clone, LIMITS), `${text(['holds'])}// ${i}\n`);
+    await git(bob.clone, 'commit', '--quiet', '-am', `limits ${i}`);
+  }
+  // 31 when his first one was made in the second of her decision.
+  await listed(bob, LIMITS, /About holds\." \(alice, [^)]*; 3[01] commits to the file since\)/);
+  assert.doesNotMatch(context(await read(bob, 'bob-older', LIMITS)), /About holds/);
 });
 
 test('a decision whose file is gone is listed as such, and one about the whole file is still told to who makes it again (#874)', async () => {

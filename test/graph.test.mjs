@@ -932,7 +932,7 @@ test('require() and import() with a literal path are imports; anything else is i
   assert.deepEqual(js.usedBy('lib/b.ts#one'), ['main.js#direct']);
   assert.deepEqual(
     extract('main.js', files['main.js'], 'imports').imports.map((i) => `${i.local}=${i.imported}@${i.from}`),
-    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a', 'import ./lib/b default=default@./lib/b'],
+    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs', 'a=g@./lib/a', 'import ./lib/a f=f@./lib/a', 'import ./lib/b default=default@./lib/b'],
   );
   for (const value of ["require('./lib/a')", "import('./lib/a')"]) {
     const info = extract('m.js', `export const f = ${value};\n`, 'exports');
@@ -4740,6 +4740,43 @@ test('Java: a method that a class has from its base class is told when it is cal
     ['void f() { check(1); }', 'class Report'],
     ['void f() { check(1); }', undefined, 'import static shop.Tools.check;\n'],
   ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
+});
+
+test("TypeScript, JavaScript: a name used in import('./map').then(...) is told when a teammate removed it", async (t) => {
+  const map = 'export function Map() {}\nexport default 1;\n';
+  const files = { 'src/map.tsx': map, 'src/other.tsx': map, 'src/page.tsx': '' };
+  const use = (code) => told(t, files, { 'src/map.tsx': map.replace('Map', 'WorldMap') }, 'src/page.tsx', `${code}\n`);
+  for (const code of [
+    "export const Page = lazy(() => import('./map').then((m) => ({ default: m.Map })));",
+    "export const Page = lazy(() => import('./map').then(({ Map }) => ({ default: Map })));",
+    "export const Page = lazy(() => import('./map').then(({ Map: Inner }) => ({ default: Inner })));",
+    "export const Page = dynamic(() => import('./map').then((module) => module.Map), { ssr: false });",
+    "export const routes = [{ path: 'map', loadComponent: () => import('./map').then(m => m.Map) }];",
+    "export const open = () => import('./map').then(async (m) => { await m.Map(); });",
+    "export const open = () => import('./map').then(function (m) { return m.Map(); });",
+    "export const open = () =>\n  import('./map')\n    // the large one\n    .then((m) => m.Map())\n    .catch(() => null);",
+    "export const open = (rows) => import('./map').then((m) => rows.map((row) => m.Map(row)));",
+  ]) assert.deepEqual(await use(code), ['Map'], code);
+  for (const code of [
+    // The code works without it.
+    "export const open = () => import('./map').then((m) => m.Map?.());",
+    "export const open = () => import('./map').then((m) => m.Map ?? null);",
+    "export const open = () => import('./map').then((m) => { if (m.Map) return 1; });",
+    "export const open = () => import('./map').then(({ Map = null }) => Map);",
+    // Another `m`, another `Map`, or another module.
+    "export const open = (rows) => import('./map').then((m) => rows.map((m) => m.Map));",
+    "export const open = (rows) => import('./map').then((m) => { for (const m of rows) m.Map(); });",
+    "export const open = (row) => import('./map').then((m) => row.m.Map);",
+    "export const open = (m) => import('./map').then(() => m.Map);",
+    "export const open = () => import('./map').then((m) => m.default).then((m) => m.Map);",
+    "export const open = () => import('./map').catch((m) => m.Map);",
+    "export const open = () => import('./other').then((m) => m.Map);",
+    "export const open = () => fetch('./map').then((m) => m.Map);",
+    "export const open = (Map) => import('./map').then((m) => m[Map]);",
+    "export const open = () => import('./map').then((m) => m.default);",
+    "export const open = () => import('./map').then(show);",
+    "vi.mock('./map', () => ({ Map: vi.fn() }));\nexport const open = () => import('./map').then((m) => m.Map());",
+  ]) assert.deepEqual(await use(code), [], code);
 });
 
 test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an annotation say the type of a value', async (t) => {
