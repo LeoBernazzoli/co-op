@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+f8b48055cf" : "dev";
+var BUILD = true ? "2.0.9+2e8b41c119" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1731,7 +1731,7 @@ function betweenDeclarations(info, before, after) {
 // packages/daemon/src/daemon.ts
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash6, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync6, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { appendFileSync, existsSync as existsSync6, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync5, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename as basename2, dirname as dirname3, extname, join as join10 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -1891,6 +1891,7 @@ import { join as join5, posix as posix2 } from "node:path";
 // packages/daemon/src/merge.ts
 import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import { mkdirSync as mkdirSync2, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync3, writeFileSync } from "node:fs";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as join4 } from "node:path";
 var MARKER = 15;
@@ -2005,6 +2006,15 @@ var dropFolder = (dir) => {
   rmSync3(dir, { recursive: true, force: true });
   underWay.delete(dir);
 };
+async function dropLeftFolders() {
+  for (const name of await readdir(tmpdir()).catch(() => [])) {
+    if (!/^coop-(merge|delta)-\w{6}$/.test(name)) continue;
+    const dir = join4(tmpdir(), name);
+    const made = await lstat(dir).catch(() => null);
+    if (made && Date.now() - made.mtimeMs > 36e5) await rm(dir, { recursive: true, force: true }).catch(() => {
+    });
+  }
+}
 var aligned = ["--diff-algorithm=histogram"];
 function mergeTexts(mine, base, theirs, flags = []) {
   const dir = workFolder();
@@ -3616,15 +3626,13 @@ var LocalGraph = class _LocalGraph {
 };
 
 // packages/daemon/src/delta.ts
-import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync4, writeFileSync as writeFileSync2 } from "node:fs";
-import { tmpdir as tmpdir2 } from "node:os";
+import { writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join6 } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 var MAX_CHANGES_BYTES = 10 * LIMITS.maxCodeBytes;
 var linesOf = (text2) => text2.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 async function diffTexts(before, after) {
-  mkdirSync3(tmpdir2(), { recursive: true });
-  const dir = mkdtempSync2(join6(tmpdir2(), "coop-delta-"));
+  const dir = workFolder();
   try {
     writeFileSync2(join6(dir, "before"), before, { mode: 384 });
     writeFileSync2(join6(dir, "after"), after, { mode: 384 });
@@ -3632,7 +3640,7 @@ async function diffTexts(before, after) {
     if (diff2.code !== 0 && diff2.code !== 1) throw new Error(`git diff failed (${diff2.code})`);
     return diff2.stdout;
   } finally {
-    rmSync4(dir, { recursive: true, force: true });
+    dropFolder(dir);
   }
 }
 async function changesBetween(before, after) {
@@ -3669,11 +3677,11 @@ function unpack(base, packed, limit, most = LIMITS.maxBuiltOn + 1) {
 
 // packages/daemon/src/stack.ts
 import { createHash as createHash5 } from "node:crypto";
-import { mkdirSync as mkdirSync5, readFileSync as readFileSync7, readdirSync as readdirSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { mkdirSync as mkdirSync4, readFileSync as readFileSync7, readdirSync as readdirSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
-import { accessSync, chmodSync as chmodSync2, constants, copyFileSync, linkSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync5, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, copyFileSync, linkSync, lstatSync as lstatSync2, mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, renameSync, rmdirSync, rmSync as rmSync4, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname2, join as join7, relative as relative2 } from "node:path";
 function linked(from, to) {
   try {
@@ -3689,7 +3697,7 @@ function writeBatch(root, files, log) {
   const ensureDirectory = (dir, mode) => {
     if (lstatSync2(dir, { throwIfNoEntry: false })) return;
     ensureDirectory(dirname2(dir), mode);
-    mkdirSync4(dir, { mode });
+    mkdirSync3(dir, { mode });
     cleanup.push((rollback) => {
       if (rollback) rmdirSync(dir);
     });
@@ -3705,7 +3713,7 @@ function writeBatch(root, files, log) {
       if (!(original.mode & 146)) throw new Error("read-only file");
       accessSync(file, constants.W_OK);
     }
-    const dir = mkdtempSync3(join7(parent, ".coop-"));
+    const dir = mkdtempSync2(join7(parent, ".coop-"));
     const next = join7(dir, "next");
     const backup = join7(dir, "original");
     let installed = false;
@@ -3714,7 +3722,7 @@ function writeBatch(root, files, log) {
         if (original) renameSync(backup, file);
         else unlinkSync(file);
       }
-      rmSync5(dir, { recursive: true, force: true });
+      rmSync4(dir, { recursive: true, force: true });
     });
     if (text2 === null) {
       renameSync(file, backup);
@@ -4739,7 +4747,7 @@ var Stack = class {
     if (changes) {
       if (!changes.some((change) => change.file === file)) changes.push({ file, text: text2, mode: 384 });
     } else {
-      mkdirSync5(this.snapshots, { recursive: true, mode: 448 });
+      mkdirSync4(this.snapshots, { recursive: true, mode: 448 });
       writeFileSync4(file, text2, { mode: 384 });
     }
     return hash;
@@ -6081,7 +6089,7 @@ function acquireLock(repo) {
       writeFileSync5(path, String(process.pid), { flag });
       return true;
     } catch (error) {
-      if (noRoom(error)) rmSync6(path, { force: true });
+      if (noRoom(error)) rmSync5(path, { force: true });
       throw error;
     }
   };
@@ -6138,7 +6146,7 @@ function isAlive(pid) {
 async function runDaemon(repo, origin) {
   makeStateDir(repo);
   const unlock = () => {
-    if (startingPid(repo) === process.pid) rmSync6(lockPath(repo), { force: true });
+    if (startingPid(repo) === process.pid) rmSync5(lockPath(repo), { force: true });
   };
   process.on("exit", unlock);
   for (let silent = PING_MS; ; silent += PING_MS) {
@@ -6148,7 +6156,8 @@ async function runDaemon(repo, origin) {
     if (Date.now() - asked2 < 450 || silent >= STALLED_MS || !isAlive(readState(repo)?.pid)) break;
   }
   if (!acquireLock(repo)) return;
-  for (const name of ["base.index", "restack.index"]) rmSync6(join10(stateDir(repo), `${name}.lock`), { force: true });
+  for (const name of ["base.index", "restack.index"]) rmSync5(join10(stateDir(repo), `${name}.lock`), { force: true });
+  void dropLeftFolders();
   const log = (line) => {
     try {
       appendFileSync(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}

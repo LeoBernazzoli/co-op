@@ -102,7 +102,7 @@ import {
   type FileHunks,
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
-import { byTurns, collision, inMerge, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
+import { byTurns, collision, dropLeftFolders, inMerge, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, alsoOwn, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, landedWhole, isUndone, onNewerMain, movedAway, ownLost, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds } from './stack.ts';
 import { applyTaskCall, createdTaskId, isPlanFile, mentionedFiles, planTitle, tasksFromTodos, withoutSecret } from './plan.ts';
 import {
@@ -748,6 +748,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   if (!acquireLock(repo)) return;
   // Left by a git that was killed: only this daemon writes these two, and with a lock beside them never again.
   for (const name of ['base.index', 'restack.index']) rmSync(join(stateDir(repo), `${name}.lock`), { force: true });
+  void dropLeftFolders();
 
   const log = (line: string) => {
     try {

@@ -1,7 +1,7 @@
 // What a checkout that does not share its code tells the team, end to end
 // without Claude: paths and the names of what changed, never a line of a file.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -374,4 +374,19 @@ test('the hook of a session that keeps its prompts home does not send them, what
   assert.equal(await arrives(claude, 'my words', { CLAUDE_PLUGIN_OPTION_SHARE_PROMPT: 'false' }), '');
   // Not the user's: the turn is still the same one.
   for (const prompt of ['coop: before you finish, words', '<task-notification>words</task-notification>']) assert.equal(await arrives(claude, prompt, { COOP_SHARE_PROMPT: 'false' }), undefined);
+});
+
+test('a folder that a killed daemon left in the temporary folder goes when the next one starts', async () => {
+  const temp = mkdtempSync(join(world.dir, 'temp-'));
+  const past = new Date(Date.now() - 2 * 3_600_000);
+  for (const [name, at] of [['coop-merge-aB3xY9', past], ['coop-delta-aB3xY9', past], ['coop-merge-inUse1', new Date()], ['coop-merge-of-mine', past]]) {
+    mkdirSync(join(temp, name));
+    writeFileSync(join(temp, name, 'theirs'), 'their code\n');
+    utimesSync(join(temp, name), at, at);
+  }
+  await alice.stop();
+  await developer('alice', alice.clone, relay, TOKEN, { TMPDIR: temp, TEMP: temp, TMP: temp }).hook('SessionStart', { session: 'next' });
+  const left = () => readdirSync(temp).filter((name) => existsSync(join(temp, name, 'theirs'))).sort();
+  await waitFor(() => left().length <= 2, { what: 'the old ones to go' });
+  assert.deepEqual(left(), ['coop-merge-inUse1', 'coop-merge-of-mine']);
 });

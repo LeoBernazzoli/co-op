@@ -5,6 +5,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstat, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
@@ -172,7 +173,7 @@ export async function mergeFile(mine: string, base: string, theirs: string, flag
   return { conflicts, merged: same.back(merged) };
 }
 
-/** Folders of merges under way: they hold teammates' unmerged code, so none outlives the daemon (#177). */
+/** Folders of merges and comparisons under way: they hold teammates' unmerged code, so none outlives the daemon (#177). */
 const underWay = new Map<string, AbortController>();
 process.on('exit', () => {
   // Twice: the write that git was in when it was killed can still end, and leave the folder there (#483).
@@ -191,17 +192,27 @@ process.on('exit', () => {
   }
 });
 
-const workFolder = (): string => {
+export const workFolder = (): string => {
   // The one of the session that started the daemon may have been deleted since.
   mkdirSync(tmpdir(), { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), 'coop-merge-'));
   underWay.set(dir, new AbortController());
   return dir;
 };
-const dropFolder = (dir: string): void => {
+export const dropFolder = (dir: string): void => {
   rmSync(dir, { recursive: true, force: true });
   underWay.delete(dir);
 };
+
+/** Those of a daemon that was killed, which no exit cleared. One of the last hour can be another checkout's, in use. */
+export async function dropLeftFolders(): Promise<void> {
+  for (const name of await readdir(tmpdir()).catch(() => [])) {
+    if (!/^coop-(merge|delta)-\w{6}$/.test(name)) continue;
+    const dir = join(tmpdir(), name);
+    const made = await lstat(dir).catch(() => null);
+    if (made && Date.now() - made.mtimeMs > 3_600_000) await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
 
 /** As `git merge` aligns two texts; its own default is another. git before 2.44 cannot be told, and is asked without from then on. */
 let aligned = ['--diff-algorithm=histogram'];

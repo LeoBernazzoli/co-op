@@ -340,19 +340,20 @@ test('what travels for a code request is checked on arrival, and source text is 
   assert.equal('code' in sanitizePresenceUpdate({ ...update, code: 'true' }), false, 'only a real yes counts');
 });
 
-test('a process that ends during a trial merge leaves no copy of the code behind (#177)', async () => {
+test('a process that ends during a trial merge or a comparison leaves no copy of the code behind (#177)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'coop-exit-'));
   try {
     const merge = new URL('../packages/daemon/src/merge.ts', import.meta.url).href;
-    const script = `import { readdirSync } from 'node:fs';
-      import { trialMerge } from ${JSON.stringify(merge)};
-      void trialMerge('a', 'b', 'c');
-      process.stdout.write(String(readdirSync(${JSON.stringify(dir)}).length));
-      process.exit(0);`;
-    const { code, stdout, stderr } = await run(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir } });
-    assert.equal(code, 0, stderr);
-    assert.equal(stdout, '1', 'it was under way');
-    assert.deepEqual(readdirSync(dir), []);
+    for (const [from, work] of [[merge, "trialMerge('a', 'b', 'c')"], [DELTA, "diffTexts('a', 'b')"]]) {
+      const script = `import { readdirSync } from 'node:fs';
+        void (await import(${JSON.stringify(from)})).${work};
+        process.stdout.write(String(readdirSync(${JSON.stringify(dir)}).length));
+        process.exit(0);`;
+      const { code, stdout, stderr } = await run(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir } });
+      assert.equal(code, 0, stderr);
+      assert.equal(stdout, '1', `${work} was under way`);
+      assert.deepEqual(readdirSync(dir), [], work);
+    }
 
     // Nor when git is writing there: it would make the folder again (#297).
     const branches = `import { existsSync, readdirSync } from 'node:fs';
