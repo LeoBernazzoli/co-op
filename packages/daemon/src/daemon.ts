@@ -3396,6 +3396,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // Without their main here, a conflict that was told is not taken back for lines that only look alike (#409).
     const share = met === null && toldTrial.has(`${peer.clientId}|${path}`) ? 1 : undefined;
     let base = start;
+    // What landed from their branch as another commit, for a revert of it: to git it is still theirs to bring, and comes back with their branch. Merged as it was, it stays out.
+    const landed: { before: string | null; after: string | null }[] = [];
+    const asItWas = peer.commits?.some((one) => mainCommits.commits.has(one));
+    /** `text` without what `one` did to it; undefined when later lines are in the way. */
+    const without = async (text: string | null, one: { before: string | null; after: string | null }): Promise<string | null | undefined> => {
+      if (text === one.after) return one.before;
+      if (text === null || one.before === null || one.after === null) return undefined;
+      const undone = await mergeFile(text, one.after, one.before);
+      return undone.conflicts ? undefined : undone.merged;
+    };
     for (const { commit, before, after } of await steps) {
       const key = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
       // About 45 ms each for 3 MB: hooks are answered in between.
@@ -3411,9 +3421,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const [upTo, first] = [`${range}|${commit}|${theirs.base}|${pushed.tip}`, toLf(start)];
         if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await onMain(async (there) => there === now || (there !== null && now !== null && carries(first, now, there) && (await mergeFile(there, first ?? '', now)).merged === there)));
         if (allOnMain.get(upTo)) base = after;
+        for (const one of asItWas ? [] : landed.filter((one) => !carries(one.before, one.after, now))) {
+          if ((await without(before, one)) !== after) continue;
+          base = (await without(base, one)) ?? base;
+          landed.splice(landed.indexOf(one), 1);
+        }
         continue;
       }
       seenIn.add(key);
+      landed.push({ before, after });
       if (base === before || base === null || before === null || after === null) base = after;
       else {
         const merged = await mergeFile(base, before, after);

@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+a1e0cd09f2" : "dev";
+var BUILD = true ? "2.0.9+9cc501b484" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8146,6 +8146,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
     const share = met === null && toldTrial.has(`${peer.clientId}|${path}`) ? 1 : void 0;
     let base = start;
+    const landed = [];
+    const asItWas = peer.commits?.some((one) => mainCommits.commits.has(one));
+    const without = async (text3, one) => {
+      if (text3 === one.after) return one.before;
+      if (text3 === null || one.before === null || one.after === null) return void 0;
+      const undone = await mergeFile(text3, one.after, one.before);
+      return undone.conflicts ? void 0 : undone.merged;
+    };
     for (const { commit, before, after } of await steps) {
       const key3 = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
       if (large) await new Promise(setImmediate);
@@ -8156,9 +8164,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const [upTo, first] = [`${range}|${commit}|${theirs.base}|${pushed.tip}`, toLf(start)];
         if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await onMain2(async (there) => there === now || there !== null && now !== null && carries(first, now, there) && (await mergeFile(there, first ?? "", now)).merged === there));
         if (allOnMain.get(upTo)) base = after;
+        for (const one of asItWas ? [] : landed.filter((one2) => !carries(one2.before, one2.after, now))) {
+          if (await without(before, one) !== after) continue;
+          base = await without(base, one) ?? base;
+          landed.splice(landed.indexOf(one), 1);
+        }
         continue;
       }
       seenIn.add(key3);
+      landed.push({ before, after });
       if (base === before || base === null || before === null || after === null) base = after;
       else {
         const merged = await mergeFile(base, before, after);
