@@ -985,7 +985,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **Python**
 
-- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `alias_generator`, or an `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` in a `for`, or a value made by it (`loan = Loan(...)`). Or they are given to it by name (`Loan(due=...)`).
+- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `alias_generator`, or an `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` or a `tuple[Loan, ...]` in a `for`, or a value made by it (`loan = Loan(...)`). A type inside `Annotated[Loan, ...]`, `Optional[Loan]` or quotes (`list["Loan"]`) is read as that type. Or they are given to it by name (`Loan(due=...)`).
 - Methods and attributes of an imported class that has no base class and no decorator: `loan.renew()`, and `loan.due` where a method of the class sets `self.due`. They are read on the same values as the fields above, or on the class itself (`Loan.parse(text)`).
 - Members and methods of an imported enum, read on the enum itself: `Status.ACTIVE`. Its only base is `Enum`, `IntEnum`, `StrEnum`, `Flag` or `IntFlag` of the standard library, alone or with `str` or `int` beside it.
 - The parameters a function now requires or no longer has, against what each call gives by position and by name.
@@ -1117,7 +1117,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **Rust**
 
 - A macro, and what is written inside a macro's call.
-- A file that declares things by a macro, or passes on `other::*`.
+- A file that declares things by a macro. A wildcard import (`use other::*`) can still supply a name to its own module and its children; a public wildcard can also pass it to other modules. The comparison follows wildcards into repository modules when the file is known, but stays silent for unresolved paths, enum variants, cyclic re-exports and other crates it cannot read.
 - A member that another `impl`, a `Deref` or a trait may give (every function of `Iterator`, or of any trait from another crate).
 - A function of a type with a derive or an attribute that co-op does not know; and any member of a type whose attribute is not a derive (`#[bitflags]`), which a macro may write anew. The variants of an enum that has derives only are told: a derive writes functions of the type, and no variant.
 - The members of a type that has become an alias (`type Level = Stock<u32>`).
@@ -1363,6 +1363,7 @@ There is one card per file, one row per declaration, and an arrow for "uses". Yo
 
 "The same code" is what [a stop](#when-an-edit-is-stopped) goes by. It is the same declaration, a class and one of its members, or a whole file and anything in it. At least one of the two has to be changing it, not only planning to.
 
+- **Code added below a blank line** counts as next to the declaration under it, not to the one above. Git also conflicts there when the teammate deleted the one above, or added something at the same place. Without code sharing the edit may not be stopped for that.
 - **Many changes in one file.** The board names at most 24 declarations of a file. Past that a stop goes by the whole file.
 - **A change that is a commit both branches have**, such as one your branch was started from, is not an overlap. Nor is a commit you made in this clone, on your branch or on a lower one of its stack, and have since amended or rebased, when a teammate still has the old one.
 - **All overlaps count**, also when the picture has no room for everything. Past 100 the list says how many more there are.
@@ -1838,7 +1839,7 @@ node packages/server/dist/coop-server.cjs --host 0.0.0.0 \
   --tls-key /etc/letsencrypt/live/relay.example.com/privkey.pem
 ```
 
-- **The two files** are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
+- **The two files** are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). Of the files of Let's Encrypt, these are `fullchain.pem` and `privkey.pem`. `cert.pem` has the certificate without the one that signed it: a browser mostly opens such a relay, and co-op cannot. The relay starts with it all the same, and its log and `install` say so. The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
 - **Each plugin's address** then starts with `wss://` and names a host the certificate is for: `wss://relay.example.com:7667`.
 - **The relay is [a service](#the-relay-as-a-service).** Give `install` the same two options, and `--address`. On Windows they go into the `$options` of [the task](#on-each-system).
 - **In PowerShell**, write the command on one line, without the `\`.

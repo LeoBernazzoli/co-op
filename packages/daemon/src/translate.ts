@@ -1,10 +1,11 @@
 /**
- * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
+ * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's. And those of its own that do not say what comes of them.
  * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
+import { LIMITS } from '@coop/protocol';
 import type { HookInput, HookOutput } from './daemon.ts';
 
 /** A `Write` here can also have `content: null`, for a file that goes, and `lines`, the ranges it changes in the file as it is now. */
@@ -142,6 +143,45 @@ function applyChunks(text: string, chunks: Chunk[]): { content: string; lines: [
 }
 
 /**
+ * Claude Code's own edits whose outcome the call does not say (tried in 2.1.341): a cell of a notebook, and a text that the file has with
+ * curly quotes or that goes with the end of its line. Undefined where that cannot be told: the call is then judged as it came.
+ */
+function asMade({ tool_name: tool, tool_input: call = {} }: HookInput, cwd: string): ToolCall[] | undefined {
+  const path = resolve(cwd, String(call.file_path ?? call.notebook_path));
+  try {
+    const text = readFileSync(path, 'utf8');
+    if (tool === 'Edit') {
+      const { old_string: wanted, new_string: next } = call;
+      if (!wanted || typeof wanted !== 'string' || typeof next !== 'string') return undefined;
+      const old = asInFile(path, wanted, call.replace_all === true);
+      let now = next;
+      if (old !== wanted && /[\u201c\u201d]/.test(old)) now = now.replace(/(?<=^|[ \t\r\n([{\u2013\u2014])"/g, '\u201c').replace(/"/g, '\u201d');
+      if (old !== wanted && /[\u2018\u2019]/.test(old)) now = now.replace(/(?<=^|[ \t\r\n([{\u2013\u2014])'/g, '\u2018').replace(/'/g, '\u2019');
+      const line = !now && !old.endsWith('\n') && text.replace(/\r\n/g, '\n').includes(`${old}\n`);
+      return [{ tool_name: tool, tool_input: { ...call, file_path: path, old_string: line ? `${old}\n` : old, new_string: now } }];
+    }
+    // No larger one is compared.
+    if (text.length > LIMITS.maxEditedBytes) return undefined;
+    const notebook = JSON.parse(text) as { cells: Record<string, unknown>[] };
+    const { cells } = notebook;
+    const { cell_id: id, new_source: source, cell_type: type, edit_mode: mode } = call;
+    // A cell without an id goes by its place.
+    const at = id ? cells.findIndex((cell, i) => cell.id === id || (cell.id === undefined && id === `cell-${i}`)) : -1;
+    const cell = cells[at];
+    if (!cell && (id || mode !== 'insert')) return undefined;
+    const empty = { execution_count: null, outputs: [] };
+    if (mode === 'insert') cells.splice(at + 1, 0, { cell_type: type, id: 'new', source, metadata: {}, ...(type === 'code' ? empty : {}) });
+    else if (mode === 'delete') cells.splice(at, 1);
+    else if (cell) Object.assign(cell, { source }, cell.cell_type === 'code' ? empty : {}, type ? { cell_type: type } : {});
+    const end = text.includes('\r\n') ? '\r\n' : '\n';
+    return [{ tool_name: 'Write', tool_input: { file_path: path, content: JSON.stringify(notebook, null, 1).replace(/\n/g, end) + (text.endsWith('\n') ? end : '') } }];
+  } catch {
+    // No such file, or no notebook.
+    return undefined;
+  }
+}
+
+/**
  * The calls `input` amounts to: one `Write` per file for a patch, none when the patch would fail.
  * With `loose` (Cline), a patch that cannot be followed is one `Write` of unknown content per file it names.
  * Undefined for a call that needs no translation.
@@ -149,6 +189,7 @@ function applyChunks(text: string, chunks: Chunk[]): { content: string; lines: [
 export function translate(input: HookInput, cwd: string): ToolCall[] | undefined {
   // Codex runs its hooks here for a file it changes on another machine: it is not in this checkout.
   if (input.tool_target_is_remote === true) return undefined;
+  if (!input.agent && input.hook_event_name === 'PreToolUse' && /^(Notebook)?Edit$/.test(input.tool_name ?? '')) return asMade(input, cwd);
   if (input.tool_name !== 'apply_patch') return undefined;
   const patch = input.tool_input?.command;
   const hunks = typeof patch === 'string' ? parsePatch(patch) : null;

@@ -4590,7 +4590,7 @@ function importedFields(root, imports) {
   }
   for (const { local } of stars) if (bound.has(local)) unsure.add(local);
   const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
-  for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), item.spared = item.members;
+  for (const item of supplied.size ? [...imports, ...modules] : []) if (supplied.has(item.from)) unsure.add(item.local), item.spared = item.members;
   for (const { local, from, fields } of [...imports, ...modules].filter((item) => item.imported === "*" && !unsure.has(item.local))) {
     for (const name2 of new Set(fields)) if (!unsure.has(`${local}.${name2}`)) imports.push({ local: local.includes(" ") ? `import ${from} ${name2}` : local, imported: name2, from });
   }
@@ -4774,6 +4774,27 @@ function pythonSignature(definition) {
 }
 var PYTHON_SCOPES = /* @__PURE__ */ new Set(["function_definition", "class_definition", "lambda", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"]);
 var PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|Sequence|Iterable|Iterator|Collection)$/;
+var PYTHON_TUPLES = /^(?:(?:typing|builtins)\.)?(tuple|Tuple)$/;
+function pythonTypeArgs(inner) {
+  const parts2 = [];
+  let depth = 0;
+  let start2 = 0;
+  let quote = "";
+  for (let i2 = 0; i2 < inner.length; i2 += 1) {
+    const c = inner[i2];
+    if (quote) {
+      if (c === quote && inner[i2 - 1] !== "\\") quote = "";
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "[" || c === "(") depth += 1;
+    else if (c === "]" || c === ")") depth -= 1;
+    else if (c === "," && depth === 0) {
+      parts2.push(inner.slice(start2, i2).trim());
+      start2 = i2 + 1;
+    }
+  }
+  parts2.push(inner.slice(start2).trim());
+  return parts2;
+}
 function importedPythonFields(root, imports) {
   if (imports.length === 0) return;
   const top = { names: /* @__PURE__ */ new Map(), parent: null, isClass: false };
@@ -4814,13 +4835,27 @@ function importedPythonFields(root, imports) {
     byName.set(text, item);
     return item;
   };
-  const annotated = (node, from) => {
-    const text = node?.text.replace(/^(["'])(.*)\1$/, "$2").replace(/\s*\|\s*None$|^None\s*\|\s*/, "").replace(/^(?:typing\.)?Optional\[(.*)\]$/, "$1") ?? "";
-    const [, collection = "", of = ""] = /^([\w.]+)\[(.*)\]$/.exec(text) ?? [];
-    const many = PYTHON_COLLECTIONS.test(collection);
-    const item = imported(many ? of : text, from);
-    return item && { item, is: many ? "many" : "one" };
+  const typeOf = (raw, from, depth2) => {
+    if (depth2 > 8) return null;
+    let text = raw.trim();
+    if (/^(["'])(.*)\1$/s.test(text)) text = text.slice(1, -1).trim();
+    text = text.replace(/\s*\|\s*None$|^None\s*\|\s*/, "");
+    const optional = /^(?:typing\.)?Optional\[(.*)\]$/s.exec(text);
+    if (optional) return typeOf(optional[1], from, depth2 + 1);
+    const generic = /^([\w.]+)\[(.*)\]$/s.exec(text);
+    if (!generic) {
+      const item2 = imported(text, from);
+      return item2 && { item: item2, is: "one" };
+    }
+    const collection = generic[1];
+    const args2 = pythonTypeArgs(generic[2]);
+    if (/^(?:typing\.)?Annotated$/.test(collection) && args2.length > 1) return typeOf(args2[0], from, depth2 + 1);
+    const many = PYTHON_COLLECTIONS.test(collection) || PYTHON_TUPLES.test(collection) && args2.length === 2 && args2[1] === "...";
+    if (!many) return null;
+    const item = typeOf(args2[0], from, depth2 + 1);
+    return item?.is === "one" ? { item: item.item, is: "many" } : null;
   };
+  const annotated = (node, from) => node ? typeOf(node.text, from, 0) : null;
   const later = [];
   let caught = 0;
   const cursor = root.walk();
@@ -5579,6 +5614,7 @@ function extractRust(root, check) {
   const unclear = /* @__PURE__ */ new Set();
   let repoGlob = false;
   const globs = /* @__PURE__ */ new Map();
+  const exportedGlobs = [];
   const seen = /* @__PURE__ */ new Set();
   const bring = (path, local) => {
     const type = path.findIndex(capital);
@@ -5613,6 +5649,7 @@ function extractRust(root, check) {
       const whole = bring(fromFile(path, depth), local);
       if (!depth && local === "*" && !/^(std|core|alloc)$/.test(whole[0] ?? "")) repoGlob = true;
       if (!depth && local === "*") globs.set(path.join(), path.slice(0, -1));
+      if (check === "exports" && local === "*" && node.parent?.type === "source_file") exportedGlobs.push({ parts: path.slice(0, -1), public: isPublic });
       if (local !== "*" && (whole.length > 1 || whole[0] !== local) && !(depth && check === "imports")) {
         if (locals.has(local) && locals.get(local)?.join() !== whole.join()) unclear.add(local);
         locals.set(local, whole);
@@ -5699,7 +5736,14 @@ function extractRust(root, check) {
     }
   };
   items(root, "", 0, false);
-  if (check === "exports") exportsOf(root, info2, locals);
+  if (check === "exports") {
+    if (exportedGlobs.length) info2.rustGlobs = exportedGlobs.map(({ parts: parts2, public: visible }) => ({
+      from: parts2.join("::"),
+      public: visible,
+      ...parts2.some(capital) || locals.has(parts2[0] ?? "") ? { uncertain: true } : {}
+    }));
+    exportsOf(root, info2, locals);
+  }
   if (check === "imports") usesOf(root, info2, locals, unclear, repoGlob, [...globs.values()]);
   return info2;
 }
@@ -5720,9 +5764,9 @@ function exportsOf(root, info2, locals) {
   const needs = info2.needs = /* @__PURE__ */ new Map();
   const signatures2 = info2.signatures = /* @__PURE__ */ new Map();
   const takes = info2.takes = /* @__PURE__ */ new Map();
-  if (named(root).some((node) => /^macro_invocation|expression_statement$/.test(node.type)) || info2.imports.some((item) => item.local === "*" && item.from !== "self")) names.set("*", null);
+  if (named(root).some((node) => /^macro_invocation|expression_statement$/.test(node.type))) names.set("*", null);
   for (const name2 of locals.keys()) names.set(name2, null);
-  for (const item of info2.reexports) names.set(item.exported, null);
+  for (const item of info2.reexports) if (item.exported !== "*") names.set(item.exported, null);
   const twice = /* @__PURE__ */ new Set();
   const callable = (node, name2) => {
     names.set(name2, null);
@@ -5750,6 +5794,7 @@ function exportsOf(root, info2, locals) {
     const given = /^(struct|enum|union|impl)_item$/.test(node.type) && words.some((word) => !PLAIN.test(word));
     if (type && given) (info2.open ??= []).push(type);
     const exact = given && node.type === "enum_item" && attributes.every((attribute) => /^#\[\s*derive\b/.test(attribute.text) || wordsOf(attribute).every((word) => PLAIN.test(word)));
+    if (name2 && node.type === "mod_item" && (node.childForFieldName("body") || attributes.some((attribute) => /\bpath\s*=/.test(attribute.text)))) (info2.rustAlternates ??= []).push(name2);
     attributes = [];
     if (node.type === "foreign_mod_item") for (const item of named(node.childForFieldName("body"))) names.set(item.childForFieldName("name")?.text ?? "", null);
     if (name2 && (ITEMS[node.type] || node.type === "mod_item") && node.type !== "macro_definition") callable(node, name2);

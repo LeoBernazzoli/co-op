@@ -1943,7 +1943,12 @@ test('Rust: what a file uses, and what it gives; silent where the text does not 
   assert.deepEqual([...api.namedExports.keys()], ['Y', 'A', 'A.a', 'B', 'B.C', 'B.f', 'h', 'i'], 'not what a trait gives');
   assert.deepEqual([...api.signatures].map(([name, { params }]) => [name, params.join()]), [['B.f', 'self,a'], ['h', 'a,_']]);
   assert.deepEqual(api.open, ['A'], 'a derive that may add to it');
-  for (const text of ['cfg_rt! { fn a() {} }', 'pub use x::*;']) assert(extract('a.rs', text, 'exports').namedExports.has('*'), text);
+  assert(extract('a.rs', 'cfg_rt! { fn a() {} }', 'exports').namedExports.has('*'));
+  for (const [prefix, visible] of [['', false], ['pub ', true]]) {
+    const glob = extract('a.rs', `${prefix}use x::*;`, 'exports');
+    assert(!glob.namedExports.has('*'));
+    assert.deepEqual(glob.rustGlobs, [{ from: 'x', public: visible }]);
+  }
 });
 
 test('Rust: members of values bound by Some and Ok patterns (#924)', async (t) => {
@@ -2538,6 +2543,8 @@ test('TypeScript: a method of an interface or an object type is a member like it
     const [asks, sums] = [['id: string;', 'total(): number;'], ['id: string;', 'sum(): number;']].map(form);
     for (const total of ['total() { return 1; }', 'total: () => 1', 'get total() { return () => 1; }', 'total']) assert.deepEqual(await use(asks, sums, `const cart: Cart = { id: 'a', ${total} };`), ['Cart.total', 'Cart without sum'], total);
     assert.deepEqual(await use(form(['id: string;']), asks, "const cart: Cart = { id: 'a' };"), ['Cart without total']);
+    // A mock that lacks something already is no news.
+    assert.deepEqual(await use(asks, form(['id: string;', 'total(): number;', 'sum(): number;']), "const cart: Cart = { id: 'a' };"), []);
     for (const his of [['id: string;', 'total?(): number;'], ['id: string;', 'toString(): string;']]) assert.deepEqual(await use(form(['id: string;']), form(his), "const cart: Cart = { id: 'a' };"), [], his.join(' '));
     for (const cart of ["{ id: 'a', total() {} }", "{ ...rest, id: 'a' }", "{ id: 'a' } as Cart"]) assert.deepEqual(await use(form(['id: string;']), asks, `const cart${cart.endsWith('Cart') ? '' : ': Cart'} = ${cart};`), [], cart);
     // So does a component, with its props in a type of its own or in place.
@@ -3487,6 +3494,38 @@ test('what an edit is about is read before the rest: its file, those it imports,
   }
 });
 
+test('past the number of files that are read, an import still leads to the file it names (#1074)', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-many-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  // In git's index only: they take every place, and there is nothing to read.
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input: '' }).toString().trim();
+  execFileSync('git', ['update-index', '--index-info'], { cwd: root, input: Array.from({ length: 8000 }, (_, i) => `100644 ${blob}\ta/f${i}.ts\n`).join('') });
+  mkdirSync(join(root, 'z'));
+  const use = "import { price } from './price';\nexport const total = () => price;\n";
+  writeFileSync(join(root, 'z/price.ts'), 'export const price = 1;\n');
+  writeFileSync(join(root, 'z/use.ts'), use);
+  // git lists what it does not track first.
+  execFileSync('git', ['add', 'z'], { cwd: root });
+  const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+  const sync = async () => {
+    await graph.sync();
+    while (graph.progress.indexing) await new Promise((done) => setTimeout(done, 5));
+  };
+  await sync();
+  assert.equal(graph.progress.leftOut, 2);
+  assert.equal(graph.code.has('z/price.ts'), false);
+  const uses = graph.imports('z/use.ts', use).get('z/price.ts');
+  assert.deepEqual(graph.removed('z/price.ts', 'export const price = 1;\n', 'export const cost = 1;\n', uses), ['price']);
+  assert.deepEqual([...graph.lost('z/use.ts', use, new Set(['z/price.ts']), ['z/price.ts'])], ['z/price.ts']);
+  // One that was read because it was edited is not kept as it was then.
+  graph.refresh('z/price.ts');
+  assert(graph.code.symbol('z/price.ts#price'));
+  writeFileSync(join(root, 'z/price.ts'), 'export const cost = 1;\n');
+  await sync();
+  assert.equal(graph.code.symbol('z/price.ts#price'), null);
+});
+
 test('a name behind `export *` is gone when no file the index leads to gives it, and never when one cannot be told', async (t) => {
   const given = async (files, name = 'total') => {
     const root = mkdtempSync(join(tmpdir(), 'coop-index-'));
@@ -4191,6 +4230,39 @@ test('Python: an absolute import leads to another project of the repository that
   assert.equal(resolve(cart, 'acme/core/price', twice), null, 'two projects have it');
 });
 
+test('Rust: a file with a `use other::*` is told for what it declares itself', async (t) => {
+  const stock = (glob, open, free) => `${glob}\npub mod inner;\npub struct Level;\nimpl Level { pub fn ${free}(&self) {} }\npub fn ${open}(id: u32) -> Level { todo!() }\n`;
+  const files = { 'Cargo.toml': '[package]\nname = "shop"\n', 'src/lib.rs': 'pub mod base;\npub mod desk;\npub mod stock;\n', 'src/base.rs': 'pub struct Shelf;\npub enum Kind { In }\n', 'src/desk.rs': '', 'src/stock/inner.rs': '' };
+  const use = (glob, his = {}, path = 'src/desk.rs', from = 'crate::stock') =>
+    told(t, { ...files, 'src/stock.rs': stock(glob, 'open', 'free') }, { 'src/stock.rs': stock(glob, 'load', 'left'), ...his }, path, `use ${from}::{open, Level};\nfn show(level: &Level) { open(1); level.free(); }\n`);
+  const all = ['open', 'Level.free'];
+  // As today.
+  assert.deepEqual(await use(''), all);
+
+  for (const glob of ['use crate::base::*;', 'use bevy::prelude::*;', '#[cfg(test)]\nmod tests { use super::*; }', '#[cfg(test)]\nmod tests { use crate::base::*; }', 'pub use crate::base::*;']) assert.deepEqual(await use(glob), all, glob);
+  assert.deepEqual(await use('use crate::base::*;', {}, 'src/stock/inner.rs', 'super'), all, 'inside, and the other file has no such name');
+  // The name may still be there.
+  const moved = { 'src/base.rs': 'pub fn open(id: u32) {}\n' };
+  const without = (names) => names.filter((name) => name !== 'Level.free');
+  assert.deepEqual(without(await use('pub use crate::base::*;', moved)), [], 'moved, and passed on');
+  assert.deepEqual(without(await use('use crate::base::*;', moved)), ['open'], 'moved, and not passed on');
+  assert.deepEqual(without(await use('use crate::base::*;', moved, 'src/stock/inner.rs', 'super')), [], 'moved, and seen from inside');
+  for (const glob of ['pub use bevy::prelude::*;', 'pub use crate::base::Kind::*;', 'declare! { open }']) assert.deepEqual(without(await use(glob)), [], glob);
+  assert.deepEqual(without(await use('use bevy::prelude::*;', {}, 'src/stock/inner.rs', 'super')), [], 'another crate, seen from inside');
+  assert.deepEqual(without(await use('pub use crate::base::*;', { 'src/base.rs': 'pub use crate::stock::*;\n' })), [], 'each passes on the other');
+});
+
+
+test('Rust: a private wildcard sees children of a crate with a custom library path (#1007)', async (t) => {
+  const stock = (name, glob = '') => `${glob}\npub mod inner;\npub struct ${name};\n`;
+  const files = { 'stock/Cargo.toml': '[package]\nname = "stock"\n[lib]\npath = "src/stock.rs"\n', 'stock/src/inner.rs': '', 'desk/Cargo.toml': '[package]\nname = "desk"\n', 'desk/src/main.rs': '' };
+  const source = 'stock/src/stock.rs';
+  const use = (glob, path, from) => told(t, { ...files, [source]: stock('File', glob) }, { [source]: stock('Node', glob) }, path, `use ${from}::File;\nfn show(_: &File) {}\n`);
+  assert.deepEqual(await use('use std::fs::*;', 'stock/src/inner.rs', 'super'), []);
+  assert.deepEqual(await use('', 'stock/src/inner.rs', 'super'), ['File']);
+  assert.deepEqual(await use('use std::fs::*;', 'desk/src/main.rs', 'stock'), ['File']);
+});
+
 test('C#: a union is a type, with what is written in it', async (t) => {
   const file = (pet) => `namespace Shop;\npublic record Cat(string Name);\npublic record Dog(string Name);\n${pet}\n`;
   const body = '{ public string Tag => ""; public static Pet Of(string name) => null; public class Box { } }';
@@ -4436,5 +4508,24 @@ test("TypeScript, JavaScript: a name used in import('./map').then(...) is told w
     "export const open = (Map) => import('./map').then((m) => m[Map]);",
     "export const open = () => import('./map').then((m) => m.default);",
     "export const open = () => import('./map').then(show);",
+    "vi.mock('./map', () => ({ Map: vi.fn() }));\nexport const open = () => import('./map').then((m) => m.Map());",
   ]) assert.deepEqual(await use(code), [], code);
+});
+
+test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an annotation say the type of a value', async (t) => {
+  const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
+  const use = (body) => told(t, { 'shop/__init__.py': '', 'shop/order.py': order }, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/routes.py', `import typing\nfrom typing import Annotated, Literal, Optional, Tuple\n\nfrom .order import Order\n\n\n${body}\n`);
+  const one = (type) => use(`def pay(order: ${type}):\n    return order.total`);
+  const many = (type) => use(`def pay(orders: ${type}):\n    return [order.total for order in orders]`);
+  // As today.
+  for (const type of ['Order', '"Order"', 'Order | None', '"Order | None"', 'Optional[Order]']) assert.deepEqual(await one(type), ['Order.total'], type);
+  for (const type of ['list[Order]', 'list[Order] | None']) assert.deepEqual(await many(type), ['Order.total'], type);
+
+  for (const type of ['Annotated[Order, Depends(load)]', 'typing.Annotated[Order, Depends(load), "a, b"]', 'Annotated["Order", Depends(load)]', '"Annotated[Order, Depends(load)]"', 'Annotated[Order | None, Body(embed=True)]', 'Annotated[Optional[Order], Body()]', 'Optional["Order"]', 'Annotated[\n    Order,\n    Depends(load),\n]']) assert.deepEqual(await one(type), ['Order.total'], type);
+  for (const type of ['tuple[Order, ...]', 'Tuple[Order, ...]', 'tuple["Order", ...]', 'list["Order"]', 'Annotated[list[Order], Body()]']) assert.deepEqual(await many(type), ['Order.total'], type);
+  assert.deepEqual(await use('order: Annotated[Order, 1] = load()\nprint(order.total)'), ['Order.total'], 'a variable');
+
+  for (const type of ['Annotated[str, Order]', 'Annotated[dict[str, Order], 1]', 'Annotated[list[Order], 1]', 'tuple[Order, ...]', 'type[Order]', 'Literal["Order"]']) assert.deepEqual(await one(type), [], type);
+  for (const type of ['tuple[Order, str]', 'tuple[str, Order]', 'dict[str, Order]', 'Annotated[Order, 1]', 'list[tuple[Order, ...]]']) assert.deepEqual(await many(type), [], `${type}: its elements`);
+  assert.deepEqual(await use('def pay(order: Annotated[Order, 1]):\n    return order.note'), [], 'another field');
 });

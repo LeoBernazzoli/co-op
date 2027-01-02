@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+fb244d77e1" : "dev";
+var BUILD = true ? "2.0.9+79bee21bc8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2696,6 +2696,20 @@ var LocalGraph = class _LocalGraph {
     this.checked.set(key2, info);
     return info;
   }
+  /** A crate can start from a file of its own name, with children beside it instead of under its stem. */
+  rustHoldsModule(module, path, among) {
+    if (holdsModule(module, path)) return true;
+    const seen = /* @__PURE__ */ new Set();
+    for (let at = path; at && !seen.has(at); at = this.graph.resolve(at, "super", among)) {
+      if (at === module) return true;
+      seen.add(at);
+    }
+    return false;
+  }
+  /** A missing name may be passed on by a wildcard whose target a peer changes at the top level. */
+  rustWildcard(path, source, text2) {
+    return source.endsWith(".rs") && (this.inspect(source, text2, "exports")?.rustGlobs ?? []).some((glob) => !glob.uncertain && (glob.public || this.rustHoldsModule(source, path)));
+  }
   /**
    * Resolve named imports in a proposed file without putting it in the checkout's graph.
    * In Go a use names a package: it is asked of the file that declares it here, and of all of `also`, which may have declared it before.
@@ -3023,13 +3037,52 @@ var LocalGraph = class _LocalGraph {
         const isHere = (file) => theirs.get(file) != null || (!theirs.has(file) || changed.has(file)) && existsSync4(join5(this.repo.root, file));
         const now = new Set(before);
         for (const file of [source, ...changed, ...theirs.keys()]) isHere(file) ? now.add(file) : now.delete(file);
+        const checked = /* @__PURE__ */ new Map();
+        const exportsAt = (file) => {
+          const known = checked.get(file);
+          if (known) return known;
+          const other = theirs.get(file);
+          const texts = typeof other === "string" ? [other] : [];
+          if ((other === void 0 || changed.has(file)) && existsSync4(join5(this.repo.root, file))) texts.push(readFileSync6(join5(this.repo.root, file), "utf8"));
+          const found = texts.map((text3) => this.inspect(file, text3, "exports"));
+          checked.set(file, found);
+          return found;
+        };
+        const inFile = (file, name) => {
+          const versions2 = exportsAt(file);
+          return versions2.length > 0 && versions2.every((one) => one && !one.broken && !one.rustAlternates?.includes(name) && one.imports.some((item) => item.local === name && item.imported === "*" && item.from === `self::${name}`));
+        };
+        const globFile = (at, from) => {
+          const parts = from.split("::");
+          const first = parts[0];
+          const found = this.graph.resolve(at, from, now);
+          if (!found || !now.has(found)) return null;
+          if (!/^(crate|self|super)$/.test(first) && this.graph.resolve(at, `self::${first}`, now) && !inFile(at, first)) return null;
+          for (let i = 1; i < parts.length; i++) {
+            const name = parts[i];
+            if (name === "super") continue;
+            const parent = this.graph.resolve(at, parts.slice(0, i).join("::"), now);
+            if (!parent || !now.has(parent) || !inFile(parent, name)) return null;
+          }
+          return found;
+        };
+        const gives = (one, found, at, name, depth) => {
+          if (!one || one.broken || one.namedExports?.has("*") || one.symbols.some((symbol) => symbol.name === name)) return true;
+          if (one.imports.some((item) => item.local === name && (item.imported === "*" || depth > 5 || stands(found, item.from, item.imported, depth + 1)))) return true;
+          return (one.rustGlobs ?? []).some((glob) => {
+            if (!glob.public && !this.rustHoldsModule(found, at, now)) return false;
+            if (glob.uncertain || depth > 5) return true;
+            const target = globFile(found, glob.from);
+            if (!target) return true;
+            const versions2 = exportsAt(target);
+            return !versions2.length || versions2.some((each) => gives(each, target, found, name, depth + 1));
+          });
+        };
         const stands = (at, from, name, depth = 0) => {
           const found = this.graph.resolve(at, from, now);
           if (found && now.has(found)) {
             const text3 = theirs.get(found) ?? readFileSync6(join5(this.repo.root, found), "utf8");
-            const one = this.inspect(found, text3, "exports");
-            if (!one || one.broken || one.namedExports?.has("*") || one.symbols.some((symbol) => symbol.name === name)) return true;
-            return one.imports.some((item) => item.local === name && (item.imported === "*" || depth > 5 || stands(found, item.from, item.imported, depth + 1)));
+            return gives(this.inspect(found, text3, "exports"), found, at, name, depth);
           }
           if (found) return true;
           if (!this.graph.resolve(at, from, before)) return true;
@@ -3381,7 +3434,7 @@ var LocalGraph = class _LocalGraph {
       if (old.shape && next.shape) {
         const fresh = [...next.shape.required].filter((name) => !old.shape.required.has(name));
         for (const { at, gives } of literals) {
-          if (at.length) continue;
+          if (at.length || typeof gives !== "number" && [...old.shape.required].some((name) => !gives.includes(name))) continue;
           for (const name of fresh) if (typeof gives === "number" ? gives === old.shape.required.size && gives < next.shape.required.size : !gives.includes(name)) parts.add(name);
         }
       }
@@ -3410,14 +3463,18 @@ var LocalGraph = class _LocalGraph {
     const sources = known.filter(this.supported);
     const files = sources.slice(0, MAX_FILES);
     try {
-      if (await this.loadGrammars(files)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
+      if (await this.loadGrammars(sources)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
     } catch (error) {
       this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
     }
-    this.graph.setUniverse(files);
+    this.graph.setUniverse(sources.filter((path, i) => i < MAX_FILES || !path.endsWith(".py")));
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
-    for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
+    for (const path of this.stats.keys()) {
+      if (present.has(path)) continue;
+      this.stats.delete(path);
+      this.graph.delete(path);
+    }
     this.total = files.length;
     this.leftOut = sources.length - files.length;
     this.queue = files;
@@ -3554,16 +3611,21 @@ var LocalGraph = class _LocalGraph {
       const body = old.trim().length;
       let at = text2.indexOf(old);
       if (at < 0) return null;
-      const was = old.split("\n");
-      const now = String(edit.now ?? "").replace(/\r\n/g, "\n").split("\n");
-      let kept = 0;
-      while (kept < was.length && was[kept] === now[kept]) kept++;
-      const inserts = now.length > was.length && was.slice(kept).every((line, i) => line === now[now.length - was.length + kept + i]);
       while (at >= 0) {
-        ranges.push([lineOf(at + lead), lineOf(at + lead + body - 1)]);
+        const rest = text2.slice(at + old.length).trimEnd().split("\n", 4).join("\n");
+        const was = (old + rest).split("\n");
+        const now = (String(edit.now ?? "").replace(/\r\n/g, "\n") + rest).split("\n");
+        let kept = 0;
+        while (kept < was.length && was[kept] === now[kept]) kept++;
+        const inserts = now.length > was.length && was.slice(kept).every((line, i) => line === now[now.length - was.length + kept + i]);
+        const [first, last] = [lineOf(at + lead), lineOf(at + lead + body - 1)];
         const after = lineOf(at) + kept - 1;
-        const tight = after >= lines.length - 1 || ![lines[after - 1], lines[after]].some((line) => line?.trim() === "");
-        if (inserts && tight && betweenDeclarations(info, after, after + 1)) top = true;
+        const [above, below] = [lines[after - 1], lines[after]].map((line) => line?.trim() === "");
+        if (inserts && (after >= lines.length - 1 || !above && !below) && betweenDeclarations(info, after, after + 1)) top = true;
+        let under = after + 1;
+        while (first <= after && after < last && /^\s*(\/[/*]|\*|#)/.test(lines[under - 1] ?? "")) under++;
+        const apart = inserts && above && !below && betweenDeclarations(info, after, under);
+        ranges.push(apart ? [Math.max(first, after < last ? after : after + 1), under] : [first, last]);
         if (all !== true) break;
         at = text2.indexOf(old, at + old.length);
       }
@@ -8484,9 +8546,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const lasts = /* @__PURE__ */ new Set([...hit.map((item) => lastOf(item.imported)), ...[...gained.values()].flat().map((part) => part.replace(/\(.*/s, ""))]);
     const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
     const anywhere = !source.endsWith(".go");
+    const wildcard = missing.some((name) => !name.includes(".") && !name.endsWith(")")) && graph2.rustWildcard(file.path, source, now);
     const asked2 = (peer?.lights ?? []).filter((light) => {
       if (light.kind !== "edit" || extname(light.path) !== extname(source) && !rewrites(light.path, source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
       if (source.endsWith(".rs") && (holdsModule(light.path, source) || hit.some((item) => graph2.code.resolve(file.path, item.from) === light.path))) return true;
+      if (wildcard && light.symbols?.includes(TOP_LEVEL)) return true;
       return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || anywhere && lasts.has(lastOf(name)) || hidden2 && !name.includes(".") && !graph2.code.has(light.path));
     });
     const unknown = { missing: [], gained: /* @__PURE__ */ new Map() };
@@ -10169,8 +10233,42 @@ function applyChunks(text2, chunks) {
     lines: edits.map(({ at, removed }) => [at + 1, at + removed])
   };
 }
+function asMade({ tool_name: tool, tool_input: call = {} }, cwd) {
+  const path = resolve3(cwd, String(call.file_path ?? call.notebook_path));
+  try {
+    const text2 = readFileSync9(path, "utf8");
+    if (tool === "Edit") {
+      const { old_string: wanted, new_string: next } = call;
+      if (!wanted || typeof wanted !== "string" || typeof next !== "string") return void 0;
+      const old = asInFile(path, wanted, call.replace_all === true);
+      let now = next;
+      if (old !== wanted && /[\u201c\u201d]/.test(old)) now = now.replace(/(?<=^|[ \t\r\n([{\u2013\u2014])"/g, "\u201C").replace(/"/g, "\u201D");
+      if (old !== wanted && /[\u2018\u2019]/.test(old)) now = now.replace(/(?<=^|[ \t\r\n([{\u2013\u2014])'/g, "\u2018").replace(/'/g, "\u2019");
+      const line = !now && !old.endsWith("\n") && text2.replace(/\r\n/g, "\n").includes(`${old}
+`);
+      return [{ tool_name: tool, tool_input: { ...call, file_path: path, old_string: line ? `${old}
+` : old, new_string: now } }];
+    }
+    if (text2.length > LIMITS.maxEditedBytes) return void 0;
+    const notebook = JSON.parse(text2);
+    const { cells } = notebook;
+    const { cell_id: id, new_source: source, cell_type: type, edit_mode: mode } = call;
+    const at = id ? cells.findIndex((cell2, i) => cell2.id === id || cell2.id === void 0 && id === `cell-${i}`) : -1;
+    const cell = cells[at];
+    if (!cell && (id || mode !== "insert")) return void 0;
+    const empty = { execution_count: null, outputs: [] };
+    if (mode === "insert") cells.splice(at + 1, 0, { cell_type: type, id: "new", source, metadata: {}, ...type === "code" ? empty : {} });
+    else if (mode === "delete") cells.splice(at, 1);
+    else if (cell) Object.assign(cell, { source }, cell.cell_type === "code" ? empty : {}, type ? { cell_type: type } : {});
+    const end = text2.includes("\r\n") ? "\r\n" : "\n";
+    return [{ tool_name: "Write", tool_input: { file_path: path, content: JSON.stringify(notebook, null, 1).replace(/\n/g, end) + (text2.endsWith("\n") ? end : "") } }];
+  } catch {
+    return void 0;
+  }
+}
 function translate(input, cwd) {
   if (input.tool_target_is_remote === true) return void 0;
+  if (!input.agent && input.hook_event_name === "PreToolUse" && /^(Notebook)?Edit$/.test(input.tool_name ?? "")) return asMade(input, cwd);
   if (input.tool_name !== "apply_patch") return void 0;
   const patch = input.tool_input?.command;
   const hunks = typeof patch === "string" ? parsePatch(patch) : null;
@@ -10610,6 +10708,17 @@ function commandForDroid() {
 export PATH="$PATH":'${join11(root, "bin").replaceAll("'", "'\\''")}'
 `);
 }
+function inOne(answers) {
+  const said = answers.filter((one) => one !== null);
+  if (said.length < 2) return said[0] ?? null;
+  const specific = said.flatMap((one) => one.hookSpecificOutput ?? []);
+  const all = (texts) => [...new Set(texts)].filter(Boolean).join("\n\n") || void 0;
+  return {
+    systemMessage: all(said.map((one) => one.systemMessage)),
+    // Codex takes no answer with this field empty.
+    hookSpecificOutput: specific.length ? { ...Object.assign({}, ...specific), permissionDecisionReason: all(specific.map((one) => one.permissionDecisionReason)), additionalContext: all(specific.map((one) => one.additionalContext)) } : void 0
+  };
+}
 async function hook(eventFromArgv) {
   let repo = null;
   let output = null;
@@ -10634,34 +10743,49 @@ async function hook(eventFromArgv) {
     if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
-    const { tool_name: tool = "", tool_input: call } = input.calls?.[0] ?? input;
-    const raw = call?.file_path ?? call?.notebook_path;
-    const file = typeof raw === "string" ? isAbsolute2(raw) ? raw : resolve4(cwd, raw) : null;
-    if (file && call?.file_path !== void 0) call.file_path = file;
     const home = findRepo(cwd);
-    repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
+    const places2 = /* @__PURE__ */ new Map();
+    for (const one of input.calls?.length ? input.calls : [input]) {
+      const call = one.tool_input;
+      const raw = call?.file_path ?? call?.notebook_path;
+      const file = typeof raw === "string" ? isAbsolute2(raw) ? raw : resolve4(cwd, raw) : null;
+      if (file && call?.file_path !== void 0) call.file_path = file;
+      const at = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
+      if (at) places2.set(at.root, { at, calls: [...places2.get(at.root)?.calls ?? [], one] });
+    }
+    repo = [...places2.values()][0]?.at ?? null;
     unanswered = "not in a git repository";
     if (!repo) return;
-    const start = repo.root === home?.root || EDIT_TOOLS.has(tool);
-    input.visiting = home !== null && !start;
     if (input.hook_event_name === "SessionStart") commandForDroid();
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
-    const config = starting ? await resolveConfig(repo) : null;
-    const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
-    const stopped = (!starting || input.source === "clear") && existsSync7(stoppedPath(repo));
-    const starts = start && input.hook_event_name !== "SessionEnd" && !stopped;
-    unanswered = stopped ? "stopped with `coop stop`" : starts ? "the daemon did not start" : "no daemon runs in this checkout";
-    const daemon = await ensureDaemon(repo, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
-    if (!daemon) return;
     const { prompt } = input;
     const told = typeof prompt === "string" && keepsPrompt() ? { ...input, prompt: isSystemPrompt(prompt) || /^\s*coop:/.test(prompt) ? void 0 : "" } : input;
-    const { output: answer } = await request(daemon, "POST", "/hook", told, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
-    const said = answer?.hookSpecificOutput;
-    if (said && repo.root !== home?.root && /\bcoop (adopt|decide|decisions|diff|graph|merge-check|msg|plan|restack|show|stack|status)\b/.test(`${said.permissionDecisionReason} ${said.additionalContext}`)) {
-      const first = said.permissionDecisionReason ? "permissionDecisionReason" : "additionalContext";
-      said[first] = `coop: this is about the checkout in ${repo.root}: file names start there, and coop commands are to be run there.
+    const ask = async ({ at, calls }) => {
+      const start = at.root === home?.root || EDIT_TOOLS.has(calls[0]?.tool_name ?? "");
+      const config = starting ? await resolveConfig(at) : null;
+      const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
+      const stopped = (!starting || input.source === "clear") && existsSync7(stoppedPath(at));
+      const starts = start && input.hook_event_name !== "SessionEnd" && !stopped;
+      unanswered = stopped ? "stopped with `coop stop`" : starts ? "the daemon did not start" : "no daemon runs in this checkout";
+      const daemon = await ensureDaemon(at, { start: starts, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
+      if (!daemon) return void 0;
+      const body = { ...told, visiting: home !== null && !start, ...input.calls?.length ? { calls } : {} };
+      const { output: answer2 } = await request(daemon, "POST", "/hook", body, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+      const said = answer2?.hookSpecificOutput;
+      if (said && (at.root !== home?.root || places2.size > 1) && /\bcoop (adopt|decide|decisions|diff|graph|merge-check|msg|plan|restack|show|stack|status)\b/.test(`${said.permissionDecisionReason} ${said.additionalContext}`)) {
+        const first = said.permissionDecisionReason ? "permissionDecisionReason" : "additionalContext";
+        said[first] = `coop: this is about the checkout in ${at.root}: file names start there, and coop commands are to be run there.
 ${said[first]}`;
+      }
+      return answer2;
+    };
+    const asked2 = await Promise.allSettled([...places2.values()].map(ask));
+    const answers = asked2.flatMap((one) => one.status === "fulfilled" && one.value !== void 0 ? [one.value] : []);
+    if (!answers.length) {
+      for (const one of asked2) if (one.status === "rejected") throw one.reason;
+      return;
     }
+    const answer = inOne(answers);
     if (antigravity) output = toAntigravity(sent, answer ?? {});
     else if (kiro) {
       const { stdout, stderr } = answer ? toKiro(answer) : {};

@@ -667,7 +667,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   }
   for (const { local } of stars) if (bound.has(local)) unsure.add(local);
   const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
-  for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), (item.spared = item.members);
+  for (const item of supplied.size ? [...imports, ...modules] : []) if (supplied.has(item.from)) unsure.add(item.local), (item.spared = item.members);
   for (const { local, from, fields } of [...imports, ...modules].filter((item) => item.imported === '*' && !unsure.has(item.local))) {
     // No identifier has a space: what a `require()` or `import()` of the whole module is called stays apart from its names.
     for (const name of new Set(fields)) if (!unsure.has(`${local}.${name}`)) imports.push({ local: local.includes(' ') ? `import ${from} ${name}` : local, imported: name, from });
@@ -919,6 +919,28 @@ interface Scope {
 
 const PYTHON_SCOPES = new Set(['function_definition', 'class_definition', 'lambda', 'list_comprehension', 'set_comprehension', 'dictionary_comprehension', 'generator_expression']);
 const PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|Sequence|Iterable|Iterator|Collection)$/;
+const PYTHON_TUPLES = /^(?:(?:typing|builtins)\.)?(tuple|Tuple)$/;
+/** The arguments of `Name[...]` at the top level, so a comma inside a note or a nested type stays where it is. */
+function pythonTypeArgs(inner: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let quote = '';
+  for (let i = 0; i < inner.length; i += 1) {
+    const c = inner[i];
+    if (quote) {
+      if (c === quote && inner[i - 1] !== '\\') quote = '';
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === '[' || c === '(') depth += 1;
+    else if (c === ']' || c === ')') depth -= 1;
+    else if (c === ',' && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start).trim());
+  return parts;
+}
 
 /**
  * `importedFields` for Python: the fields read on a value whose class is an import, by its annotation or by
@@ -970,13 +992,28 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     byName.set(text, item);
     return item;
   };
-  const annotated = (node: Node | null | undefined, from: Scope): Typed | null => {
-    const text = node?.text.replace(/^(["'])(.*)\1$/, '$2').replace(/\s*\|\s*None$|^None\s*\|\s*/, '').replace(/^(?:typing\.)?Optional\[(.*)\]$/, '$1') ?? '';
-    const [, collection = '', of = ''] = /^([\w.]+)\[(.*)\]$/.exec(text) ?? [];
-    const many = PYTHON_COLLECTIONS.test(collection);
-    const item = imported(many ? of : text, from);
-    return item && { item, is: many ? 'many' : 'one' };
+  /** The type `raw` stands for, looking through quotes, `| None`, `Optional` and `Annotated`. */
+  const typeOf = (raw: string, from: Scope, depth: number): Typed | null => {
+    if (depth > 8) return null;
+    let text = raw.trim();
+    if (/^(["'])(.*)\1$/s.test(text)) text = text.slice(1, -1).trim();
+    text = text.replace(/\s*\|\s*None$|^None\s*\|\s*/, '');
+    const optional = /^(?:typing\.)?Optional\[(.*)\]$/s.exec(text);
+    if (optional) return typeOf(optional[1] as string, from, depth + 1);
+    const generic = /^([\w.]+)\[(.*)\]$/s.exec(text);
+    if (!generic) {
+      const item = imported(text, from);
+      return item && { item, is: 'one' };
+    }
+    const collection = generic[1] as string;
+    const args = pythonTypeArgs(generic[2] as string);
+    if (/^(?:typing\.)?Annotated$/.test(collection) && args.length > 1) return typeOf(args[0] as string, from, depth + 1);
+    const many = PYTHON_COLLECTIONS.test(collection) || (PYTHON_TUPLES.test(collection) && args.length === 2 && args[1] === '...');
+    if (!many) return null;
+    const item = typeOf(args[0] as string, from, depth + 1);
+    return item?.is === 'one' ? { item: item.item, is: 'many' } : null;
   };
+  const annotated = (node: Node | null | undefined, from: Scope): Typed | null => node ? typeOf(node.text, from, 0) : null;
   const later: (() => void)[] = [];
   /** Up to where an `AttributeError` is caught. */
   let caught = 0;
