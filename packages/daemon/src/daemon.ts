@@ -2096,14 +2096,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (key === null) return n.at >= Date.now() - NOTICE_TTL_MS;
     const changedIn = (lights: Light[] = []) => lights.some((l) => l.kind === 'edit' && key.endsWith(`|${l.path}`));
     const [told, peer] = [toldTrial.get(key), peers.get(key.slice(0, key.indexOf('|')))];
+    // Kept for when they are back. Asked at every hook, and those of worktrees long gone add up: no file is read for them.
+    if (!peer) return false;
     const on = branchOnDisk(repo.gitDir);
     // Without their version nothing can be tried again, and on another branch nothing was yet (#338): what was found holds for the file as it was then.
-    if (told?.text && (!(peer?.online && peer.code) || told.on !== on)) {
+    if (told?.text && (!(peer.online && peer.code) || told.on !== on)) {
       if (textOf(readOwn(key.slice(key.indexOf('|') + 1))) !== told.text) return false;
       told.on = on;
     }
     // The edit it is about can be newer than the last look at the working tree.
-    return told !== undefined && changedIn(peer?.lights) && (n.at >= scannedAt || changedIn(own.lights));
+    return told !== undefined && changedIn(peer.lights) && (n.at >= scannedAt || changedIn(own.lights));
   };
 
   /** Whether the teammate's branch that took this is still built on it. On another branch now, their board says nothing of that one: then it is. */

@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+0393c90363" : "dev";
+var BUILD = true ? "2.0.9+c0e1eda5ed" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7163,12 +7163,13 @@ ${state2}`;
     if (key3 === null) return n.at >= Date.now() - NOTICE_TTL_MS;
     const changedIn = (lights = []) => lights.some((l) => l.kind === "edit" && key3.endsWith(`|${l.path}`));
     const [told, peer] = [toldTrial.get(key3), peers.get(key3.slice(0, key3.indexOf("|")))];
+    if (!peer) return false;
     const on = branchOnDisk(repo.gitDir);
-    if (told?.text && (!(peer?.online && peer.code) || told.on !== on)) {
+    if (told?.text && (!(peer.online && peer.code) || told.on !== on)) {
       if (textOf2(readOwn(key3.slice(key3.indexOf("|") + 1))) !== told.text) return false;
       told.on = on;
     }
-    return told !== void 0 && changedIn(peer?.lights) && (n.at >= scannedAt || changedIn(own.lights));
+    return told !== void 0 && changedIn(peer.lights) && (n.at >= scannedAt || changedIn(own.lights));
   };
   const buildsHere = ({ to, branch }) => {
     const peer = peers.get(to);
