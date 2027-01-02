@@ -1110,9 +1110,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * answered by a scan that starts after they asked: what they then read is
    * never older than their question.
    */
-  const rescan = (): Promise<void> => {
+  const rescan = (calm = false): Promise<void> => {
     if (!scan) {
-      scan = scanOnce().finally(() => {
+      scan = scanOnce(calm).finally(() => {
         scan = null;
       });
       return scan;
@@ -1280,13 +1280,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     shutdown(true);
   };
 
-  const scanOnce = async (): Promise<void> => {
+  const scanOnce = async (calm: boolean): Promise<void> => {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
       const index = indexStamp();
       const look = lookAtHead();
-      const asked = treeStatus(repo.root);
+      const asked = treeStatus(repo.root, calm);
       const refs = branchRefs(repo.root);
       const [{ branch, rebasing, head: at, untracked: listed, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head), refs)]);
       const fork = trunk?.base ?? null;
@@ -5799,7 +5799,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   void rescan();
   setInterval(() => {
-    void rescan();
+    void rescan(true);
     void joinBoard();
   }, RESCAN_MS);
   setInterval(() => {

@@ -458,8 +458,8 @@ function statOf(path) {
   }
 }
 var isFile = (root) => (path) => !statOf(join2(root, path))?.isDirectory();
-async function treeStatus(root) {
-  const out = await git(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
+async function treeStatus(root, calm = false) {
+  const out = await git(root, [...calm && process.platform === "darwin" ? ["-c", "core.preloadIndex=false"] : [], "-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
   const untracked = [];
   const tracked = [];
   let head = null;
@@ -1426,7 +1426,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+fe48bbde63" : "dev";
+var BUILD = true ? "2.0.9+9ac7af3e98" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6465,9 +6465,9 @@ async function runDaemon(repo, origin) {
     const by = ownPlan.isSubagent ? void 0 : planner(ownPlan.sessionId);
     return nodes.filter((node) => !edited2.has(node) && !begun.has(node)).map((node) => ({ nodeId: node, path: node, kind: "intent", areas: [], ...named3.has(node) ? { symbols: named3.get(node) } : {}, touchedAt: at, by }));
   };
-  const rescan = () => {
+  const rescan = (calm = false) => {
     if (!scan) {
-      scan = scanOnce().finally(() => {
+      scan = scanOnce(calm).finally(() => {
         scan = null;
       });
       return scan;
@@ -6588,13 +6588,13 @@ async function runDaemon(repo, origin) {
     }
     shutdown(true);
   };
-  const scanOnce = async () => {
+  const scanOnce = async (calm) => {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
       const index = indexStamp();
       const look2 = lookAtHead();
-      const asked2 = treeStatus(repo.root);
+      const asked2 = treeStatus(repo.root, calm);
       const refs = branchRefs(repo.root);
       const [{ branch, rebasing, head: at, untracked: listed2, state: state2 }, trunk] = await Promise.all([asked2, trunkOf(repo.root, asked2.then((status3) => status3.head), refs)]);
       const fork = trunk?.base ?? null;
@@ -10144,7 +10144,7 @@ ${toLf(theirs.text)}
   if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? "no origin remote and no commits: cannot join a room yet" : "no relay configured: running local only");
   void rescan();
   setInterval(() => {
-    void rescan();
+    void rescan(true);
     void joinBoard();
   }, RESCAN_MS);
   setInterval(() => {

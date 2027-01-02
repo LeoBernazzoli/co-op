@@ -75,6 +75,12 @@ test('a scan starts two git processes when nothing changed, four when something 
   await git(alice.clone, 'sparse-checkout', 'disable');
   await git(alice.clone, 'checkout', '-q', '--detach');
   assert.match((await scan()).branch, /^detached@[0-9a-f]{4,}$/);
+
+  if (process.platform !== 'darwin') return;
+  // git takes one thread for the look that comes every 20 seconds, and not where somebody waits.
+  const looks = () => readFileSync(trace, 'utf8').match(/ start .* status .*/g).map((line) => line.includes('core.preloadIndex=false'));
+  await waitFor(() => looks().includes(true), { timeoutMs: 30_000, what: 'a look by itself' });
+  assert.ok(looks().filter((calm) => !calm).length > looks().filter(Boolean).length, `${looks()}`);
 });
 
 test('the differences of a branch that is checked out during a scan are not kept for the one that was left', { skip: process.platform === 'win32' && 'its git stands in as a shell script' }, async (t) => {
