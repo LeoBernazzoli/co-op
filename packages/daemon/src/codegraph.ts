@@ -928,7 +928,10 @@ export class LocalGraph {
     };
     let at: { files: string[]; type: string } | null = { files, type: name };
     let [path, owner, text] = ['', '', ''];
-    for (const step of steps.slice(0, -1)) {
+    for (const [index, step] of steps.slice(0, -1).entries()) {
+      // ConfigureAwait on a library Task changes where an await continues, not the value it gives.
+      // Keep following repository-defined methods in the ordinary way.
+      if (!at && files[0]?.endsWith('.cs') && step === 'ConfigureAwait()' && steps[index + 1] === 'await' && /^(?:Value)?Task<.*>$/s.test(text)) continue;
       const inner = step === 'await' ? (rust ? text : /^(?:Value)?Task<(.*)>$/s.exec(text)?.[1]) : step === '?' || (rust && /^(unwrap|expect)\(\)$/.test(step)) ? /^(?:\w+::)*(?:Option|Result)<([^,<]+(?:<.*>)?)(?:,.*)?>$/s.exec(text)?.[1] : undefined;
       if (step === '[]' && !rust) {
         const element = listElement(text);
