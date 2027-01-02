@@ -282,6 +282,59 @@ test('a name, a branch and a path cannot be read as a sentence of co-op', () => 
   assert.equal(nameList(['run` now']), "`run' now`");
 });
 
+test('the same edit and the same plan, sent again, go through, whoever came to the file since', async () => {
+  const [base, room] = [(await git(alice.clone, 'rev-parse', 'origin/main')).trim(), roomFor(await repoKey(alice.clone))];
+  const others = [];
+  /** One more checkout that changes `src/a.ts` at this moment; `text`: its version, when it shares code. */
+  const joins = async (clientId, text) => {
+    const other = new WebSocket(relay.url);
+    const say = (message) => other.send(JSON.stringify(message));
+    const shows = (lights, version) => say({ t: 'presence', branch: 'y', what: '', lights, code: text !== undefined, version });
+    others.push({ other, shows });
+    other.addEventListener('message', ({ data }) => {
+      const { t, from, id, path } = JSON.parse(data);
+      if (t === 'code-request') say({ t: 'code-reply', to: from, id, path, symbol: '', status: 'modified', base, text, lines: null, truncated: false, ok: true, error: '' });
+    });
+    await new Promise((resolve) => other.addEventListener('open', resolve));
+    say({ t: 'hello', v: 1, room, token: TOKEN, clientId, user: 'bob' });
+    shows([{ path: 'src/a.ts', kind: 'edit', touchedAt: Date.now(), symbols: ['a'] }], 1);
+    await waitFor(async () => (await alice.who()).peers.some((peer) => peer.clientId === clientId && peer.lights.length), { what: clientId });
+  };
+  const answer = async (session, call) => {
+    const { permissionDecision, permissionDecisionReason = '', additionalContext = '' } = (await alice.hook('PreToolUse', { session, ...call })).json?.hookSpecificOutput ?? {};
+    return [permissionDecision, permissionDecisionReason + additionalContext];
+  };
+  const edit = { tool: 'Edit', file: 'src/a.ts', toolInput: { old_string: 'a = 1', new_string: 'a = 2' } };
+  const plan = { tool: 'ExitPlanMode', toolInput: { plan: '# A plan\nChange `src/a.ts`\n' } };
+  try {
+    for (const [kind, call, text, again] of [
+      ['guessed', edit, undefined, /bob.*changing: `a`\. Your copy may not include/],
+      ['measured', edit, 'export const a = 3;\n', /as written, does not merge with their version/],
+      ['plan', plan, undefined, /src\/a\.ts: bob has unmerged changes/],
+    ]) {
+      await joins(`bob-${kind}-1`, text);
+      const [first, why] = await answer(kind, call);
+      assert.equal(first, 'deny', kind);
+      assert.match(why, /it will go through|it goes through/);
+      for (const nr of [2, 3]) {
+        await joins(`bob-${kind}-${nr}`, text);
+        const [next, said] = await answer(kind, call);
+        assert.equal(next, undefined, `${kind}, sent again`);
+        assert.match(said, again);
+      }
+      const other = { ...call, toolInput: call === plan ? { plan: '# Another\nChange `src/a.ts` first\n' } : { old_string: 'a = 1', new_string: 'a = 4' } };
+      await joins(`bob-${kind}-4`, text);
+      assert.equal((await answer(kind, other))[0], 'deny', `${kind}, another one`);
+    }
+  } finally {
+    // Her own plan names the file on the board too.
+    await alice.hook('PreToolUse', { session: 'plan', tool: 'ExitPlanMode', toolInput: { plan: '# Done\n' } });
+    for (const { shows } of others) shows([], 2);
+    await waitFor(async () => (await alice.who()).peers.every((peer) => peer.user !== 'bob' || !peer.lights.length), { what: 'their boards to be empty' });
+    for (const { other } of others) other.close();
+  }
+});
+
 test('someone whose name is shown in another form is still reached by it', async () => {
   const other = new WebSocket(relay.url);
   const notes = [];
