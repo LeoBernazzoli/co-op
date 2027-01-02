@@ -1,4 +1,4 @@
-/**
+﻿/**
  * `coop`: one executable for the Claude Code hook handlers, the daemon and the
  * commands people and agents run by hand to read the shared board.
  */
@@ -51,10 +51,10 @@ Read the board:
   coop who [--json]                 Who is working where: every checkout's unmerged and planned files, and
                                     the order to merge branches in that are built on one another
   coop plan [user] [--full]         What the others intend to do: plans and task lists
-  coop graph <file|file#Symbol|Symbol>
+  coop graph <file|file#Symbol|Symbol> [--json]
                                     A declaration or a file in the code graph: what it uses, what uses it,
                                     and who is changing it or something next to it
-  coop decisions [file|file#Symbol|Symbol]
+  coop decisions [file|file#Symbol|Symbol] [--json]
                                     Choices already made about that code (all of them when nothing is named)
   coop msg inbox                    Notes received from teammates
 
@@ -62,24 +62,24 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop show <file|file#Symbol> [--from <user>] [--diff] [--all]
                                     Their version, as it is on their disk right now, of a file they are
                                     changing or of one declaration in it. --diff: what they changed in it
-  coop merge-check [file] [--from <user>]
+  coop merge-check [file] [--from <user>] [--json]
                                     A trial merge of your changed files with theirs: where the two
                                     would conflict today, with both sides of each conflict
   --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
-  coop adopt <file>... --from <user> [--no-deps]
+  coop adopt <file>... --from <user> [--no-deps] [--json]
                                     Put their unmerged version of the files in your working tree, merged
                                     with what you changed in them, along with the files of theirs they
                                     import. Your branch then contains that work and is merged after theirs
-  coop adopt --all --from <user>    The same for the files they changed: when your code needs names their
+ coop adopt --all --from <user> [--json]   The same for the files they changed: when your code needs names their
                                     branch renames or removes, the callers they updated have to come too
   coop adopt --drop <file>... | --drop --all
                                     Stop treating files as theirs: they count as your own change again
   coop diff [--stat]                What this branch changes, without the teammate's work it is built on:
                                     your own change, to review alone
   coop stack [--json]               What this branch is built on, and whose branch is built on it
-  coop restack [--onto <ref>] [--landed [<user>]]
+ coop restack [--onto <ref>] [--landed [<user>]] [--json]
                                     Once the other branch is on main (commit and git fetch first): merge
                                     main into this branch on top of the versions that were shared, so that
                                     it merges without the conflicts a plain git merge would report
@@ -729,18 +729,21 @@ const ADOPT_STATE: Record<AdoptResult['files'][number]['state'], string> = {
 };
 const fetchHere = async (): Promise<string> => fetchMain(findRepo(process.cwd())?.root ?? '.');
 const afterTheirs = async (): Promise<string> => `commit, ${await fetchHere()}, coop restack`;
-
 async function adopt(args: string[]): Promise<void> {
   const { flags, rest: typed } = parseArgs(args, ['--from'], ['--all', '--drop', '--no-deps', '--json']);
   const rest: string[] = [];
-  for (const path of typed) rest.push(await nodeHere(path));
+ for (const path of typed) rest.push(await nodeHere(path));
   const usage = 'usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all';
   if (flags.has('--drop')) {
     if (rest.length === 0 && !flags.has('--all')) throw new Error(usage);
     const r = await request<{ dropped: string[] }>(await daemonHere(), 'POST', '/adopt', { drop: true, paths: rest, all: flags.has('--all') }, 20_000);
+    if (flags.has('--json')) {
+      console.log(JSON.stringify(r));
+      return;
+    }
     console.log(
       r.dropped.length
-        ? `coop: ${r.dropped.join(', ')}: no longer treated as a teammate's version. What is in ${r.dropped.length === 1 ? 'it' : 'them'} counts as your own change from here on; the files themselves are untouched.`
+        ? `coop: ${r.dropped.map(safeName).join(', ')}: no longer treated as a teammate's version. What is in ${r.dropped.length === 1 ? 'it' : 'them'} counts as your own change from here on; the files themselves are untouched.`
         : "coop: nothing to drop: this branch is not built on a teammate's version of that (coop stack shows what it is built on).",
     );
     return;
@@ -842,7 +845,6 @@ async function adopt(args: string[]): Promise<void> {
   }
   console.log([...lines, ...byName].join('\n'));
 }
-
 async function diff(args: string[]): Promise<void> {
   const stat = parseArgs(args, [], ['--stat']).flags.has('--stat');
   const r = await request<OwnDiff>(await daemonHere(), 'GET', `/diff${stat ? '?stat=1' : ''}`, undefined, 30_000);

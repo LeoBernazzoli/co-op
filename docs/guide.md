@@ -299,17 +299,17 @@ co-op's messages point your agent to the command it needs. The easy way to run o
 ```
 coop who [--json]                  who is working where, and the order to merge branches in that are built on one another
 coop plan [user] [--full]          what the others intend to do
-coop graph <file|file#Symbol|Symbol>   a declaration: what it uses, what uses it, who is on it or next to it
-coop decisions [file|file#Symbol|Symbol]   choices already made about that code
+coop graph <file|file#Symbol|Symbol> [--json]   a declaration: what it uses, what uses it, who is on it or next to it
+coop decisions [file|file#Symbol|Symbol] [--json]   choices already made about that code
 coop show <file|file#Symbol> [--from user] [--diff] [--all]   a teammate's unmerged version, if they share it; --all: a long one whole
-coop merge-check [file] [--from user]  a trial merge of your changed files with theirs: each conflict, both sides
-coop adopt <file>... --from <user> [--no-deps] build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust; --no-deps: without those)
-coop adopt --all --from <user>     build on their unmerged version of the files they changed
+coop merge-check [file] [--from user] [--json]  a trial merge of your changed files with theirs: each conflict, both sides
+coop adopt <file>... --from <user> [--no-deps] [--json] build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust; --no-deps: without those)
+coop adopt --all --from <user> [--json] build on their unmerged version of the files they changed
     --from <user>:<branch>         the same commands, when that person has several checkouts
 coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
 coop diff [--stat]                 what this branch changes, without the teammate's work it is built on
 coop stack [--json]                what this branch is built on, and whose branch is built on it
-coop restack [--onto <ref>] [--landed [<user>]] once the other branch is on main: merge main in, on top of what was shared
+coop restack [--onto <ref>] [--landed [<user>]] [--json] once the other branch is on main: merge main in, on top of what was shared
 coop decide <file|file#Symbol|Symbol> <text>   record one, for whoever works on that code next
 coop decisions forget <id>         withdraw one that no longer holds
 coop msg send <user|"@all"> <text> [--about <file>]
@@ -321,6 +321,8 @@ coop version
 ```
 
 An option the command does not have, or one without its value, is an error, and nothing is done. `--help` after any command prints the list and does nothing else. In `coop decide` and `coop msg send`, what comes after the name is the text, words with a dash included, apart from `--about <file>`.
+
+The commands that support `--json` print their results as JSON instead of the usual text. The fields in that JSON may change in a new version of co-op. `coop merge-check`, `coop adopt` and `coop restack` exit with status 1 when they fail, including when `--json` is used. `coop decisions --json` may return an `error` field while still exiting with status 0. `coop restack --json` exits with status 1 when it is waiting for another branch to be merged. An unknown option still prints a plain-text error to stderr, even with `--json`.
 
 #### Naming a file or a person
 
@@ -998,7 +1000,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **TypeScript, JavaScript and Python**
 
-- A name that reaches the code through an inferred type (`const doc = load()`).
+- A name that reaches the code through an inferred type (`const doc = load()`). that reaches the code through an inferred type (`const doc = load()`).
 - A name that an index passes on by name (`export { size } from './format'`), when he removed it from `format.ts` and left that line: his own branch does not build then.
 - A member of a class, except the Python fields above.
 
@@ -1997,9 +1999,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
    #!/bin/sh
    exec env COOP_AGENT=Cline ~/.cline/plugins/coop/plugin/bin/coop "$@"
 5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to quit Cline and start it again here, and to ask you for `coop status`: it should say "relay: connected".
-```
-
-- **The plugin** is a clone of this repository in `~/.cline/plugins/coop`, a folder Cline loads plugins from by itself. To update it, `git -C ~/.cline/plugins/coop pull` and start a new session. To remove it, delete that folder and the `coop` script.
+```- **The plugin** is a clone of this repository in `~/.cline/plugins/coop`, a folder Cline loads plugins from by itself. To update it, `git -C ~/.cline/plugins/coop pull` and start a new session. To remove it, delete that folder and the `coop` script.
 - **Permission to run `coop`.** The CLI approves every tool call by itself unless you start it with `--auto-approve false`. `"adopt": false` in the repository's `.coop.json` takes `coop adopt` away.
 - **What is always in its context.** Cline gets no skill (instructions that an agent reads when it needs them) from this plugin. It gets a rule of three sentences instead: what co-op is, and where its instructions and its command are.
 
