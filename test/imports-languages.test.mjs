@@ -508,6 +508,27 @@ test('Rust: a changed glob can pass on a name through a file with no matching de
   assert.match(await propose('src/other.rs', 'use crate::stock::Count;\nfn show(_: &Count) {}\n'), /`Count`/);
 });
 
+test('Rust: of two lines with a `*`, the module that now passes the name on is asked for too (#1150)', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shop"\n',
+    'src/lib.rs': 'pub mod stock;\npub mod other;\npub mod desk;\npub mod last;\n',
+    'src/stock.rs': 'pub struct File;\npub struct Count;\n',
+    'src/other.rs': 'pub struct Shelf;\n',
+    'src/desk.rs': '',
+    'src/last.rs': '',
+  };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  const his = {
+    'src/stock.rs': 'pub struct Node;\npub struct Total;\n',
+    'src/other.rs': 'pub use crate::stock::Node as File;\npub struct Shelf;\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  const both = 'use crate::stock::*;\nuse crate::other::*;\n';
+  assert.equal(await propose('src/desk.rs', `${both}fn show(_: &File) {}\n`), '');
+  assert.match(await propose('src/last.rs', `${both}fn show(_: &Count) {}\n`), /`Count`/);
+});
+
 test('Rust: unrelated top-level edits are not asked for unless a wildcard may still supply the missing name (#1007)', async (t) => {
   const files = {
     'Cargo.toml': '[package]\nname = "shop"\n',

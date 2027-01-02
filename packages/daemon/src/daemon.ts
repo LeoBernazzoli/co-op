@@ -3972,7 +3972,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const asked = (peer?.lights ?? []).filter((light) => {
       if (light.kind !== 'edit' || (extname(light.path) !== extname(source) && !rewrites(light.path, source)) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
       // Rust: the modules a path goes through say what is in them.
-      if (source.endsWith('.rs') && (holdsModule(light.path, source) || hit.some((item) => graph.code.resolve(file.path, item.from) === light.path))) return true;
+      if (source.endsWith('.rs') && (holdsModule(light.path, source) || hit.some((item) => [item.from, ...(item.globs ?? [])].some((from) => graph.code.resolve(file.path, from) === light.path)))) return true;
       // A file can pass on a name with only a change to an import, which the board lists at the top level.
       if (wildcard && light.symbols?.includes(TOP_LEVEL)) return true;
       return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || (anywhere && lasts.has(lastOf(name))) || (hidden && !name.includes('.') && !graph.code.has(light.path)));
