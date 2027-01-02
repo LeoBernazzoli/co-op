@@ -32,11 +32,14 @@ export interface Use {
   calls?: number[];
   /**
    * What is used is the member at the end of these steps: a member's name, `()` for what a function returns, `[]` for an
-   * element. They start from a value of the type `name`, or, when `held`, from the declaration `name` itself.
+   * element, `[:]` or `append()` for a Go slice. They start from a value of the type `name`, or, when `held`,
+   * from the declaration `name` itself.
    * In Java and C# a method's step has its `()` with it, and `await` is one.
    */
   steps?: string[];
   held?: true;
+  /** Go: the use depends on `append` being the builtin, not a name of the package. */
+  builtinAppend?: true;
   literals?: Literal[];
   /** C#: its first name may also be a property from a base: `typeImports` tells. */
   bare?: true;

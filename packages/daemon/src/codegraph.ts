@@ -957,7 +957,11 @@ export class LocalGraph {
       wanted.get(key)!.items.push({ local: own ? '' : folder, from: folder, ...item });
     };
     const dots = info.imports.filter((item) => item.local === '.').flatMap((item) => this.graph.resolve(path, item.from) ?? []);
-    for (const { of, name, calls, literals, held, steps = [] } of info.uses) {
+    // A package-level declaration shadows a predeclared name regardless of its position or file.
+    const appendShadowed = info.uses.some((item) => item.builtinAppend) && (declared.has('append') || info.imports.some((item) => item.local === 'append') ||
+      this.graph.filesOf(here).some((file) => file !== path && this.visible(path, info, file, this.graph.file(file), true) && this.graph.symbol(nodeId(file, 'append'))));
+    for (const { of, name, calls, literals, held, steps = [], builtinAppend } of info.uses) {
+      if (builtinAppend && appendShadowed) continue;
       const folder = folderOf(of);
       if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
       if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
@@ -983,7 +987,7 @@ export class LocalGraph {
   /** Go: the member that `steps` lead to (see `Use`), by the types this checkout's declarations are written with; nothing when one does not tell. */
   private followGo(folder: string, name: string, held: boolean, steps: string[], found: (folder: string, member: string, via: ImportInfo['via']) => void): void {
     const via: NonNullable<ImportInfo['via']> = [];
-    let type: { folder: string; name: string; many: boolean; channel?: true } | null = held ? null : { folder, name, many: false };
+    let type: { folder: string; name: string; many: boolean; channel?: true; sequence?: 'slice' | 'array' } | null = held ? null : { folder, name, many: false };
     /** A function named and not called yet. */
     let returns: typeof type = null;
     const enter = (at: string, declaration: string): boolean => {
@@ -994,22 +998,29 @@ export class LocalGraph {
       const to = next?.of ? this.graph.qualified(path, this.graph.file(path)?.imports ?? [], next.of) : at;
       if (!symbol?.result || !next || !to) return false;
       via.push({ path, name: declaration, result: symbol.result });
-      const value = { folder: to, name: next.name, many: next.many, channel: next.channel };
+      const value = { folder: to, name: next.name, many: next.many, channel: next.channel, sequence: next.sequence };
       // `Levels(x)`: a type is no value.
       if (symbol.kind === 'type' && !type) return false;
       [type, returns] = symbol.kind === 'function' || symbol.kind === 'method' ? [null, value] : [value, null];
       return true;
     };
-    /** An element of `type`: for `type Levels []Level`, or a type made from that, by its declaration. */
-    const element = (): typeof type => {
+    /** Find the collection underlying a named type, for example `type Levels []Level`. */
+    const collection = (): typeof type => {
       for (let depth = 0; type && !type.many; depth++) if (depth > 5 || !enter(type.folder, type.name)) return null;
-      return type && !type.channel ? { folder: type.folder, name: type.name, many: false } : null;
+      return type;
+    };
+    const element = (): typeof type => {
+      const value = collection();
+      return value && !value.channel ? { folder: value.folder, name: value.name, many: false } : null;
     };
     if (held && !enter(folder, name)) return;
     for (const step of steps.slice(0, -1)) {
       if (step === '()') [type, returns] = [returns, null];
       else if (step === '[]') type = element();
-      else if (step === '<-') type = type?.many && type.channel ? { folder: type.folder, name: type.name, many: false } : null;
+      else if (step === '[:]' || step === 'append()') {
+        const value = collection();
+        type = value?.sequence && (step === '[:]' || value.sequence === 'slice') ? { ...value, sequence: 'slice' } : null;
+      } else if (step === '<-') type = type?.many && type.channel ? { folder: type.folder, name: type.name, many: false } : null;
       else if (!type || type.many || !enter(type.folder, `${type.name}.${step}`)) return;
       if (!type && !returns) return;
     }

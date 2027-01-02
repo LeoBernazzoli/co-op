@@ -1653,7 +1653,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+ae2d30337c" : "dev";
+var BUILD = true ? "2.0.9+dcbb5b1da5" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3377,7 +3377,9 @@ var LocalGraph = class _LocalGraph {
       wanted.get(key2).items.push({ local: own2 ? "" : folder, from: folder, ...item });
     };
     const dots = info.imports.filter((item) => item.local === ".").flatMap((item) => this.graph.resolve(path, item.from) ?? []);
-    for (const { of, name, calls, literals, held, steps = [] } of info.uses) {
+    const appendShadowed = info.uses.some((item) => item.builtinAppend) && (declared.has("append") || info.imports.some((item) => item.local === "append") || this.graph.filesOf(here).some((file) => file !== path && this.visible(path, info, file, this.graph.file(file), true) && this.graph.symbol(nodeId(file, "append"))));
+    for (const { of, name, calls, literals, held, steps = [], builtinAppend } of info.uses) {
+      if (builtinAppend && appendShadowed) continue;
       const folder = folderOf(of);
       if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
       if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
@@ -3410,20 +3412,27 @@ var LocalGraph = class _LocalGraph {
       const to = next?.of ? this.graph.qualified(path, this.graph.file(path)?.imports ?? [], next.of) : at;
       if (!symbol?.result || !next || !to) return false;
       via.push({ path, name: declaration, result: symbol.result });
-      const value = { folder: to, name: next.name, many: next.many, channel: next.channel };
+      const value = { folder: to, name: next.name, many: next.many, channel: next.channel, sequence: next.sequence };
       if (symbol.kind === "type" && !type) return false;
       [type, returns] = symbol.kind === "function" || symbol.kind === "method" ? [null, value] : [value, null];
       return true;
     };
-    const element = () => {
+    const collection = () => {
       for (let depth = 0; type && !type.many; depth++) if (depth > 5 || !enter(type.folder, type.name)) return null;
-      return type && !type.channel ? { folder: type.folder, name: type.name, many: false } : null;
+      return type;
+    };
+    const element = () => {
+      const value = collection();
+      return value && !value.channel ? { folder: value.folder, name: value.name, many: false } : null;
     };
     if (held && !enter(folder, name)) return;
     for (const step of steps.slice(0, -1)) {
       if (step === "()") [type, returns] = [returns, null];
       else if (step === "[]") type = element();
-      else if (step === "<-") type = type?.many && type.channel ? { folder: type.folder, name: type.name, many: false } : null;
+      else if (step === "[:]" || step === "append()") {
+        const value = collection();
+        type = value?.sequence && (step === "[:]" || value.sequence === "slice") ? { ...value, sequence: "slice" } : null;
+      } else if (step === "<-") type = type?.many && type.channel ? { folder: type.folder, name: type.name, many: false } : null;
       else if (!type || type.many || !enter(type.folder, `${type.name}.${step}`)) return;
       if (!type && !returns) return;
     }
