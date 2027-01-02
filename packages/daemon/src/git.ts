@@ -325,7 +325,7 @@ export const branchNow = async (root: string): Promise<string> => (await tryGit(
 export const isDetached = (branch: string): boolean => branch.startsWith('detached@');
 
 /** What is at a path; undefined also for a link that leads round in a circle or into a closed folder, which git lists like any other. */
-function statOf(path: string) {
+export function statOf(path: string) {
   try {
     return statSync(path);
   } catch {

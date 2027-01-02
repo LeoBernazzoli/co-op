@@ -1460,7 +1460,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+2f039cb099" : "dev";
+var BUILD = true ? "2.0.9+ab45a53f5f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2376,13 +2376,24 @@ function parseLooseJson(text2) {
   }
   return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
 }
+var looked = /* @__PURE__ */ new Map();
+var stampOf = (path) => {
+  const stat = statOf(path);
+  return `${stat?.mtimeMs}:${stat?.size}`;
+};
+function noted(root, file) {
+  const path = join5(root, file);
+  looked.set(path, stampOf(path));
+  return path;
+}
+var SAYS_ALIASES = /\.(json|py)$|(^|\/)(pnpm-workspace\.yaml|go\.mod|Cargo\.toml|pyproject\.toml)$/;
 var CONFIG_DIR = "${configDir}";
 function pathFrom(dir, configDir, path) {
   const slashed = path.replace(/\\/g, "/");
   return slashed.startsWith(CONFIG_DIR) ? posix2.join(configDir, slashed.slice(CONFIG_DIR.length)) : posix2.join(dir, slashed);
 }
 function readOptions(root, file, shared2, configDir = posix2.dirname(file), depth = 0) {
-  const config = parseLooseJson(readFileSync6(join5(root, file), "utf8"));
+  const config = parseLooseJson(readFileSync6(noted(root, file), "utf8"));
   const dir = posix2.dirname(file);
   const merged = {};
   for (const parent of [config.extends].flat()) {
@@ -2412,7 +2423,7 @@ function aliasesIn(root, dir, shared2) {
       const nuxtDir = posix2.join(dir, ".nuxt");
       for (const file of says(options) ? [] : options.references ?? []) {
         const refDir = posix2.dirname(file);
-        if (!file.endsWith(".json") || refDir !== dirName && refDir !== nuxtDir || !existsSync4(join5(root, file))) continue;
+        if (!file.endsWith(".json") || refDir !== dirName && refDir !== nuxtDir || !existsSync4(noted(root, file))) continue;
         const beside = readOptions(root, file, shared2);
         if (!says(beside)) continue;
         options = beside;
@@ -2431,7 +2442,7 @@ function aliasesIn(root, dir, shared2) {
 }
 function textOf(root, file) {
   try {
-    return readFileSync6(join5(root, file), "utf8");
+    return readFileSync6(noted(root, file), "utf8");
   } catch {
     return null;
   }
@@ -2532,7 +2543,7 @@ function ownImports(all) {
 function goModules(root, files) {
   const read = (file) => {
     try {
-      return readFileSync6(join5(root, file), "utf8").replace(/\/\/.*/g, "");
+      return readFileSync6(noted(root, file), "utf8").replace(/\/\/.*/g, "");
     } catch {
       return "";
     }
@@ -2542,7 +2553,7 @@ function goModules(root, files) {
   const nameOf = (dir) => /^\s*module\s+["`]?([^\s"`]+)/m.exec(mods.get(dir) ?? "")?.[1];
   const replaced = (dir, text2) => (
     // With a vendor folder it is the copy in there that is built.
-    existsSync4(join5(root, dir, "vendor/modules.txt")) ? [] : [...text2.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1], posix2.join(dir, match[2])])
+    existsSync4(noted(root, posix2.join(dir, "vendor/modules.txt"))) ? [] : [...text2.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1], posix2.join(dir, match[2])])
   );
   return dirs.map((dir) => {
     const name = nameOf(dir);
@@ -2567,7 +2578,7 @@ function crates(root, files) {
   return files.filter((file) => /(^|\/)Cargo\.toml$/.test(file)).flatMap((file) => {
     let text2 = "";
     try {
-      text2 = readFileSync6(join5(root, file), "utf8");
+      text2 = readFileSync6(noted(root, file), "utf8");
     } catch {
     }
     const value = (section, key2) => {
@@ -2621,6 +2632,7 @@ function projects2(files) {
   );
 }
 function loadAliases(root, files = [], theirs = []) {
+  looked = /* @__PURE__ */ new Map();
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix2.dirname(file)));
   const nested = [];
   const all = manifests(root, files);
@@ -2677,6 +2689,8 @@ var goPlatform = (path) => /((_(aix|android|darwin|dragonfly|freebsd|illumos|ios
 var LocalGraph = class _LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   known = [];
+  /** What the aliases of the graph were made of: they are made again once it is another. */
+  aliased = null;
   /** Whether every file was read once. Until then, what is not in the graph may only be unread. */
   complete = false;
   stats = /* @__PURE__ */ new Map();
@@ -3468,7 +3482,11 @@ var LocalGraph = class _LocalGraph {
     } catch {
     }
     this.graph.setUniverse(files);
-    this.graph.setAliases(loadAliases(this.repo.root, known));
+    const listed = known.filter((path) => SAYS_ALIASES.test(path)).join("\n");
+    if (listed !== this.aliased?.listed || [...this.aliased.looked].some(([path, stamp]) => stampOf(path) !== stamp)) {
+      this.graph.setAliases(loadAliases(this.repo.root, known));
+      this.aliased = { listed, looked: new Map(looked) };
+    }
     const present = new Set(files);
     for (const seen of [this.stats, this.versions]) for (const path of seen.keys()) if (!present.has(path)) seen.delete(path);
     this.total = files.length;
@@ -5461,7 +5479,7 @@ function mentionedFiles(text2, files) {
 // packages/daemon/src/pushed.ts
 var MAX_BRANCHES = 50;
 var MAX_AGE_MS = 14 * 24 * 60 * 6e4;
-var looked = /* @__PURE__ */ new Map();
+var looked2 = /* @__PURE__ */ new Map();
 var version = null;
 async function pushedBranches(root, mainRef2, main2, refs) {
   const remote = /^refs\/remotes\/[^/]+\//.exec(mainRef2)?.[0] ?? "";
@@ -5476,10 +5494,10 @@ async function pushedBranches(root, mainRef2, main2, refs) {
     const [raw, at] = [ref.slice(remote.length), Number(date) * 1e3];
     if (at < Date.now() - MAX_AGE_MS || !counts(ref)) return [];
     const name = branchName(text(raw, LIMITS.maxBranchLength));
-    return [{ name, spec: name === raw ? ref.slice("refs/remotes/".length) : tip.slice(0, 12), tip, author: personName(sanitizeUser(author)), at, base: "", files: [], ...looked.get(main2 + tip) }];
+    return [{ name, spec: name === raw ? ref.slice("refs/remotes/".length) : tip.slice(0, 12), tip, author: personName(sanitizeUser(author)), at, base: "", files: [], ...looked2.get(main2 + tip) }];
   });
-  await look(root, main2, beside.filter(({ tip }) => !looked.has(main2 + tip)), me);
-  looked = new Map(beside.map(({ tip, base, files }) => [main2 + tip, { base, files }]));
+  await look(root, main2, beside.filter(({ tip }) => !looked2.has(main2 + tip)), me);
+  looked2 = new Map(beside.map(({ tip, base, files }) => [main2 + tip, { base, files }]));
   return beside.filter(({ base }) => base);
 }
 async function look(root, main2, branches, me) {
@@ -6509,7 +6527,7 @@ async function runDaemon(repo, origin) {
   const headStamp = () => `${branchOnDisk(repo.gitDir)}|${statSync5(join10(repo.gitDir, "logs", "HEAD"), { throwIfNoEntry: false })?.size}`;
   let looks = 0;
   const lookAtHead = () => ({ nr: ++looks, on: headStamp() });
-  let looked2 = { nr: 0, on: "" };
+  let looked3 = { nr: 0, on: "" };
   let beingRead = null;
   const readCommits = async (fork, at, look2) => {
     const range = `${fork}..${at}`;
@@ -6527,8 +6545,8 @@ async function runDaemon(repo, origin) {
       beingRead = { key: key3, found };
     }
     const read2 = await beingRead.found;
-    if (look2.nr < looked2.nr) return;
-    looked2 = look2;
+    if (look2.nr < looked3.nr) return;
+    looked3 = look2;
     [ownCommits, made, mainCommits] = read2;
   };
   let readingCommits = null;
@@ -7499,7 +7517,7 @@ ${state2}`;
   let foundNothing = 0;
   const editKeyOf = (tool, call) => digest(JSON.stringify([foundNothing, tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
   const checkEdit = async (s, { tool, call, path }, now) => {
-    const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && (!isHere(light) || looked2.on !== headStamp()));
+    const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && (!isHere(light) || looked3.on !== headStamp()));
     const builtOn = new Set(within(path).map((on) => on.clientId));
     const targets = code?.editTargets(tool, call, path) ?? null;
     (s.unheard ??= /* @__PURE__ */ new Map()).set(path, targets);
@@ -8626,11 +8644,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const [mergeAfter, mergeNow] = [togetherOnce(deadline, () => next), togetherOnce(deadline)];
     const mergeFor = (consumer, peer) => (consumer === edit?.path || edit && !existsSync6(join10(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
     const comesAfter = (peer) => Promise.race([follows(peer), deadline.then(() => pathTo(peer.clientId, clientId) !== null)]);
-    const looked3 = /* @__PURE__ */ new Set();
+    const looked4 = /* @__PURE__ */ new Set();
     const lookFor = async (consumer, peer) => {
       const key3 = `${peer.clientId}|${consumer}`;
-      if (movesFreely(consumer) || looked3.has(key3)) return [];
-      looked3.add(key3);
+      if (movesFreely(consumer) || looked4.has(key3)) return [];
+      looked4.add(key3);
       const all = await mergeFor(consumer, peer);
       const lost = all ? await leadNowhere(graph2, all, consumer, "ours", peer, next?.path) : [];
       const after = lost.length > 0 && await comesAfter(peer);

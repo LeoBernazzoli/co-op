@@ -3516,6 +3516,42 @@ test('a file that is again as it was before its last change, as after a switch o
   assert.deepEqual(parsed, [one, one, two]);
 });
 
+test('the files that say how imports resolve are read again only when one of them is another, comes or goes', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (file, text) => (mkdirSync(dirname(join(root, file)), { recursive: true }), writeFileSync(join(root, file), typeof text === 'string' ? text : JSON.stringify(text)));
+  const paths = (to) => ({ compilerOptions: { paths: { '@/*': [`${to}/*`] } } });
+  write('.gitignore', '.nuxt\n');
+  write('.nuxt/tsconfig.json', paths('./a'));
+  write('tsconfig.json', { extends: './.nuxt/tsconfig.json' });
+  write('package.json', { imports: { '#lib/*': './a/*' } });
+  write('go/go.mod', 'module shop\n');
+  write('py/pyproject.toml', '');
+  write('a/money.ts', 'export const cents = 1;\n');
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const graph = new LocalGraph({ root }, graphModule, extract, assert.fail);
+  await graph.sync();
+  const set = t.mock.method(graph.code, 'setAliases');
+  /** How often they were read for a change. */
+  const readFor = async (change) => {
+    const before = set.mock.callCount();
+    change();
+    await graph.sync();
+    if (set.mock.callCount() > before) assert.deepEqual(set.mock.calls.at(-1).arguments[0], loadAliases(root, execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: root, encoding: 'utf8' }).split('\n').filter((file) => existsSync(join(root, file)))));
+    return set.mock.callCount() - before;
+  };
+  assert.equal(await readFor(() => {}), 0);
+  assert.equal(await readFor(() => write('a/money.ts', 'export const euros = 100;\n')), 0);
+  for (const [what, change] of Object.entries({
+    'one that is read for a moved package first': () => (write('package.json', { imports: { '#lib/*': './other/*' } }), graph.inMovedPackage('a.ts', 'b.ts', [], new Map())),
+    'one that git does not list': () => write('.nuxt/tsconfig.json', paths('./other')),
+    'one that was not there': () => write('go/go.work', 'use .\n'),
+    'a package': () => write('packages/ui/package.json', { name: '@shop/ui' }),
+    'a Python module': () => write('py/src/shop.py', ''),
+    'one that goes': () => rmSync(join(root, 'tsconfig.json')),
+  })) assert.equal(await readFor(change), 1, what);
+});
+
 test('what one daemon read of the code is not parsed again by the next, in another worktree either, unless the text, the build or the file it is kept in is another', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'coop-shared-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

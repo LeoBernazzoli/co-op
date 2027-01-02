@@ -15,7 +15,7 @@ import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, listElement, nodeI
 import { byNamespace, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { BUILD } from './config.ts';
-import { fileAt, knownFiles, type FileHunks } from './git.ts';
+import { fileAt, knownFiles, statOf, type FileHunks } from './git.ts';
 import { inMerge, lineEnds, type Together } from './merge.ts';
 import { stateDir, type Repo } from './repo.ts';
 
@@ -69,6 +69,24 @@ function parseLooseJson(text: string): unknown {
   return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
 }
 
+/** What `loadAliases` looked at, also where nothing was, and when each was written. */
+let looked = new Map<string, string>();
+
+const stampOf = (path: string): string => {
+  const stat = statOf(path);
+  return `${stat?.mtimeMs}:${stat?.size}`;
+};
+
+/** Where a file is that says how imports resolve. Its time is taken before it is read: a change in between counts as one. */
+function noted(root: string, file: string): string {
+  const path = join(root, file);
+  looked.set(path, stampOf(path));
+  return path;
+}
+
+/** The listed files by whose names alone `loadAliases` says something else. */
+const SAYS_ALIASES = /\.(json|py)$|(^|\/)(pnpm-workspace\.yaml|go\.mod|Cargo\.toml|pyproject\.toml)$/;
+
 interface Options {
   baseUrl?: string;
   paths?: Record<string, unknown>;
@@ -96,7 +114,7 @@ function pathFrom(dir: string, configDir: string, path: string): string {
  * shortcut: `extends` naming a package that is not in the repository (`@tsconfig/node22`) is skipped, read node_modules when one with `paths` shows up.
  */
 function readOptions(root: string, file: string, shared: Shared, configDir = posix.dirname(file), depth = 0): Options {
-  const config = parseLooseJson(readFileSync(join(root, file), 'utf8')) as { extends?: unknown; references?: { path?: unknown }[]; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
+  const config = parseLooseJson(readFileSync(noted(root, file), 'utf8')) as { extends?: unknown; references?: { path?: unknown }[]; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
   const dir = posix.dirname(file);
   const merged: Options = {};
   for (const parent of [config.extends].flat()) {
@@ -132,7 +150,7 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
       const nuxtDir = posix.join(dir, '.nuxt');
       for (const file of says(options) ? [] : (options.references ?? [])) {
         const refDir = posix.dirname(file);
-        if (!file.endsWith('.json') || (refDir !== dirName && refDir !== nuxtDir) || !existsSync(join(root, file))) continue;
+        if (!file.endsWith('.json') || (refDir !== dirName && refDir !== nuxtDir) || !existsSync(noted(root, file))) continue;
         const beside = readOptions(root, file, shared);
         if (!says(beside)) continue;
         options = beside;
@@ -154,7 +172,7 @@ function aliasesIn(root: string, dir: string, shared: Shared): Aliases | null {
 /** Null: none there, or gone since it was listed. */
 function textOf(root: string, file: string): string | null {
   try {
-    return readFileSync(join(root, file), 'utf8');
+    return readFileSync(noted(root, file), 'utf8');
   } catch {
     return null;
   }
@@ -292,7 +310,7 @@ function ownImports(all: Manifests): NonNullable<Aliases['imports']> {
 function goModules(root: string, files: readonly string[]): GoModule[] {
   const read = (file: string): string => {
     try {
-      return readFileSync(join(root, file), 'utf8').replace(/\/\/.*/g, '');
+      return readFileSync(noted(root, file), 'utf8').replace(/\/\/.*/g, '');
     } catch {
       return '';
     }
@@ -302,7 +320,7 @@ function goModules(root: string, files: readonly string[]): GoModule[] {
   const nameOf = (dir: string): string | undefined => /^\s*module\s+["`]?([^\s"`]+)/m.exec(mods.get(dir) ?? '')?.[1];
   const replaced = (dir: string, text: string): [string, string][] =>
     // With a vendor folder it is the copy in there that is built.
-    existsSync(join(root, dir, 'vendor/modules.txt')) ? [] : [...text.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1] as string, posix.join(dir, match[2] as string)]);
+    existsSync(noted(root, posix.join(dir, 'vendor/modules.txt'))) ? [] : [...text.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1] as string, posix.join(dir, match[2] as string)]);
   return dirs.map((dir) => {
     const name = nameOf(dir);
     const sees: [string, string][] = name ? [[name, dir]] : [];
@@ -328,7 +346,7 @@ function crates(root: string, files: readonly string[]): [string, string][] {
   return files.filter((file) => /(^|\/)Cargo\.toml$/.test(file)).flatMap((file): [string, string][] => {
     let text = '';
     try {
-      text = readFileSync(join(root, file), 'utf8');
+      text = readFileSync(noted(root, file), 'utf8');
     } catch {
       // Gone since it was listed.
     }
@@ -398,6 +416,7 @@ function projects(files: readonly string[]): Record<string, string> {
  * `theirs`: files that only a teammate has, which may be of a Python project that is not here yet.
  */
 export function loadAliases(root: string, files: readonly string[] = [], theirs: Iterable<string> = []): Aliases {
+  looked = new Map();
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
   const nested: [string, Aliases][] = [];
   const all = manifests(root, files);
@@ -482,6 +501,8 @@ const goPlatform = (path: string): string =>
 export class LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   private known: string[] = [];
+  /** What the aliases of the graph were made of: they are made again once it is another. */
+  private aliased: { listed: string; looked: Map<string, string> } | null = null;
   /** Whether every file was read once. Until then, what is not in the graph may only be unread. */
   complete = false;
   private stats = new Map<string, string>();
@@ -1378,7 +1399,13 @@ export class LocalGraph {
       // None yet.
     }
     this.graph.setUniverse(files);
-    this.graph.setAliases(loadAliases(this.repo.root, known));
+    // In a large repository they take 50 ms and more, and a hook waits for it after each commit and switch of branch.
+    const listed = known.filter((path) => SAYS_ALIASES.test(path)).join('\n');
+    if (listed !== this.aliased?.listed || [...this.aliased.looked].some(([path, stamp]) => stampOf(path) !== stamp)) {
+      this.graph.setAliases(loadAliases(this.repo.root, known));
+      // A copy: `inMovedPackage` notes what it reads too, and would hide a change.
+      this.aliased = { listed, looked: new Map(looked) };
+    }
     const present = new Set(files);
     for (const seen of [this.stats, this.versions]) for (const path of seen.keys()) if (!present.has(path)) seen.delete(path);
     this.total = files.length;
