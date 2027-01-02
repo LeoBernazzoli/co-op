@@ -2723,8 +2723,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (ownPlan?.sessionId !== sessionId || !relay?.connected) return null;
           await isThere();
           const now = serverNow();
+          // As for an edit: the same plan goes through, whoever came to its files since.
+          const again = `again|plan|${digest(ownPlan.text)}`;
+          if (s.seen.has(again)) return context('PreToolUse', [notePlan(s, planOverlaps(now, s), now).note]);
           const decision = gatePlan(s, planOverlaps(now, s), now);
-          return decision.deny ? deny(decision.deny) : null;
+          if (!decision.deny) return null;
+          s.seen.add(again);
+          return deny(decision.deny);
         }
         // The hook allows for two waits of this length in one call: the other is for the trial merges.
         if (edits.length) {

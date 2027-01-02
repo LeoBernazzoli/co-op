@@ -391,15 +391,19 @@ export function gateEdit(
     if (measured?.rewrite === 'mine') return !importsOnly;
     return measured?.rewrite === 'theirs' && session.seen.has(tight(hit));
   };
-  const fresh = hits.filter(
+  const stopping = hits.filter(
     (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
   );
+  // The stop said that this very edit goes through: so it does, whoever came to the file since. They are in the note, and are told.
+  const again = `again|${path}|${editKey}`;
+  const fresh = editKey && session.seen.has(again) ? [] : stopping;
+  if (fresh.length) session.seen.add(again);
   const tested = fresh.filter((hit) => forecast(hit));
   const measured = tested.filter((hit) => !forecast(hit)?.unsure);
   // Those who are told that this agent goes on anyway are those it was told about.
-  const { shown, more } = closest(fresh, forecasts);
+  const { shown, more } = closest(stopping, forecasts);
   for (const hit of shown) session.pendingAck.add(pair(hit));
-  for (const hit of fresh) session.seen.add(retryKey(hit));
+  for (const hit of stopping) session.seen.add(retryKey(hit));
   if (tested.length > 0) {
     for (const hit of fresh) {
       session.seen.add(gateKey(hit));
@@ -552,13 +556,13 @@ export function gateEdit(
   const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId) || (forecast(hit)?.after ?? 0) > 0);
   const tried = quiet.map(forecast).filter((f): f is EditForecast => f !== undefined);
   // Someone active on a different declaration of this file: worth knowing, not worth a stop.
-  const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : '';
+  const elsewhere = !tried.length && quiet.some((hit) => hit.active) && !quiet.some(stops) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : '';
   // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
   // Nor is it said of a teammate whose version was not tried.
   const once = [...new Set(tried.flatMap((f) => f.once ?? []))].join(' and ');
   const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ` A trial merge says this edit, as written, merges with their version${once && ` once ${once}`}.` : '';
   const still = tried.filter((f) => f.after > 0 && !f.unsure);
-  const left = tried.some((f) => f.unsure && !f.gone) ? ` The file does not merge with their version already, and it is not known yet whether this edit adds a conflict: once it is made, coop merge-check ${shellPath(path)} tells.` : still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
+  const left = tried.some((f) => f.unsure && !f.gone) ? ` The file does not merge with their version already, and it is not known yet whether this edit adds a conflict: once it is made, coop merge-check ${shellPath(path)} tells.` : still.length ? ` A trial merge says ${still.some((f) => f.after > f.before) ? 'this edit, as written, does not merge' : 'this edit adds no conflict, but the file still does not merge'} with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
