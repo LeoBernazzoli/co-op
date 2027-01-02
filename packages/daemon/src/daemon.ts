@@ -3363,11 +3363,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, made.commits.get(commit) as string, path) : undefined;
   };
 
+  /** By the commit that a teammate's branch starts from: when a conflict first asked for it. */
+  const metAt = new Map<string, number>();
   /** Said before the advice on a conflict with one of `those`: their branch starts from a commit of main that is not here, and what this branch did to `path` may be on it (#409). */
   const fetchFirst = async (path: string, those: Presence[]): Promise<string | undefined> => {
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own.branch).some((one) => one.path === path))) return;
     for (const peer of those) {
       const base = theirVersions.get(`${peer.clientId}|${path}`)?.reply.base;
+      // Fetched since it was first met: if it is not here all the same, as the merge commit that CI makes of a pull request, no fetch brings it.
+      if (base && !metAt.has(base)) metAt.set(base, Date.now());
+      if (base && (statSync(join(repo.gitDir, 'FETCH_HEAD'), { throwIfNoEntry: false })?.mtimeMs ?? 0) > (metAt.get(base) as number)) continue;
       // One that is here was found by the trial, and kept.
       if (base && sharedSnapshot(path, peer) === undefined && !(await commonBase(repo.root, ownFork, base))) return `coop: first run \`${await fetchMain(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
     }

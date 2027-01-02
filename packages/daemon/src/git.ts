@@ -531,6 +531,22 @@ export function merging(root: string): string[] {
   }
 }
 
+/** What HEAD's reflog says of a commit that was made here, and not of one that a clone, a checkout, a reset or a fast-forward brought. */
+const MADE = /^(?:commit|cherry-pick|revert|am)\b|\((?:pick|reword|edit|squash|fixup|continue)\): |: Merge made by /;
+
+/**
+ * Where the work in a shallow clone without main began, as CI makes it: under the oldest commit that was made here (#1144). HEAD itself when there is none, or in any other clone.
+ * Not where its history was cut: that can be an old commit of main, and what others merged since would pass for work of this checkout.
+ * shortcut: in a clone that is kept from job to job, a commit of an older job counts also when main has it by now, give that clone its whole history if that is met.
+ */
+async function startedFrom(root: string, head: string): Promise<string> {
+  if ((await tryGit(root, ['rev-parse', '--is-shallow-repository']))?.trim() !== 'true') return head;
+  const [log, history] = await Promise.all([headLog(root, 500), tryGit(root, ['rev-list', '--first-parent', '-n', '500', head])]);
+  const made = new Set(log.map((line) => line.split('\t')).filter(([, , what = '']) => MADE.test(what)).map(([commit]) => commit));
+  const commits = (history ?? '').split('\n').filter(Boolean);
+  return commits[commits.findLastIndex((commit) => made.has(commit)) + 1] ?? head;
+}
+
 /**
  * The main branch, or `develop` or another with a main's name when this checkout forked from that. Which one is told by their first-parent
  * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
@@ -569,7 +585,7 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
   };
 
   const mains = [defaultRef, ...mainRefs].filter((ref) => tips.has(ref));
-  // No main branch to compare with: only uncommitted work counts.
+  // No main branch to compare with: only uncommitted work counts, and in a shallow clone what was committed in it.
   let trunk: Trunk = { ref: mains[0] ?? null, tip: null, base: '' };
   for (const ref of mains) {
     const base = await mergeBase(tips.get(ref) as string);
@@ -606,7 +622,7 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
     break;
   }
   // Not remembered: in a shallow clone a fetch can bring the common commit without moving any branch.
-  if (!trunk.base) return { ...trunk, base: head };
+  if (!trunk.base) return { ...trunk, base: await startedFrom(root, head) };
   lastTrunk = { key, trunk };
   return trunk;
 }

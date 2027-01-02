@@ -368,7 +368,13 @@ test('in a shallow clone, which no fetch brings the start of an older branch, a 
   await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(rate)'));
   await git(clone, 'fetch', '-q', 'origin');
   await waitFor(async () => /src\/flow\.ts as you have it now would not merge with alice's unmerged version: 1 conflict/.test(await said(bob)), { what: 'the conflict' });
-  assert.match((await bob.coop('merge-check', FLOW)).stdout, /1 conflict\n[^]*load\(tax\)[^]*load\(rate\)/);
+  const check = async () => (await bob.coop('merge-check', FLOW)).stdout;
+  assert.match(await check(), /1 conflict\n[^]*load\(tax\)[^]*load\(rate\)/);
+  // Told to fetch, and not again once that did not help (#1144).
+  assert.ok((await check()).includes(FIRST), await check());
+  await git(clone, 'fetch', '-q', 'origin');
+  assert.match(await check(), /1 conflict\n/);
+  assert.ok(!(await check()).includes(FIRST), await check());
 });
 
 test('work of which most lines are on their main, but not in that place, not all of it or no longer, still conflicts with what they made of it (#409)', async (t) => {

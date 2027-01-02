@@ -629,6 +629,14 @@ function merging(root) {
     return [];
   }
 }
+var MADE = /^(?:commit|cherry-pick|revert|am)\b|\((?:pick|reword|edit|squash|fixup|continue)\): |: Merge made by /;
+async function startedFrom(root, head) {
+  if ((await tryGit(root, ["rev-parse", "--is-shallow-repository"]))?.trim() !== "true") return head;
+  const [log, history] = await Promise.all([headLog(root, 500), tryGit(root, ["rev-list", "--first-parent", "-n", "500", head])]);
+  const made = new Set(log.map((line) => line.split("	")).filter(([, , what = ""]) => MADE.test(what)).map(([commit]) => commit));
+  const commits = (history ?? "").split("\n").filter(Boolean);
+  return commits[commits.findLastIndex((commit) => made.has(commit)) + 1] ?? head;
+}
 async function trunkOf(root, knownHead, knownRefs) {
   const remote = await mainRemote(root);
   const remoteHead = `refs/remotes/${remote}/HEAD`;
@@ -687,7 +695,7 @@ ${listed}`;
     trunk = { ref, tip, base: await mergeBase(tip) };
     break;
   }
-  if (!trunk.base) return { ...trunk, base: head };
+  if (!trunk.base) return { ...trunk, base: await startedFrom(root, head) };
   lastTrunk = { key: key2, trunk };
   return trunk;
 }
@@ -1422,7 +1430,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+587607f163" : "dev";
+var BUILD = true ? "2.0.9+13c70de869" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8194,10 +8202,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const commit = peer.commits?.find((one) => made.commits.has(one));
     return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, made.commits.get(commit), path) : void 0;
   };
+  const metAt = /* @__PURE__ */ new Map();
   const fetchFirst = async (path, those) => {
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own.branch).some((one) => one.path === path))) return;
     for (const peer of those) {
       const base = theirVersions.get(`${peer.clientId}|${path}`)?.reply.base;
+      if (base && !metAt.has(base)) metAt.set(base, Date.now());
+      if (base && (statSync5(join10(repo.gitDir, "FETCH_HEAD"), { throwIfNoEntry: false })?.mtimeMs ?? 0) > metAt.get(base)) continue;
       if (base && sharedSnapshot(path, peer) === void 0 && !await commonBase(repo.root, ownFork, base)) return `coop: first run \`${await fetchMain(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
     }
   };
