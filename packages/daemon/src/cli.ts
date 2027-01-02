@@ -833,7 +833,7 @@ async function mergeCheck(args: string[]): Promise<void> {
     else {
       const lock = isLockFile(file.path);
       lockConflict ||= lock;
-      conflicting ||= !lock && file.conflicts.some((one) => !one.main && !one.taken);
+      conflicting ||= !lock && !file.way && file.conflicts.some((one) => !one.main && !one.taken);
       mains ||= file.conflicts.some(({ main }) => main);
       taken ||= file.conflicts.some((one) => one.taken);
       lines.push(`${head}: ${file.conflicts.length} conflict${file.conflicts.length === 1 ? '' : 's'}`);
@@ -853,7 +853,7 @@ async function mergeCheck(args: string[]): Promise<void> {
   if (ways.size) lines.push('', ...ways);
   if (deletions.size) lines.push('', `For a file deleted on one side, run ${[...deletions].map((user) => `coop adopt --all --from ${shellName(user)}`).join(' or ')} for that teammate, then make the change where that code lives now.`);
   if (lockConflict) lines.push('', "For a lock file: Do not edit it by hand. Whoever merges second runs the package manager's install again, which writes it.");
-  if (conflicting) lines.push('', `${deletions.size || lockConflict ? 'For files with conflicts in your lines: ' : ''}${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
+  if (conflicting) lines.push('', `${deletions.size || lockConflict || ways.size ? 'For files with conflicts in your lines: ' : ''}${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   if (mains) lines.push('', "Where it says main's, the conflict is not with your change: it is between main and their version, and theirs to solve when they merge main. Leave main's lines as they are, since copying theirs would undo that work.");
   if (taken) lines.push('', 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
   console.log(lines.join('\n'));
