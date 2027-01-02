@@ -4547,3 +4547,35 @@ test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an anno
   for (const type of ['tuple[Order, str]', 'tuple[str, Order]', 'dict[str, Order]', 'Annotated[Order, 1]', 'list[tuple[Order, ...]]']) assert.deepEqual(await many(type), [], `${type}: its elements`);
   assert.deepEqual(await use('def pay(order: Annotated[Order, 1]):\n    return order.note'), [], 'another field');
 });
+
+test('Python: an import in `with suppress(ImportError)` is no break, nor one that a test wants to fail', async (t) => {
+  const files = { 'shop/fast.py': 'def total():\n    return 1\n' };
+  const use = (code) => told(t, files, { 'shop/fast.py': 'def sum_up():\n    return 1\n' }, 'shop/cart.py', `${code}\n`);
+  const inside = (head) => `${head}\n    from .fast import total`;
+  for (const head of [
+    'with suppress(ImportError):',
+    'with contextlib.suppress(ImportError):',
+    'with contextlib.suppress(ImportError, AttributeError):',
+    'with suppress(\n    AttributeError,\n    ModuleNotFoundError,\n):',
+    'with suppress(Exception):',
+    'with pytest.raises(ImportError):',
+    'with pytest.raises(ImportError, match="total"):',
+    'with lock, suppress(ImportError):',
+    'with pytest.raises((ValueError, ImportError)) as error:',
+  ]) assert.deepEqual(await use(inside(head)), [], head);
+  assert.deepEqual(await use('class TestFast:\n    def test_gone(self):\n        with self.assertRaises(ImportError):\n            from .fast import total'), []);
+  assert.deepEqual(await use('with suppress(ImportError):\n    if fast:\n        from .fast import total'), []);
+  // A file that is gone is the same.
+  const modules = (code) => extract('shop/cart.py', `${code}\n`, 'imports').modules.map((item) => item.from);
+  assert.deepEqual(modules(`${inside('with suppress(ImportError):')}\nfrom .tax import rate`), ['./tax']);
+
+  for (const code of [
+    'from .fast import total',
+    inside('with suppress(ValueError):'),
+    inside('with suppress(ValueError):  # not an ImportError'),
+    inside('with open("ImportError.txt") as file:'),
+    inside('with pytest.raises(ValueError, match="ImportError"):'),
+    'with suppress(ImportError):\n    import fastjson\nfrom .fast import total',
+    'with suppress(ImportError):\n    import fastjson\n\ndef f():\n    from .fast import total',
+  ]) assert.deepEqual(await use(code), ['total'], code);
+});
