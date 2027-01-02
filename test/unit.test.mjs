@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall, keepOut, mentionedFiles, planTitle, withoutSecret } from '../packages/daemon/src/plan.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, gateWrote, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, readable, shellName, shellPath } from '../packages/daemon/src/policy.ts';
-import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
+import { PROTOCOL_VERSION, sanitizeCodeReply, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
 
