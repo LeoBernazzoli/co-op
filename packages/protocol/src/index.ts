@@ -460,7 +460,7 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
   // Source text is kept byte for byte, only capped: whoever shows it to an agent cleans it for display.
   const body = typeof r.text === 'string' ? r.text : '';
   const delta = typeof r.delta === 'object' && r.delta !== null ? (r.delta as Record<string, unknown>) : {};
-  const under = (Array.isArray(r.under) ? r.under : []).map(String);
+  const under = (Array.isArray(r.under) ? r.under : []).filter((version): version is string => typeof version === 'string');
   const [apart, landed] = [r.apart, r.landed].map((some) => (Array.isArray(some) ? some : []).filter(isSnapshotHash).slice(0, LIMITS.maxAdopted)) as [string[], string[]];
   const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) <= LIMITS.maxUnderBytes;
   return {

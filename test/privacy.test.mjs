@@ -392,6 +392,7 @@ test('the hook of a session that keeps its prompts home does not send them, what
   await new Promise((done) => daemon.listen(0, '127.0.0.1', done));
   t.after(() => daemon.close());
   mkdirSync(join(cwd, '.git', 'coop'), { recursive: true });
+  writeFileSync(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/main\n');
   writeFileSync(join(cwd, '.git', 'coop', 'daemon.json'), JSON.stringify({ pid: process.pid, port: daemon.address().port, secret: 'x', build }));
 
   const usual = (prompt) => ({ hook_event_name: 'UserPromptSubmit', session_id: 's', cwd, prompt });

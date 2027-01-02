@@ -269,8 +269,8 @@ test('a hook call that co-op cannot answer is in the trace too, once and with th
   const outside = join(world.dir, 'outside');
   const broken = join(world.dir, 'broken');
   for (const dir of [outside, broken]) mkdirSync(dir);
-  // No checkout here, also when the temporary folder itself is inside one (#1105).
-  writeFileSync(join(outside, '.git'), 'gitdir: /nonexistent\n');
+  // An empty `.git` makes no checkout (#1105).
+  mkdirSync(join(outside, '.git'));
   await git(broken, 'init', '-q');
   // A file where the daemon's folder would be: it cannot start.
   writeFileSync(join(broken, '.git', 'coop'), '');
@@ -510,4 +510,58 @@ test('coop who says when it does not name every declaration that changed in a fi
   assert.match(stdout, /^  src\/many\.ts .* f23 and more \(list capped at 24\)$/m);
   assert.match(stdout, /^  src\/few\.ts .* f0, f1, f2$/m);
   for (const file of ['src/many.ts', 'src/few.ts']) rmSync(join(bob.clone, file));
+});
+
+test('merge-check --exit-code: 0 when all merges, 1 when a change of yours conflicts, 2 when that is not known', async (t) => {
+  const text = 'one\ntwo\nthree\nfour\nfive\n';
+  const own = await makeWorld({ 'a.txt': text, 'b.txt': text, 'c.txt': text, 'd.txt': text }, ['ann', 'ben']);
+  const ann = developer('ann', own.clones.ann, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
+  const ben = developer('ben', own.clones.ben, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
+  const away = developer('ben', own.clones.ben, { url: 'ws://127.0.0.1:9' }, TOKEN);
+  t.after(async () => {
+    for (const dev of [ann, ben]) await dev.stop();
+    own.cleanup();
+  });
+  // Advance main on c.txt while ann stays on the older base, so ben's merge-check
+  // sees a conflict with main's lines (not ben's change) that must still exit 0.
+  write(ann, 'a.txt', text.replace('one', 'ONE'));
+  write(ann, 'b.txt', text.replace('one', 'ONE'));
+  write(ann, 'c.txt', text.replace('one', 'ANN'));
+  write(ben, 'a.txt', text.replace('five', 'FIVE'));
+  for (const dev of [ann, ben]) await dev.hook('SessionStart');
+  await waitFor(async () => (await ben.who()).peers.some((peer) => peer.lights.length === 3), { what: "ann's changes on the board" });
+  const code = async (...args) => (await ben.coop('merge-check', ...args, '--exit-code')).code;
+
+  assert.deepEqual([await code(), await code('--json'), await code('b.txt')], [0, 0, 0], 'all that both changed merges');
+  write(ben, 'b.txt', text.replace('one', '1'));
+  assert.deepEqual([await code(), await code('--json'), await code('b.txt')], [1, 1, 1], 'a conflict');
+  assert.equal(await code('a.txt'), 0, 'not in the file that is asked about');
+  assert.equal(await code('no-such-file.txt'), 2, 'a name that is no file');
+  assert.equal(await code('no-such-file.txt', '--json'), 2, 'a name that is no file with --json');
+  assert.equal((await ben.coop('merge-check')).code, 0, 'without the option, as today');
+
+  // A file deleted on one side and changed on the other conflicts (1).
+  write(ann, 'd.txt', text.replace('two', 'TWO'));
+  rmSync(join(ben.clone, 'd.txt'));
+  await waitFor(async () => (await ben.who()).peers.some((peer) => peer.lights.some((l) => l.path === 'd.txt')), { what: "ann's d.txt on the board" });
+  assert.equal(await code('d.txt'), 1, 'deleted here while teammate changed it');
+
+  // A conflict only with main's lines (not ben's change) does not count (0).
+  const { execFileSync } = await import('node:child_process');
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+  const mainClone = own.clones.ben;
+  write(ben, 'c.txt', text.replace('one', 'MAIN'));
+  git(mainClone, 'add', 'c.txt');
+  git(mainClone, 'commit', '-m', 'main changes line 1');
+  git(mainClone, 'push', 'origin', 'HEAD:main');
+  git(mainClone, 'fetch', 'origin', 'main');
+  git(mainClone, 'checkout', '-B', 'ben-on-main', 'origin/main');
+  write(ben, 'c.txt', text.replace('one', 'MAIN').replace('five', 'BEN'));
+  const mainOnly = await ben.coop('merge-check', 'c.txt', '--exit-code');
+  assert.match(mainOnly.stdout, /main's/, mainOnly.stdout);
+  assert.equal(mainOnly.code, 0, "conflict with main's lines only is not your conflict");
+
+  await ben.stop();
+  assert.equal((await away.coop('merge-check', '--exit-code')).code, 2, 'without the relay nobody knows');
+  assert.equal((await away.coop('merge-check', '--exit-code', '--json')).code, 2, 'without the relay with --json');
 });

@@ -162,7 +162,7 @@ function sanitizeCodeReply(raw) {
   const lines = Array.isArray(r.lines) && r.lines.length === 2 && r.lines.every((n) => Number.isInteger(n) && n > 0) ? r.lines : null;
   const body = typeof r.text === "string" ? r.text : "";
   const delta = typeof r.delta === "object" && r.delta !== null ? r.delta : {};
-  const under = (Array.isArray(r.under) ? r.under : []).map(String);
+  const under = (Array.isArray(r.under) ? r.under : []).filter((version2) => typeof version2 === "string");
   const [apart, landed] = [r.apart, r.landed].map((some) => (Array.isArray(some) ? some : []).filter(isSnapshotHash).slice(0, LIMITS.maxAdopted));
   const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0) <= LIMITS.maxUnderBytes;
   return {
@@ -201,12 +201,12 @@ import { join as join3 } from "node:path";
 // packages/daemon/src/git.ts
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync as existsSync2, lstatSync, readFileSync as readFileSync2, renameSync, rmSync, statSync as statSync2, statfsSync, utimesSync } from "node:fs";
+import { copyFileSync, existsSync as existsSync2, lstatSync as lstatSync2, readFileSync as readFileSync2, renameSync, rmSync, statSync as statSync2, statfsSync, utimesSync } from "node:fs";
 import { isIP } from "node:net";
 import { delimiter, join as join2 } from "node:path";
 
 // packages/daemon/src/repo.ts
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 function realPath(path, real = realpathSync) {
   const absolute = resolve(path);
@@ -229,7 +229,10 @@ function findRepo(start) {
     const dotGit = join(dir, ".git");
     try {
       const stat = statSync(dotGit);
-      if (stat.isDirectory()) return { root: dir, gitDir: dotGit };
+      if (stat.isDirectory()) {
+        lstatSync(join(dotGit, "HEAD"));
+        return { root: dir, gitDir: dotGit };
+      }
       if (stat.isFile()) {
         const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, "utf8"));
         if (match?.[1]) {
@@ -1014,7 +1017,7 @@ function attributesOf(root, paths) {
   const folders2 = new Set(paths.flatMap((path) => path.split("/").map((_, i, parts) => parts.slice(0, i).join("/"))));
   return [...folders2].map((folder) => {
     try {
-      const stat = lstatSync(join2(root, folder, ".gitattributes"), { throwIfNoEntry: false });
+      const stat = lstatSync2(join2(root, folder, ".gitattributes"), { throwIfNoEntry: false });
       return stat ? `${stat.ino}:${stat.ctimeMs}:${stat.size}` : "";
     } catch {
       return "";
@@ -1628,7 +1631,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+a0de5188ed" : "dev";
+var BUILD = true ? "2.0.9+4c96203694" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1960,7 +1963,7 @@ function betweenDeclarations(info, before, after) {
 // packages/daemon/src/daemon.ts
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash6, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync6, lstatSync as lstatSync3, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync5, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { appendFileSync, existsSync as existsSync6, lstatSync as lstatSync4, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync5, statSync as statSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename as basename3, dirname as dirname4, extname, join as join10 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -2018,6 +2021,10 @@ function rustModule(from, specifier, candidates, crates2 = []) {
 }
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+function builtFrom(path) {
+  const [, dir = "", format = "", source] = /^(|.*?\/)dist\/((?:esm|cjs)\/)?(.+?)(?:(?:\.d)?\.[cm]?[jt]sx?)?$/.exec(path) ?? [];
+  return source ? [`${dir}src/`, dir].flatMap((root) => [.../* @__PURE__ */ new Set([root + format + source, root + source])]) : [];
+}
 var PYTHON_PACKAGES = new Set(
   "asyncio collections concurrent ctypes curses dbm email encodings ensurepip html http importlib json logging multiprocessing os pathlib pydoc_data re sqlite3 string sysconfig tkinter tomllib turtledemo unittest urllib venv wsgiref xml xmlrpc zipfile zoneinfo".split(" ")
 );
@@ -2092,6 +2099,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     const own2 = specifier.startsWith("#") ? aliases.imports?.find(([dir]) => dir === "." || from.startsWith(`${dir}/`))?.[1].find(fits) : void 0;
     if (own2) follow([own2]);
   }
+  if (!python && !sure) bases.push(...bases.flatMap(builtFrom));
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
     if (!clean || clean === "." || clean.startsWith("../")) continue;
@@ -4058,7 +4066,7 @@ import { mkdirSync as mkdirSync4, readFileSync as readFileSync7, readdirSync as 
 import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
-import { accessSync, chmodSync as chmodSync2, constants, copyFileSync as copyFileSync2, linkSync, lstatSync as lstatSync2, mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, renameSync as renameSync2, rmdirSync, rmSync as rmSync4, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, copyFileSync as copyFileSync2, linkSync, lstatSync as lstatSync3, mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, renameSync as renameSync2, rmdirSync, rmSync as rmSync4, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname3, join as join7, relative as relative2 } from "node:path";
 function linked(from, to) {
   try {
@@ -4072,7 +4080,7 @@ function linked(from, to) {
 function writeBatch(root, files, log) {
   const cleanup = [];
   const ensureDirectory = (dir, mode) => {
-    if (lstatSync2(dir, { throwIfNoEntry: false })) return;
+    if (lstatSync3(dir, { throwIfNoEntry: false })) return;
     ensureDirectory(dirname3(dir), mode);
     mkdirSync3(dir, { mode });
     cleanup.push((rollback) => {
@@ -4081,9 +4089,9 @@ function writeBatch(root, files, log) {
   };
   const write = ({ file, text: text2, mode }) => {
     const parent = dirname3(file);
-    if (text2 === null && !lstatSync2(parent, { throwIfNoEntry: false })) return;
+    if (text2 === null && !lstatSync3(parent, { throwIfNoEntry: false })) return;
     ensureDirectory(parent, mode === void 0 ? 511 : 448);
-    const original = lstatSync2(file, { throwIfNoEntry: false });
+    const original = lstatSync3(file, { throwIfNoEntry: false });
     if (text2 === null && !original) return;
     if (original) {
       if (!original.isFile()) throw new Error("not a regular file");
@@ -4113,7 +4121,7 @@ function writeBatch(root, files, log) {
       renameSync2(next, file);
     } else {
       if (!linked(next, file)) {
-        if (lstatSync2(file, { throwIfNoEntry: false })) throw new Error("a file has just appeared there");
+        if (lstatSync3(file, { throwIfNoEntry: false })) throw new Error("a file has just appeared there");
         renameSync2(next, file);
       }
     }
@@ -7111,8 +7119,8 @@ ${state2}`;
   };
   const setPlanText = async ({ id: sessionId, isSubagent }, text2, file) => {
     const at = typeof file === "string" ? findRepo(file) : null;
-    const name = at && at.root === repo.root ? repoRelative(at, file) : null;
-    if (name && (await withFilter(repo.root, [name]))?.length !== 0) return;
+    const name = at && repoRelative(at, file);
+    if (name && (await withFilter(at.root, [name]))?.length !== 0) return;
     const clean = withoutSecret(text2).slice(0, LIMITS.maxPlanText);
     const symbols = code?.namedIn(clean) ?? /* @__PURE__ */ new Map();
     const nodes = [.../* @__PURE__ */ new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
@@ -8178,7 +8186,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const readOwn = (path) => {
     const full = join10(repo.root, path);
     try {
-      const stat = lstatSync3(full);
+      const stat = lstatSync4(full);
       if (!stat.isFile()) return { error: "not a regular file" };
       if (!isInside(path)) return { error: "behind a linked folder" };
       if (isRecased(path)) return { text: null };
@@ -9527,7 +9535,7 @@ ${toLf(theirs.text)}
     if (secretFile(path)) return "looks like it holds secrets: coop never writes it";
     if (!isInside(path)) return "leads out of this repository through a link";
     try {
-      if (!lstatSync3(join10(repo.root, path)).isFile()) return "is not a regular file here";
+      if (!lstatSync4(join10(repo.root, path)).isFile()) return "is not a regular file here";
     } catch {
     }
     return null;
@@ -11081,9 +11089,10 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop show <file|file#Symbol> [--from <user>] [--diff] [--all]
                                     Their version, as it is on their disk right now, of a file they are
                                     changing or of one declaration in it. --diff: what they changed in it
-  coop merge-check [file] [--from <user>]
+  coop merge-check [file] [--from <user>] [--exit-code]
                                     A trial merge of your changed files with theirs: where the two
                                     would conflict today, with both sides of each conflict
+                                    --exit-code: ends with 0 (merges), 1 (conflict) or 2 (not known)
   --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
@@ -11714,9 +11723,14 @@ async function show(args) {
   if (shown.length < lines.length) console.log(`coop: ${lines.length - shown.length} more lines: add --all, or name one declaration (coop show ${shellPath(`${r.path}#Name`)} --from ${shellName(r.user)})`);
   if (r.truncated) console.log("coop: cut, too large to send whole");
 }
+function mergeCheckExitCode({ files, error }) {
+  if (files.some((file) => !file.error && (file.split || file.whole || file.conflicts.some((one) => !one.main && !one.taken)))) return 1;
+  return error || files.some((file) => file.error) ? 2 : 0;
+}
 async function mergeCheck(args) {
-  const { flags, rest } = parseArgs(args, ["--from"], ["--json"], 1);
+  const { flags, rest } = parseArgs(args, ["--from"], ["--json", "--exit-code"], 1);
   const json = flags.has("--json");
+  const asked2 = flags.has("--exit-code");
   const target = rest[0] ? await changedHere(rest[0], "file") : "";
   if (target) {
     if (!isFileHere(target)) {
@@ -11726,7 +11740,7 @@ async function mergeCheck(args) {
         const message = `${target} is not a file of this checkout or a changed file (merge-check takes a file, not a declaration or folder)`;
         if (json) {
           console.log(JSON.stringify({ files: [], error: message }));
-          process.exitCode = 1;
+          process.exitCode = asked2 ? 2 : 1;
           return;
         }
         throw new Error(message);
@@ -11736,7 +11750,8 @@ async function mergeCheck(args) {
   const r = await request(await daemonHere(), "POST", "/merge-check", { path: target, from: flags.get("--from") ?? "" }, 9e4);
   if (json) {
     console.log(JSON.stringify(r));
-    if (r.error) process.exitCode = 1;
+    if (asked2) process.exitCode = mergeCheckExitCode(r);
+    else if (r.error) process.exitCode = 1;
     return;
   }
   if (r.error) throw new Error(r.error);
@@ -11792,6 +11807,7 @@ async function mergeCheck(args) {
   if (mains) lines.push("", `Where it says ${mainName}'s, the conflict is not with your change: it is between ${mainName} and their version, and theirs to solve when they merge ${mainName}. Leave ${mainName}'s lines as they are, since copying theirs would undo that work.`);
   if (taken2) lines.push("", 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
   console.log(lines.join("\n"));
+  if (asked2) process.exitCode = mergeCheckExitCode(r);
 }
 var ADOPT_STATE = {
   taken: "their version, as it is",
@@ -12178,5 +12194,5 @@ async function main() {
 main().catch((error) => {
   const said = error instanceof Error ? error.message : String(error);
   console.error(`coop: ${said.replace("not connected to the relay", "$& (coop status says why)")}`);
-  process.exitCode = 1;
+  process.exitCode = process.argv.includes("--exit-code") ? 2 : 1;
 });
