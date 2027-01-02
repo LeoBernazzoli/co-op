@@ -1836,7 +1836,7 @@ node packages/server/dist/coop-server.cjs --host 0.0.0.0 \
   --tls-key /etc/letsencrypt/live/relay.example.com/privkey.pem
 ```
 
-- **The two files** are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
+- **The two files** are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). Of the files of Let's Encrypt, these are `fullchain.pem` and `privkey.pem`. `cert.pem` has the certificate without the one that signed it: a browser mostly opens such a relay, and co-op cannot. The relay starts with it all the same, and its log and `install` say so. The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
 - **Each plugin's address** then starts with `wss://` and names a host the certificate is for: `wss://relay.example.com:7667`.
 - **The relay is [a service](#the-relay-as-a-service).** Give `install` the same two options, and `--address`. On Windows they go into the `$options` of [the task](#on-each-system).
 - **In PowerShell**, write the command on one line, without the `\`.
