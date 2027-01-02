@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+12bb9494ad" : "dev";
+var BUILD = true ? "2.0.9+8c52067abb" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -11324,11 +11324,12 @@ async function adopt(args) {
   const width = Math.min(48, Math.max(0, ...r.files.map((file) => file.path.length)));
   const lines = [`coop: your branch now builds on ${r.user}'s unmerged version of ${count(r.files.length, "file")} (their branch ${r.branch || "unknown"}):`];
   const news = r.files.filter((file) => file.state !== "same" && file.state !== "kept");
-  for (const file of news.length ? news : r.files) {
+  const shown = news.length ? news : r.files.slice(0, MAX_FILES_SHOWN);
+  for (const file of shown) {
     const why = [file.added ? "a new file of theirs" : "", file.because ? `imported by ${safeName(file.because)}` : ""].filter(Boolean).join(", ");
     lines.push(`  ${safeName(file.path).padEnd(width)}  ${ADOPT_STATE[file.state]}${why ? ` (${why})` : ""}`);
   }
-  if (news.length && news.length < r.files.length) lines.push(`  nothing newer in the other ${count(r.files.length - news.length, "file")}`);
+  if (shown.length < r.files.length) lines.push(`  nothing newer in the other ${count(r.files.length - shown.length, "file")}`);
   lines.push(...left);
   const yours = r.files.flatMap(({ path, yours: yours2 }) => yours2 ? [`  ${safeName(path)}  ${count(yours2.lines, "line")}, in the file as you had it: git show ${yours2.blob}`] : []);
   if (yours.length) lines.push(`Lines that you had written too, and not committed, are gone here: the version you took before had them, and this one does not. Put back those lines that your task needs, not the whole file, which lacks what came just now, and say so in your final answer:`, ...yours);

@@ -146,6 +146,10 @@ test('a command about more files than fit says so, and merge-check tries them al
   // More than the 40 it took at a time up to 1.5.0 (#311).
   const taken = await alice.coop('adopt', '--all', '--from', 'bob');
   assert.equal(taken.code, 0, taken.stderr);
+  assert.equal(taken.stdout.match(/their version, as it is$/gm).length, 45);
+  const again = (await alice.coop('adopt', '--all', '--from', 'bob')).stdout;
+  assert.equal(again.match(/was their version already$/gm).length, 20);
+  assert.match(again, /\n {2}nothing newer in the other 25 files\n/);
   assert.match((await alice.coop('adopt', '--drop', ...names)).stdout, /f00\.ts.*f44\.ts: no longer/);
 
   for (const path of names) writeFileSync(join(alice.clone, path), files[path].replace('one()', 'mine()'));
