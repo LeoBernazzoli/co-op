@@ -4674,6 +4674,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     settledAt = at;
     const back: Parameters<Stack['refork']>[2] = [];
     const done: { path: string; hash: string }[] = [];
+    const names = new Map<string, Map<string, string>>();
     for (const item of stack.recorded(branch)) {
       const key = `${fork}|${item.baseHash}`;
       if (!item.fork || item.fork === fork || notLanded.get(item.path) === key) continue;
@@ -4688,7 +4689,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           continue;
         }
       }
-      const landed = (count: number): boolean => landedShare(before, versions.slice(0, count), now) >= LANDED;
+      // Main moved it: see `restack`.
+      const gone = before !== null && now === null && item.hash !== GONE_HASH;
+      if (gone && !names.has(item.fork)) names.set(item.fork, await movedBetween(repo.root, await stack.effectiveBase(branch, item.fork), fork));
+      const name = gone && names.get(item.fork)?.get(item.path);
+      const there = name ? await fileAt(repo.root, fork, name) : now;
+      const landed = (count: number): boolean => landedShare(before, versions.slice(0, count), there) >= LANDED;
       if (landed(versions.length)) {
         done.push(item);
         continue;

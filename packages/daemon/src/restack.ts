@@ -25,6 +25,7 @@ import {
   mainRef,
   mergeAttribute,
   merging,
+  movedBetween,
   readTogether,
   resolveCommit,
   signsCommits,
@@ -312,6 +313,9 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
   const movedOn = new Set<string>();
   const undone: RestackResult['undone'] = [];
   const missing: RestackResult['missing'] = [];
+  /** The files taken that the target has under another name, and that name. */
+  const movedTo = new Map<string, string>();
+  let names: Promise<Map<string, string>> | undefined;
   const noteUndone = (path: string, user: string, kept: boolean, yours = false): void => {
     if (!undone.some((file) => file.path === path && file.kept === kept && Boolean(file.yours) === yours)) undone.push({ path, user, kept, ...(yours ? { yours } : {}) });
   };
@@ -346,7 +350,15 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
   const elsewhere = (path: string) => () => addedElsewhere(checkout, path, checkout.ownBase ?? fork, untracked);
   for await (const item of readTogether(repo.root, [fork, theirs, head], known)) {
     const said = force && (!whose || item.user.toLowerCase() === whose.toLowerCase());
-    const [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head, item.path)];
+    let [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head, item.path)];
+    if (item.role === 'taken' && item.hash !== GONE_HASH && atFork !== null && atTarget === null) {
+      // Paired as in the merge to come, from the version taken: from the fork, a file that was mostly rewritten is another one.
+      const newName = (await (names ??= movedBetween(repo.root, checkout.ownBase ?? fork, theirs))).get(item.path);
+      if (newName) {
+        movedTo.set(item.path, newName);
+        atTarget = await fileAt(repo.root, theirs, newName);
+      }
+    }
     const kept = stack.versions(item.under, item.baseHash);
     // Main may have come in here since it was given: what it brought is not part of that version.
     const movedHere = kept && item.role === 'given' && item.fork && item.fork !== fork ? await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork) : null;
@@ -376,8 +388,8 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
       }
       text = versions.at(-1) as string;
     }
-    // Not a conflict any more (#75), so it is said: whether their change was moved along cannot be told from here.
-    const gone = item.role === 'taken' && text !== GONE && text !== atFork && atHead === null;
+    // Not a conflict any more (#75), so it is said: whether their change was moved along cannot be told from here. Where the target moved it too, git merges the two or finds a conflict.
+    const gone = item.role === 'taken' && text !== GONE && text !== atFork && atHead === null && !movedTo.has(item.path);
     if (gone) carried.add(item.path);
     if (bases.has(item.path) && !gone) {
       // The version given to a third landed, with this one in it.
@@ -547,7 +559,7 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     const again = guesses.length ? await restack(checkout, onto, force, whose, new Set(guesses)) : null;
     if (again?.ok) return again;
     const whole = last.size ? null : await join3(merged.stdout, tree, base, ours, theirs);
-    if (!whole) return result({ status: 'conflicts', files, conflicts, missing: missing.filter((file) => conflicted.includes(file.path)), fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
+    if (!whole) return result({ status: 'conflicts', files, conflicts, missing: missing.filter((file) => conflicted.includes(movedTo.get(file.path) ?? file.path)), fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
     ({ tree, joined } = whole);
   } else if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split('\n')[0] ?? 'no output'}`, { onto: name, files });
 
@@ -556,14 +568,15 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
   // No side's lines go without a word: see `lostInMerge`.
   const merges = new Set([...bases.keys(), ...others.keys(), ...waits.keys(), ...joined.map((file) => file.path)]);
   for await (const { path } of readTogether(repo.root, [ours, theirs, tree, fork], [...merges].map((path) => ({ path })))) {
-    const [mine, main, now, atFork] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path), await fileAt(repo.root, fork, path)];
+    const at = movedTo.get(path) ?? path;
+    const [mine, main, now, atFork] = [(await fileAt(repo.root, ours, path)) ?? (await fileAt(repo.root, ours, at)), await fileAt(repo.root, theirs, at), await fileAt(repo.root, tree, at), await fileAt(repo.root, fork, path)];
     const from = mergedFrom.get(path);
     // A deletion taken from a teammate whose other work is on the target, and the deletion is not.
     if (from && now === null && mine === null && main !== null && !carried.has(path) && files.some((file) => file.landed && file.user === from.user)) noteUndone(path, from.user, false);
     if (now === null || mine === null || main === null) continue;
     const lost = async (side: string, other: string, steps?: () => Promise<(string | null)[]>): Promise<boolean> =>
       from !== undefined &&
-      (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout, steps)).length > 0;
+      (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', '-M', base, tree, '--', path, at])).stdout, steps)).length > 0;
     // Taken out here and moved on main: git puts it back, though before the merge it may have seemed to be missing (#263).
     const [his, used] = [waits.get(path) ?? from, bases.has(path) ? (bases.get(path) as string | null) : atFork];
     const back = his && cameBack(used, his.version, mine, main, now);
@@ -647,5 +660,5 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
       if (bases.get(path) === null && here && there && [here, there].every((name) => existsSync(join(repo.root, name)))) misfits.push({ path: here, own: true, source: there, missing: [path], why: 'moved' });
     }
   }
-  return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined, missing, fork, misfits });
+  return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone: undone.map((file) => ({ ...file, path: movedTo.get(file.path) ?? file.path })), joined, missing, fork, misfits });
 }
