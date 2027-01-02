@@ -2749,6 +2749,48 @@ test('TypeScript: a method of an interface or an object type is a member like it
   assert.deepEqual(await told(t, lines, { 'line.ts': lines['line.ts'].replace('count', 'quantity') }, 'use.ts', "import type { Quote } from './quote';\nconst quote: Quote = { lines: [{ sku: 'a', count: 1 }], total: () => 1 };\n"), ['Line.count', 'Line without quantity']);
 });
 
+test('Vue, Svelte: the script parts of a component are read, each on its lines, and nothing around them', async (t) => {
+  const read = (path, text, check) => extract(path, text, check);
+  const names = (path, text) => read(path, text, 'imports').imports.map((item) => item.local);
+  const vue = [
+    '<docs>', '<script>', "import { example } from './docs';", '</script>', '</docs>', // 1-5
+    '  <!--', '<script>', "import { old } from './old';", '</script>', '  -->', // 6-10
+    '<template>', '  <p v-for="load in rows">{{ save(load) }}</p>', '</template>', // 11-13
+    '<script lang="ts">', 'export const kind = 1;', '</script>', // 14-16
+    '<script setup lang="ts" generic="T extends Map<string, string>">', "import { save } from './save';", 'const kind = 2;', 'function load(x: T) {', "  return '</p>';", '}', '</script>', // 17-23
+    '<style>', 'p { color: red; }', '</style>', '', // 24-26
+  ].join('\n');
+  const info = read('Card.vue', vue);
+  assert.deepEqual(info.symbols.map(({ name, startLine, endLine }) => [name, startLine, endLine]), [['kind', 15, 15], ['kind', 19, 19], ['load', 20, 22]]);
+  assert.deepEqual([names('Card.vue', vue), names('Card.vue', vue.replaceAll('\n', '\r\n'))], [['save'], ['save']]);
+  const exported = read('Card.vue', vue, 'exports');
+  assert.deepEqual([exported.repeated, [...exported.namedExports.keys()]], [[], ['kind', 'default']]);
+  assert.deepEqual(read('Card.vue', "<script setup>\nimport { a } from './a';\nimport { a } from './a';\nconst b = 1;\nconst b = 2;\n</script>\n", 'exports').repeated, ['b'], 'Vue takes the same import twice');
+  assert.deepEqual(names('App.svelte', "<svelte:head>\n<script>\nimport { no } from './no';\n</script>\n</svelte:head>\n<script>\nimport { yes } from './yes';\n</script>\n"), ['yes']);
+  assert.equal(read('App.svelte', "<script>\n  import { a } from './a';\n  const end = '</script>';\n  import { b } from './b';\n</script>\n", 'imports'), null, 'it ends in the string, as in a browser: nothing is judged of what does not parse');
+  assert.deepEqual(read('Card.vue', '<script\n  src="./card.ts"\n  lang="ts"\n/>\n<template />\n', 'imports').modules, [{ from: './card.ts', names: [] }]);
+  assert.deepEqual(names('Card.vue', '<script lang="tsx">\nimport { A } from \'./a\';\nconst x = <A />;\n</script>\n'), ['A']);
+  assert.deepEqual([read('Card.vue', '<template>\n</template>\n').symbols, read('Card.vue', '<script>\nconst a = 1;\n').symbols], [[], []], 'no script, or one without an end');
+
+  // What an edit and a change are at.
+  const root = mkdtempSync(join(tmpdir(), 'coop-graph-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'Card.vue'), vue);
+  writeFileSync(join(root, 'Bare.vue'), '<template>\n  <p>hi</p>\n</template>\n');
+  const graph = new LocalGraph({ root }, graphModule, extract, () => {});
+  const targets = (from, to) => graph.editTargets('Edit', { old_string: from, new_string: to }, 'Card.vue');
+  assert.deepEqual(targets("return '</p>'", "return ''"), ['load']);
+  assert.deepEqual(targets('red', 'blue'), [], 'the style has no names');
+  assert.deepEqual(targets('</script>\n<style>', '</script>\n\n<style>'), null, 'in both');
+  const changed = (path, ...newRanges) => graph.changedSymbols(path, null, newRanges.length ? { areas: [], oldRanges: [], newRanges, added: newRanges } : undefined);
+  assert.deepEqual([await changed('Card.vue', [12, 12]), await changed('Card.vue', [24, 25]), await changed('Bare.vue')], [undefined, undefined, undefined]);
+  assert.deepEqual([await changed('Card.vue', [12, 12], [21, 21]), await changed('Card.vue', [18, 18])], [['load'], [TOP_LEVEL]]);
+  // `./data` led to data.ts, and may lead to data.vue now.
+  graph.known = ['data.ts', 'Card.vue'];
+  graph.graph.setUniverse(graph.known);
+  assert.deepEqual([...graph.lost('Card.vue', "<script>\nimport data from './data';\n</script>\n", new Set(['data.ts']), ['data.ts', 'data.vue'])], []);
+});
+
 test('TypeScript: what an imported function takes and gives is followed by the types it is declared with, and never where the text does not name them', async (t) => {
   const files = {
     'doc.ts': 'export interface Doc { title: string; size: number }\nexport interface Ask { page: number; sort?: string }\nexport interface Query { title: string; filter(by: string): Page }\n',
@@ -4929,48 +4971,6 @@ test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an anno
   for (const type of ['Annotated[str, Order]', 'Annotated[dict[str, Order], 1]', 'Annotated[list[Order], 1]', 'tuple[Order, ...]', 'type[Order]', 'Literal["Order"]']) assert.deepEqual(await one(type), [], type);
   for (const type of ['tuple[Order, str]', 'tuple[str, Order]', 'dict[str, Order]', 'Annotated[Order, 1]', 'list[tuple[Order, ...]]']) assert.deepEqual(await many(type), [], `${type}: its elements`);
   assert.deepEqual(await use('def pay(order: Annotated[Order, 1]):\n    return order.note'), [], 'another field');
-});
-
-test('Vue, Svelte: the script parts of a component are read, each on its lines, and nothing around them', async (t) => {
-  const read = (path, text, check) => extract(path, text, check);
-  const names = (path, text) => read(path, text, 'imports').imports.map((item) => item.local);
-  const vue = [
-    '<docs>', '<script>', "import { example } from './docs';", '</script>', '</docs>', // 1-5
-    '  <!--', '<script>', "import { old } from './old';", '</script>', '  -->', // 6-10
-    '<template>', '  <p v-for="load in rows">{{ save(load) }}</p>', '</template>', // 11-13
-    '<script lang="ts">', 'export const kind = 1;', '</script>', // 14-16
-    '<script setup lang="ts" generic="T extends Map<string, string>">', "import { save } from './save';", 'const kind = 2;', 'function load(x: T) {', "  return '</p>';", '}', '</script>', // 17-23
-    '<style>', 'p { color: red; }', '</style>', '', // 24-26
-  ].join('\n');
-  const info = read('Card.vue', vue);
-  assert.deepEqual(info.symbols.map(({ name, startLine, endLine }) => [name, startLine, endLine]), [['kind', 15, 15], ['kind', 19, 19], ['load', 20, 22]]);
-  assert.deepEqual([names('Card.vue', vue), names('Card.vue', vue.replaceAll('\n', '\r\n'))], [['save'], ['save']]);
-  const exported = read('Card.vue', vue, 'exports');
-  assert.deepEqual([exported.repeated, [...exported.namedExports.keys()]], [[], ['kind', 'default']]);
-  assert.deepEqual(read('Card.vue', "<script setup>\nimport { a } from './a';\nimport { a } from './a';\nconst b = 1;\nconst b = 2;\n</script>\n", 'exports').repeated, ['b'], 'Vue takes the same import twice');
-  assert.deepEqual(names('App.svelte', "<svelte:head>\n<script>\nimport { no } from './no';\n</script>\n</svelte:head>\n<script>\nimport { yes } from './yes';\n</script>\n"), ['yes']);
-  assert.equal(read('App.svelte', "<script>\n  import { a } from './a';\n  const end = '</script>';\n  import { b } from './b';\n</script>\n", 'imports'), null, 'it ends in the string, as in a browser: nothing is judged of what does not parse');
-  assert.deepEqual(read('Card.vue', '<script\n  src="./card.ts"\n  lang="ts"\n/>\n<template />\n', 'imports').modules, [{ from: './card.ts', names: [] }]);
-  assert.deepEqual(names('Card.vue', '<script lang="tsx">\nimport { A } from \'./a\';\nconst x = <A />;\n</script>\n'), ['A']);
-  assert.deepEqual([read('Card.vue', '<template>\n</template>\n').symbols, read('Card.vue', '<script>\nconst a = 1;\n').symbols], [[], []], 'no script, or one without an end');
-
-  // What an edit and a change are at.
-  const root = mkdtempSync(join(tmpdir(), 'coop-graph-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  writeFileSync(join(root, 'Card.vue'), vue);
-  writeFileSync(join(root, 'Bare.vue'), '<template>\n  <p>hi</p>\n</template>\n');
-  const graph = new LocalGraph({ root }, graphModule, extract, () => {});
-  const targets = (from, to) => graph.editTargets('Edit', { old_string: from, new_string: to }, 'Card.vue');
-  assert.deepEqual(targets("return '</p>'", "return ''"), ['load']);
-  assert.deepEqual(targets('red', 'blue'), [], 'the style has no names');
-  assert.deepEqual(targets('</script>\n<style>', '</script>\n\n<style>'), null, 'in both');
-  const changed = (path, ...newRanges) => graph.changedSymbols(path, null, newRanges.length ? { areas: [], oldRanges: [], newRanges, added: newRanges } : undefined);
-  assert.deepEqual([await changed('Card.vue', [12, 12]), await changed('Card.vue', [24, 25]), await changed('Bare.vue')], [undefined, undefined, undefined]);
-  assert.deepEqual([await changed('Card.vue', [12, 12], [21, 21]), await changed('Card.vue', [18, 18])], [['load'], [TOP_LEVEL]]);
-  // `./data` led to data.ts, and may lead to data.vue now.
-  graph.known = ['data.ts', 'Card.vue'];
-  graph.graph.setUniverse(graph.known);
-  assert.deepEqual([...graph.lost('Card.vue', "<script>\nimport data from './data';\n</script>\n", new Set(['data.ts']), ['data.ts', 'data.vue'])], []);
 });
 
 test('Rust: of two lines with a `*`, the one whose module has the name is told', async (t) => {
