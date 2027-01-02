@@ -469,7 +469,7 @@ export function gateEdit(
       };
     }
     if (measured.length && measured.every((hit) => forecast(hit)?.ends)) {
-      const why = measured.map((hit, i) => noteEnds(at, fromName(hit.peer), forecast(hit)?.ends, i ? '' : `coop: stop before editing ${at}. With this edit `)).join('\n');
+      const why = measured.map((hit, i) => noteEnds(at, fromName(hit.peer), forecast(hit)?.ends, i ? '' : `coop: stop before editing ${safeName(at)}. With this edit `)).join('\n');
       return { deny: `${why}\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.${also(measured)}`, overlapWith: [] };
     }
     const who = measured
@@ -1329,7 +1329,7 @@ export function notePushed(path: string, main: string, { name, spec, author, at,
 
 /** What is said of a file that conflicts only because one side has LF where git has CRLF (#1056). */
 export const noteEnds = (path: string, user: string, ends: Trial['ends'], start = 'coop: '): string =>
-  `${start}${path} does not merge with ${user}'s unmerged version, and only its line ends are why: git has CRLF there, and ` +
+  `${start}${safeName(path)} does not merge with ${user}'s unmerged version, and only its line ends are why: git has CRLF there, and ` +
   (ends === 'mine'
     ? 'yours has LF, so to git you change every line. Edit the lines you need instead of writing the whole file, or give it its CRLF back: then it merges.'
     : 'theirs has LF, so to git they changed every line. That is theirs to put right: go on with your change, and say so in your final answer.');
