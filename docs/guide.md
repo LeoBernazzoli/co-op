@@ -1133,6 +1133,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A type that shares its name with one inside a type that the file's classes extend or implement (`Line` beside `Base.Line`), unless the file imports it by name.
 - One of several methods of the same name, when another still takes as many arguments.
 - A value whose type is worked out and not written: what a generic method gives, a lambda's parameter.
+- In Java, what a method call gives that its declaration does not say. One narrow exception follows a receiver by the first argument's type: `verify(mail).send("bob")` is followed only for Mockito's `verify`, imported by name or through `org.mockito.Mockito.*`, or called as `Mockito.verify(mail)` after importing `org.mockito.Mockito`. Another `verify`, including one declared in the file or imported from another class, is not followed.
 - A name that one method declares with two types.
 - A type whose file was written again under the same name in Kotlin, Scala or Groovy, with the same package. Also in Razor: without `@namespace`, any Razor file of that name counts.
 
