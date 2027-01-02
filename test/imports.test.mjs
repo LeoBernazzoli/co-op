@@ -380,26 +380,28 @@ test('imports are followed in the layouts of real repositories: a backend/ folde
   assert.deepEqual(work.files.map((file) => file.path).sort(), ['app/calendar.py', 'app/work.py'], 'not typing.py, which has the name from elsewhere');
 });
 
-test('a name that comes through an index with `export *` is told when a teammate removed it, and not while another file behind the index has it', async (t) => {
+test('a name that comes through an index with `export *`, or from that index itself, is told when a teammate removed it, and not while another file behind the index has it', async (t) => {
   const utils = 'packages/utils/src/';
+  const index = "export * from './date';\nexport * from './money';\n";
   const date = 'export const year = 1;\nexport const formatTime = String;\nexport const formatDate = String;\n';
   const { alice, bob, put, sees } = await goSetup(t, {}, {
     'package.json': '{ "workspaces": ["packages/*"] }\n',
     'packages/utils/package.json': '{ "name": "@acme/utils" }\n',
-    [`${utils}index.ts`]: "export * from './date';\nexport * from './money';\n",
+    [`${utils}index.ts`]: `${index}export const unit = 'day';\n`,
     [`${utils}date.ts`]: date,
     [`${utils}money.ts`]: 'export const cents = 1;\n',
   });
-  const mine = { 'apps/web/Row.tsx': "import { formatTime, formatDate } from '@acme/utils';\nexport const Row = () => <b>{formatDate(1)}{formatTime(1)}</b>;\n", 'packages/utils/src/week.ts': "import { formatDate } from './index';\nexport const week = formatDate(7);\n" };
+  const mine = { 'apps/web/Row.tsx': "import { formatTime, formatDate, unit } from '@acme/utils';\nexport const Row = () => <b>{formatDate(1)}{formatTime(1)}{unit}</b>;\n", 'packages/utils/src/week.ts': "import { formatDate } from './index';\nexport const week = formatDate(7);\n" };
   await put(alice, mine, 90);
   const step = async (files) => {
     await put(bob, files, 80);
     await Promise.all([sees(alice, files), sees(bob, mine)]);
     return Promise.all([alice, bob].map(async (dev) => (await dev.hook('Stop')).json?.reason ?? ''));
   };
-  assert.deepEqual(await step({ [`${utils}date.ts`]: 'export const year = 1;\n', [`${utils}money.ts`]: 'export const cents = 1;\nexport const formatTime = String;\nexport const formatDate = String;\n' }), ['', '']);
-  const [hers, his] = await step({ [`${utils}date.ts`]: date.replaceAll('format', 'show'), [`${utils}money.ts`]: 'export const cents = 2;\n', [`${utils}index.ts`]: "export * from './date';\nexport * from './money';\nexport const more = 1;\n" });
+  assert.deepEqual(await step({ [`${utils}index.ts`]: index, [`${utils}date.ts`]: 'export const year = 1;\n', [`${utils}money.ts`]: 'export const cents = 1;\nexport const unit = 1;\nexport const formatTime = String;\nexport const formatDate = String;\n' }), ['', '']);
+  const [hers, his] = await step({ [`${utils}date.ts`]: date.replaceAll('format', 'show'), [`${utils}money.ts`]: 'export const cents = 2;\n', [`${utils}index.ts`]: `${index}export const more = 1;\n` });
   for (const said of [hers, his]) assert.match(said, /apps\/web\/Row\.tsx/);
+  for (const said of [hers, his]) assert.match(said, /`unit`.* packages\/utils\/src\/index\.ts no longer has/, said);
   for (const said of [hers, his]) for (const name of ['formatDate', 'formatTime']) assert.match(said, new RegExp(`\`${name}\`.* packages/utils/src/date\\.ts no longer has`), said);
 });
 

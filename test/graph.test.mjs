@@ -2231,7 +2231,12 @@ async function told(t, files, his, path, text, most) {
   for (const [source, uses] of graph.imports(path, text)) {
     if (his[source] === undefined) continue;
     const now = his[source] ?? '';
-    const [removed, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
+    const [gone, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
+    // As the daemon does: a file with an `export *` may have the name from there.
+    const versions = async (file) => [his[file] ?? files[file]].filter((text) => text !== undefined);
+    const isGiven = async (name) => graph.isOpen(source, now) && uses.some((item) => item.imported === name) && (await graph.gives({ path: source, name }, versions, Object.keys(his)));
+    const given = await Promise.all(gone.map(isGiven));
+    const removed = gone.filter((_, i) => !given[i]);
     const settled = (names, asks) => (/\.(java|cs|rs)$/.test(source) ? graph.settled(path, text, source, names, uses, new Map(Object.entries(his)), new Set(), asks) : names);
     said.push(...settled(removed), ...settled([...gained.keys()], gained).map((name) => `${name} without ${gained.get(name)}`));
   }
@@ -2300,6 +2305,16 @@ test('Rust: a type that became an alias, a crate or a macro that moved, and a `u
   assert.deepEqual(await told(t, app, asks, 'src/desk.rs', inTest('fake', 'store')), []);
   assert.deepEqual(await told(t, app, asks, 'src/desk.rs', inTest('store', 'fake')), ['open without b']);
   assert.deepEqual(await told(t, app, asks, 'src/desk.rs', 'fn f() { use crate::fake::open; open(1); }\nfn g() { use crate::store::open; open(1, 2); }\n'), []);
+});
+
+test('Rust: a field, a variant, a method or an associated type does not hide what the file brings by that name', async (t) => {
+  const app = { 'src/lib.rs': 'pub mod desk;\npub mod level;\n', 'src/desk.rs': '\n', 'src/level.rs': 'pub enum Level { Low, High }\npub fn load(a: u32) {}\n' };
+  const his = { 'src/level.rs': 'pub enum Level { Low, Top }\npub fn load(a: u32, b: u32) {}\n' };
+  const uses = 'fn f() { g(Level::High); level::load(1); }\n';
+  const desk = (own, more = '') => told(t, app, his, 'src/desk.rs', `use crate::level::{self, Level};\n${more}${own}\n${uses}`);
+  for (const own of ['enum Shelf { Level(Level) }', 'struct Shelf { level: Level }', 'impl Shelf { fn level(&self) {} }', 'impl Rack for Shelf { type Level = Level; }']) assert.deepEqual(await desk(own), ['Level.High', 'load without b'], own);
+  assert.deepEqual(await desk('enum Shelf { Level(Level) }', 'use Shelf::*;\n'), ['load without b'], 'here the variant is a name of the file');
+  assert.deepEqual(await told(t, app, his, 'src/desk.rs', 'enum Level { High }\nfn f() { g(Level::High); }\n'), []);
 });
 
 test('Java, C#: what a record or a class gives by itself beside what is written, and an extension block, are no break', async (t) => {
@@ -3218,12 +3233,15 @@ def f(order: Order, line: Line, mail: Mail):
   assert.deepEqual(ask(bases), []);
 });
 
-test('TypeScript: what is in a type is told also when its file has an `export *`, a name that is gone is not (#1033)', async (t) => {
+test('TypeScript: what is in a type is told also when its file has an `export *`, and a name that is gone unless it may come from there (#1033)', async (t) => {
   const shop = "export * from './base';\nexport enum Status { Paid }\nexport class Cart { total() { return 1; } }\nexport interface Line { price: number }\n";
   const use = "import { Status, Cart, Line } from './shop';\nexport const f = (cart: Cart, line: Line) => [Status.Paid, cart.total(), line.price];\nexport const line: Line = { price: 1 };\n";
-  const ask = (now) => told(t, { 'base.ts': 'export const a = 1;\n', 'shop.ts': shop }, { 'shop.ts': now }, 'use.ts', use);
+  const ask = (now, base = 'export const a = 1;\n') => told(t, { 'base.ts': 'export const a = 1;\n', 'shop.ts': shop }, { 'shop.ts': now, 'base.ts': base }, 'use.ts', use);
   assert.deepEqual((await ask(shop.replace('Paid', 'Settled').replace('total', 'sum').replace('price:', 'cost?:'))).sort(), ['Cart.total', 'Line.price', 'Status.Paid']);
-  for (const now of [shop, shop.replaceAll(/\b(Status|Cart|Line)\b/g, '$1s'), "export * from './base';\n"]) assert.deepEqual(await ask(now), [], now);
+  assert.deepEqual(await ask(shop), []);
+  for (const now of [shop.replaceAll(/\b(Status|Cart|Line)\b/g, '$1s'), "export * from './base';\n"]) assert.deepEqual(await ask(now), ['Status', 'Cart', 'Line'], now);
+  assert.deepEqual(await ask("export * from './base';\n", shop.replace(/^.*\n/, '').replace('enum Status', 'enum State')), ['Status']);
+  for (const more of ["export * from 'some-package';\n", "export * from './not-here';\n", 'exports.more = 1;\n']) assert.deepEqual(await ask(`export * from './base';\n${more}`), [], more);
 });
 
 test('TypeScript, JavaScript: a lone & in the text of a component, or `export type *`, does not hide the file', async (t) => {
