@@ -1487,7 +1487,7 @@ It never writes:
 - one that an agent co-op supports reads by its name as instructions or settings, in capitals or not: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.local.md`, `AGENTS.override.md`, `AGENT.md`, `GEMINI.md`, `REVIEW.md`, `opencode.json`, `opencode.jsonc`, `_agents/`, `_agent/`;
 - a file whose name says it holds secrets, or that git ignores here;
 - a name that Windows reads as another one (`GIT~1`, one with `:`, one that ends with a dot or a space);
-- a path that leaves the repository through a link, or that is in a submodule.
+- a path that leaves the repository through a link, or that is in a submodule, or in another repository or worktree inside the checkout.
 
 #### Text from teammates in your agent's context
 

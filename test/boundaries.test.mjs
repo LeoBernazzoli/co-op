@@ -108,6 +108,37 @@ test('coop adopt writes nothing in a submodule', async () => {
   }
 });
 
+test('coop adopt leaves another repository inside the checkout alone, and takes what git counts as its own (#1046)', async () => {
+  await git(alice.clone, 'init', '-q', 'vendor/other');
+  await git(alice.clone, 'worktree', 'add', '-q', '-b', 'side', 'trees/side');
+  // Made by a tool in a folder whose files this repository has: to git, what is new there is of this one.
+  await git(alice.clone, 'init', '-q', 'config');
+  const inner = ['trees/side/src/new.ts', 'vendor/other/new.ts'];
+  for (const path of ['config/new.ts', 'src/new.ts', ...inner]) theirs.set(path, 'x\n');
+  // On a disk that does not tell upper from lower case, the same folder.
+  const spelled = 'Trees/side/b.ts';
+  if (existsSync(join(alice.clone, '.GIT'))) theirs.set(spelled, 'x\n');
+  board();
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === theirs.size, { what: 'their files' });
+  try {
+    const taken = JSON.parse((await alice.coop('adopt', '--all', '--from', 'mallory', '--json')).stdout);
+    assert.deepEqual([taken.files?.map((file) => file.path), taken.skipped?.map((file) => file.path)], [['config/new.ts', 'src/new.ts'], [...theirs.keys()].filter((path) => !/^(config|src)/.test(path)).sort()]);
+    for (const { why } of taken.skipped) assert.match(why, /^is in another repository or worktree inside this checkout/);
+    assert.match((await alice.coop('adopt', 'vendor/other/new.ts', '--from', 'mallory')).stderr, /vendor\/other\/new\.ts is in another repository/);
+    assert.deepEqual([...inner, spelled].filter((path) => existsSync(join(alice.clone, path))), []);
+    assert.match(await git(alice.clone, 'status', '--porcelain', '-uall'), /\?\? config\/new\.ts/);
+  } finally {
+    await alice.coop('adopt', '--drop', '--all');
+    theirs.clear();
+    board();
+    rmSync(join(alice.clone, 'config/.git'), { recursive: true, force: true });
+    rmSync(join(alice.clone, 'vendor'), { recursive: true, force: true });
+    await git(alice.clone, 'worktree', 'remove', '--force', 'trees/side');
+    await git(alice.clone, 'branch', '-qD', 'side');
+    await git(alice.clone, 'clean', '-fdq');
+  }
+});
+
 test('a file taken out of git and ignored is deleted to teammates, whatever is on disk', async () => {
   await git(alice.clone, 'rm', '--quiet', '--cached', 'config/local.ts');
   writeFileSync(join(alice.clone, '.gitignore'), 'config/local.ts\n');
