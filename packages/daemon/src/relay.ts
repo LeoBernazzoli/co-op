@@ -26,8 +26,8 @@ const LIVENESS: Liveness = { pingAfterMs: 20_000, pongWithinMs: 10_000, openWith
 
 export interface RelayHandlers {
   onMessage(message: ServerMessage): void;
-  /** The connection was up and is now lost: whatever we knew about peers is stale. */
-  onDown(): void;
+  /** The connection was up and is now lost: whatever we knew about peers is stale. `replaced`: another daemon came with this checkout's id. */
+  onDown(replaced: boolean): void;
   log(line: string): void;
 }
 
@@ -266,7 +266,7 @@ export class Relay {
       this.handlers.onMessage(message);
     });
 
-    const down = (silent = false) => {
+    const down = (silent = false, replaced = false) => {
       clearTimeout(opening);
       if (this.socket !== socket) return;
       this.socket = null;
@@ -287,7 +287,7 @@ export class Relay {
       }
       if (wasConnected) {
         this.handlers.log(silent ? 'relay: no answer to a ping, dropping the link' : 'relay: connection lost');
-        this.handlers.onDown();
+        this.handlers.onDown(replaced);
       }
       this.retryLater(refused);
     };
@@ -299,7 +299,7 @@ export class Relay {
         // Already closing.
       }
     };
-    socket.addEventListener('close', () => down());
+    socket.addEventListener('close', ({ code }) => down(false, code === 4002));
     let closing = false;
     socket.addEventListener('error', () => {
       // Closing a socket that failed to connect fires 'error' again: close it once.
