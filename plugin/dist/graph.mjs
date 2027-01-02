@@ -7137,7 +7137,7 @@ function readable(source, grammar, parser) {
   if (grammar === "java") return withoutUnsupportedJava(source);
   if (grammar === "rust") return readableRust(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
-  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *")))), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\?(?=\s*\])/g, " ").replace(/\bexport type \*/g, "export      *")))), parser);
 }
 var COMMENT = { start: /\/\*/g, end: "*/" };
 var RAW_STRING = { start: /r#+(?=")/g, end: '"#' };

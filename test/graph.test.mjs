@@ -3663,6 +3663,53 @@ test('TypeScript: a type in front of a backtick, or that of a module in front of
   assert.deepEqual(symbols('Page.tsx', page)?.map((symbol) => symbol.name), ['Page', 'T']);
 });
 
+test('TypeScript: one optional element in a tuple type argument does not hide the file (#1241)', () => {
+  const sample = (args, call = 'f') => `import type { Order } from './orders';\ndeclare function f<T>(): void;\nconst x = ${call}<${args}>();\n`;
+  for (const ext of ['ts', 'tsx']) {
+    for (const args of ['[string?]', '[(string)?]', '[Order?]', '[string]', '[string, string?]', '[string?, string?]']) {
+      assert(extract(`sample.${ext}`, sample(args), 'imports'), `${ext} ${args}`);
+    }
+    const info = extract(`sample.${ext}`, sample('[Order?]'));
+    assert.deepEqual(info.symbols.map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]), [['f', 2, 2], ['x', 3, 3]]);
+    assert.deepEqual(info.symbols.find((symbol) => symbol.name === 'x').refs, ['f', 'Order']);
+  }
+
+  const temporal = "import * as wf from '@temporalio/workflow';\nconst aaSignal = wf.defineSignal<[string?]>('aaSignal');\n";
+  assert(extract('signals.ts', temporal, 'imports'));
+  assert.deepEqual(extract('signals.ts', temporal).symbols.map((symbol) => symbol.name), ['aaSignal']);
+
+  const edges = extract(
+    'edges.ts',
+    "declare function f<T>(): void;\n" +
+      "const x = f<[/* lead */ Order /* tail */ ?]>();\n" +
+      "const s = 'f<[string?]>()';\n" +
+      "const r = /f<[string?]>()/;\n" +
+      "const y = a < b ? 1 : 2;\n" +
+      'const t = `prefix ${f<[string?]>()} suffix`;\n' +
+      'const u = `literal f<[string?]>()`;\n' +
+      'const n = f<Map<string, [Order?]>>();\n' +
+      'const deep = outer<[[string?]]>();\n' +
+      'const spaced = f<[string?]>\n  ();\n',
+  );
+  const refs = Object.fromEntries(edges.symbols.map((symbol) => [symbol.name, symbol.refs]));
+  assert.deepEqual(refs, {
+    f: ['T'],
+    x: ['f', 'Order'],
+    s: [],
+    r: [],
+    y: ['a', 'b'],
+    t: ['f'],
+    u: [],
+    n: ['f', 'Map', 'Order'],
+    deep: ['outer'],
+    spaced: ['f'],
+  });
+  assert.deepEqual(edges.symbols.find((symbol) => symbol.name === 'spaced').startLine, 10);
+  assert.deepEqual(edges.symbols.find((symbol) => symbol.name === 'spaced').endLine, 11);
+
+  assert.equal(extract('half.ts', 'const x = f<[string?]>();\nexport function broken(', 'imports'), null);
+});
+
 test('TypeScript, JavaScript: a variable, parameter or property called using does not hide the file (#876)', async (t) => {
   const files = { 'theme.ts': 'export const space = (n: number) => n;\n' };
   const his = { 'theme.ts': 'export const spacing = (n: number) => n;\n' };

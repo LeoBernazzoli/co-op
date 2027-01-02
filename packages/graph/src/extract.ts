@@ -455,7 +455,8 @@ function readable(source: string, grammar: Grammar, parser: Parser): string {
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
-  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *')))), parser);
+  // `f<[string?]>()`, a call with a tuple of one element: a `?` in front of a `]` says nothing else (#1241).
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\?(?=\s*\])/g, ' ').replace(/\bexport type \*/g, 'export      *')))), parser);
 }
 
 /** What starts a comment, or a raw string of Rust, and what ends it. */
