@@ -1327,6 +1327,31 @@ function planTitle(text2) {
   const title = stripInlineMarkdown((heading ?? lines.find(Boolean) ?? "").replace(/^#{1,6}\s+/, "").slice(0, 4 * LIMITS.maxPlanTitle));
   return title.slice(0, LIMITS.maxPlanTitle);
 }
+var expandBraces = (token) => {
+  if (!token.includes("{") || !token.includes("}") || !token.includes(",")) return [token];
+  let out = [token];
+  for (let i = 0; i < 8; i++) {
+    const next = [];
+    let changed = false;
+    for (const item of out) {
+      const m = /\{([^{}\s,]*,[^{}\s]*)\}/.exec(item);
+      if (!m || m.index === void 0) {
+        next.push(item);
+        continue;
+      }
+      changed = true;
+      const before = item.slice(0, m.index);
+      const after = item.slice(m.index + m[0].length);
+      for (const alt of (m[1] ?? "").split(",")) {
+        if (next.length >= 32) return [token];
+        next.push(`${before}${alt}${after}`);
+      }
+    }
+    out = next;
+    if (!changed) break;
+  }
+  return out;
+};
 function mentionedFiles(text2, files) {
   const exact = new Set(files);
   const bySuffix = /* @__PURE__ */ new Map();
@@ -1374,13 +1399,26 @@ function mentionedFiles(text2, files) {
       found.add(root);
       return " ";
     }
-    return tryToken(token) ? " " : span;
+    if (tryToken(token)) return " ";
+    const expanded = expandBraces(token);
+    if (expanded.length > 1) {
+      let matched = false;
+      for (const candidate of expanded) {
+        if (found.size >= LIMITS.maxPlanNodes) break;
+        if (tryToken(candidate)) matched = true;
+      }
+      if (matched) return " ";
+    }
+    return span;
   });
   for (const raw of rest.replaceAll("](", " ").match(/[^\s`]+/g) ?? []) {
     if (found.size >= LIMITS.maxPlanNodes) break;
-    if (!tryToken(raw)) {
-      for (const part of raw.match(/[\w@.+\-/[\]()$~&\\]+/g) ?? []) {
-        if (!tryToken(part) && part.includes("\\")) for (const piece of part.split("\\")) tryToken(piece);
+    for (const item of expandBraces(raw)) {
+      if (found.size >= LIMITS.maxPlanNodes) break;
+      if (!tryToken(item)) {
+        for (const part of item.match(/[\w@.+\-/[\]()$~&\\]+/g) ?? []) {
+          if (!tryToken(part) && part.includes("\\")) for (const piece of part.split("\\")) tryToken(piece);
+        }
       }
     }
   }
@@ -1666,7 +1704,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.1.0+77fca3bccc" : "dev";
+var BUILD = true ? "2.1.0+b5da1d60dd" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();

@@ -717,3 +717,36 @@ test('the guide says how to update a relay that runs in a container', async () =
   assert.match(section(guide, 'Updating, going back and removing'), /\(#the-relay-in-a-container\)/, 'where the guide speaks of updating');
   assert.match(section(read('README.md'), 'Update or remove it'), /\(docs\/guide\.md#the-relay-in-a-container\)/, 'next to the command in the README');
 });
+
+test('a plan names each of the files that are written with braces', () => {
+  const files = [
+    'src/cart.ts',
+    'src/cart.test.ts',
+    'src/pay.ts',
+    'src/ui/Button.tsx',
+    'src/ui/Button.module.css',
+    'app/{id}.ts',
+    'app/{id}/cart.ts',
+    'app/{id}/pay.ts',
+    'my app/cart.ts',
+    'my app/pay.ts',
+  ];
+  const found = (text) => mentionedFiles(`Change ${text} first`, files);
+  // As today.
+  assert.deepEqual(found('`src/cart.ts` and `src/pay.ts`'), ['src/cart.ts', 'src/pay.ts']);
+  assert.deepEqual(found('{src/pay.ts}'), ['src/pay.ts']);
+  assert.deepEqual(found('`app/{id}.ts`'), ['app/{id}.ts']);
+  assert.deepEqual(found("`import { a, b } from './c'`"), []);
+
+  for (const text of ['src/{cart,pay}.ts', '`src/{cart,pay}.ts`', '**`src/{cart,pay}.ts`**:', '**src/{cart,pay}.ts**:', '(src/{cart,pay}.ts)', '("src/{cart,pay}.ts")']) {
+    assert.deepEqual(found(text), ['src/cart.ts', 'src/pay.ts'], text);
+  }
+  assert.deepEqual(found('`src/cart.{ts,test.ts}`'), ['src/cart.test.ts', 'src/cart.ts']);
+  assert.deepEqual(found('`src/cart{,.test}.ts`'), ['src/cart.test.ts', 'src/cart.ts']);
+  assert.deepEqual(found('`src/ui/Button.{tsx,module.css}`'), ['src/ui/Button.module.css', 'src/ui/Button.tsx']);
+  assert.deepEqual(found('`src/{cart,nothing}.ts`'), ['src/cart.ts']);
+  assert.deepEqual(found('`app/{id}/{cart,pay}.ts`'), ['app/{id}/cart.ts', 'app/{id}/pay.ts']);
+  assert.deepEqual(found('`my app/{cart,pay}.ts`'), ['my app/cart.ts', 'my app/pay.ts']);
+  const many = Array.from({ length: 40 }, (_, n) => `src/a${10 + n}.ts`);
+  assert.deepEqual(mentionedFiles(`{"files":[${many.map((file) => `"${file}"`)}]}`, many), many, 'a long list is read as it is written');
+});
