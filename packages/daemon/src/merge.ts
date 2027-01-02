@@ -37,6 +37,8 @@ export interface Trial {
   beside?: (next: string) => Promise<{ conflicts: TrialConflict[]; base: string | null; theirs: string }>;
   /** The same with what both changed alike, which is a change of theirs too (#425). None also where git cannot say. */
   alike?: Trial['beside'];
+  /** Whose version has LF where git has CRLF, when the two would merge but for that (#1056). */
+  ends?: 'mine' | 'theirs' | undefined;
   /** In how many places the two changes meet: git makes one conflict of two within three lines, and here they are two (#425). Always 1 without a base. */
   places?: () => Promise<number>;
   /** A conflict that is not about lines: one side deleted the file the other changed. */
@@ -228,11 +230,10 @@ function mergeTexts(mine: string, base: string, theirs: string, flags: string[] 
  * common base, deleted here, or deleted there. `driver`: what .gitattributes says of merging the file.
  */
 export async function trialMerge(mine: string | null, base: string | null, theirs: string | null, driver = ''): Promise<Trial> {
-  // Only conflicts are counted here, nothing is written: every CR goes, even from a text that mixes
-  // both line ends, as the file an Edit with `\n` in it is about to make of a CRLF one does.
-  if ([mine, base, theirs].some((text) => text?.includes('\r\n'))) {
-    [mine, base, theirs] = [mine, base, theirs].map((text) => text?.replace(/\r\n/g, '\n') ?? null) as [string | null, string | null, string | null];
-  }
+  // Nothing is written here. Where git stores LF, every CR goes: a checkout may have CRLF for it. Where it stores CRLF, a line that ends with LF is another one (#1056).
+  const plain = (text: string): string => text.replace(/\r\n/g, '\n');
+  const asStored = base?.includes('\r\n') ? (text: string): string => text : plain;
+  [mine, base, theirs] = [mine, base, theirs].map((text) => (text === null ? null : asStored(text))) as [string | null, string | null, string | null];
   // The same on both sides, or changed on one side only: nothing to merge.
   if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
   if (mine === null) return { conflicts: [], whole: 'deleted-here' };
@@ -243,10 +244,10 @@ export async function trialMerge(mine: string | null, base: string | null, their
     return { conflicts: [{ lines: [1, ours.length], ours, theirs: other }] };
   }
   const { conflicts: count, merged } = await mergeTexts(mine, base ?? '', theirs, driver === 'union' ? ['--union'] : []);
-  if (count === 0) return { conflicts: [], merged };
-  const conflicts = parseMerged(merged, mine);
+  if (count === 0) return { conflicts: [], merged: plain(merged) };
+  const conflicts = parseMerged(plain(merged), plain(mine));
   const notMine = async (text: string): Promise<TrialConflict[]> => {
-    const before = text.replace(/\r\n/g, '\n');
+    const before = asStored(text);
     if (before === base) return [];
     const [{ merged: kept }, { conflicts: between }] = await Promise.all([mergeTexts(before, base ?? '', theirs, ['--theirs']), trialMerge(before, base, theirs)]);
     const hers = (await trialMerge(mine, before, kept)).conflicts;
@@ -286,7 +287,9 @@ export async function trialMerge(mine: string | null, base: string | null, their
     return { conflicts: sure ? (await trialMerge(next, below, theirs)).conflicts : [], base: below, theirs };
   };
   const places: Trial['places'] = async () => (await mergeTexts(mine, base ?? '', theirs, ['--diff3'])).conflicts;
-  return { conflicts, notMine, beside, alike, places };
+  const [turned, other] = [mine, theirs].map((text) => lineEnds(text) === 'lf') as [boolean, boolean];
+  const ends = lineEnds(base ?? '') === 'crlf' && turned !== other && !(await mergeTexts(plain(mine), plain(base ?? ''), plain(theirs))).conflicts ? (turned ? 'mine' : 'theirs') : undefined;
+  return { conflicts, notMine, beside, alike, places, ends };
 }
 
 /**
