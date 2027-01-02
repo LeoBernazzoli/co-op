@@ -417,7 +417,12 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  const said = `coop-server: ${error instanceof Error ? error.message : String(error)}`;
+  const option =
+    error instanceof Error && (error as NodeJS.ErrnoException).code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION'
+      ? error.message.match(/'([^']+)'/)?.[1]
+      : undefined;
+  const message = option ? `unknown option ${option}: see --help` : error instanceof Error ? error.message : String(error);
+  const said = `coop-server: ${message}`;
   console.error(isRelay ? timed(said) : said);
   process.exit(1);
 });
