@@ -535,6 +535,7 @@ var SAME_HOST = {
   "ssh.dev.azure.com": "dev.azure.com",
   "vs-ssh.visualstudio.com": "dev.azure.com"
 };
+var SCM_IS_A_NAME = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "dev.azure.com"];
 function splitRemote(url) {
   const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(url);
   if (scheme) {
@@ -558,7 +559,7 @@ function normalizeRemote(url, realHost) {
     path = `${organization}/${path.replace(/^defaultcollection\//, "")}`;
   }
   if (host === "dev.azure.com") path = path.replace(/^v3\//, "").replace(/^([^/]+)\/_git\/([^/]+)$/, "$1/$2/$2").replace("/_git/", "/");
-  path = path.replace(/^scm\/([^/]+\/[^/]+)$/, "$1");
+  if (!SCM_IS_A_NAME.includes(host)) path = path.replace(/^scm\/([^/]+\/[^/]+)$/, "$1");
   return path ? `${host}/${path}` : host;
 }
 function sshHost(url) {
@@ -1648,7 +1649,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+482a702333" : "dev";
+var BUILD = true ? "2.0.9+26b965b681" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2049,6 +2050,10 @@ function rustModule(from, specifier, candidates, crates2 = []) {
 var COMPONENT = /\.(vue|svelte)$/i;
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+function builtFrom(path) {
+  const [, dir = "", format = "", source] = /^(|.*?\/)dist\/((?:esm|cjs)\/)?(.+?)(?:(?:\.d)?\.[cm]?[jt]sx?)?$/.exec(path) ?? [];
+  return source ? [`${dir}src/`, dir].flatMap((root) => [.../* @__PURE__ */ new Set([root + format + source, root + source])]) : [];
+}
 var PYTHON_PACKAGES = new Set(
   "asyncio collections concurrent ctypes curses dbm email encodings ensurepip html http importlib json logging multiprocessing os pathlib pydoc_data re sqlite3 string sysconfig tkinter tomllib turtledemo unittest urllib venv wsgiref xml xmlrpc zipfile zoneinfo".split(" ")
 );
@@ -2123,6 +2128,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
     const own2 = specifier.startsWith("#") ? aliases.imports?.find(([dir]) => dir === "." || from.startsWith(`${dir}/`))?.[1].find(fits) : void 0;
     if (own2) follow([own2]);
   }
+  if (!python && !sure) bases.push(...bases.flatMap(builtFrom));
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
     if (!clean || clean === "." || clean.startsWith("../")) continue;
@@ -2480,15 +2486,15 @@ var joinInTurn = byTurns();
 var joined = /* @__PURE__ */ new Map();
 var MAX_JOINED = 8;
 var MAX_JOINED_BYTES = 24 * 1024 * 1024;
-function mergeBranches(root, ours, theirs) {
+function mergeBranches(root, ours, theirs, start) {
   const hash = createHash3("sha1").update(root);
-  for (const { parents, files } of [ours, theirs]) {
+  for (const { parents, files } of [ours, theirs, ...start ? [start] : []]) {
     hash.update(JSON.stringify([parents, files.size]));
     for (const [path, text2] of files) hash.update(JSON.stringify([path, text2?.length])).update(text2 ?? "");
   }
   const key2 = hash.digest("base64url");
   const bytes = [...ours.files.values(), ...theirs.files.values()].reduce((sum, text2) => sum + (text2?.length ?? 0), 0);
-  const asked2 = joined.get(key2)?.asked ?? joinInTurn(bytes, () => joinBranches(root, ours, theirs));
+  const asked2 = joined.get(key2)?.asked ?? joinInTurn(bytes, () => joinBranches(root, ours, theirs, start));
   joined.delete(key2);
   let held = bytes;
   for (const [old, one] of [...joined].reverse()) if ((held += one.bytes) > MAX_JOINED_BYTES) joined.delete(old);
@@ -2504,11 +2510,12 @@ async function gitFolders(root) {
   return known;
 }
 var crashes;
-async function joinBranches(root, ours, theirs) {
+async function joinBranches(root, ours, theirs, start) {
   const crlf = [...ours.files, ...theirs.files].filter(([, text2]) => text2?.includes("\r\n")).map(([path]) => `${ours.parents[0]}:${path}`);
   if (crlf.length && !(await filesAt(root, crlf))?.some((text2) => text2?.includes("\r\n"))) {
-    [ours, theirs] = [ours, theirs].map((branch) => ({ ...branch, files: new Map([...branch.files].map(([path, text2]) => [path, text2?.replace(/\r\n/g, "\n") ?? null])) }));
+    [ours, theirs, start] = [ours, theirs, start].map((branch) => branch && { ...branch, files: new Map([...branch.files].map(([path, text2]) => [path, text2?.replace(/\r\n/g, "\n") ?? null])) });
   }
+  if (start) [ours, theirs] = [ours, theirs].map((branch) => ({ ...branch, parents: [...branch.parents, "refs/heads/start"] }));
   const dir = workFolder();
   const signal = underWay.get(dir)?.signal;
   try {
@@ -2536,7 +2543,7 @@ ${parents.map((parent, i) => `${i ? "merge" : "from"} ${parent}
 data ${Buffer.byteLength(text2)}
 ${text2}
 `).join("");
-    const commits = { ours, theirs, ...marked.length ? { oursMarked, theirsMarked } : {} };
+    const commits = { ...start ? { start } : {}, ours, theirs, ...marked.length ? { oursMarked, theirsMarked } : {} };
     const written = await gitResult(root, ["-c", "fastimport.unpackLimit=0", "-c", "core.fsync=none", "-c", `core.hooksPath=${dir}`, "fast-import", "--quiet"], { signal, env: { GIT_DIR: dir }, input: Object.entries(commits).map(([name, branch]) => commit(name, branch)).join("") });
     if (written.code !== 0) return void 0;
     const asText = (await drivers).stdout.split("\n").filter(Boolean).map((name) => `--config-env=${name}=COOP_AS_TEXT`);
@@ -8779,6 +8786,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return () => asked2 ??= freshCommits().then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null }));
   };
   const sharedCommit = (peer, reply2) => ownCommits.commits.find((commit) => peer.commits?.includes(commit) || commit === reply2?.merged);
+  const unclear = (path, peer, reply2) => sharedCommit(peer, reply2) !== void 0 && sharedSnapshot(path, peer) !== void 0;
   const replaced = async (path, peer) => {
     const commit = peer.commits?.find((one) => made.commits.has(one));
     return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, made.commits.get(commit), path) : void 0;
@@ -8955,8 +8963,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const reply2 = replies.find(({ ok }) => ok);
       const base = reply2?.base;
       const shared2 = sharedCommit(peer, reply2) ?? [];
-      const from = base && base !== start && await commonBase(repo.root, start, base) ? base : start;
-      const merge = mergeBranches(repo.root, { parents: [start].concat(shared2), files: ours }, { parents: [from].concat(shared2), files: theirs });
+      const common = base && base !== start ? await commonBase(repo.root, start, base) : null;
+      const from = base && common ? base : start;
+      const taken2 = /* @__PURE__ */ new Map();
+      for (const path of shared2.length ? [] : /* @__PURE__ */ new Set([...ours.keys(), ...theirs.keys()])) {
+        const version3 = sharedSnapshot(path, peer);
+        const here = ours.has(path) ? { text: ours.get(path) ?? null } : readOwnNow(path);
+        if (version3 === void 0 || "error" in here || !theirs.has(path) && all.some((light) => light.path === path)) continue;
+        taken2.set(path, version3);
+        ours.set(path, here.text);
+        if (!theirs.has(path)) theirs.set(path, version3);
+      }
+      const merge = mergeBranches(repo.root, { parents: [start].concat(shared2), files: ours }, { parents: [from].concat(shared2), files: theirs }, taken2.size ? { parents: [common ?? start], files: taken2 } : void 0);
       if (lights !== all) lastJoined.set(peer.clientId, merge.then(() => {
       }, () => {
       }));
@@ -9010,7 +9028,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
     }
     const gone = mine === null && theirs.status === "deleted" && sides.base !== null;
-    if (!(trial.whole || gone || sides.base === null && trial.conflicts.length) || sharedSnapshot(path, peer) !== void 0) return trial;
+    if (!(trial.whole || gone || sides.base === null && trial.conflicts.length) || unclear(path, peer, theirs)) return trial;
     const wait = deadline ?? sleep2(CODE_TIMEOUT_MS);
     const all = await together(peer, wait, { path, text: mine }, start);
     if (gone) {
@@ -9020,7 +9038,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return { ...trial, at: unread(own2.lights, all?.ours) || unread(peer.lights, all?.theirs) ? null : "" };
     }
     const placed2 = all && inMerge(all, path);
-    if (!placed2 || sharedSnapshot(placed2.at, peer) !== void 0) return { ...trial, at: all ? placed2?.at ?? "" : null };
+    if (!placed2 || unclear(placed2.at, peer, theirs)) return { ...trial, at: all ? placed2?.at ?? "" : null };
     for (const { peer: other, light } of mine === null ? [] : sharingOn(placed2.at)) {
       if (other.lights.some((one) => one.kind === "edit" && one.path === path)) continue;
       const reply2 = await Promise.race([theirVersion(other, light), wait]);
@@ -9342,7 +9360,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if ("error" in here || here.text === null) continue;
         const local = here.text;
         for (const { peer, light } of sharingOn(source)) {
-          if (sharedSnapshot(source, peer) !== void 0) continue;
+          const taken2 = sharedSnapshot(source, peer);
+          if (taken2 === null || unclear(source, peer)) continue;
           const key3 = `${peer.clientId}|${source}`;
           let version3 = pending.get(key3);
           if (!version3) {
@@ -9353,7 +9372,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
               if (instead) reply2 = instead;
               if (reply2.status === "deleted" && !movesFreely(source)) return { was: local, reply: reply2 };
               if (mine.has(source)) return null;
-              const was = reply2.base === ownBase ? local : reply2.base ? await fileAt(repo.root, reply2.base, source) : null;
+              const was = taken2 ?? (reply2.base === ownBase ? local : reply2.base ? await fileAt(repo.root, reply2.base, source) : null);
               return was === null ? null : { was, reply: reply2 };
             });
             pending.set(key3, version3);
@@ -9384,7 +9403,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
                 [was, there] = [local, trial.merged ?? there];
                 hits = await against(imports, text2);
               }
-              if (!hits.length || reply2.base === ownBase && toLf(await checkedOutAt(repo.root, reply2.base, source)) !== toLf(local)) return [];
+              if (!hits.length || reply2.base === ownBase && toLf(taken2 ?? await checkedOutAt(repo.root, reply2.base, source)) !== toLf(local)) return [];
               const all = await crossed(peer, deadline) ? await mergeFor(consumer, peer) : void 0;
               const placed2 = all && inMerge(all, consumer);
               if (placed2) return without(await against(graph2.mergedImports(placed2.at, placed2.text, placed2.sides, [], placed2.from).get(source) ?? [], placed2.text, placed2.at), placed2.text, all.theirs.get(placed2.at) ?? await startOfTheirs(consumer, peer, reply2), placed2.at);
@@ -9410,7 +9429,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const changed = [...peer.lights, ...own2.lights].map((light) => light.path).concat(edited2 ?? []);
     if (!graph2.nowhere(all, consumer, whose2, changed, null).length) return [];
     const base = ownBase && await fileAt(repo.root, ownBase, consumer);
-    return graph2.nowhere(all, consumer, whose2, changed, base).filter(({ source }) => sharedSnapshot(source, peer) === void 0);
+    return graph2.nowhere(all, consumer, whose2, changed, base).filter(({ source }) => !unclear(source, peer));
   };
   const checkImports = (deadline, edit) => findBrokenImports(deadline, edit).catch((error) => {
     log(`could not check imports against teammates' versions: ${String(error)}`);
@@ -9579,8 +9598,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const moved = common ? graph2.declares(path, common) : [];
           const there = both2.some((name) => moved.includes(name)) ? peer.lights.find((other) => other.kind === "edit" && other.path === path) : void 0;
           const version3 = there && await theirVersion(peer, there);
-          const merged = version3?.ok ? (await tryMerge(path, text2, version3, peer)).merged : void 0;
-          const still = merged ? graph2.declares(path, merged) : [];
+          const trial = version3?.ok ? await tryMerge(path, text2, version3, peer) : void 0;
+          const still = trial?.merged && trial.moved?.to !== light.path ? graph2.declares(path, trial.merged) : [];
           return clashIn(path, light.path, peer, both2.filter((name) => !moved.includes(name) || still.includes(name)));
         })
       );
