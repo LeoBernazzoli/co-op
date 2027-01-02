@@ -1220,3 +1220,19 @@ test('#1057: a star in --repo is not taken for all the repositories of an owner'
   const local = await command('invite', 'cy', '--repo', '/srv/git/shop.git', '--address', ADDRESS);
   assert.equal(local.code, 0, local.stderr);
 });
+
+test('#1131: the relay names an IPv6 address in its log as one can write it in an invite', async (t) => {
+  const { networkInterfaces } = await import('node:os');
+  if (!Object.values(networkInterfaces()).flat().some((one) => one.address === '::1')) return t.skip('this machine has no IPv6');
+  const { dir, running } = folder(t);
+  const child = spawn(process.execPath, [SERVER, '--host', '::1', '--port', '0', '--db', join(dir, 'six.db')], { env: { ...process.env, ...env } });
+  running.push({ stop: () => endProcess(child) });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  const address = await waitFor(() => /listening on (\S+)/.exec(output)?.[1], { what: 'the relay to start' });
+  assert.ok(URL.canParse(address), `${address} is no address`);
+  assert.match(address, /^ws:\/\/\[::1\]:\d+$/);
+  assert.equal(new URL(address).hostname, '[::1]');
+  // What follows the address is as for 127.0.0.1.
+  assert.match(output, /listening on ws:\/\/\[::1\]:\d+ \(this machine only: for teammates on your network, start it with --host 0\.0\.0\.0\)\n/);
+});
