@@ -396,6 +396,8 @@ function ownIndex(root) {
   const own2 = join2(gitDir, "coop", "scan.index");
   return gitDir + indexStamp(gitDir) === copied && existsSync2(own2) ? { GIT_INDEX_FILE: own2 } : {};
 }
+var inside = null;
+var notInside = async (root) => existsSync2(join2(root, ".gitmodules")) ? inside ??= gitResult(root, ["config", "--get", "diff.ignoreSubmodules"]).then(({ code }) => code === 0 ? [] : ["-c", "diff.ignoreSubmodules=dirty"]) : [];
 async function lookAt(root, args) {
   const gitDir = findRepo(root)?.gitDir ?? root;
   const [index, own2, of] = [join2(gitDir, "index"), join2(gitDir, "coop", "scan.index"), gitDir + indexStamp(gitDir)];
@@ -506,7 +508,7 @@ function statOf(path) {
 }
 var isFile = (root) => (path) => !statOf(join2(root, path))?.isDirectory();
 async function treeStatus(root, calm = false) {
-  const out = await lookAt(root, [...calm && process.platform === "darwin" ? ["-c", "core.preloadIndex=false"] : [], "-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
+  const out = await lookAt(root, [...await notInside(root), ...calm && process.platform === "darwin" ? ["-c", "core.preloadIndex=false"] : [], "-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
   const untracked = [];
   const tracked = [];
   let head = null;
@@ -796,8 +798,9 @@ function commandLines(args) {
 async function changedFiles(root, base, among = []) {
   const names = among.join(" ");
   const paths = names.length > MAX_PATHS_LENGTH || !staysItself(names) ? [] : among;
+  const outside = await notInside(root);
   const index = ownIndex(root);
-  const list = (...count2) => tryGit(root, ["--literal-pathspecs", "diff", "--raw", "--no-abbrev", ...count2, "--no-renames", "-z", base, "--", ...paths], index);
+  const list = (...count2) => tryGit(root, [...outside, "--literal-pathspecs", "diff", "--raw", "--no-abbrev", ...count2, "--no-renames", "-z", base, "--", ...paths], index);
   const counts = await list("--numstat");
   const out = counts ?? await list();
   if (out === null) return null;
@@ -1653,7 +1656,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+fd6994bc66" : "dev";
+var BUILD = true ? "2.0.9+8b3c1d738b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1878,7 +1881,7 @@ function spawnDaemon(repo, script, origin) {
   makeStateDir(repo);
   rmSync2(stoppedPath(repo), { force: true });
   const out = openSync(logPath(repo), "a", 384);
-  const child = spawn(process.execPath, ["--max-semi-space-size=2", script, "daemon", "--root", repo.root, "--origin", origin], {
+  const child = spawn(process.execPath, [script, "daemon", "--root", repo.root, "--origin", origin], {
     // Windows does not remove or rename a folder that a process works in.
     cwd: process.platform === "win32" ? homedir2() : repo.root,
     detached: true,
@@ -10957,6 +10960,7 @@ ${toLf(theirs.text)}
   await joinBoard();
   joinedAt = Date.now();
   if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? "no origin remote and no commits: cannot join a room yet" : "no relay configured: running local only");
+  (await import("node:v8")).setFlagsFromString("--semi-space-growth-factor=1");
   void rescan();
   setInterval(() => {
     void rescan(true);
@@ -11509,28 +11513,28 @@ async function nodeHere(typed2, use = "node") {
   }
   typed2 = given + symbol;
   if (isAbsolute2(given)) {
-    const inside2 = repoRelative(repo, given);
-    if (!inside2) throw new Error(`${given} is not a file of this checkout (${repo.root})`);
-    return asGit(inside2) + symbol;
+    const inside3 = repoRelative(repo, given);
+    if (!inside3) throw new Error(`${given} is not a file of this checkout (${repo.root})`);
+    return asGit(inside3) + symbol;
   }
   const path = asGit(given);
   const bare = !/[/.]/.test(path);
   if (!path || bare && use === "node") return typed2;
   typed2 = path + symbol;
   if (realPath(".") === repo.root) return typed2;
-  const inside = asGit(repoRelative(repo, path) ?? "");
-  if (!inside) return typed2;
-  if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
+  const inside2 = asGit(repoRelative(repo, path) ?? "");
+  if (!inside2) return typed2;
+  if (/^\.\.?[\\/]/.test(path)) return inside2 + symbol;
   const hasFile = (file) => bare ? statSync6(file, { throwIfNoEntry: false })?.isFile() : existsSync7(file);
   if (hasFile(join11(repo.root, path))) return typed2;
   const { own: own2, peers } = await board();
   const changed = (file) => [own2, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
   if (changed(path)) return typed2;
   if (bare && use === "show") {
-    const edited = (light) => light.path === inside && light.kind === "edit";
-    return own2.some(edited) || peers.some((peer) => peer.lights.some(edited)) ? inside + symbol : typed2;
+    const edited = (light) => light.path === inside2 && light.kind === "edit";
+    return own2.some(edited) || peers.some((peer) => peer.lights.some(edited)) ? inside2 + symbol : typed2;
   }
-  return hasFile(path) || changed(inside) ? inside + symbol : typed2;
+  return hasFile(path) || changed(inside2) ? inside2 + symbol : typed2;
 }
 var isFileHere = (path) => statSync6(join11(findRepo(process.cwd())?.root ?? ".", path), { throwIfNoEntry: false })?.isFile() ?? false;
 async function changedHere(typed2, use) {

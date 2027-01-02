@@ -6204,6 +6204,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   joinedAt = Date.now();
   if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? 'no origin remote and no commits: cannot join a room yet' : 'no relay configured: running local only');
 
+  // node keeps 30 MB for what is soon thrown away, in each of ten worktrees' daemons too: it does not grow to that, and is no slower here.
+  (await import('node:v8')).setFlagsFromString('--semi-space-growth-factor=1');
   void rescan();
   setInterval(() => {
     void rescan(true);

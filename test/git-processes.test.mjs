@@ -996,6 +996,41 @@ test("a look tells of a submodule's commit at once, and leaves the submodule's i
   assert.deepEqual(index(), before);
 });
 
+test('a look starts no git in a submodule, and tells of one that is on another commit, unless git is told to ignore that', async (t) => {
+  const world = await makeWorld({ 'a.txt': 'a\n' }, ['alice']);
+  const trace = join(world.dir, 'trace');
+  t.after(() => {
+    delete process.env.GIT_TRACE2;
+    world.cleanup();
+  });
+  const { alice } = world.clones;
+  const vendor = join(alice, 'vendor');
+  await git(alice, ...CLONE, join(world.dir, 'origin.git'), vendor);
+  writeFileSync(join(alice, '.gitmodules'), '[submodule "vendor"]\n\tpath = vendor\n\turl = ../origin.git\n');
+  await git(alice, 'add', '.gitmodules', 'vendor');
+  await git(alice, 'commit', '-qm', 'vendor');
+  const head = (await git(alice, 'rev-parse', 'HEAD')).trim();
+  /** What a look finds changed, by a daemon that starts now, and how many git processes another git started. */
+  const look = async (name) => {
+    const fresh = await import(`../packages/daemon/src/git.ts?${name}`);
+    rmSync(trace, { force: true });
+    process.env.GIT_TRACE2 = trace;
+    const { state } = await fresh.treeStatus(alice);
+    const { files } = await fresh.changedFiles(alice, head);
+    delete process.env.GIT_TRACE2;
+    return [files, / S[C.][M.][U.] .* vendor/.test(state), readFileSync(trace, 'utf8').split('\n').filter((line) => / child_start/.test(line)).length];
+  };
+  writeFileSync(join(vendor, 'a.txt'), 'changed inside\n');
+  assert.deepEqual(await look('inside'), [[], false, 0]);
+  await git(vendor, '-c', 'user.name=alice', '-c', 'user.email=alice@example.invalid', 'commit', '-qam', 'next');
+  assert.deepEqual(await look('moved'), [['vendor'], true, 0]);
+  await git(alice, 'config', 'diff.ignoreSubmodules', 'all');
+  assert.deepEqual(await look('developer'), [[], false, 0]);
+  await git(alice, 'config', '--unset', 'diff.ignoreSubmodules');
+  await git(alice, 'config', '-f', '.gitmodules', 'submodule.vendor.ignore', 'all');
+  assert.deepEqual(await look('project'), [['.gitmodules'], false, 0]);
+});
+
 test('what lies between two changes is not changed, also with diff.interHunkContext', async (t) => {
   const lines = ['1', '2', '3', '4', '5', ''];
   const world = await makeWorld({ 'a.txt': lines.join('\n') }, ['alice']);
