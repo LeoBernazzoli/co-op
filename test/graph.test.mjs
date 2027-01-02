@@ -1773,6 +1773,26 @@ test('C#: what a file uses, by the types it declares; silent where the text does
   assert.deepEqual(extract('A.cs', 'struct A { } enum B { C } record D(int E); record struct F(int G);').bases, { A: ['System.Object', 'System.Nullable'], B: ['System.Object', 'System.Enum', 'System.Nullable'], D: ['System.Object', 'record'], F: ['System.Object', 'System.Nullable', 'record'] });
 });
 
+test('C#: a type in a type test (is, as, case, switch) is a use, unless declared as a constant (#842)', async (t) => {
+  const files = { 'Folder.cs': 'namespace Shop;\npublic class Folder { }\n' };
+  const renamed = { 'Folder.cs': 'namespace Shop;\npublic class Directory { }\n' };
+  const check = (body, head = 'public class Cleaner') => told(t, files, renamed, 'Cleaner.cs', `namespace Shop;\n${head} { ${body} }\n`);
+  for (const [body, head] of [
+    ['bool Keep(object item) => item is Folder;'],
+    ['bool Keep(object item) => item is not Folder;'],
+    ['bool Keep(object item) => item is Folder or File;'],
+    ['object Keep(object item) => item as Folder;'],
+    ['void Keep(object item) { switch (item) { case Folder: break; } }'],
+    ['int Keep(object item) => item switch { Folder => 1, _ => 0 };'],
+    ['bool Keep(object item) => item is Folder;', 'public class Cleaner : Base'],
+    ['int Keep(object item) => item switch { Folder => 1, _ => 0 };', 'public class Cleaner : Base'],
+  ]) assert.deepEqual(await check(body, head), ['Folder'], `${head ?? 'class Cleaner'}: ${body}`);
+  assert.deepEqual(await check('const int Folder = 1; bool Keep(object item) => item is Folder;'), []);
+  assert.deepEqual(await check('bool Keep(object item) { const int Folder = 1; return item is Folder; }'), []);
+  assert.deepEqual(usedTypes('Cleaner.cs', 'class Cleaner { void Keep(object item) { _ = item is null; _ = item is 3; switch (item) { case Kind.Open: break; } } }'), ['Kind', 'Kind.Open']);
+  assert.deepEqual(usedTypes('Cleaner.java', 'class Cleaner { boolean keep(Object item) { return item instanceof Folder; } }'), ['Object', 'Folder']);
+});
+
 test('Java and C#: a type that a class has from its base is nearer than one of the package', async (t) => {
   const files = {
     'shop/Base.java': 'package shop;\npublic class Base extends Root implements Named {\n  public Base() { }\n  public static class Line { public int count() { return 1; } }\n  private static class Row { }\n}\n',
