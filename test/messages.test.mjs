@@ -673,6 +673,25 @@ test('a short prompt does not take the place of the task it goes on with', async
   await hasTask(bob, 'alice', next);
 });
 
+test('a task ends when nothing of what it changed is unmerged any more, and not before its first change', async (t) => {
+  const { alice, bob } = await team(t, { 'src/cart.ts': CART });
+  await gives(alice, 'Fix the login bug');
+  await git(alice.clone, 'switch', '-qc', 'fix/login');
+  await gives(alice, 'yes, go on');
+  await hasTask(bob, 'alice', 'Fix the login bug; then: yes, go on');
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await alice.said('PostToolUse', { tool: 'Edit', file: 'src/cart.ts' });
+  await git(alice.clone, 'commit', '-qam', 'login');
+  await gives(alice, 'ok, push it');
+  await hasTask(bob, 'alice', 'Fix the login bug; then: ok, push it');
+
+  await git(alice.clone, 'switch', '-qc', 'feat/basket', 'origin/main');
+  await gives(alice, 'Rename cart to basket');
+  await hasTask(bob, 'alice', 'Rename cart to basket');
+  await gives(alice, 'yes, go on');
+  await hasTask(bob, 'alice', 'Rename cart to basket; then: yes, go on');
+});
+
 test('at a later prompt a session is told who was given another task since, once', async (t) => {
   const { alice, bob } = await team(t, { 'src/cart.ts': CART });
   await gives(alice, 'Translate the footer');

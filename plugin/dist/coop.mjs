@@ -1473,7 +1473,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+daca4a9eaa" : "dev";
+var BUILD = true ? "2.0.9+39fe4000d5" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7858,11 +7858,12 @@ ${state2}`;
         if (input.source === "clear") s.cleared = true;
         return null;
       case "UserPromptSubmit": {
+        let words = "";
         if (typeof input.prompt === "string" && !isSystemPrompt(input.prompt)) {
           goOnWithPlan(sessionId, input.prompt, []);
           s.promptAt = Date.now();
           if (!input.prompt.trimStart().startsWith("coop:")) {
-            const words = withoutSecret(input.prompt).replace(/\s+/g, " ").trim();
+            words = withoutSecret(input.prompt).replace(/\s+/g, " ").trim();
             const [task] = s.prompt.split(THEN);
             s.prompt = task && task !== words && words.length < LIMITS.maxWhatLength / 2 ? task.slice(0, LIMITS.maxWhatLength - THEN.length - words.length) + THEN + words : words.slice(0, LIMITS.maxWhatLength);
             s.holds = 0;
@@ -7872,6 +7873,11 @@ ${state2}`;
           publish();
         }
         await scanBeforeNews(s, relay?.connected);
+        if (words && s.edited && !own.lights.some((light) => light.kind === "edit")) {
+          delete s.edited;
+          s.prompt = words.slice(0, LIMITS.maxWhatLength);
+          publish();
+        }
         await isThere();
         return tellPerson(s, context("UserPromptSubmit", [takeTeam(s), ...takeMail(s)]));
       }

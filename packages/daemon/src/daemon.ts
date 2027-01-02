@@ -2687,12 +2687,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (input.source === 'clear') s.cleared = true;
         return null;
       case 'UserPromptSubmit': {
+        let words = '';
         if (typeof input.prompt === 'string' && !isSystemPrompt(input.prompt)) {
           goOnWithPlan(sessionId, input.prompt, []);
           s.promptAt = Date.now();
           // The limit is there for a turn to end. In some agents a hold comes back as a prompt: that one is still the same turn.
           if (!input.prompt.trimStart().startsWith('coop:')) {
-            const words = withoutSecret(input.prompt).replace(/\s+/g, ' ').trim();
+            words = withoutSecret(input.prompt).replace(/\s+/g, ' ').trim();
             // "ok, commit it" says nothing of the task it is about: a short prompt goes behind that one, and a long one takes its place.
             const [task] = s.prompt.split(THEN);
             s.prompt = task && task !== words && words.length < LIMITS.maxWhatLength / 2 ? task.slice(0, LIMITS.maxWhatLength - THEN.length - words.length) + THEN + words : words.slice(0, LIMITS.maxWhatLength);
@@ -2705,6 +2706,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         // The person may have switched branches or stashed since the last scan: the edits that follow are judged by the tree as it is now.
         await scanBeforeNews(s, relay?.connected);
+        // What it changed is merged, or on another branch: the task before is over. Without a change yet it is not: a "yes" is then about that one.
+        if (words && s.edited && !own.lights.some((light) => light.kind === 'edit')) {
+          delete s.edited;
+          s.prompt = words.slice(0, LIMITS.maxWhatLength);
+          publish();
+        }
         await isThere();
         return tellPerson(s, context('UserPromptSubmit', [takeTeam(s), ...takeMail(s)]));
       }
