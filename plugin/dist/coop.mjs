@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+bb54bc8140" : "dev";
+var BUILD = true ? "2.0.9+6ffcbfa1c7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6567,7 +6567,7 @@ async function runDaemon(repo, origin) {
     const { refs, ref, tip: main2, branches } = pushed;
     const taken2 = stack.adopted(own.branch);
     const key3 = `pushed|${path}`;
-    const live = ({ name, tip }) => taken2.some((item) => item.branch === name) || [...peers.values()].some((peer) => peer.branch === name || peer.commits?.some((commit) => tip.startsWith(commit)));
+    const live = ({ name, tip }) => taken2.some((item) => item.branch === name) || [...peers.values()].some((peer) => peer.online && (peer.branch === name || peer.commits?.some((commit) => tip.startsWith(commit))));
     const beside = s.seen.has(key3) ? [] : branches.filter((branch) => branch.files.includes(path) && !live(branch)).slice(0, MAX_TRIAL_PEERS);
     const mine = beside.length ? readOwn(path) : { text: null };
     if ("error" in mine || mine.text === null || merging(repo.root).length || taken2.some((item) => item.path === path)) return [];

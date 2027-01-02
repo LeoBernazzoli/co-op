@@ -271,4 +271,12 @@ test('a pushed branch is told from the board while someone is on it, not of a fi
   assert.doesNotMatch(await edit(bob, LIST, FILES[LIST].replace('second', 'mine')), PUSHED);
   assert.doesNotMatch(await edit(bob, HELP, help), PUSHED);
   assert.match(await edit(bob, FLOW, flow), /origin\/feat\/alice, a pushed branch/);
+
+  // Back on the first one, and then gone, as a container that pushed: no trial is made with who is offline.
+  await git(alice.clone, 'switch', '-q', 'feat/alice');
+  await onBoard();
+  assert.doesNotMatch(await edit(bob, FLOW, flow, 'later'), PUSHED);
+  await alice.stop();
+  await waitFor(async () => (await bob.who()).peers.some((p) => !p.online), { what: 'alice offline' });
+  assert.match(await edit(bob, FLOW, flow, 'later'), /origin\/feat\/alice, a pushed branch/);
 });
