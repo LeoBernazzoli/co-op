@@ -5321,3 +5321,40 @@ test('a declaration is found with the end of its path, when one file only has it
   assert.deepEqual(code.find('index.ts#a'), ['index.ts#a']);
   assert.deepEqual(code.find('index.ts#b'), [], 'index.ts is a file of its own, without a b');
 });
+
+test('C#: direct qualified constant or nested type after is is a use of it', async (t) => {
+  const files = {
+    'Order.cs': 'namespace Shop; public enum Status { Open, Done } public class Order { public Status Status { get; } public class Line { } }',
+    'Folder.cs': 'namespace Shop; public class Folder { }',
+  };
+  const renamed = {
+    'Order.cs': files['Order.cs'].replace('Done', 'Closed').replace('Line', 'Row'),
+    'Folder.cs': files['Folder.cs'].replace('Folder', 'Directory'),
+  };
+  const removed = { 'Order.cs': files['Order.cs'].replace(', Done', '').replace('public class Line { }', '') };
+  const cs = (body, changes = renamed) => told(t, files, changes, 'Report.cs', `namespace Shop; class Report { void Print(Order order, object item) { ${body} } }`);
+
+  // Existing expression forms, and a single type, keep their current behavior.
+  assert.deepEqual(await cs('var a = order.Status == Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = order.Status is not Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = order.Status is Status.Open or Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = item is Folder;'), ['Folder']);
+
+  assert.deepEqual(await cs('var a = order.Status is Status.Done;'), ['Status.Done']);
+  assert.deepEqual(await cs('if (order.Status is Status.Done) { }'), ['Status.Done']);
+  assert.deepEqual(await cs('var a = item is Order.Line;'), ['Order.Line']);
+  assert.deepEqual(await cs('var a = order.Status is Status.Done;', removed), ['Status.Done']);
+  assert.deepEqual(await cs('var a = item is Order.Line;', removed), ['Order.Line']);
+
+  for (const body of [
+    'var a = order.Status is Status.Open;',
+    'var a = item is Shop.Status;',
+    'var a = item is Other.Done;',
+    'var Status = new Other(); var a = item is Status.Done;',
+  ]) assert.deepEqual(await cs(body), [], body);
+
+  // A local named like a type does not make the qualified pattern a use of the local value's type either.
+  const shadowFiles = { ...files, 'Other.cs': 'namespace Shop; public class Other { public const int Done = 1; }' };
+  const shadowChanges = { ...renamed, 'Other.cs': shadowFiles['Other.cs'].replace('Done', 'Closed') };
+  assert.deepEqual(await told(t, shadowFiles, shadowChanges, 'Report.cs', 'namespace Shop; class Report { void Print(object item) { var Status = new Other(); var a = item is Status.Done; } }'), []);
+});
