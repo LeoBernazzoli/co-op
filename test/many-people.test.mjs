@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import WebSocketClient from 'ws';
-import { describeNotes, gateEdit, gatePlan, hitsOn, newSessionState, noteRead } from '../packages/daemon/src/policy.ts';
+import { buildOnTop, describeNotes, gateEdit, gatePlan, hitsOn, newSessionState, noteRead } from '../packages/daemon/src/policy.ts';
 import { Relay } from '../packages/daemon/src/relay.ts';
 import { startServer } from '../packages/server/src/server.ts';
 import { LIMITS, PROTOCOL_VERSION } from '../packages/protocol/src/index.ts';
@@ -123,6 +123,19 @@ test('a command about more files than fit says so, and merge-check tries them al
   await teammate('bob', changed(names));
   await teammate('carol', changed(many));
 
+  // `--all` would be refused: the stop, and the note after the edit, name the file.
+  const [before, last] = many.slice(-2);
+  const edit = (file) => ({ tool: 'Edit', file, toolInput: { old_string: 'four()', new_string: 'mine()' } });
+  const stop = (await alice.hook('PreToolUse', edit(last))).json.hookSpecificOutput.permissionDecisionReason;
+  assert.match(stop, /build on their version: coop adopt f200\.ts --from carol, then make the edit/);
+  writeFileSync(join(alice.clone, before), files[before].replace('four()', 'mine()'));
+  let note = '';
+  await waitFor(async () => (note += (await alice.hook('PostToolUse', edit(before))).json?.hookSpecificOutput?.additionalContext ?? '').includes('coop adopt'), { what: 'the note' }).catch((error) => assert.fail(`${error.message}: ${note}`));
+  assert.match(note, /run `coop adopt f199\.ts --from carol`/);
+  assert.doesNotMatch(stop + note, /adopt --all/);
+  assert.match(buildOnTop('carol', last), /\n {4}coop adopt f200\.ts --from carol\nIt puts that file as they have it, and the files of theirs it imports, in your working tree, merged with your changes/);
+  writeFileSync(join(alice.clone, before), files[before]);
+
   const all = await alice.coop('adopt', '--all', '--from', 'carol');
   assert.equal(all.code, 1);
   assert.match(all.stderr, /carol changed more than 200 files: take the ones you need by name, up to 200 at a time.*coop adopt <file>\.\.\. --from carol /);
@@ -133,6 +146,10 @@ test('a command about more files than fit says so, and merge-check tries them al
   // More than the 40 it took at a time up to 1.5.0 (#311).
   const taken = await alice.coop('adopt', '--all', '--from', 'bob');
   assert.equal(taken.code, 0, taken.stderr);
+  assert.equal(taken.stdout.match(/their version, as it is$/gm).length, 45);
+  const again = (await alice.coop('adopt', '--all', '--from', 'bob')).stdout;
+  assert.equal(again.match(/was their version already$/gm).length, 20);
+  assert.match(again, /\n {2}nothing newer in the other 25 files\n/);
   assert.match((await alice.coop('adopt', '--drop', ...names)).stdout, /f00\.ts.*f44\.ts: no longer/);
 
   for (const path of names) writeFileSync(join(alice.clone, path), files[path].replace('one()', 'mine()'));
