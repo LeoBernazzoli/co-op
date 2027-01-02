@@ -2,12 +2,12 @@
  * A large file travels as what changed in it against a commit both checkouts have:
  * a dependency more is about a kilobyte of a lock file of three megabytes.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { LIMITS } from '@coop/protocol';
 import { gitResult } from './git.ts';
+import { dropFolder, workFolder } from './merge.ts';
 
 /** Before line `at` (0-based), `removed` lines go and `text` comes. */
 type Change = [at: number, removed: number, text: string];
@@ -20,9 +20,7 @@ const linesOf = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) ?? [
 
 /** git's diff of two texts, without context. */
 export async function diffTexts(before: string, after: string): Promise<string> {
-  // The one of the session that started the daemon may have been deleted since.
-  mkdirSync(tmpdir(), { recursive: true });
-  const dir = mkdtempSync(join(tmpdir(), 'coop-delta-'));
+  const dir = workFolder();
   try {
     writeFileSync(join(dir, 'before'), before, { mode: 0o600 });
     writeFileSync(join(dir, 'after'), after, { mode: 0o600 });
@@ -31,7 +29,7 @@ export async function diffTexts(before: string, after: string): Promise<string> 
     if (diff.code !== 0 && diff.code !== 1) throw new Error(`git diff failed (${diff.code})`);
     return diff.stdout;
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    dropFolder(dir);
   }
 }
 

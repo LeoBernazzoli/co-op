@@ -105,7 +105,7 @@ import {
   type FileHunks,
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
-import { byTurns, collision, inMerge, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
+import { byTurns, collision, dropLeftFolders, inMerge, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, alsoOwn, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, landedWhole, isUndone, onNewerMain, movedAway, ownLost, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds } from './stack.ts';
 import { applyTaskCall, createdTaskId, isPlanFile, mentionedFiles, planTitle, tasksFromTodos, withoutSecret } from './plan.ts';
 import {
@@ -756,6 +756,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   if (!acquireLock(repo)) return;
   // Left by a git that was killed: only this daemon writes these, and with a lock beside them never again.
   for (const name of ['base.index', 'restack.index', 'scan.index.new']) rmSync(join(stateDir(repo), `${name}.lock`), { force: true });
+  void dropLeftFolders();
 
   const log = (line: string) => {
     try {
@@ -1280,7 +1281,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const key = `pushed|${path}`;
     // One that a teammate is on is told from the board, and so is one that this branch took files of.
     const live = ({ name, tip }: PushedBranch) => taken.some((item) => item.branch === name) || [...peers.values()].some((peer) => peer.branch === name || peer.commits?.some((commit) => tip.startsWith(commit)));
-    // shortcut: of the branches that changed this file only the newest are tried, take turns as `onTurn` does if that is ever too few.
+    // shortcut: of the branches that changed this file only the first are tried, take turns as `onTurn` does if that is ever too few.
     const beside = s.seen.has(key) ? [] : branches.filter((branch) => branch.files.includes(path) && !live(branch)).slice(0, MAX_TRIAL_PEERS);
     const mine = beside.length ? readOwn(path) : { text: null };
     // While that very branch may be coming in, or with a teammate's lines in the file, the conflict is not this side's.
