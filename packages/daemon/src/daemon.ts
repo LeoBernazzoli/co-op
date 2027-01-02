@@ -1033,14 +1033,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return one;
   };
 
-  /** "What this checkout is working on": the prompts of the sessions still in use, those that changed files first, then the most recent. */
+  /** The prompt of the session that last changed a file, and the branch it did that on. */
+  let lastTask = { branch: '', what: '' };
+  /** "What this checkout is working on": the prompts of the sessions still in use, those that changed files first, then the most recent. With none in use, what its unmerged changes were for. */
   const currentWhat = (): string => {
     if (!config?.sharePrompt) return '';
     const inUse = [...sessions.values()].filter((s) => s.prompt && Date.now() - s.lastSeen <= IDLE_EXIT_MS);
     const [first, ...others] = inUse.sort((a, b) => Number(!!b.edited) - Number(!!a.edited) || b.promptAt - a.promptAt);
     // shortcut: a teammate is not told which session changed what, and of a fourth one nothing; a prompt with each light if that is ever needed.
     const rest = others.slice(0, 2).map((s) => `; in another session: ${s.prompt.slice(0, 50)}`).join('');
-    return first ? first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest : '';
+    if (!first) return lastTask.branch === own.branch && own.lights.some((light) => light.kind === 'edit') ? lastTask.what : '';
+    return first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest;
   };
 
   /** What the others are told of whose unmerged work this branch is built on. */
@@ -2660,6 +2663,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       written.add(edit.path);
       if (input.hook_event_name !== 'PostToolUse' || hasFailed(input)) continue;
       session(sessionId).edited = true;
+      lastTask = { branch: own.branch, what: session(sessionId).prompt };
       // Of a file that the call deleted, what comes there next is not the agent's.
       if (existsSync(join(repo.root, edit.path))) edited.add(edit.path);
       else edited.delete(edit.path);

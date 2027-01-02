@@ -1473,7 +1473,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+dceaeab423" : "dev";
+var BUILD = true ? "2.0.9+2882b3fc0c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6604,12 +6604,14 @@ async function runDaemon(repo, origin) {
     }
     return one;
   };
+  let lastTask = { branch: "", what: "" };
   const currentWhat = () => {
     if (!config?.sharePrompt) return "";
     const inUse = [...sessions.values()].filter((s) => s.prompt && Date.now() - s.lastSeen <= IDLE_EXIT_MS);
     const [first, ...others] = inUse.sort((a, b) => Number(!!b.edited) - Number(!!a.edited) || b.promptAt - a.promptAt);
     const rest = others.slice(0, 2).map((s) => `; in another session: ${s.prompt.slice(0, 50)}`).join("");
-    return first ? first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest : "";
+    if (!first) return lastTask.branch === own.branch && own.lights.some((light) => light.kind === "edit") ? lastTask.what : "";
+    return first.prompt.slice(0, LIMITS.maxWhatLength - rest.length) + rest;
   };
   const ownBuiltOn = () => {
     const taken2 = stack.told(own.branch);
@@ -7837,6 +7839,7 @@ ${state2}`;
       written.add(edit.path);
       if (input.hook_event_name !== "PostToolUse" || hasFailed(input)) continue;
       session(sessionId).edited = true;
+      lastTask = { branch: own.branch, what: session(sessionId).prompt };
       if (existsSync6(join10(repo.root, edit.path))) edited.add(edit.path);
       else edited.delete(edit.path);
     }

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, test } from 'node:test';
-import { developer, giveId, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, giveId, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'test-token';
 const TOOLBAR = 'src/Toolbar.tsx';
@@ -115,11 +115,33 @@ test('two sessions in one checkout: bob reads the task of the one that made the 
   await waitFor(async () => (await peer(bob, 'alice')).what === second.slice(0, 200), { what: 'the task that is left' });
 });
 
+test('bob reads what her change was for as long as her branch has it: session closed, left idle, or offline', async () => {
+  const atPrompt = async (session) => context(await bob.hook('UserPromptSubmit', { session, prompt: 'Let the save button say that it saves all' }));
+  await waitFor(async () => (await peer(bob, 'alice')).what === 'Rename the save button', { what: 'the task of the session that is closed' });
+  assert.match(await atPrompt('bob-2'), /unmerged changes in src\/Toolbar\.tsx; their task, in their words: "Rename the save button"/);
+
+  await alice.hook('UserPromptSubmit', { session: 'alice-2', prompt: 'Save every note' });
+  await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Edit', file: TOOLBAR });
+  // Her terminal stays open, and a minute before the daemon ends no session is in use any more.
+  alice.later(31 * 60_000);
+  await alice.who();
+  await aliceDaemonStops();
+  assert.match(await atPrompt('bob-3'), /src\/Toolbar\.tsx when they went offline; their task, in their words: "Save every note"/);
+});
+
+test('on a branch without that change, its task is not told', async () => {
+  await waitFor(async () => (await peer(bob, 'alice')).what === 'Rename the save button', { what: 'her task' });
+  await git(alice.clone, 'commit', '--quiet', '-am', 'rename');
+  await git(alice.clone, 'switch', '--quiet', 'main');
+  await alice.who();
+  await waitFor(async () => (await peer(bob, 'alice')).what === '', { what: 'no task on main' });
+});
+
 test('the daemon has stopped too: bob is told she is offline, and the next session is held at the end of its turn', async () => {
   await aliceDaemonStops();
   const first = await bobEdits();
   assert.equal(denied(first), '', 'nothing to try the edit against');
-  assert.match(context(first), /alice \(branch feat\/alice, .*offline now\); changing: `Toolbar`\. Your copy may not include their work; keep this edit narrow/);
+  assert.match(context(first), /alice \(branch feat\/alice, .*offline now\); changing: `Toolbar`; their task, in their words: "Rename the save button"\. Your copy may not include their work; keep this edit narrow/);
 
   const atPrompt = await aliceReturns('alice-2');
   assert.doesNotMatch(atPrompt, /your branch changes/, 'bob is there: the trial merge will tell');
