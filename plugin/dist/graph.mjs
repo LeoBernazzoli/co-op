@@ -4406,6 +4406,17 @@ function importedFields(root, imports) {
   const returns = [];
   const unsure = /* @__PURE__ */ new Set();
   const stars = /* @__PURE__ */ new Set();
+  const modules = [];
+  const moduleOf = (from) => {
+    const local = `import ${from}`;
+    let item = byName.get(local);
+    if (!item) {
+      item = { local, imported: "*", from };
+      byName.set(local, item);
+      modules.push(item);
+    }
+    return item;
+  };
   const without = /* @__PURE__ */ new Set();
   let maybe = 0;
   let filled = false;
@@ -4533,6 +4544,15 @@ function importedFields(root, imports) {
           } else if (slots.includes(0)) elements.set(arrow.id, element);
         }
       }
+      const then = (args2?.namedChildren ?? []).find((child) => child && child.type !== "comment");
+      const from = method === "then" ? literalImport(callee?.childForFieldName("object")) : null;
+      if (from && /^(arrow_function|function_expression)$/.test(then?.type ?? "")) {
+        const whole = moduleOf(from);
+        const parameter = then.childForFieldName("parameter");
+        const first = then.childForFieldName("parameters")?.namedChildren.find((child) => child && child.type !== "comment");
+        if (parameter) elements.set(then.id, { item: whole, array: false });
+        else if (first) elements.set(first.id, { item: whole, array: false });
+      }
       const known2 = args2?.namedChildren.filter(valueOf);
       const check = (callee?.childForFieldName("property") ?? callee)?.text ?? "";
       if (known2?.length && check !== "isArray" && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known2.forEach(narrow);
@@ -4571,8 +4591,8 @@ function importedFields(root, imports) {
   for (const { local } of stars) if (bound.has(local)) unsure.add(local);
   const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
   for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), item.spared = item.members;
-  for (const { local, from, fields } of imports.filter((item) => item.imported === "*" && !unsure.has(item.local))) {
-    for (const name2 of new Set(fields)) if (!unsure.has(`${local}.${name2}`)) imports.push({ local, imported: name2, from });
+  for (const { local, from, fields } of [...imports, ...modules].filter((item) => item.imported === "*" && !unsure.has(item.local))) {
+    for (const name2 of new Set(fields)) if (!unsure.has(`${local}.${name2}`)) imports.push({ local: local.includes(" ") ? `import ${from} ${name2}` : local, imported: name2, from });
   }
   return direct;
 }
@@ -4597,6 +4617,13 @@ function inType(node) {
   return false;
 }
 var isChained = (node) => node.children.some((child) => child?.type === "?." || child?.type === "optional_chain");
+function literalImport(node) {
+  if (node?.type !== "call_expression" || node.childForFieldName("function")?.type !== "import") return null;
+  const parts2 = (node.childForFieldName("arguments")?.namedChildren ?? []).filter((child) => child && child.type !== "comment");
+  const [argument, more] = parts2;
+  if (argument?.type !== "string" || more) return null;
+  return (argument.namedChildren.find((child) => child?.type === "string_fragment")?.text ?? argument.text.slice(1, -1)) || null;
+}
 var SPARES = /* @__PURE__ */ new Set(["call_expression", "member_expression", "subscript_expression", "binary_expression", "ternary_expression", "unary_expression", "parenthesized_expression", "assignment_expression"]);
 var decides = (node) => {
   const up = node.parent;

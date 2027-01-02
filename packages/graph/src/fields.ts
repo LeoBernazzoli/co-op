@@ -469,6 +469,19 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   const unsure = new Set<string>();
   /** What `import * as api` brings: followed as `const api = require('./api')` is, where nothing else in the file has the name. */
   const stars = new Set<ImportInfo>();
+  /** The modules of `import('./a').then(...)` that no other import of the file names: only the names read on them are an import. */
+  const modules: ImportInfo[] = [];
+  /** The whole module that `import('./a')` gives, as `import * as a` binds it. */
+  const moduleOf = (from: string): ImportInfo => {
+    const local = `import ${from}`;
+    let item = byName.get(local);
+    if (!item) {
+      item = { local, imported: '*', from };
+      byName.set(local, item);
+      modules.push(item);
+    }
+    return item;
+  };
   /** What `spared` gave, by its node: the expression around it comes first. */
   const without = new Set<number>();
   /** How deep the outermost node around is that may not run. */
@@ -606,6 +619,16 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
           } else if (slots.includes(0)) elements.set(arrow.id, element);
         }
       }
+      // `import('./a').then((m) => m.f)`: the callback is called with the module, as `const { f } = await import('./a')` is.
+      const then = (args?.namedChildren ?? []).find((child) => child && child.type !== 'comment');
+      const from = method === 'then' ? literalImport(callee?.childForFieldName('object')) : null;
+      if (from && /^(arrow_function|function_expression)$/.test(then?.type ?? '')) {
+        const whole = moduleOf(from);
+        const parameter = then!.childForFieldName('parameter');
+        const first = then!.childForFieldName('parameters')?.namedChildren.find((child) => child && child.type !== 'comment');
+        if (parameter) elements.set(then!.id, { item: whole, array: false });
+        else if (first) elements.set(first.id, { item: whole, array: false });
+      }
       const known = args?.namedChildren.filter(valueOf);
       const check = (callee?.childForFieldName('property') ?? callee)?.text ?? '';
       if (known?.length && check !== 'isArray' && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known.forEach(narrow);
@@ -645,8 +668,9 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   for (const { local } of stars) if (bound.has(local)) unsure.add(local);
   const supplied = new Set([...root.text.matchAll(SUPPLIED)].map(([, from]) => from));
   for (const item of supplied.size ? imports : []) if (supplied.has(item.from)) unsure.add(item.local), (item.spared = item.members);
-  for (const { local, from, fields } of imports.filter((item) => item.imported === '*' && !unsure.has(item.local))) {
-    for (const name of new Set(fields)) if (!unsure.has(`${local}.${name}`)) imports.push({ local, imported: name, from });
+  for (const { local, from, fields } of [...imports, ...modules].filter((item) => item.imported === '*' && !unsure.has(item.local))) {
+    // No identifier has a space: what a `require()` or `import()` of the whole module is called stays apart from its names.
+    for (const name of new Set(fields)) if (!unsure.has(`${local}.${name}`)) imports.push({ local: local.includes(' ') ? `import ${from} ${name}` : local, imported: name, from });
   }
   return direct;
 }
@@ -677,6 +701,15 @@ function inType(node: Node): boolean {
   return false;
 }
 const isChained = (node: Node): boolean => node.children.some((child) => child?.type === '?.' || child?.type === 'optional_chain');
+
+/** The module of `import('./a')` with a literal path and nothing else: the object of a `.then`. */
+function literalImport(node: Node | null | undefined): string | null {
+  if (node?.type !== 'call_expression' || node.childForFieldName('function')?.type !== 'import') return null;
+  const parts = (node.childForFieldName('arguments')?.namedChildren ?? []).filter((child) => child && child.type !== 'comment');
+  const [argument, more] = parts;
+  if (argument?.type !== 'string' || more) return null;
+  return (argument.namedChildren.find((child) => child?.type === 'string_fragment')?.text ?? argument.text.slice(1, -1)) || null;
+}
 const SPARES = new Set(['call_expression', 'member_expression', 'subscript_expression', 'binary_expression', 'ternary_expression', 'unary_expression', 'parenthesized_expression', 'assignment_expression']);
 
 /** Whether what runs hangs on the answer of this call: a check may have any name. */
