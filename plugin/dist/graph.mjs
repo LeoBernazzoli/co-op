@@ -4070,6 +4070,40 @@ function enumMembers(root) {
   return found;
 }
 var memberName = (name2) => name2.text.replace(/^(["'])(.*)\1$/, "$2").replace(/^usin_$/, "using");
+function givenLater(root) {
+  const names = /* @__PURE__ */ new Set();
+  const bare = (node) => {
+    if (node?.type === "type_assertion") return bare(node.lastNamedChild);
+    return node && /^(parenthesized|as|satisfies|non_null)_expression$/.test(node.type) ? bare(node.firstNamedChild) : node;
+  };
+  for (const node of root.descendantsOfType(["assignment_expression", "augmented_assignment_expression", "call_expression"])) {
+    const target = node?.type === "call_expression" ? null : bare(node?.childForFieldName("left") ?? null);
+    if (target && /^(member|subscript)_expression$/.test(target.type)) names.add(bare(target.childForFieldName("object"))?.text ?? "");
+    else if (/^(Object\s*\.\s*(assign|definePropert(y|ies)|setPrototypeOf)|Reflect\s*\.\s*(set|defineProperty|setPrototypeOf))$/.test(node?.childForFieldName("function")?.text ?? "")) names.add(bare(node.childForFieldName("arguments")?.firstNamedChild ?? null)?.text ?? "");
+  }
+  return names;
+}
+function objectKeys(root) {
+  const found = /* @__PURE__ */ new Map();
+  for (const statement of root.namedChildren) {
+    const node = statement?.type === "export_statement" ? statement.childForFieldName("declaration") : statement;
+    if (node?.type !== "lexical_declaration" || node.childForFieldName("kind")?.text !== "const") continue;
+    for (const constant of node.namedChildren) {
+      const name2 = constant?.childForFieldName("name");
+      if (name2?.type !== "identifier" || constant.childForFieldName("type")) continue;
+      let value = constant.childForFieldName("value");
+      while (value?.type === "satisfies_expression" || value?.type === "parenthesized_expression" || value?.type === "as_expression" && value.lastChild?.type === "const") value = value.namedChildren.find((child) => child?.type !== "comment") ?? null;
+      if (value?.type !== "object") continue;
+      const parts2 = value.namedChildren.filter((part) => part?.type !== "comment");
+      const keys = parts2.map((part) => part?.type === "shorthand_property_identifier" ? part : part?.childForFieldName("key") ?? part?.childForFieldName("name"));
+      if (!keys.every((key) => /^(shorthand_property_identifier|property_identifier|string|number)$/.test(key?.type ?? ""))) continue;
+      const names = keys.map((key) => memberName(key));
+      if (!names.includes("__proto__")) found.set(name2.text, new Set(names.map((key) => key in Object.prototype ? `${key}()` : key)));
+    }
+  }
+  if (found.size) for (const name2 of givenLater(root)) found.delete(name2);
+  return found;
+}
 var fieldModifier = (param) => param?.children.find((child) => /^(accessibility_modifier|override_modifier|readonly)$/.test(child?.type ?? "")) ?? null;
 var isStaticMember = (member) => member.children.some((child) => child?.type === "static");
 function membersOf(node) {
@@ -7062,12 +7096,13 @@ function extract(root, check) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);
     const enums = enumMembers(root);
+    const objects = objectKeys(root);
     const classes = classMembers(root);
     info2.signatures = /* @__PURE__ */ new Map();
     info2.enums = /* @__PURE__ */ new Map();
     for (const name2 of info2.namedExports.keys()) {
       const local = Object.hasOwn(info2.exportAliases, name2) ? info2.exportAliases[name2] : name2;
-      const members2 = enums.get(local) ?? classes.get(local)?.statics;
+      const members2 = enums.get(local) ?? classes.get(local)?.statics ?? objects.get(local);
       if (members2) info2.enums.set(name2, members2);
       info2.namedExports.set(name2, (classes.has(local) ? classes.get(local)?.fields : shapes.get(local)) ?? null);
       const signature = asked.get(local);

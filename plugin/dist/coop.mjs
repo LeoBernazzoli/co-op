@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+9a7d49c4d0" : "dev";
+var BUILD = true ? "2.0.9+76e3040d75" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3893,6 +3893,8 @@ var ONLY_IF_NOT = `
 Only if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.`;
 var MID_CHANGE = `they are still mid-change: run it once more after your own last edit. Do not sleep or wait for them: if only their files still fail then, finish, and name those failures in your final answer.`;
 var MERGE_RULE = "Two changes to a file merge only when they are identical or at least one unchanged line apart.";
+var TRIAL_RULE = `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. `;
+var LEAVE_LINES = "leave those lines as you took them";
 function gateEdit(session, path, hits, now, targets = null, {
   forecasts,
   editKey,
@@ -4047,7 +4049,7 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   (merges ? "" : left || `${apart}${see.length ? ` Their version: ${see.join(" ; ")}` : ""}`) : void 0;
   return { note, overlapWith };
 }
-var MAX_NEAR_LINES = 3;
+var MAX_NEAR_PLACES = 3;
 function noteClashes(session, clashes) {
   const lines = [];
   for (const { path, source, peer, names, adoptable } of clashes) {
@@ -4238,7 +4240,7 @@ function noteNear(session, path, hits, now) {
     if (session.seen.has(seen)) continue;
     const key2 = `${hit.mine}|${hit.relation}|${hit.light.path}|${hit.peer.clientId}`;
     const group = groups.get(key2);
-    if (!group && groups.size >= MAX_NEAR_LINES) {
+    if (!group && groups.size >= MAX_NEAR_PLACES) {
       cut = true;
       continue;
     }
@@ -4246,15 +4248,23 @@ function noteNear(session, path, hits, now) {
     if (group) group.push(hit);
     else groups.set(key2, [hit]);
   }
-  const lines = [...groups.values()].map((group) => {
+  const lines = /* @__PURE__ */ new Map();
+  for (const group of groups.values()) {
     const { mine, relation, peer, light } = group[0];
     const names = group.map((hit) => hit.theirs).filter(Boolean);
-    const their = names.length ? `${nameList(names)} in ${safeName(light.path)}` : safeName(light.path);
-    const by = who(peer, light, now);
-    return relation === "uses" ? `coop: \`${mine}\`, which you are editing, uses ${their}, which ${by} is changing. Your copy has ${names.length > 1 ? "them as they were" : "it as it was"} before their change.` : `coop: \`${mine}\`, which you are editing, is used by ${their}, which ${by} is changing. Their copy will not have your change: keep how \`${mine}\` is used compatible, or tell your user.`;
+    const there = names.length ? `${nameList(names)} in ${safeName(light.path)}` : safeName(light.path);
+    const since = light.touchedAt > 0 ? now - changedAt(light) : 0;
+    const by = `${fromName(peer)}${since < ACTIVE_WINDOW_MS ? "" : `, edited ${ago(since)} ago`}${peer.online ? "" : ", offline now"}`;
+    const line = lines.get(`${mine}|${relation}`) ?? { mine, uses: relation === "uses", places: /* @__PURE__ */ new Map() };
+    lines.set(`${mine}|${relation}`, line);
+    line.places.set(there, [...line.places.get(there) ?? [], by]);
+  }
+  if (!lines.size) return void 0;
+  const said = [...lines.values()].map(({ mine, uses, places: places2 }) => {
+    const where = [...places2].map(([there, by]) => `${there} (${by.join("; ")})`).join(", ");
+    return uses ? `coop: \`${mine}\` uses ${where}, which they are changing: your copy is from before that.` : `coop: \`${mine}\` is used by ${where}, which they are changing without your version: keep how \`${mine}\` is used compatible, or tell your user.`;
   });
-  if (cut) lines.push(`coop: more related changes exist; see them with: coop graph ${shellPath(path)}`);
-  return lines.length ? lines.join("\n") : void 0;
+  return said.join("\n") + (cut ? ` More: coop graph ${shellPath(path)}` : "");
 }
 function noteRead(session, path, hits, now, builtOn = /* @__PURE__ */ new Set()) {
   const fresh = hits.filter((hit) => !session.seen.has(key("read", path, hit)) && !session.seen.has(key("note", path, hit)));
@@ -4491,9 +4501,9 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   });
   const more2 = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : "";
   if (between !== void 0) {
-    return `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work${main2 ? `. It is ${user}'s to solve, when they merge main. ` : ", and say in your final answer that the two conflict there. "}Both sides of each conflict: coop merge-check ${shellPath(path)}`;
+    return `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. That is between those two versions, not your change: ${LEAVE_LINES}, since copying ${user}'s would undo that work${main2 ? `. It is ${user}'s to solve, when they merge main. ` : ", and say in your final answer that the two conflict there. "}Both sides of each conflict: coop merge-check ${shellPath(path)}`;
   }
-  return `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. ${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. Both sides of each conflict: coop merge-check ${shellPath(path)}` + // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
+  return `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. ` + TRIAL_RULE + `Both sides of each conflict: coop merge-check ${shellPath(path)}` + // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
   (adopt2 === "first" || adopt2 === "theirs" ? `
 If no placement can merge (they rewrote or re-indented the lines yours goes into), ` + (adopt2 === "first" ? "build on their version" : `one of you builds on the other's version. You are both at work now, and that is for ${user} to do: leave your change as it is and go on. Only if it still conflicts when the rest of your task is done, do it yourself`) + `: undo your change to those lines, run \`${adoptAll(user)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.` : "");
 }
@@ -6882,19 +6892,21 @@ ${state2}`;
   const noteBuilder = (peer) => {
     const mine = buildsOn(peer).find((on) => on.clientId === clientId);
     if (!mine || !own.branch) return;
+    const had = new Set(stack.builders(own.branch).flatMap((item) => item.to === peer.clientId && item.branch === peer.branch ? item.path : []));
     let news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
     const told = `builder|${peer.clientId}`;
     if (!noticeIds.has(told)) news = stack.builders(own.branch).filter((item) => item.to === peer.clientId && mine.files.some((file) => file.path === item.path)).map((item) => item.path);
+    const user = fromName(peer);
+    const order = stack.adopted(own.branch).length ? `merged before ${user}'s, and after the one it is built on` : `merged before ${user}'s`;
+    if (notices.some((n) => n.again?.topic === told && n.again.state === order && isCurrent(n))) news = news.filter((path) => !had.has(path));
     if (news.length === 0) return;
     noticeIds.add(told);
-    const user = fromName(peer);
     const shown = news.slice(0, 4).map(safeName).join(", ") + (news.length > 4 ? ` and ${news.length - 4} more` : "");
-    const order = stack.adopted(own.branch).length ? `merged before ${user}'s, and after the one it is built on` : `merged before ${user}'s`;
     addNotice(
       `builder|${peer.clientId}|${news.join(",")}`,
       `coop: ${user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is ${order} (then they run coop restack); say so in your final answer. That is about ${user} only: a stop about another teammate's work still counts, and you can still build on another teammate.`,
       false,
-      { again: { topic: `builder|${peer.clientId}`, state: order, text: `coop: ${user} now builds on your unmerged version of ${shown} too.` } }
+      { again: { topic: told, state: order, text: `coop: ${user} now builds on your unmerged version of ${shown} too.` } }
     );
   };
   const acceptPlan = (raw) => {
@@ -7276,6 +7288,17 @@ ${state2}`;
     for (const { path, peer, adoptable } of followable(ways, (way) => way.path, /* @__PURE__ */ new Map())) {
       if (adoptable && ways.some((way) => way.path === path && way.peer !== peer)) lines.push(`coop: ${safeName(path)} can be built on one teammate only: of the \`coop adopt\` commands for it, run at most the one for ${fromName(peer)}.`);
     }
+    let ruled = !ending && s.seen.has("trial-rule");
+    for (const [i, line] of lines.entries()) {
+      if (line.includes(LEAVE_LINES)) {
+        ruled = false;
+        s.seen.delete("trial-rule");
+      }
+      if (!line.includes(TRIAL_RULE)) continue;
+      if (ruled) lines[i] = line.replace(TRIAL_RULE, "");
+      ruled = true;
+      s.seen.add("trial-rule");
+    }
     lines.unshift(...new Set(fresh.flatMap(({ first }) => first ?? [])));
     for (const id of new Set([...counted].map((n) => n.id.split("|")[1] ?? ""))) {
       const theirs = [...counted].filter((n) => n.id.split("|")[1] === id);
@@ -7470,12 +7493,16 @@ ${state2}`;
     switch (input.hook_event_name) {
       case "SessionStart":
         if (input.source === "resume") s.began = 0;
+        s.seen.delete("trial-rule");
         return null;
       case "UserPromptSubmit": {
         if (typeof input.prompt === "string" && !isSystemPrompt(input.prompt)) {
           s.prompt = withoutSecret(input.prompt).replace(/\s+/g, " ").trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
-          if (!input.prompt.trimStart().startsWith("coop:")) s.holds = 0;
+          if (!input.prompt.trimStart().startsWith("coop:")) {
+            s.holds = 0;
+            for (const [of, state2] of s.heard ?? []) if (of.startsWith("taken|") && state2.endsWith("|false")) s.heard?.delete(of);
+          }
           remember();
           publish();
         }
@@ -9123,10 +9150,10 @@ ${toLf(theirs.text)}
     const user = fromName(peer);
     const light = peer.lights.find((l) => l.kind === "edit" && l.path === path);
     const prefix = `taken|${peerId}|${path}|`;
-    const say = (id, text2, moved) => {
+    const say = (id, text2, moved, state2) => {
       if (noticeIds.has(prefix + id)) return;
       notices = notices.filter((n) => !n.id.startsWith(prefix));
-      addNotice(prefix + id, text2, false, moved && { moved });
+      addNotice(prefix + id, text2, false, { ...moved && { moved }, tried: { of: prefix, state: state2 ?? id } });
     };
     const theirs = light && await theirVersion(peer, light);
     const left = theirs?.apart?.includes(item.hash) || hasLanded(peer, item);
@@ -9160,7 +9187,8 @@ ${toLf(theirs.text)}
     say(
       hash,
       `coop: ${user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(user)}`,
-      trial ? { peerId, path, merges: conflictCount(trial) === 0 } : void 0
+      trial ? { peerId, path, merges: conflictCount(trial) === 0 } : void 0,
+      `${own.branch}|${item.hash}|${trial && conflictCount(trial) === 0}`
     );
   };
   const movedFrom = (peer, commits) => {

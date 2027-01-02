@@ -58,6 +58,46 @@ export function enumMembers(root: Node): Map<string, Set<string> | null> {
 /** Without its quotes. A file that cannot be read with a variable called `using` is read with `usin_` for it, and for some members of that name too. */
 const memberName = (name: Node): string => name.text.replace(/^(["'])(.*)\1$/, '$2').replace(/^usin_$/, 'using');
 
+/** What gives an object keys from outside: `ROUTES.cart = 1`, `ROUTES['cart'] = 1`, `Object.assign(ROUTES, more)`. */
+function givenLater(root: Node): Set<string> {
+  const names = new Set<string>();
+  /** The object without what TypeScript writes around it: `(ROUTES as any)`. */
+  const bare = (node: Node | null): Node | null => {
+    if (node?.type === 'type_assertion') return bare(node.lastNamedChild);
+    return node && /^(parenthesized|as|satisfies|non_null)_expression$/.test(node.type) ? bare(node.firstNamedChild) : node;
+  };
+  for (const node of root.descendantsOfType(['assignment_expression', 'augmented_assignment_expression', 'call_expression'])) {
+    const target = node?.type === 'call_expression' ? null : bare(node?.childForFieldName('left') ?? null);
+    if (target && /^(member|subscript)_expression$/.test(target.type)) names.add(bare(target.childForFieldName('object'))?.text ?? '');
+    else if (/^(Object\s*\.\s*(assign|definePropert(y|ies)|setPrototypeOf)|Reflect\s*\.\s*(set|defineProperty|setPrototypeOf))$/.test(node?.childForFieldName('function')?.text ?? '')) names.add(bare(node!.childForFieldName('arguments')?.firstNamedChild ?? null)?.text ?? '');
+  }
+  return names;
+}
+
+/** The keys of each constant at the top of the file that is an object written there: `const ROUTES = { cart: 1 } as const`. Not of one that may have others: with a spread, a computed key or a type of its own, or that the file adds to. */
+export function objectKeys(root: Node): Map<string, Set<string>> {
+  const found = new Map<string, Set<string>>();
+  for (const statement of root.namedChildren) {
+    const node = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement;
+    if (node?.type !== 'lexical_declaration' || node.childForFieldName('kind')?.text !== 'const') continue;
+    for (const constant of node.namedChildren) {
+      const name = constant?.childForFieldName('name');
+      if (name?.type !== 'identifier' || constant!.childForFieldName('type')) continue;
+      let value = constant!.childForFieldName('value');
+      // `as const` has no type behind it, `as Routes` has one.
+      while (value?.type === 'satisfies_expression' || value?.type === 'parenthesized_expression' || (value?.type === 'as_expression' && value.lastChild?.type === 'const')) value = value.namedChildren.find((child) => child?.type !== 'comment') ?? null;
+      if (value?.type !== 'object') continue;
+      const parts = value.namedChildren.filter((part) => part?.type !== 'comment');
+      const keys = parts.map((part) => (part?.type === 'shorthand_property_identifier' ? part : (part?.childForFieldName('key') ?? part?.childForFieldName('name'))));
+      if (!keys.every((key) => /^(shorthand_property_identifier|property_identifier|string|number)$/.test(key?.type ?? ''))) continue;
+      const names = keys.map((key) => memberName(key!));
+      if (!names.includes('__proto__')) found.set(name.text, new Set(names.map((key) => (key in Object.prototype ? `${key}()` : key))));
+    }
+  }
+  if (found.size) for (const name of givenLater(root)) found.delete(name);
+  return found;
+}
+
 /** What a class has: on its values, and on itself. One that only the class can use, or that every object has, is there as `name()`: nobody is told of it, nor that it is gone. */
 type Members = { fields: Set<string>; statics: Set<string> };
 

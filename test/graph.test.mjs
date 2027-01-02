@@ -260,8 +260,8 @@ test('a related change is one line, once per changed declaration', () => {
   ];
   const s = newSessionState();
   const note = noteNear(s, 'src/shared.ts', near, NOW);
-  assert.match(note, /`Toolbar`, which you are editing, uses `Button` in src\/Button\.tsx, which alice \(branch feat\/export, edited 1 min ago\) is changing/);
-  assert.match(note, /`Toolbar`, which you are editing, is used by `App` in src\/App\.tsx/);
+  assert.match(note, /^coop: `Toolbar` uses `Button` in src\/Button\.tsx \(alice\), which they are changing: your copy is from before that\.$/m);
+  assert.match(note, /^coop: `Toolbar` is used by `App` in src\/App\.tsx \(alice\), which they are changing without your version: keep how `Toolbar` is used compatible, or tell your user\.$/m);
   assert.equal(note.split('\n').length, 2);
   assert.equal(noteNear(s, 'src/shared.ts', near, NOW), undefined);
   assert.equal(noteNear(newSessionState(), 'src/shared.ts', [], NOW), undefined);
@@ -274,15 +274,24 @@ test('many callers a teammate is changing are one line, once; of more than three
   const callers = Array.from({ length: 15 }, (_, i) => near('tests/loans.ts', `test${i}`));
   const note = noteNear(s, 'src/shared.ts', callers, NOW);
   assert.equal(note.split('\n').length, 1);
-  assert.match(note, /is used by `test0`, `test1`, .*`test7` and 7 more in tests\/loans\.ts, which alice .* is changing\. Their copy will not have your change: keep how `makeLoan` is used compatible/);
+  assert.match(note, /is used by `test0`, `test1`, .*`test7` and 7 more in tests\/loans\.ts \(alice\), which they are changing without your version: keep how `makeLoan` is used compatible/);
   assert.equal(noteNear(s, 'src/shared.ts', callers, NOW), undefined, 'and nothing at the next edits');
-  assert.match(noteNear(s, 'src/shared.ts', [near('src/a.ts', 'one', 'uses'), near('src/a.ts', 'two', 'uses')], NOW), /uses `one`, `two` in src\/a\.ts, .* Your copy has them as they were before their change\.$/);
+  assert.match(noteNear(s, 'src/shared.ts', [near('src/a.ts', 'one', 'uses'), near('src/a.ts', 'two', 'uses')], NOW), /uses `one`, `two` in src\/a\.ts \(alice\), which they are changing: your copy is from before that\.$/);
 
   const files = ['b', 'c', 'd', 'e', 'f'].map((name) => near(`src/${name}.ts`, 'run'));
-  const first = noteNear(s, 'src/shared.ts', files, NOW).split('\n');
-  assert.equal(first.length, 4);
-  assert.equal(first[3], 'coop: more related changes exist; see them with: coop graph src/shared.ts');
-  assert.match(noteNear(s, 'src/shared.ts', files, NOW), /src\/e\.ts.*\n.*src\/f\.ts/, 'what was left out comes at the next edit');
+  assert.match(noteNear(s, 'src/shared.ts', files, NOW), /^coop: `makeLoan` is used by `run` in src\/b\.ts \(alice\), `run` in src\/c\.ts \(alice\), `run` in src\/d\.ts \(alice\), which they .* More: coop graph src\/shared\.ts$/, 'one line');
+  assert.match(noteNear(s, 'src/shared.ts', files, NOW), /^coop: `makeLoan` is used by `run` in src\/e\.ts \(alice\), `run` in src\/f\.ts \(alice\), which they .* or tell your user\.$/, 'what was left out comes at the next edit');
+});
+
+test('teammates who change what one edit uses, or what uses it, are one line for each direction, with who is away or changed it long ago', () => {
+  const at = (who, path, theirs, relation, minutes = 1) => ({ peer: who, light: { ...who.lights[0], path, touchedAt: NOW - minutes * 60_000 }, mine: 'total', theirs, relation });
+  const person = (name, overrides) => peer(['x'], { clientId: `client-${name}`, user: name, ...overrides });
+  const [alice, bob, carol] = [person('alice'), person('bob', { as: 'bob:feat/pay' }), person('carol', { online: false })];
+  assert.equal(
+    noteNear(newSessionState(), 'src/cart.ts', [at(alice, 'src/types.ts', 'Order', 'uses'), at(bob, 'src/types.ts', 'Order', 'uses'), at(carol, 'src/pay.ts', 'charge', 'usedBy', 180)], NOW),
+    'coop: `total` uses `Order` in src/types.ts (alice; bob:feat/pay), which they are changing: your copy is from before that.\n' +
+      'coop: `total` is used by `charge` in src/pay.ts (carol, edited 3 h ago, offline now), which they are changing without your version: keep how `total` is used compatible, or tell your user.',
+  );
 });
 
 test('symbols survive the wire, clamped like every other text from a peer', () => {
@@ -2658,7 +2667,7 @@ test('TypeScript: a member of an enum that a teammate renamed is told, and never
   assert.deepEqual(await use(was, his, 'log(api.Status.Active);', "import * as api from './status';"), []);
   assert.deepEqual(await use(was, was.replace('Paused', 'Held'), 'log(Status[Status.Active]);'), []);
   for (const other of [
-    "export const Status = { Enabled: 'enabled' } as const;\n",
+    "export const Status: Other = { Enabled: 'enabled' };\n",
     "export type Status = 'enabled' | 'paused';\n",
     "export { Status } from './other';\n",
     was.replace('Active', "'Active'"),
@@ -2669,6 +2678,7 @@ test('TypeScript: a member of an enum that a teammate renamed is told, and never
     `${his}export declare namespace Status { const Active: 1; }\n`,
     his.replace('enum', 'declare enum'),
   ]) assert.deepEqual(await use(was, other, code), [], other);
+  assert.deepEqual(await use(was, "export const Status = { Enabled: 'enabled' } as const;\n", code), ['Status.Active'], 'an object that is all there (#1079)');
   assert.deepEqual(await use(was.replace('enum', 'declare enum'), his.replace('enum', 'declare enum'), code), []);
   for (const hidden of [
     'function f(Status: any) { return Status.Active; }',
@@ -4320,6 +4330,44 @@ test('Java: a member used on a constant of an enum is told', async (t) => {
   assert.deepEqual(await use('return Status.PAID.name();', 'shop/Status.java', 'label', 'text'), []);
   const asClass = 'package shop;\npublic class Status { public static final Status OPEN = new Status(), PAID = new Status(); public String label() { return ""; } }\n';
   assert.deepEqual(await use('return Status.PAID.label();', 'shop/Status.java', status, asClass), [], 'a class by now');
+});
+
+test('TypeScript: a renamed key of a constant object is told, as a member of an enum is', async (t) => {
+  const use = (was, now = was.replaceAll('cart', 'basket'), code = 'export const link = ROUTES.cart;') => told(t, { 'src/routes.ts': was }, { 'src/routes.ts': now }, 'src/menu.ts', `import { ROUTES } from './routes';\n${code}\n`);
+  // As today.
+  assert.deepEqual(await use("export enum ROUTES { home = '/', cart = '/cart' }"), ['ROUTES.cart']);
+
+  const plain = "export const ROUTES = { home: '/', cart: '/c' };";
+  for (const was of [
+    "export const ROUTES = { home: '/', cart: '/c' } as const;",
+    plain,
+    "export const ROUTES = { cart: '/c' } satisfies Record<string, string>;",
+    "export const ROUTES = { cart: '/c' } as const satisfies Record<string, string>;",
+    "const ROUTES = { cart: '/c' };\nexport { ROUTES };",
+    "export const ROUTES = {\n  // Where one pays.\n  'cart': '/c',\n};",
+    'export const ROUTES = { cart() { return 1; }, home: () => 2 };',
+    'const cart = 1;\nexport const ROUTES = { cart };',
+  ]) assert.deepEqual(await use(was), ['ROUTES.cart'], was);
+  assert.deepEqual(await use(plain, undefined, 'if (ROUTES.cart.length) ROUTES.home.trim();'), ['ROUTES.cart']);
+
+  // The object may have more than the text says.
+  for (const was of [
+    "export const ROUTES = { ...more, cart: '/c' };",
+    "export const ROUTES = { [key]: 1, cart: '/c' };",
+    "export const ROUTES: Record<string, string> = { cart: '/c' };",
+    "export const ROUTES = { cart: '/c' } as Routes;",
+    "export const ROUTES = make({ cart: '/c' });",
+    "export let ROUTES = { cart: '/c' };",
+  ]) assert.deepEqual(await use(was), [], was);
+  for (const now of ["{ home: '/', ...more };", 'make();', "{ home: '/' };\nROUTES.cart = '/c';", "{ home: '/' };\nROUTES['cart'] = '/c';", "{ home: '/' };\nObject.assign(ROUTES, more);"]) assert.deepEqual(await use(plain, `export const ROUTES = ${now}`), [], now);
+  for (const later of ["(ROUTES as any).cart = '/c';", "(<any>ROUTES)['cart'] ??= '/c';", "Object.defineProperty(ROUTES, 'cart', { value: 1 });"]) assert.deepEqual(await use(plain, `export const ROUTES = { home: '/' };\n${later}`), [], later);
+  for (const other of ["ROUTES.home.at = '/c';", 'const at = Object.values(ROUTES);', "const more = Object.assign({ cart: 1 }, ROUTES);", "MORE.cart = '/c';"]) assert.deepEqual(await use(plain, `export const ROUTES = { home: {} };\n${other}`), ['ROUTES.cart'], other);
+  assert.deepEqual(await use(plain, "export const ROUTES = { home: '/', __proto__: more };"), [], '__proto__');
+  // An object, then an enum.
+  assert.deepEqual(await use(plain, "export enum ROUTES { home = '/' }"), ['ROUTES.cart']);
+  // Another ROUTES, another key, and what every object has.
+  for (const code of ['export const link = (ROUTES: any) => ROUTES.cart;', 'export function link() { const ROUTES = load(); return ROUTES.cart; }', 'export const link = ROUTES.home;']) assert.deepEqual(await use(plain, undefined, code), [], code);
+  assert.deepEqual(await use('export const ROUTES = { toString: () => 1 };', 'export const ROUTES = { text: () => 1 };', 'ROUTES.toString();'), [], 'toString');
 });
 
 test('Java: a method that a class has from its base class is told when it is called', async (t) => {

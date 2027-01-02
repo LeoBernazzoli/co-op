@@ -123,6 +123,7 @@ import {
   holdImports,
   isBinary,
   isLockFile,
+  LEAVE_LINES,
   leftBranch,
   manifestsOf,
   mergeOrder,
@@ -146,6 +147,7 @@ import {
   sameName,
   shellName,
   shellPath,
+  TRIAL_RULE,
   trialCount,
   UNLESS_CARRIED,
   waySplit,
@@ -628,7 +630,10 @@ interface Notice {
   again?: { topic: string; state: string; text: string };
   /** Of a conflict on lines that both wrote, for the one of the two that goes on: said in place of `text` while that teammate is at work too. */
   goOn?: string;
-  /** Of a trial: the branch here, the teammate and the file, and a digest of what does not merge, '' when that ended. Back on that branch, a session is not told the same again (#343). */
+  /**
+   * Of a trial: the branch here, the teammate and the file, and a digest of what does not merge, '' when that ended. Back on that branch, a session is not told the same again (#343).
+   * Of a file taken from them that moved: the version that was taken, and whether theirs still merges (#1052).
+   */
   tried?: { of: string; state: string };
   /** Of a conflict that is only between main and their version: told, and for as long as it holds, but no turn waits for it (#385). */
   main?: boolean;
@@ -1762,15 +1767,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const noteBuilder = (peer: Presence): void => {
     const mine = buildsOn(peer).find((on) => on.clientId === clientId);
     if (!mine || !own.branch) return;
+    const had = new Set(stack.builders(own.branch).flatMap((item) => (item.to === peer.clientId && item.branch === peer.branch ? item.path : [])));
     let news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
     // Confirmed in an earlier run of the daemon does not mean that an agent heard it: the first time in this run, all of it is said.
     const told = `builder|${peer.clientId}`;
     if (!noticeIds.has(told)) news = stack.builders(own.branch).filter((item) => item.to === peer.clientId && mine.files.some((file) => file.path === item.path)).map((item) => item.path);
+    const user = fromName(peer);
+    const order = stack.adopted(own.branch).length ? `merged before ${user}'s, and after the one it is built on` : `merged before ${user}'s`;
+    // That they took a newer version of a file is no news while what was said of it still stands.
+    if (notices.some((n) => n.again?.topic === told && n.again.state === order && isCurrent(n))) news = news.filter((path) => !had.has(path));
     if (news.length === 0) return;
     noticeIds.add(told);
-    const user = fromName(peer);
     const shown = news.slice(0, 4).map(safeName).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
-    const order = stack.adopted(own.branch).length ? `merged before ${user}'s, and after the one it is built on` : `merged before ${user}'s`;
     addNotice(
       `builder|${peer.clientId}|${news.join(',')}`,
       `coop: ${user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
@@ -1778,7 +1786,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         `Your branch is ${order} (then they run coop restack); say so in your final answer. ` +
         `That is about ${user} only: a stop about another teammate's work still counts, and you can still build on another teammate.`,
       false,
-      { again: { topic: `builder|${peer.clientId}`, state: order, text: `coop: ${user} now builds on your unmerged version of ${shown} too.` } },
+      { again: { topic: told, state: order, text: `coop: ${user} now builds on your unmerged version of ${shown} too.` } },
     );
   };
 
@@ -2259,6 +2267,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const { path, peer, adoptable } of followable(ways, (way) => way.path, new Map())) {
       if (adoptable && ways.some((way) => way.path === path && way.peer !== peer)) lines.push(`coop: ${safeName(path)} can be built on one teammate only: of the \`coop adopt\` commands for it, run at most the one for ${fromName(peer)}.`);
     }
+    // The end of a turn is where it acts on that: there it is said again.
+    let ruled = !ending && s.seen.has('trial-rule');
+    for (const [i, line] of lines.entries()) {
+      if (line.includes(LEAVE_LINES)) {
+        ruled = false;
+        s.seen.delete('trial-rule');
+      }
+      if (!line.includes(TRIAL_RULE)) continue;
+      if (ruled) lines[i] = line.replace(TRIAL_RULE, '');
+      ruled = true;
+      s.seen.add('trial-rule');
+    }
     lines.unshift(...new Set(fresh.flatMap(({ first }) => first ?? [])));
     for (const id of new Set([...counted].map((n) => n.id.split('|')[1] ?? ''))) {
       const theirs = [...counted].filter((n) => n.id.split('|')[1] === id);
@@ -2530,13 +2550,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     switch (input.hook_event_name) {
       case 'SessionStart':
         if (input.source === 'resume') s.began = 0;
+        // A compaction may have taken it out of the agent's context.
+        s.seen.delete('trial-rule');
         return null;
       case 'UserPromptSubmit': {
         if (typeof input.prompt === 'string' && !isSystemPrompt(input.prompt)) {
           s.prompt = withoutSecret(input.prompt).replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           // The limit is there for a turn to end. In some agents a hold comes back as a prompt: that one is still the same turn.
-          if (!input.prompt.trimStart().startsWith('coop:')) s.holds = 0;
+          if (!input.prompt.trimStart().startsWith('coop:')) {
+            s.holds = 0;
+            // No turn ends on a newer version that does not merge without a word of it.
+            for (const [of, state] of s.heard ?? []) if (of.startsWith('taken|') && state.endsWith('|false')) s.heard?.delete(of);
+          }
           remember();
           publish();
         }
@@ -4667,7 +4693,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     );
   };
 
-  /** A file this branch is built on: is their version still the one that was taken? Said once per version of theirs. */
+  /** A file this branch is built on: is their version still the one that was taken? Said once for the version that was taken, and again when theirs merges no longer, or once more. */
   const checkAdopted = async (peerId: string, path: string): Promise<void> => {
     const peer = peers.get(peerId);
     const taken = () => stack.adopted(own.branch).find((entry) => entry.path === path && entry.from === peerId);
@@ -4676,10 +4702,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const user = fromName(peer);
     const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
     const prefix = `taken|${peerId}|${path}|`;
-    const say = (id: string, text: string, moved?: Notice['moved']) => {
+    const say = (id: string, text: string, moved?: Notice['moved'], state?: string) => {
       if (noticeIds.has(prefix + id)) return;
       notices = notices.filter((n) => !n.id.startsWith(prefix));
-      addNotice(prefix + id, text, false, moved && { moved });
+      addNotice(prefix + id, text, false, { ...(moved && { moved }), tried: { of: prefix, state: state ?? id } });
     };
     const theirs = light && (await theirVersion(peer, light));
     const left = theirs?.apart?.includes(item.hash) || hasLanded(peer, item);
@@ -4719,6 +4745,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       hash,
       `coop: ${user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(user)}`,
       trial ? { peerId, path, merges: conflictCount(trial) === 0 } : undefined,
+      `${own.branch}|${item.hash}|${trial && conflictCount(trial) === 0}`,
     );
   };
 
