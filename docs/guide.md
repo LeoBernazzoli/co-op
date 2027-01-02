@@ -1125,7 +1125,8 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **Rust**
 
 - A macro, and what is written inside a macro's call.
-- A file that declares things by a macro. A wildcard import (`use other::*`) can still supply a name to its own module and its children; a public wildcard can also pass it to other modules. The comparison follows wildcards into repository modules when the file is known, but stays silent for unresolved paths, enum variants, cyclic re-exports and other crates it cannot read.
+- A file that declares things by a macro.
+- A name that is gone from a teammate's file that has a `pub use other::*` itself, or a `use other::*` when your file is a module inside his, and co-op cannot read all that it brings: another crate, the variants of an enum, a path it does not find, two files that pass on each other's names. It may come from there.
 - A member that another `impl`, a `Deref` or a trait may give (every function of `Iterator`, or of any trait from another crate).
 - A function of a type with a derive or an attribute that co-op does not know; and any member of a type whose attribute is not a derive (`#[bitflags]`), which a macro may write anew. The variants of an enum that has derives only are told: a derive writes functions of the type, and no variant.
 - The members of a type that has become an alias (`type Level = Stock<u32>`).
