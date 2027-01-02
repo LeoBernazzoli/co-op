@@ -362,7 +362,7 @@ test('of a class, only the member that uses what is edited is said to; one not h
   await alice.put({ 'src/shop.ts': shop.replace("'a'", "'b'") });
   assert.equal(await edits('names'), '');
   await alice.put({ 'src/shop.ts': shop.replace('vat(1)', 'vat(3)') });
-  assert.match(await edits('quote'), /`vat`, which you are editing, is used by `Shop\.quote` in src\/shop\.ts/);
+  assert.match(await edits('quote'), /`vat` is used by `Shop\.quote` in src\/shop\.ts/);
   await alice.put({ 'src/shop.ts': shop.replace('  names()', '  total() {\n    return vat(4)\n  }\n  names()') });
   assert.match(await edits('total'), /is used by `Shop\.total` in src\/shop\.ts/);
 });

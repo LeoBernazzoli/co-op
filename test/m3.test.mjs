@@ -110,7 +110,7 @@ test('a change is published by declaration, not only by file', async () => {
 test('editing code that uses a declaration someone is changing earns one line, once', async () => {
   const first = await bob.hook('PreToolUse', about('bob-1', TOOLBAR, '<Button label="New"'));
   assert.equal(deny(first), false);
-  assert.match(context(first), /`Toolbar`, which you are editing, uses `Button` in src\/Button\.tsx, which alice \(branch feat\/alice, edited \S+( min)? ago\) is changing/);
+  assert.match(context(first), /`Toolbar` uses `Button` in src\/Button\.tsx \(alice\), which they are changing/);
   assert.equal((await bob.hook('PreToolUse', about('bob-1', TOOLBAR, '<Button label="New"'))).stdout, '');
 });
 
@@ -126,7 +126,7 @@ test('the other direction: the declaration being edited is used by code someone 
   await lightOf(alice, 'bob', TOOLBAR, (l) => l.symbols?.includes('Toolbar'));
   const result = await alice.hook('PreToolUse', about('alice-1', BUTTON, 'return <button'));
   assert.equal(deny(result), false);
-  assert.match(context(result), /`Button`, which you are editing, is used by `Toolbar` in src\/Toolbar\.tsx, which bob \(branch feat\/bob/);
+  assert.match(context(result), /`Button` is used by `Toolbar` in src\/Toolbar\.tsx \(bob\), which they are changing/);
   assert.match(context(result), /keep how `Button` is used compatible/);
 });
 

@@ -65,7 +65,7 @@ Each message takes little of its context, the text its model reads: one line, or
 | Its plan names files others are changing or plan to change | one message as soon as the plan is written, with who and what |
 | It reads a file with someone's unmerged work | one line: "What you are reading may not include their work" |
 | It edits a declaration that someone online edited in the last 15 minutes | the edit is stopped once |
-| It edits code that uses, or is used by, declarations someone is changing | one line for all of those in one file, once |
+| It edits code that uses, or is used by, declarations someone is changing | one line for those it uses and one for those that use it, once, with who is changing them |
 | It edits another declaration of a file someone is changing, or a file with older unmerged work or that of someone offline, or one that someone plans to change | one line, once; after a read that named them, only what a trial merge says of the edit |
 | Its file stops merging with the version of a teammate who shares code, by its change or theirs | one line: how many conflicts and in which declarations; one more when it merges again |
 | Its edit leaves a file that git would not merge with [a branch that a teammate pushed](#when-a-pushed-branch-waits-for-its-review) and that is not on `main` yet | one line, once per session for each file: which branch, which lines, the command that shows its change, and the names of up to three more such branches |
