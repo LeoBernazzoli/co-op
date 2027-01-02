@@ -966,7 +966,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 - Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`. Also a name used through its module: `api.load`, `api.Options` or `<api.Row />` after `import * as api from './api'`, `views.index` after `from . import views`.
 - In CommonJS the names in `const { load } = require('./api')`, and those read on the module: `require('./api').load`, or `api.load` after `const api = require('./api')`. co-op looks for them in `module.exports = { load }` and `exports.load = ...`. The export can also be a function with names added to it (`module.exports = read`, `module.exports.stream = ...`), if its file only calls that function otherwise.
-- The same names when they come through an index with `export * from './format'` or `from .format import *`. co-op then asks whether another file behind that index gives the name in the merge, his new ones included. It says nothing when it cannot read one of them: a package that is not in the repository, a file that uses `module.exports`.
+- The same names when they come through an index with `export * from './format'` or `from .format import *`, and in TypeScript and JavaScript those that such an index gives itself. co-op then asks whether another file behind that index gives the name in the merge, his new ones included. It says nothing when it cannot read one of them: a package that is not in the repository, a file that uses `module.exports`.
 - In TypeScript and JavaScript also `ui.Button`, where an index has `export * as ui from './ui'` and the file takes `ui` from that index.
 - A file they import that he deleted or moved, when nothing else is at that path after the merge.
 - An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
@@ -989,7 +989,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **Python**
 
-- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `alias_generator`, or an `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` in a `for`, or a value made by it (`loan = Loan(...)`). Or they are given to it by name (`Loan(due=...)`).
+- Fields of an imported dataclass, of an imported class with annotated attributes, or of a pydantic model whose only base is `BaseModel` imported from `pydantic` (without aliases, `alias_generator`, or an `extra` other than `"forbid"`, `"ignore"`, `Extra.forbid`, or `Extra.ignore` in its configuration). They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` or a `tuple[Loan, ...]` in a `for`, or a value made by it (`loan = Loan(...)`). A type inside `Annotated[Loan, ...]`, `Optional[Loan]` or quotes (`list["Loan"]`) is read as that type. Or they are given to it by name (`Loan(due=...)`).
 - Methods and attributes of an imported class that has no base class and no decorator: `loan.renew()`, and `loan.due` where a method of the class sets `self.due`. They are read on the same values as the fields above, or on the class itself (`Loan.parse(text)`).
 - Members and methods of an imported enum, read on the enum itself: `Status.ACTIVE`. Its only base is `Enum`, `IntEnum`, `StrEnum`, `Flag` or `IntFlag` of the standard library, alone or with `str` or `int` beside it.
 - The parameters a function now requires or no longer has, against what each call gives by position and by name. Of a class they are those of its own `__init__`: `Loan(book, days=3)`.
@@ -1046,7 +1046,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that reaches the code through an inferred type (`const doc = load()`).
 - A name that an index passes on by name (`export { size } from './format'`), when he removed it from `format.ts` and left that line: his own branch does not build then.
 - A member of a class, except those of TypeScript and Python above.
-- A name that is gone from a teammate's file that has an `export *` or an `import *` itself, or in Python a `__getattr__` of the module: it may come from there. What is in a class, an enum or a type that the file itself declares is compared all the same.
+- A name that is gone from a teammate's Python file that has an `import *` itself, or a `__getattr__` of the module: it may come from there. What is in a class, an enum or a type that the file itself declares is compared all the same.
 
 **TypeScript and JavaScript**
 
@@ -1302,7 +1302,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 
 **TypeScript and JavaScript**
 
-- co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path, and the names in `import('./a').Row`, in `(await import('./a')).load()`, and, inside a function or block, in `const { load } = await import('./a')`.
+- co-op follows relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`) and default exports. Also `require('./a')` and `import('./a')` with a literal path, and the names in `import('./a').Row`, in `(await import('./a')).load()`, in `import('./a').then((m) => m.Row)` (also `({ Row }) =>`, `async` and `function`), and, inside a function or block, in `const { load } = await import('./a')`.
 - It follows the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path or by the name of a package of the repository (`@repo/typescript-config/nextjs.json`), not of one in `node_modules`. A path there that starts with `${configDir}` begins at the folder of that nearest config. When it has neither, those of the first config beside it or in `.nuxt/` that it `references` (`./tsconfig.app.json`, `./.nuxt/tsconfig.app.json`).
 - After those, it looks for a package of the repository by its name (`@acme/ui`, from any `package.json` below the root). The import leads to the file its `exports`, `types` or `main` name. When that file is built and not in git, it leads to the package's `src/index` or `index`.
 - An import of `@acme/ui` leads nowhere when the nearest `package.json` that asks for it does so by a version or a tag (`^2.0.0`, `latest`) and is in no workspace with it, as in an example: the published version is installed there, and its code here is not looked at. Workspaces are read from `workspaces` in a `package.json` and `packages:` in a `pnpm-workspace.yaml`. Where co-op cannot read them, or the package is `private`, the import leads to the one here.
