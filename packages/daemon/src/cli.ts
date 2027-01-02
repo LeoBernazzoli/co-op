@@ -1399,7 +1399,8 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  const said = error instanceof Error ? error.message : String(error);
+  const gone = error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT' && (error as NodeJS.ErrnoException).syscall === 'uv_cwd';
+  const said = gone ? 'the current folder no longer exists; change to a folder that exists and run the command again' : error instanceof Error ? error.message : String(error);
   console.error(`coop: ${said.replace('not connected to the relay', '$& (coop status says why)')}`);
   process.exitCode = process.argv.includes('--exit-code') ? 2 : 1;
 });
