@@ -2005,6 +2005,41 @@ test('C#: the statements of a file without a class are read as a method, apart f
   ]) assert.deepEqual(await use(text), [], text);
 });
 
+test('C#: an attribute is a use of its class, with or without the ending of the name (#979)', async (t) => {
+  const audit = 'using System;\nnamespace Shop.Audit;\n\npublic class AuditedAttribute : Attribute\n{\n    public AuditedAttribute(string area) { }\n    public string Name { get; set; }\n}\n';
+  const use = (code, [from, to] = ['AuditedAttribute', 'TrackedAttribute'], files = {}, his = {}) => {
+    const cart = `using Shop.Audit;\nnamespace Shop.Web;\n\n${code}\n`;
+    return told(t, { 'Shop.csproj': '<Project/>', 'Audit/AuditedAttribute.cs': audit, 'Web/Cart.cs': cart, ...files }, { 'Audit/AuditedAttribute.cs': audit.replaceAll(from, to), ...his }, 'Web/Cart.cs', cart);
+  };
+  // As before.
+  assert.deepEqual(await use('public class Cart { object a = new AuditedAttribute("cart"); }'), ['AuditedAttribute']);
+
+  for (const code of [
+    'public class Cart { [Audited("cart")] public void Pay() { } }',
+    'public class Cart { [AuditedAttribute("cart")] public void Pay() { } }',
+    '[Audited("cart")]\npublic class Cart { }',
+    'public class Cart { [Obsolete, Audited("cart")] public int Count { get; set; } }',
+    'public class Cart { public void Pay([Audited("cart")] int count) { } }',
+    'public enum Kind { [Audited("cart")] In }',
+    // With what it is on.
+    'public class Cart { [return: Audited("cart")] public int Pay() => 1; }',
+    '[assembly: Audited("cart")]\npublic class Cart { }',
+  ]) assert.deepEqual(await use(code), ['AuditedAttribute'], code);
+  // With its namespace it is as `new Shop.Audit.AuditedAttribute("cart")` is.
+  assert.deepEqual(await use('public class Cart { [Shop.Audit.Audited("cart")] public void Pay() { } }'), await use('public class Cart { object a = new Shop.Audit.AuditedAttribute("cart"); }'));
+  const pay = (attribute) => `public class Cart { [${attribute}] public void Pay() { } }`;
+  const more = ['string area', 'string area, int level'];
+  for (const attribute of ['Audited("cart")', 'Audited("cart", Name = "a")']) assert.deepEqual(await use(pay(attribute), more), ['AuditedAttribute.AuditedAttribute without level'], attribute);
+
+  assert.deepEqual(await use(pay('Audited("cart", level: 2)'), more), [], 'given by name');
+  assert.deepEqual(await use(pay('Audited("cart")'), ['string area', 'string area, int level = 1']), [], 'with a default');
+  assert.deepEqual(await use(pay('Audited("cart")'), ['Name', 'Title']), [], 'a property that is not set here');
+  const plain = { 'Audit/Audited.cs': 'namespace Shop.Audit;\npublic class Audited { }\n' };
+  assert.deepEqual(await use(pay('Audited("cart")'), ['', ''], plain, { 'Audit/Audited.cs': 'namespace Shop.Audit;\npublic class Entry { }\n' }), [], 'a class that only looks like it');
+  assert.deepEqual(await use(pay('Audited("cart")'), undefined, {}, { 'Audit/Moved.cs': audit }), [], 'in another file now');
+  assert.deepEqual(await use(`${pay('Audited("cart")')}\npublic class AuditedAttribute : System.Attribute { public AuditedAttribute(string area) { } }`), [], 'its own');
+});
+
 test('C#: a static class and its members are told in a class with a base class, unless that one may have a property of the name (#865)', async (t) => {
   const policies = 'namespace Shop;\n\npublic static class Policies\n{\n    public const string Admin = "a";\n    public static readonly int Max = 1;\n    public static int Now { get; set; }\n    public static bool Has(string role) => true;\n}\n';
   const files = { 'Policies.cs': policies, 'Kind.cs': 'namespace Shop;\n\npublic enum Kind { In }\n' };

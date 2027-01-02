@@ -621,6 +621,16 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
         use(`${type}.${type.slice(type.lastIndexOf('.') + 1)}`, argumentsOf(node));
         for (const item of named(node.childForFieldName('initializer'))) if (item.type === 'assignment_expression' && item.childForFieldName('left')?.type === 'identifier') use(`${type}.${item.childForFieldName('left')?.text}`);
       }
+    } else if (!java && node.type === 'attribute') {
+      // `[Audited("cart")]` makes an `AuditedAttribute`: the end of the name may be left out.
+      const name = plain(node.childForFieldName('name')?.text ?? '').replace(/<.*>$/s, '');
+      if (/^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(name)) {
+        const type = name.endsWith('Attribute') ? name : `${name}Attribute`;
+        // `Name = "a"` sets a property, and is not given to the constructor.
+        const given = named(named(node).find((child) => child.type === 'attribute_argument_list')).filter((item) => item.children[1]?.type !== '=');
+        use(type);
+        use(`${type}.${type.slice(type.lastIndexOf('.') + 1)}`, given.length);
+      }
     } else if (staticStars.length && node.type === 'identifier' && !writes(node, parent) && !elsewhere(node, parent)) {
       const qualifier = (parent.type === 'field_access' && parent.childForFieldName('object')?.id === node.id)
         || (parent.type === 'member_access_expression' && parent.childForFieldName('expression')?.id === node.id)
