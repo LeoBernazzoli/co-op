@@ -430,7 +430,7 @@ test("a session's own plan is not told to it or its subagents in another worktre
   // Another session of the main clone plans to change the same file: that the first plan was not told does not keep this one back.
   await dana.hook('UserPromptSubmit', { session: 'third', prompt: 'Another' });
   await present(dana, { session: 'third' }, ['src/a.ts']);
-  await waitFor(async () => (await mine.who()).peers.some((p) => p.what === 'Another' && p.lights.length === 1), { what: 'the plan of the other session' });
+  await waitFor(async () => (await mine.who()).peers.some((p) => p.what.startsWith('Another') && p.lights.length === 1), { what: 'the plan of the other session' });
   assert.match(context(await mine.hook('PostToolUse', { ...subagent, tool: 'Grep' })), /dana:feat\/dana plans to change src\/a\.ts, where you have unmerged changes/);
   assert.equal(context(await mine.hook('PostToolUse', { session: 'new', tool: 'Grep' })).split('plans to change').length, 2, 'both plans in one sentence');
 

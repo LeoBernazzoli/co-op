@@ -101,6 +101,20 @@ test('the session is over, its daemon is not: the other side is told to adapt, a
   assert.equal((await stop(alice, 'alice-3')).stdout, '', 'and is still said once per session');
 });
 
+test('two sessions in one checkout: bob reads the task of the one that made the change first, then the other', async () => {
+  const second = `write the README ${'and its guide '.repeat(30)}`.trim();
+  await alice.hook('UserPromptSubmit', { session: 'alice-2', prompt: 'Save every note' });
+  await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Edit', file: TOOLBAR });
+  await alice.hook('UserPromptSubmit', { session: 'alice-3', prompt: second });
+  const task = `Save every note; in another session: ${second.slice(0, 50)}`;
+  await waitFor(async () => (await peer(bob, 'alice')).what === task, { what: 'both tasks' });
+  assert.ok(denied(await bobEdits()).includes(`their task, in their words: "${task}"`));
+
+  // One that is over says nothing any more.
+  await alice.hook('SessionEnd', { session: 'alice-2' });
+  await waitFor(async () => (await peer(bob, 'alice')).what === second.slice(0, 200), { what: 'the task that is left' });
+});
+
 test('the daemon has stopped too: bob is told she is offline, and the next session is held at the end of its turn', async () => {
   await aliceDaemonStops();
   const first = await bobEdits();
