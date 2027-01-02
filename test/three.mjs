@@ -49,8 +49,10 @@ export async function setup(t, names = ['alice', 'bob', 'carol'], files = FILES,
   const write = async (dev, file, content) => {
     writeFileSync(join(dev.clone, file), content);
     await dev.hook('PostToolUse', { tool: 'Write', file, toolInput: { content } });
+    // A file that is as it was before the branch leaves the board: then the others have to see it gone.
+    const has = (lights) => lights?.some((light) => light.path === file) === true;
     for (const other of Object.values(devs)) {
-      if (other !== dev) await waitFor(async () => (await other.who()).peers.some((p) => p.user === dev.name && p.lights.some((l) => l.path === file)), { what: `${other.name} to see ${dev.name}'s ${file}` });
+      if (other !== dev) await waitFor(async () => has((await other.who()).peers.find((p) => p.user === dev.name)?.lights) === has((await dev.who()).own), { what: `${other.name} to see ${dev.name}'s ${file} as it is` });
     }
   };
   const adopt = async (dev, ...args) => {
