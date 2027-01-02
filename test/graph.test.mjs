@@ -4402,3 +4402,21 @@ test('Java: a method that a class has from its base class is told when it is cal
     ['void f() { check(1); }', undefined, 'import static shop.Tools.check;\n'],
   ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
 });
+
+test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an annotation say the type of a value', async (t) => {
+  const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
+  const use = (body) => told(t, { 'shop/__init__.py': '', 'shop/order.py': order }, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/routes.py', `import typing\nfrom typing import Annotated, Literal, Optional, Tuple\n\nfrom .order import Order\n\n\n${body}\n`);
+  const one = (type) => use(`def pay(order: ${type}):\n    return order.total`);
+  const many = (type) => use(`def pay(orders: ${type}):\n    return [order.total for order in orders]`);
+  // As today.
+  for (const type of ['Order', '"Order"', 'Order | None', '"Order | None"', 'Optional[Order]']) assert.deepEqual(await one(type), ['Order.total'], type);
+  for (const type of ['list[Order]', 'list[Order] | None']) assert.deepEqual(await many(type), ['Order.total'], type);
+
+  for (const type of ['Annotated[Order, Depends(load)]', 'typing.Annotated[Order, Depends(load), "a, b"]', 'Annotated["Order", Depends(load)]', '"Annotated[Order, Depends(load)]"', 'Annotated[Order | None, Body(embed=True)]', 'Annotated[Optional[Order], Body()]', 'Optional["Order"]']) assert.deepEqual(await one(type), ['Order.total'], type);
+  for (const type of ['tuple[Order, ...]', 'Tuple[Order, ...]', 'tuple["Order", ...]', 'list["Order"]', 'Annotated[list[Order], Body()]']) assert.deepEqual(await many(type), ['Order.total'], type);
+  assert.deepEqual(await use('order: Annotated[Order, 1] = load()\nprint(order.total)'), ['Order.total'], 'a variable');
+
+  for (const type of ['Annotated[str, Order]', 'Annotated[dict[str, Order], 1]', 'Annotated[list[Order], 1]', 'tuple[Order, ...]', 'type[Order]', 'Literal["Order"]']) assert.deepEqual(await one(type), [], type);
+  for (const type of ['tuple[Order, str]', 'tuple[str, Order]', 'dict[str, Order]', 'Annotated[Order, 1]', 'list[tuple[Order, ...]]']) assert.deepEqual(await many(type), [], `${type}: its elements`);
+  assert.deepEqual(await use('def pay(order: Annotated[Order, 1]):\n    return order.note'), [], 'another field');
+});
