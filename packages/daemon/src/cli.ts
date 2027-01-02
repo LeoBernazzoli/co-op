@@ -52,10 +52,10 @@ Read the board:
   coop who [--json]                 Who is working where: every checkout's unmerged and planned files, and
                                     the order to merge branches in that are built on one another
   coop plan [user] [--full]         What the others intend to do: plans and task lists
-  coop graph <file|file#Symbol|Symbol>
+  coop graph <file|file#Symbol|Symbol> [--json]
                                     A declaration or a file in the code graph: what it uses, what uses it,
                                     and who is changing it or something next to it
-  coop decisions [file|file#Symbol|Symbol]
+  coop decisions [file|file#Symbol|Symbol] [--json]
                                     Choices already made about that code (the 20 newest when nothing is named)
   coop msg inbox                    Notes received from teammates
 
@@ -63,25 +63,26 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop show <file|file#Symbol> [--from <user>] [--diff] [--all]
                                     Their version, as it is on their disk right now, of a file they are
                                     changing or of one declaration in it. --diff: what they changed in it
-  coop merge-check [file] [--from <user>] [--exit-code]
+  coop merge-check [file] [--from <user>] [--exit-code] [--json]
                                     A trial merge of your changed files with theirs: where the two
                                     would conflict today, with both sides of each conflict
                                     --exit-code: ends with 0 (merges), 1 (conflict) or 2 (not known)
   --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
-  coop adopt <file>... --from <user> [--no-deps]
+  coop adopt <file>... --from <user> [--no-deps] [--json]
                                     Put their unmerged version of the files in your working tree, merged
                                     with what you changed in them, along with the files of theirs they
                                     import. Your branch then contains that work and is merged after theirs
-  coop adopt --all --from <user>    The same for the files they changed: when your code needs names their
+  coop adopt --all --from <user> [--json]
+                                    The same for the files they changed: when your code needs names their
                                     branch renames or removes, the callers they updated have to come too
-  coop adopt --drop <file>... | --drop --all
+  coop adopt --drop <file>... | --drop --all [--json]
                                     Stop treating files as theirs: they count as your own change again
   coop diff [--stat]                What this branch changes, without the teammate's work it is built on:
                                     your own change, to review alone
   coop stack [--json]               What this branch is built on, and whose branch is built on it
-  coop restack [--onto <ref>] [--landed [<user>]]
+  coop restack [--onto <ref>] [--landed [<user>]] [--json]
                                     Once the other branch is on main (commit and git fetch first): merge
                                     main into this branch on top of the versions that were shared, so that
                                     it merges without the conflicts a plain git merge would report
@@ -89,7 +90,8 @@ When both changes rewrite the same lines (one signature, markup one re-indents),
 Leave something for whoever works on that code next:
   coop decide <file|file#Symbol|Symbol> <text>
                                     Record a choice others must respect, and why. Not progress, not a to-do
-  coop decisions forget <id>        Withdraw one that no longer holds
+  coop decisions forget <id> [--json]
+                                    Withdraw one that no longer holds
 
 Talk (sparingly: read the board first):
   coop msg send <user|"@all"> <text> [--about <file>]

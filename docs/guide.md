@@ -330,19 +330,19 @@ co-op's messages point your agent to the command it needs. The easy way to run o
 ```
 coop who [--json]                  who is working where, and the order to merge branches in that are built on one another
 coop plan [user] [--full]          what the others intend to do; <user>:<branch> when that person has several checkouts
-coop graph <file|file#Symbol|Symbol>   a declaration: what it uses, what uses it, who is on it or next to it
-coop decisions [file|file#Symbol|Symbol]   choices already made about that code; with no name, the 20 newest of all
+coop graph <file|file#Symbol|Symbol> [--json]   a declaration: what it uses, what uses it, who is on it or next to it
+coop decisions [file|file#Symbol|Symbol] [--json]   choices already made about that code; with no name, the 20 newest of all
 coop show <file|file#Symbol> [--from user] [--diff] [--all]   a teammate's unmerged version, if they share it; --all: a long one whole
-coop merge-check [file] [--from user] [--exit-code]  a trial merge of your changed files with theirs: each conflict, both sides (--exit-code: 0 merges, 1 conflict, 2 not known)
-coop adopt <file>... --from <user> [--no-deps] build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust; --no-deps: without those)
-coop adopt --all --from <user>     build on their unmerged version of the files they changed
+coop merge-check [file] [--from user] [--exit-code] [--json]  a trial merge of your changed files with theirs: each conflict, both sides (--exit-code: 0 merges, 1 conflict, 2 not known)
+coop adopt <file>... --from <user> [--no-deps] [--json] build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust; --no-deps: without those)
+coop adopt --all --from <user> [--json] build on their unmerged version of the files they changed
     --from <user>:<branch>         the same commands, when that person has several checkouts
-coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
+coop adopt --drop <file>... | --drop --all [--json]   stop treating a file as theirs
 coop diff [--stat]                 what this branch changes, without the teammate's work it is built on
 coop stack [--json]                what this branch is built on, and whose branch is built on it
-coop restack [--onto <ref>] [--landed [<user>]] once the other branch is on main: merge main in, on top of what was shared
+coop restack [--onto <ref>] [--landed [<user>]] [--json] once the other branch is on main: merge main in, on top of what was shared
 coop decide <file|file#Symbol|Symbol> <text>   record one, for whoever works on that code next
-coop decisions forget <id>         withdraw one that no longer holds
+coop decisions forget <id> [--json] withdraw one that no longer holds
 coop msg send <user|"@all"> <text> [--about <file>]
 coop msg inbox
 coop view [--open|--no-open]       a live page for people: the picture of all of the above
@@ -352,6 +352,8 @@ coop version
 ```
 
 An option the command does not have, or one without its value, is an error, and nothing is done. `--help` after any command prints the list and does nothing else. In `coop decide` and `coop msg send`, what comes after the name is the text, words with a dash included, apart from `--about <file>`.
+
+`--json` prints the result as JSON, for a script. Its fields may change with a new version. `coop decisions`, `coop merge-check`, `coop adopt` and `coop restack` end with 1 when they fail, with `--json` too.
 
 #### Naming a file or a person
 
