@@ -4941,6 +4941,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
       let writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[]; beside?: boolean; had: string | null; own?: string; without?: string })[] = [];
       let conflicts: AdoptResult['conflicts'] = [];
+      const landed: string[] = [];
       // In this repository once they have pushed it and a fetch brought it. Without it, one that was handed in can be missing too.
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
       const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
@@ -4984,8 +4985,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // What they share left the file as it was: what is new in it on main is no change of this checkout.
         if (shared && atShared === ancestor) base = atFork;
         else if (shared && atFork !== ancestor && atFork !== null && ancestor !== null && atShared !== null) {
-          const aligned = await mergeFile(atFork, ancestor, atShared);
-          if (!aligned.conflicts) base = aligned.merged;
+          // Where main has other lines than what they share, this checkout has main's, and so has theirs, or it is refused below.
+          base = (await mergeFile(atFork, ancestor, atShared, ['--ours'])).merged;
         }
         if (!before && base === null && mine.text !== null && reply.status !== 'deleted') base = await oldText(path, mine.text, reply.text, flags);
         // What theirs was made from, when that is not this fork: main as it is there, and the teammates they build on.
@@ -5049,9 +5050,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           onFork = aligned.merged;
         }
 
-        // As it is on this checkout's main, which is newer than theirs: nothing of theirs to take, and it would be waited for without end.
-        if (!before && onFork === atFork && atShared === atFork) continue;
-
         // Now replay only this checkout's edits. Keep the original text for the peer.
         const also = alsoOwn(had, base, mine.text ?? '', onFork);
         // Their version with the change made here taken out of it again.
@@ -5071,8 +5069,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           else if (merged.conflicts > 0) conflicts.push({ path, count: merged.conflicts });
           else writes.push({ ...entry, text: merged.merged, state: 'merged' });
         }
+        // As it is on this checkout's main, with nothing to write: it is no work of theirs any more, and it would be waited for without end.
+        const write = writes.at(-1);
+        if (!before && onFork === atFork && write?.path === path && (write.text ?? mine.text) === mine.text) {
+          writes.pop();
+          landed.push(path);
+        }
       }
-      if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who, skipped });
+      if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken${landed.length ? ': your branch has that work from main already' : ''}`, { ...who, skipped });
+      for (const path of landed) skipped.push({ path, why: 'your branch has it from main already' });
       // As above: left out when it was not named (#311). It waits for them to merge main, and the others do not have to.
       const late = conflicts.filter((conflict) => conflict.upstream && !paths.includes(conflict.path));
       // Nor do those that would not build here without it (#363).

@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+8049011b1b" : "dev";
+var BUILD = true ? "2.0.9+94e215a551" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -9338,6 +9338,7 @@ ${toLf(theirs.text)}
       if (!common) return noCommonBase();
       let writes = [];
       let conflicts = [];
+      const landed = [];
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
       const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
       const read2 = /* @__PURE__ */ new Map();
@@ -9375,8 +9376,7 @@ ${toLf(theirs.text)}
         let base = before ? asFile(previous) : atShared;
         if (shared2 && atShared === ancestor) base = atFork;
         else if (shared2 && atFork !== ancestor && atFork !== null && ancestor !== null && atShared !== null) {
-          const aligned2 = await mergeFile(atFork, ancestor, atShared);
-          if (!aligned2.conflicts) base = aligned2.merged;
+          base = (await mergeFile(atFork, ancestor, atShared, ["--ours"])).merged;
         }
         if (!before && base === null && mine.text !== null && reply2.status !== "deleted") base = await oldText(path, mine.text, reply2.text, flags);
         const under = [...reply2.under ?? []];
@@ -9421,8 +9421,8 @@ ${toLf(theirs.text)}
             unfetched = !!theirNewest && !newest && landedScore(ancestor, reply2.text, atFork) > 0;
             if (!newest) return null;
             const most = Math.min(50, Math.max(1, Math.floor(MAX_STEPS_BYTES / (atFork.length + 1)) - 1));
-            const landed = await landedWhole(ancestor, atFork, reply2.text, await fileSteps(repo.root, common, newest, path, most), await fileSteps(repo.root, common, fork, path, most));
-            return landed && await writtenSince(repo.root, common, await mainRef(repo.root) ?? fork, newest, landed.commit, path) ? landed.after : null;
+            const landed2 = await landedWhole(ancestor, atFork, reply2.text, await fileSteps(repo.root, common, newest, path, most), await fileSteps(repo.root, common, fork, path, most));
+            return landed2 && await writtenSince(repo.root, common, await mainRef(repo.root) ?? fork, newest, landed2.commit, path) ? landed2.after : null;
           });
           if (aligned2.conflicts || aligned2.twice) {
             conflicts.push({ path, count: aligned2.conflicts, upstream: true, ...unfetched ? { unfetched } : {} });
@@ -9430,7 +9430,6 @@ ${toLf(theirs.text)}
           }
           onFork = aligned2.merged;
         }
-        if (!before && onFork === atFork && atShared === atFork) continue;
         const also = alsoOwn(had, base, mine.text ?? "", onFork);
         const from2 = before?.own ? stack.snapshot(before.without) : base ?? "";
         const apart = also && mine.text !== null && from2 !== null && !isLockFile(path) ? await mergeFile(onFork, mine.text, from2) : null;
@@ -9446,8 +9445,14 @@ ${toLf(theirs.text)}
           else if (merged.conflicts > 0) conflicts.push({ path, count: merged.conflicts });
           else writes.push({ ...entry, text: merged.merged, state: "merged" });
         }
+        const write = writes.at(-1);
+        if (!before && onFork === atFork && write?.path === path && (write.text ?? mine.text) === mine.text) {
+          writes.pop();
+          landed.push(path);
+        }
       }
-      if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who3, skipped });
+      if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken${landed.length ? ": your branch has that work from main already" : ""}`, { ...who3, skipped });
+      for (const path of landed) skipped.push({ path, why: "your branch has it from main already" });
       const late = conflicts.filter((conflict) => conflict.upstream && !paths.includes(conflict.path));
       const sides = /* @__PURE__ */ new Map();
       if (all && late.length) {
