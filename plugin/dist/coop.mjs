@@ -162,7 +162,7 @@ function sanitizeCodeReply(raw) {
   const lines = Array.isArray(r.lines) && r.lines.length === 2 && r.lines.every((n) => Number.isInteger(n) && n > 0) ? r.lines : null;
   const body = typeof r.text === "string" ? r.text : "";
   const delta = typeof r.delta === "object" && r.delta !== null ? r.delta : {};
-  const under = (Array.isArray(r.under) ? r.under : []).map(String);
+  const under = (Array.isArray(r.under) ? r.under : []).filter((version2) => typeof version2 === "string");
   const [apart, landed] = [r.apart, r.landed].map((some) => (Array.isArray(some) ? some : []).filter(isSnapshotHash).slice(0, LIMITS.maxAdopted));
   const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0) <= LIMITS.maxUnderBytes;
   return {
@@ -1428,7 +1428,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+e38f652ac4" : "dev";
+var BUILD = true ? "2.0.9+59566b290e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
