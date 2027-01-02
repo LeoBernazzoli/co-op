@@ -133,6 +133,11 @@ function boardOf(repo: string): string {
     if ((path[0] === 'projects' || path[0] === 'users') && path[2] === 'repos' && path[3]) {
       throw new Error(`--repo is not the address of a repository: write ${host}/${path[0] === 'projects' ? path[1] : `~${path[1]}`}/${path[3]}`);
     }
+    // On a host of one's own (GitHub Enterprise, Gitea, Forgejo), a PR, issue, tree or blob page sits below owner/repo.
+    // A self-hosted GitLab can nest groups, so only those page shapes are refused (never path.length > 2).
+    if (path.length >= 4 && ((['pull', 'pulls', 'issues'].includes(path[2] ?? '') && /^\d+$/.test(path[3] ?? '')) || ['tree', 'blob'].includes(path[2] ?? ''))) {
+      throw new Error(`--repo is not the address of a repository: write ${host}/${path[0]}/${path[1]}`);
+    }
   }
   return board;
 }
