@@ -5313,7 +5313,16 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates, 
   const bases = [];
   const python = from.endsWith(".py");
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
-    bases.push(posix.join(posix.dirname(from), specifier));
+    const base = posix.join(posix.dirname(from), specifier);
+    if (EXTENSIONS.includes(posix.extname(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
+      if (base === ".." || base.startsWith("../")) return null;
+      for (const extension of EXTENSIONS) {
+        const index = posix.join(base, `index${extension}`);
+        if (candidates.has(index)) return index;
+      }
+      return null;
+    }
+    bases.push(base);
   } else if (python) {
     if (PYTHON_MODULES.has(specifier) || PYTHON_PACKAGES.has(specifier.split("/", 1)[0])) return null;
     const own = posix.dirname(from);
@@ -7076,6 +7085,7 @@ function extractPython(root, check) {
     const [local = "", ...rest] = bases[0]?.split(".") ?? [];
     return bases.length === 1 && /^pydantic\.(\*\.)?BaseModel$/.test([standard.get(local), ...rest].join("."));
   };
+  let above = 0;
   const visit = (block, owner, top) => {
     for (const statement of named2(block)) {
       const node = statement.type === "decorated_definition" ? statement.childForFieldName("definition") : statement;
@@ -7095,6 +7105,7 @@ function extractPython(root, check) {
         if (named2(node).some((child) => child.type === "wildcard_import")) {
           info2.imports.push({ local: "*", imported: "*", from });
           info2.reexports.push({ exported: "*", imported: "*", from });
+          above = info2.namedExports?.size ?? 0;
           info2.namedExports?.set("*", null);
         }
       } else if (check === "imports") {
@@ -7116,6 +7127,10 @@ function extractPython(root, check) {
         if (!name2) continue;
         if (top) add(info2, owner ? `${owner}.${name2}` : name2, owner ? "field" : "type", statement, true, node, name2);
         if (!owner) bind(name2);
+      } else if (node.type === "delete_statement") {
+        if (!owner) {
+          for (const id of node.descendantsOfType("identifier")) if (id && info2.namedExports?.has(id.text)) bind(id.text);
+        }
       } else if (node.type === "expression_statement") {
         for (const assignment of named2(node)) {
           const names = pythonTargets(assignment);
@@ -7132,6 +7147,11 @@ function extractPython(root, check) {
     }
   };
   visit(root, null, true);
+  for (const name2 of [...info2.namedExports?.keys() ?? []].slice(0, above)) {
+    info2.namedExports?.set(name2, null);
+    info2.enums?.delete(name2);
+    info2.classes?.delete(name2);
+  }
   for (const node of check === "exports" ? root.descendantsOfType(["for_statement", "as_pattern_target", "named_expression"]) : []) {
     if (node && !isInner(node)) targetNames(node.childForFieldName("left") ?? node.childForFieldName("name") ?? node).forEach((name2) => bind(name2));
   }

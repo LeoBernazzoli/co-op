@@ -29,6 +29,9 @@ const MAX_PLAN_NAMES = 60;
 /** Names that a browser, a test runner or TypeScript may give: a file that no longer declares one can have theirs. */
 const AMBIENT = /^(document|location|history|(local|session)Storage|(request|cancel)AnimationFrame|XMLHttpRequest|Node|Element|HTML\w*|\$|jQuery|describe|it|test|expect|jest|vi|(before|after)(Each|All)?|Awaited|NoInfer|Partial|Required|Readonly|Record|Pick|Omit|Exclude|Extract|NonNullable|Parameters|ReturnType)$/;
 
+/** Python code that writes names of its own module: any class in it may be another one by then. */
+const WRITES_NAMES = /\b(globals|locals|vars)\(\)\s*(\[[^\]\n]*\]\s*=(?!=)|\.update\()|\bsys\.modules\[\s*__name__\s*\]/;
+
 /** What one symbol being edited is connected to. */
 export interface Relations {
   symbol: string;
@@ -1223,13 +1226,16 @@ export class LocalGraph {
     return this.graph.resolve(path, from, new Set([...among].filter((file) => file !== next)), true) ?? next;
   }
 
-  /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name. */
+  /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name, but not what is in a type that both versions write themselves. */
   removed(path: string, here: string, there: string, imports: ImportInfo[]): string[] {
     const was = this.inspect(path, here, 'exports');
     const before = was?.namedExports;
     const now = this.inspect(path, there, 'exports');
     const after = now?.namedExports;
-    if (!before || !after || after.has('*')) return [];
+    if (!before || !after) return [];
+    const isOpen = after.has('*');
+    // In Rust a member is a name of the file too.
+    if (isOpen && (path.endsWith('.rs') || WRITES_NAMES.test(here + there))) return [];
     const missing = new Set<string>();
     const fits = (form: Form, count: number): boolean => form.min <= count && count <= form.max;
     for (const { imported, calls = [], heir, spaces } of imports) {
@@ -1244,7 +1250,7 @@ export class LocalGraph {
         missing.add(`${imported}(${old.params.join(', ')})`);
       }
     }
-    for (const item of imports) {
+    for (const item of isOpen ? [] : imports) {
       const [old, next] = [was?.signatures?.get(item.imported)?.args, now?.signatures?.get(item.imported)?.args];
       if (!old || !next) continue;
       for (const call of taken(old, item)) {
@@ -1258,7 +1264,7 @@ export class LocalGraph {
       // `export { default } from './Row'` may be a default export of the file itself now.
       if (imported === 'default' || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
-        if (!indirect || index) missing.add(imported);
+        if (!isOpen && (!indirect || index)) missing.add(imported);
         // In JavaScript a class also has what its code gives it: `this.total = 0`.
       } else if (!/\.[cm]?jsx?$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];

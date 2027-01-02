@@ -164,7 +164,17 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
   const bases: string[] = [];
   const python = from.endsWith('.py');
   if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
-    bases.push(posix.join(posix.dirname(from), specifier));
+    const base = posix.join(posix.dirname(from), specifier);
+    // A relative import of the directory itself cannot name a file beside it.
+    if (EXTENSIONS.includes(posix.extname(from)) && /\/$|(?:^|\/)\.\.?$/.test(specifier)) {
+      if (base === '..' || base.startsWith('../')) return null;
+      for (const extension of EXTENSIONS) {
+        const index = posix.join(base, `index${extension}`);
+        if (candidates.has(index)) return index;
+      }
+      return null;
+    }
+    bases.push(base);
   } else if (python) {
     if (PYTHON_MODULES.has(specifier) || PYTHON_PACKAGES.has(specifier.split('/', 1)[0] as string)) return null;
     // From the folders above the file, the nearest first, and the `src/` of each. What is in a package is never imported by its bare name.

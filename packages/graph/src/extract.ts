@@ -968,6 +968,8 @@ function extractPython(root: Node, check?: Check): FileInfo {
     const [local = '', ...rest] = bases[0]?.split('.') ?? [];
     return bases.length === 1 && /^pydantic\.(\*\.)?BaseModel$/.test([standard.get(local), ...rest].join('.'));
   };
+  /** How many names are bound above the last `import *`. */
+  let above = 0;
   const visit = (block: Node, owner: string | null, top: boolean): void => {
     for (const statement of named(block)) {
       const node = statement.type === 'decorated_definition' ? statement.childForFieldName('definition') : statement;
@@ -988,6 +990,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
         if (named(node).some((child) => child.type === 'wildcard_import')) {
           info.imports.push({ local: '*', imported: '*', from });
           info.reexports.push({ exported: '*', imported: '*', from });
+          above = info.namedExports?.size ?? 0;
           info.namedExports?.set('*', null);
         }
       } else if (check === 'imports') {
@@ -1010,6 +1013,8 @@ function extractPython(root: Node, check?: Check): FileInfo {
         if (!name) continue;
         if (top) add(info, owner ? `${owner}.${name}` : name, owner ? 'field' : 'type', statement, true, node, name);
         if (!owner) bind(name);
+      } else if (node.type === 'delete_statement') {
+        if (!owner) for (const id of node.descendantsOfType('identifier')) if (id && info.namedExports?.has(id.text)) bind(id.text);
       } else if (node.type === 'expression_statement') {
         for (const assignment of named(node)) {
           const names = pythonTargets(assignment);
@@ -1028,6 +1033,12 @@ function extractPython(root: Node, check?: Check): FileInfo {
     }
   };
   visit(root, null, true);
+  // Each class among them may be one that it brings.
+  for (const name of [...(info.namedExports?.keys() ?? [])].slice(0, above)) {
+    info.namedExports?.set(name, null);
+    info.enums?.delete(name);
+    info.classes?.delete(name);
+  }
   // What a loop, a `with ... as` and a `:=` bind outside every function and class.
   for (const node of check === 'exports' ? root.descendantsOfType(['for_statement', 'as_pattern_target', 'named_expression']) : []) {
     if (node && !isInner(node)) targetNames(node.childForFieldName('left') ?? node.childForFieldName('name') ?? node).forEach((name) => bind(name));

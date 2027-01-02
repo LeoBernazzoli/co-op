@@ -1023,7 +1023,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 - A type or a result that changed under the same name. The compiler tells you that.
 - What is on `main` already. co-op compares with work that is not merged yet, so on a branch that stays open for days, merge `main` often and build. Only `coop adopt` looks at `main` too, when [the teammate's branch starts from a newer one](#rarer-cases-when-you-take-his-version).
-- A teammate's file that does not parse at that moment, or that has an `export *` itself.
+- A teammate's file that does not parse at that moment.
 - A declaring file that both sides changed, unless he moved or deleted it. The [trial merge](#unmerged-code-on-request) speaks only when the two changes collide. If they merge, your agent may hear nothing of a name that is gone.
 - A caller that a teammate never updated, when both of you end your turns within a minute of his last change and he has not committed it. The next edit after that minute tells you.
 - A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
@@ -1039,6 +1039,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that reaches the code through an inferred type (`const doc = load()`).
 - A name that an index passes on by name (`export { size } from './format'`), when he removed it from `format.ts` and left that line: his own branch does not build then.
 - A member of a class, except those of TypeScript and Python above.
+- A name that is gone from a teammate's file that has an `export *` or an `import *` itself, or in Python a `__getattr__` of the module: it may come from there. What is in a class, an enum or a type that the file itself declares is compared all the same.
 
 **TypeScript and JavaScript**
 
@@ -1085,6 +1086,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
   - Your code asks first (`hasattr()`, `getattr()` or `isinstance()` in the same function), or catches the `AttributeError`.
   - Its name starts with `_`.
 - A name that is assigned twice.
+- In a file with an `import *` or a `__getattr__` of the module: a class above the `import *`, every class when the file writes names by code (`globals()[name] = ...`, `setattr(sys.modules[__name__], ...)`), and a parameter that a function no longer has.
 - A field that a dataclass now requires, in a call that makes one without it.
 - A name or a file that is gone, when its import is in a `try` whose `except` catches `ImportError`.
 
