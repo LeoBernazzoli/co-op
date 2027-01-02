@@ -1098,7 +1098,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const publish = () => {
     if (!relay?.connected) return;
     const builtOn = ownBuiltOn();
-    let update = { branch: own.rebasing ?? own.branch, what: currentWhat(), lights: own.lights.filter(({ kind, path }) => kind !== 'edit' || !asTaken.has(path)), ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}), ...(ownCommits.commits.length ? { commits: ownCommits.commits } : {}) };
+    let update = { branch: own.rebasing ?? own.branch, what: currentWhat(), keepsTask: true, lights: own.lights.filter(({ kind, path }) => kind !== 'edit' || !asTaken.has(path)), ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}), ...(ownCommits.commits.length ? { commits: ownCommits.commits } : {}) };
     let body = JSON.stringify(update);
     // Too large for the relay: first without the declarations (the whole files are then assumed), then with fewer files.
     const tooLarge = () => Buffer.byteLength(body) > LIMITS.maxMessageBytes - 1024;
@@ -2471,7 +2471,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * Who else is here, once per session: at a prompt when someone is known then, else at the
    * first tool call (`last`), where a session that started with its daemon has the board.
-   * At a later prompt, only who was given another task since: it may be the one of this prompt.
+   * At a later prompt, only who was given another task since: it may be the one of this prompt. An older checkout sends each "yes" as one.
    */
   const takeTeam = (s: LocalSession, last = false): string | undefined => {
     const again = s.seen.has('team');
@@ -2479,7 +2479,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if ((again && last) || (!last && !own.branch)) return undefined;
     // Hashed, for it is saved.
     const known = (peer: Presence) => tasksOf(peer).map((task) => `known|${peer.clientId}|${digest(task).slice(0, 12)}`);
-    const there = unmerged().filter((peer) => !again || (known(peer).some((key) => !s.seen.has(key)) && !s.seen.has(`task|${peer.clientId}|${tasksOf(peer)}`)));
+    const there = unmerged().filter((peer) => !again || (peer.keepsTask && known(peer).some((key) => !s.seen.has(key)) && !s.seen.has(`task|${peer.clientId}|${tasksOf(peer)}`)));
     for (const key of there.flatMap(known)) s.seen.add(key);
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     const note = noteTeam(s, there, (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));

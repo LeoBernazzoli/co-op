@@ -85,6 +85,7 @@ function sanitizePresenceUpdate(raw) {
   return {
     branch: text(r.branch, LIMITS.maxBranchLength),
     what: text(r.what, LIMITS.maxWhatLength),
+    ...r.keepsTask === true ? { keepsTask: true } : {},
     lights,
     ...r.code === true ? { code: true } : {},
     ...builtOn ? { builtOn } : {},
@@ -1649,7 +1650,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+26b965b681" : "dev";
+var BUILD = true ? "2.0.9+3af659ee8f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6885,7 +6886,7 @@ async function runDaemon(repo, origin) {
   const publish = () => {
     if (!relay?.connected) return;
     const builtOn = ownBuiltOn();
-    let update = { branch: own2.rebasing ?? own2.branch, what: currentWhat(), lights: own2.lights.filter(({ kind, path }) => kind !== "edit" || !asTaken.has(path)), ...config?.shareCode ? { code: true } : {}, ...builtOn ? { builtOn } : {}, ...adopting ? { taking: adopting } : {}, ...ownCommits.commits.length ? { commits: ownCommits.commits } : {} };
+    let update = { branch: own2.rebasing ?? own2.branch, what: currentWhat(), keepsTask: true, lights: own2.lights.filter(({ kind, path }) => kind !== "edit" || !asTaken.has(path)), ...config?.shareCode ? { code: true } : {}, ...builtOn ? { builtOn } : {}, ...adopting ? { taking: adopting } : {}, ...ownCommits.commits.length ? { commits: ownCommits.commits } : {} };
     let body = JSON.stringify(update);
     const tooLarge = () => Buffer.byteLength(body) > LIMITS.maxMessageBytes - 1024;
     if (tooLarge()) body = JSON.stringify(update = { ...update, lights: update.lights.map(({ symbols: _, ...light }) => light) });
@@ -7947,7 +7948,7 @@ ${state2}`;
     const again = s.seen.has("team");
     if (again && last || !last && !own2.branch) return void 0;
     const known = (peer) => tasksOf(peer).map((task) => `known|${peer.clientId}|${digest(task).slice(0, 12)}`);
-    const there = unmerged().filter((peer) => !again || known(peer).some((key3) => !s.seen.has(key3)) && !s.seen.has(`task|${peer.clientId}|${tasksOf(peer)}`));
+    const there = unmerged().filter((peer) => !again || peer.keepsTask && known(peer).some((key3) => !s.seen.has(key3)) && !s.seen.has(`task|${peer.clientId}|${tasksOf(peer)}`));
     for (const key3 of there.flatMap(known)) s.seen.add(key3);
     const mine = new Set(own2.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     const note = noteTeam(s, there, (light) => mine.has(light.path) && !isHere(light), new Set(unheardBy(s).map(trialKey)));

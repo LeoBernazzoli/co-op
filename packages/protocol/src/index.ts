@@ -85,6 +85,8 @@ export interface PresenceUpdate {
   branch: string;
   /** What the developer asked their agent to do, truncated. Empty when sharing is off. */
   what: string;
+  /** `what` keeps the task when a short prompt goes on with it. Absent from an older checkout or relay: each "yes" is then all of it. */
+  keepsTask?: boolean;
   lights: Light[];
   /**
    * This checkout answers requests for its unmerged version of the files it
@@ -350,6 +352,7 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
   return {
     branch: text(r.branch, LIMITS.maxBranchLength),
     what: text(r.what, LIMITS.maxWhatLength),
+    ...(r.keepsTask === true ? { keepsTask: true } : {}),
     lights,
     ...(r.code === true ? { code: true } : {}),
     ...(builtOn ? { builtOn } : {}),
