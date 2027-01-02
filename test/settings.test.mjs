@@ -288,12 +288,19 @@ test('what is switched off stays off, from each place it can be set', async () =
   assert.equal(badVal.shareCode, false);
   assert.equal(
     badVal.notApplied,
-    '"share_prompt" in ~/.coop/config.json is neither on nor off, so it counts as on; "share_plan" in ~/.coop/config.json is neither on nor off, so it counts as on; "share_code" in ~/.coop/config.json is neither on nor off, so it counts as off',
+    '"share_prompt" in ~/.coop/config.json is neither on nor off, so on its own it counts as on; "share_plan" in ~/.coop/config.json is neither on nor off, so on its own it counts as on; "share_code" in ~/.coop/config.json is neither on nor off, so on its own it counts as off',
   );
   assert.ok(!badVal.notApplied.includes('never') && !badVal.notApplied.includes('disabled') && !badVal.notApplied.includes('maybe'));
   // Valid on/off values (in any case), empty string, and null stay quiet.
   assert.equal((await resolved(clone, { file: { team_token: INVITE, share_prompt: 'OFF', share_plan: 0, adopt: true, share_code: 'yes' } })).notApplied, null);
   assert.equal((await resolved(clone, { env: invited, file: { share_prompt: '', share_plan: null, note: 'mine' } })).notApplied, null);
+  // The note describes the file value on its own, so an environment or plugin option that overrides it is not contradicted.
+  const overridden = await resolved(clone, { env: { COOP_SHARE_PROMPT: 'off' }, file: { team_token: INVITE, share_prompt: 'never' } });
+  assert.equal(overridden.sharePrompt, false);
+  assert.equal(overridden.notApplied, '"share_prompt" in ~/.coop/config.json is neither on nor off, so on its own it counts as on');
+  const pluginOff = await resolved(clone, { env: { CLAUDE_PLUGIN_OPTION_SHARE_PROMPT: 'off' }, file: { team_token: INVITE, share_prompt: 'never' } });
+  assert.equal(pluginOff.sharePrompt, false);
+  assert.equal(pluginOff.notApplied, '"share_prompt" in ~/.coop/config.json is neither on nor off, so on its own it counts as on');
 });
 
 test('the proxy and the certificates that Node.js reads as it starts are settings too, a proxy only when Node.js uses it', (t) => {

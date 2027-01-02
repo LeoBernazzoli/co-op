@@ -161,7 +161,7 @@ const ownSwitchNotes = (file: Record<string, unknown> | null, read: (key: string
   for (const key of SWITCHES) {
     const value = read(key);
     if (value !== undefined && !SWITCH_VALUES.has(value.toLowerCase())) {
-      notes.push(`"${key}" in ~/.coop/config.json is neither on nor off, so it counts as ${key === 'share_code' ? 'off' : 'on'}`);
+      notes.push(`"${key}" in ~/.coop/config.json is neither on nor off, so on its own it counts as ${key === 'share_code' ? 'off' : 'on'}`);
     }
   }
   return notes;

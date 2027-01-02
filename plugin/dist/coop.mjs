@@ -1419,7 +1419,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.8+2e9b92c4c0" : "dev";
+var BUILD = true ? "2.0.8+baab70b59d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1511,7 +1511,7 @@ var ownSwitchNotes = (file, read) => {
   for (const key2 of SWITCHES) {
     const value = read(key2);
     if (value !== void 0 && !SWITCH_VALUES.has(value.toLowerCase())) {
-      notes.push(`"${key2}" in ~/.coop/config.json is neither on nor off, so it counts as ${key2 === "share_code" ? "off" : "on"}`);
+      notes.push(`"${key2}" in ~/.coop/config.json is neither on nor off, so on its own it counts as ${key2 === "share_code" ? "off" : "on"}`);
     }
   }
   return notes;
