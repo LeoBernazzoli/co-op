@@ -80,7 +80,7 @@ test('a scan starts two git processes when nothing changed, four when something 
   const before = readFileSync(trace, 'utf8').length;
   await git(alice.clone, 'commit', '-q', '--allow-empty', '-m', 'another');
   await waitFor(async () => (await alice.who()).graph.indexed === 5, { what: 'the new file in the code graph' });
-  const lists = readFileSync(trace, 'utf8').slice(before).match(/start git .*ls-files --.*/g).map((line) => line.slice(line.indexOf('ls-files')));
+  const lists = readFileSync(trace, 'utf8').slice(before).match(/ start .*ls-files --.*/g).map((line) => line.slice(line.indexOf('ls-files')));
   assert.deepEqual([...new Set(lists)], ['ls-files --cached -z']);
 });
 

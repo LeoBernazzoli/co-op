@@ -357,7 +357,9 @@ async function main(): Promise<void> {
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
   const scheme = server.tls ? 'wss' : 'ws';
-  log(`coop-server ${BUILD} listening on ${scheme}://${host}:${server.port}${isLoopback(host) ? ' (this machine only: for teammates on your network, start it with --host 0.0.0.0)' : ''}`);
+  // In an address an IPv6 host stands in brackets, or nothing says where it ends and the port begins.
+  const where = isIP(host) === 6 ? `[${host}]` : host;
+  log(`coop-server ${BUILD} listening on ${scheme}://${where}:${server.port}${isLoopback(host) ? ' (this machine only: for teammates on your network, start it with --host 0.0.0.0)' : ''}`);
   if (!server.tls && !isLoopback(host)) {
     log(
       'warning: plain WebSocket on a network interface. The team token or personal secrets, and any shared code cross the network unencrypted: ' +

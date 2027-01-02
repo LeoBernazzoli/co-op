@@ -245,6 +245,8 @@ test('what a longer stack adds to the protocol is clamped, and an older side see
   assert.equal(sanitizeCodeRequest({ id: 'request-0001', path: 'a.ts', want: 'adopt', stack: true }).stack, true);
   const reply = { id: 'request-0001', ok: true, path: 'a.ts', text: 'x', stack: true, under: ['y'] };
   assert.deepEqual(sanitizeCodeReply(reply).under, ['y']);
+  assert.deepEqual(sanitizeCodeReply({ ...reply, under: [123, null, { x: 1 }, 'y'] }).under, ['y']);
+  assert.equal('under' in sanitizeCodeReply({ ...reply, under: [123, null, { x: 1 }] }), false);
   assert.equal(sanitizeCodeReply({ ...reply, under: ['y'.repeat(LIMITS.maxUnderBytes + 1)] }).ok, false);
   // Four deep: the version on top is there only when its own change is.
   assert.equal(landedShare(FILES[FLOW], [BOB, ALICE, CAROL], ALICE), 0);
