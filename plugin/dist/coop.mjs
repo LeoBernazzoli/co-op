@@ -492,6 +492,7 @@ var SAME_HOST = {
   "ssh.dev.azure.com": "dev.azure.com",
   "vs-ssh.visualstudio.com": "dev.azure.com"
 };
+var SCM_IS_A_NAME = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "dev.azure.com"];
 function splitRemote(url) {
   const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(url);
   if (scheme) {
@@ -515,7 +516,7 @@ function normalizeRemote(url, realHost) {
     path = `${organization}/${path.replace(/^defaultcollection\//, "")}`;
   }
   if (host === "dev.azure.com") path = path.replace(/^v3\//, "").replace(/^([^/]+)\/_git\/([^/]+)$/, "$1/$2/$2").replace("/_git/", "/");
-  path = path.replace(/^scm\/([^/]+\/[^/]+)$/, "$1");
+  if (!SCM_IS_A_NAME.includes(host)) path = path.replace(/^scm\/([^/]+\/[^/]+)$/, "$1");
   return path ? `${host}/${path}` : host;
 }
 function sshHost(url) {
@@ -1428,7 +1429,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+01ac885932" : "dev";
+var BUILD = true ? "2.0.9+940cede2ca" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();

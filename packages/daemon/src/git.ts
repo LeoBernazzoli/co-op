@@ -317,6 +317,9 @@ const SAME_HOST: Record<string, string> = {
   'vs-ssh.visualstudio.com': 'dev.azure.com',
 };
 
+/** Hosts where `scm/` at the start of a path is a group or an owner of that name, never the prefix of a Bitbucket Server. */
+const SCM_IS_A_NAME = ['github.com', 'gitlab.com', 'bitbucket.org', 'codeberg.org', 'dev.azure.com'];
+
 /** The host and path of a remote URL, without user, password, port or query; null for a path on this machine. */
 export function splitRemote(url: string): { host: string; path: string; ssh: boolean } | null {
   const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(url);
@@ -349,8 +352,8 @@ export function normalizeRemote(url: string, realHost?: string): string {
   }
   // Azure DevOps: `v3/org/project/repo` over ssh, `org/project/_git/repo` over https (`org/_git/repo` when both have one name).
   if (host === 'dev.azure.com') path = path.replace(/^v3\//, '').replace(/^([^/]+)\/_git\/([^/]+)$/, '$1/$2/$2').replace('/_git/', '/');
-  // Bitbucket Server: `scm/project/repo` over https, `project/repo` over ssh.
-  path = path.replace(/^scm\/([^/]+\/[^/]+)$/, '$1');
+  // Bitbucket Server: `scm/project/repo` over https, `project/repo` over ssh. On the hosts above `scm/` is part of the path.
+  if (!SCM_IS_A_NAME.includes(host)) path = path.replace(/^scm\/([^/]+\/[^/]+)$/, '$1');
   return path ? `${host}/${path}` : host;
 }
 

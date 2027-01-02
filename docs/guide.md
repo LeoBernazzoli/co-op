@@ -1625,6 +1625,8 @@ It does not matter how each checkout writes the address:
 - a short name from git's `insteadOf`;
 - the ssh and https forms of Azure DevOps and Bitbucket Server.
 
+On github.com, gitlab.com, bitbucket.org, codeberg.org and Azure DevOps a leading `scm/` is part of the path and stays. On any other host it is the prefix a Bitbucket Server writes over https, and is dropped: a GitLab of one's own with a group named `scm` goes by its path without it, and so shares a board with the group below that one.
+
 Other cases:
 
 - **A fork** has another `origin`: see [Working from forks](#working-from-forks).
