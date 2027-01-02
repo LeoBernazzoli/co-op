@@ -1656,7 +1656,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+360a4ff22a" : "dev";
+var BUILD = true ? "2.0.9+8adfc587dc" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -9996,7 +9996,10 @@ ${toLf(theirs.text)}
           if (await wentBack(asFile(version3), taken2, chain[i + 1], old.baseHash)) [taken2, at] = [version3, old];
         }
         if (!guess) stack.saw(item, at === item ? "" : at.baseHash);
-        if (text2 !== null && (text2 === start || item.anew && is === item.was) && item.baseHash !== GONE_HASH && !item.left && !rebasing) stack.leave(item, known?.text ?? stack.snapshot(item.baseHash));
+        if (text2 !== null && (text2 === start || item.anew && is === item.was) && item.baseHash !== GONE_HASH && !item.left && !rebasing) {
+          const last = known?.text ?? stack.snapshot(item.baseHash);
+          stack.leave(item, last === null || text2 === start ? last : (await mergeFile(last, text2, start ?? "", ["--ours"])).merged);
+        }
         const away = item.left !== "" && ![item.left, item.baseHash, at.baseHash].some((hash) => carries(start, stack.snapshot(hash), text2));
         if (item.left && !away) stack.leave(item, null);
         if (away) guess = false;

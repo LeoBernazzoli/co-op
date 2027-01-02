@@ -518,6 +518,10 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     if (parent.type === 'argument' && at('name')) return true;
     if (parent.type === 'element_value_pair' && at('key')) return true;
     if (parent.type === 'assignment_expression' && at('left') && parent.parent?.type === 'initializer_expression') return true;
+    // `new { Max = 1 }`, `order with { Max = 1 }`, `order is { Max: 1 }`, `[Limit(Max = 1)]`: a member of that. `new { Max }` reads it.
+    if (/^(anonymous_object_creation_expression|with_initializer|subpattern|attribute_argument)$/.test(parent.type) && /^[=:]$/.test(node.nextSibling?.type ?? '')) return true;
+    // Of an enum it is a constant of what the `switch` is on.
+    if (parent.type === 'switch_label') return true;
     return parent.type === 'ERROR';
   };
   /** Whether this identifier is a qualifier or member name that another branch already reads. */
@@ -611,7 +615,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
         use(`${type}.${type.slice(type.lastIndexOf('.') + 1)}`, argumentsOf(node));
         for (const item of named(node.childForFieldName('initializer'))) if (item.type === 'assignment_expression' && item.childForFieldName('left')?.type === 'identifier') use(`${type}.${item.childForFieldName('left')?.text}`);
       }
-    } else if (node.type === 'identifier' && !writes(node, parent) && !elsewhere(node, parent)) {
+    } else if (staticStars.length && node.type === 'identifier' && !writes(node, parent) && !elsewhere(node, parent)) {
       const qualifier = (parent.type === 'field_access' && parent.childForFieldName('object')?.id === node.id)
         || (parent.type === 'member_access_expression' && parent.childForFieldName('expression')?.id === node.id)
         || (parent.type === 'method_invocation' && parent.childForFieldName('object')?.id === node.id);

@@ -5353,9 +5353,11 @@ test('Java and C#: a member is told that comes with all of its class, by import 
   for (const [body, of] of [
     ['int a() { return round(2); } int round(int n) { return n; }'], ['int a(int MAX) { return MAX; }'], ['int a() { int MAX = 2; return MAX; }'], ['static final int MAX = 2; int a() { return MAX; }'],
     ['int a() { return round(2); }', ' extends Base'], ['int a(Other other) { return other.round(2) + other.MAX; }'],
+    ['int a(Door door) { switch (door) { case OPEN: return 1; default: return 0; } }'], ['int a(Door door) { return switch (door) { case OPEN -> 1; default -> 0; }; }'],
   ]) assert.deepEqual(await java(body, of), [], body + (of ?? ''));
   for (const [body, of] of [
     ['int A() => Round(2); int Round(int n) => n;'], ['int A(int Max) => Max;'], ['const int Max = 2; int A() => Max;'], ['int A() => Round(2);', ' : Base'],
     ['int A(Other other) => other.Round(2) + other.Max;'], ['int A() => F(Max: 1);'], ['Other A() => new Other { Max = 1 };'],
+    ['object A() => new { Max = 1 };'], ['Other A(Other other) => other with { Max = 1 };'], ['bool A(Other other) => other is { Max: 1 };'], ['[Limit(Max = 1)] int A() => 1;'],
   ]) assert.deepEqual(await cs(body, of), [], body + (of ?? ''));
 });
