@@ -1363,6 +1363,7 @@ There is one card per file, one row per declaration, and an arrow for "uses". Yo
 
 "The same code" is what [a stop](#when-an-edit-is-stopped) goes by. It is the same declaration, a class and one of its members, or a whole file and anything in it. At least one of the two has to be changing it, not only planning to.
 
+- **Code added below a blank line** counts as next to the declaration under it, not to the one above. Git also conflicts there when the teammate deleted the one above, or added something at the same place. Without code sharing the edit may not be stopped for that.
 - **Many changes in one file.** The board names at most 24 declarations of a file. Past that a stop goes by the whole file.
 - **A change that is a commit both branches have**, such as one your branch was started from, is not an overlap. Nor is a commit you made in this clone, on your branch or on a lower one of its stack, and have since amended or rebased, when a teammate still has the old one.
 - **All overlaps count**, also when the picture has no room for everything. Past 100 the list says how many more there are.

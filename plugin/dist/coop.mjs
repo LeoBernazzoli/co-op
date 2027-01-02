@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+76e3040d75" : "dev";
+var BUILD = true ? "2.0.9+869d49ee08" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3554,16 +3554,21 @@ var LocalGraph = class _LocalGraph {
       const body = old.trim().length;
       let at = text2.indexOf(old);
       if (at < 0) return null;
-      const was = old.split("\n");
-      const now = String(edit.now ?? "").replace(/\r\n/g, "\n").split("\n");
-      let kept = 0;
-      while (kept < was.length && was[kept] === now[kept]) kept++;
-      const inserts = now.length > was.length && was.slice(kept).every((line, i) => line === now[now.length - was.length + kept + i]);
       while (at >= 0) {
-        ranges.push([lineOf(at + lead), lineOf(at + lead + body - 1)]);
+        const rest = text2.slice(at + old.length).trimEnd().split("\n", 4).join("\n");
+        const was = (old + rest).split("\n");
+        const now = (String(edit.now ?? "").replace(/\r\n/g, "\n") + rest).split("\n");
+        let kept = 0;
+        while (kept < was.length && was[kept] === now[kept]) kept++;
+        const inserts = now.length > was.length && was.slice(kept).every((line, i) => line === now[now.length - was.length + kept + i]);
+        const [first, last] = [lineOf(at + lead), lineOf(at + lead + body - 1)];
         const after = lineOf(at) + kept - 1;
-        const tight = after >= lines.length - 1 || ![lines[after - 1], lines[after]].some((line) => line?.trim() === "");
-        if (inserts && tight && betweenDeclarations(info, after, after + 1)) top = true;
+        const [above, below] = [lines[after - 1], lines[after]].map((line) => line?.trim() === "");
+        if (inserts && (after >= lines.length - 1 || !above && !below) && betweenDeclarations(info, after, after + 1)) top = true;
+        let under = after + 1;
+        while (first <= after && after < last && /^\s*(\/[/*]|\*|#)/.test(lines[under - 1] ?? "")) under++;
+        const apart = inserts && above && !below && betweenDeclarations(info, after, under);
+        ranges.push(apart ? [Math.max(first, after < last ? after : after + 1), under] : [first, last]);
         if (all !== true) break;
         at = text2.indexOf(old, at + old.length);
       }

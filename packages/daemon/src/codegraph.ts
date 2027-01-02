@@ -1515,18 +1515,26 @@ export class LocalGraph {
       const body = old.trim().length;
       let at = text.indexOf(old);
       if (at < 0) return null;
-      const was = old.split('\n');
-      const now = String(edit.now ?? '').replace(/\r\n/g, '\n').split('\n');
-      let kept = 0;
-      while (kept < was.length && was[kept] === now[kept]) kept++;
-      // The text it replaces is all still there, around what it adds.
-      const inserts = now.length > was.length && was.slice(kept).every((line, i) => line === now[now.length - was.length + kept + i]);
       while (at >= 0) {
-        ranges.push([lineOf(at + lead), lineOf(at + lead + body - 1)]);
+        // In whole lines, with three of those below: git puts what is added as far down as it goes.
+        const rest = text.slice(at + old.length).trimEnd().split('\n', 4).join('\n');
+        const was = (old + rest).split('\n');
+        const now = (String(edit.now ?? '').replace(/\r\n/g, '\n') + rest).split('\n');
+        let kept = 0;
+        while (kept < was.length && was[kept] === now[kept]) kept++;
+        // The text it replaces is all still there, around what it adds.
+        const inserts = now.length > was.length && was.slice(kept).every((line, i) => line === now[now.length - was.length + kept + i]);
+        const [first, last] = [lineOf(at + lead), lineOf(at + lead + body - 1)];
         const after = lineOf(at) + kept - 1;
+        const [above, below] = [lines[after - 1], lines[after]].map((line) => line?.trim() === '');
         // Not next to a blank line: git mostly merges what goes there, and that is where most of what is added goes.
-        const tight = after >= lines.length - 1 || ![lines[after - 1], lines[after]].some((line) => line?.trim() === '');
-        if (inserts && tight && betweenDeclarations(info, after, after + 1)) top = true;
+        if (inserts && (after >= lines.length - 1 || (!above && !below)) && betweenDeclarations(info, after, after + 1)) top = true;
+        // The comment of a declaration is outside it.
+        let under = after + 1;
+        while (first <= after && after < last && /^\s*(\/[/*]|\*|#)/.test(lines[under - 1] ?? '')) under++;
+        // Below a blank line it is next to the declaration under it only. The blank line counts when the text it replaces has it.
+        const apart = inserts && above && !below && betweenDeclarations(info, after, under);
+        ranges.push(apart ? [Math.max(first, after < last ? after : after + 1), under] : [first, last]);
         if (all !== true) break;
         at = text.indexOf(old, at + old.length);
       }
