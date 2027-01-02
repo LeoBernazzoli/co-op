@@ -102,6 +102,7 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
     ((info.bases ??= {})[name] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
     const symbol = add(name, TYPES[node.type] as SymbolKind, node, space);
     if (!java && node.children.some((child) => child?.type === 'modifier' && child.text === 'static')) symbol.isStatic = true;
+    if (java && /\babstract\b/.test(modifiersOf(node))) symbol.isAbstract = true;
     if (node.type === 'union_declaration') add(`${name}.Value`, 'field', node, space);
     if (node.type === 'record_declaration') {
       const parameters = node.childForFieldName('parameters') ?? named(node).find((child) => child.type === 'parameter_list');

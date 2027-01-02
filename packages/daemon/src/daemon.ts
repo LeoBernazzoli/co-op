@@ -18,6 +18,7 @@ import { basename, dirname, extname, join } from 'node:path';
 import {
   LIMITS,
   PROTOCOL_VERSION,
+  pathText,
   sanitizeCodeReply,
   sanitizeCodeRequest,
   sanitizeDecisionFields,
@@ -2079,7 +2080,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         break;
       case 'overlap': {
         const user = fromName(peers.get(message.clientId) ?? { user: person(message.user) || 'another developer' });
-        const path = cleanText(message.path, LIMITS.maxPathLength);
+        const path = pathText(message.path);
+        if (!path) break;
         // Teammates never see more of this checkout than its own lights: a file that is not among them was reverted, or has landed, since. Before the first scan that is not known.
         if (own.branch && !own.lights.some((light) => light.path === path)) break;
         // Several edits of one file are one piece of news, until it was dropped with the change it was about.
@@ -4328,9 +4330,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
     // `sources` has the files here that a teammate moved: from their new place, what they import may be elsewhere.
     const names = (path: string) => graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    /** Uses what names something of theirs: a component whose props they declare. */
+    const through = (path: string) => graph.code.uses(path).some(names);
     const near = recent.map((l) => l.path).filter((path) => sources.has(path) || graph.code.reaches(path, sources) || names(path));
     // In Go, Java and C# every file of the package is: those that name nothing of theirs come last (#389).
     const rest = new Set(near.filter((path) => (path.endsWith('.go') || byNamespace(path)) && !names(path)));
+    // At an edit that would double the time it takes to choose: 10 ms more with 100 changed files.
+    if (!edit) for (const { path } of recent) if (!near.includes(path) && through(path)) rest.add(path);
     // A folder that was moved would take every place: its files have their own, after the others (#623).
     const consumers = [false, true].flatMap((moved) => [...near.filter((path) => !rest.has(path)), ...rest].filter((path) => gone.has(path) === moved).slice(0, MAX_STOP_TRIALS));
     if (edit) consumers.unshift(edit.path);
@@ -4378,7 +4384,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       if (!text) continue;
       if (consumer === edit?.path) next = { path: consumer, text };
-      const uses = graph.imports(consumer, text);
+      const uses = graph.imports(consumer, text, [], false, sources);
       // One it takes no name of matters only if they deleted it: during an edit nobody is asked for that, and these are counted apart (#368).
       if (!edit) for (const source of graph.lost(consumer, text, new Set(sources.keys()), [consumer])) if (!uses.has(source) && !movesFreely(source)) uses.set(source, []);
       for (const [source, imports] of uses) {
@@ -4426,7 +4432,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               };
               /** Without what their own `version` of the file has on the same lines while they are at work and have not committed `source`: a rename goes through the callers one by one, and those are theirs to bring up to date. */
               const without = async (hits: BrokenImport[], as: string, version: string | null, path = consumer): Promise<BrokenImport[]> => {
-                const still = hits.length && version !== null && !light.commit && isAtWork(peer) ? await against(graph.imports(path, version).get(source) ?? [], version, path) : [];
+                const still = hits.length && version !== null && !light.commit && isAtWork(peer) ? await against(graph.imports(path, version, [], false, new Set([source])).get(source) ?? [], version, path) : [];
                 const isTheirs = (of: string | undefined, name: string) => still.some((hit) => hit.of === of && hit.missing.includes(name)) && !addsLine(of ?? name, as, version as string);
                 return hits.map((hit) => ({ ...hit, missing: hit.missing.filter((name) => !isTheirs(hit.of, name)) })).filter((hit) => hit.missing.length);
               };
@@ -4803,7 +4809,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** `path#Symbol`, a path, or a declaration's name that this checkout's graph knows exactly once. */
   const locate = (node: string): { path: string; symbol: string } => {
-    const clean = node.trim().replace(/^\.\//, '');
+    const clean = node.replace(/^\.\//, '');
     // First: a file can have a # in its name.
     const isChanged = [...peers.values()].some((peer) => peer.lights.some((light) => light.path === clean)) || own.lights.some((light) => light.path === clean);
     if (!isChanged && clean.includes('#')) return splitNodeId(clean);
@@ -4844,7 +4850,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     await rescan();
     const ids = new Set(called(from).map((peer) => peer.clientId));
     if (from && !ids.size) return failed(nobodyCalled(from));
-    const wanted = only.trim().replace(/^\.\//, '');
+    const wanted = only.replace(/^\.\//, '');
     const paths = own.lights.filter((light) => light.kind === 'edit' && (!wanted || light.path === wanted)).map((light) => light.path);
     const files: MergeCheckFile[] = [];
     // Who asks has more time for git than a hook, and each file as long as an answer may take (#353).
@@ -5239,7 +5245,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     };
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)");
     if (!relay?.connected) return fail('not connected to the relay');
-    const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, '')).filter(Boolean))];
+    const paths = [...new Set(wanted.map((path) => path.replace(/^\.\//, '')).filter(Boolean))];
     const first = paths[0];
     if (all ? !from || first : !first) return fail('say which file: coop adopt <file> --from <user>, or all of theirs: coop adopt --all --from <user>');
     if (paths.length > LIMITS.maxAdopted) return fail(`that is more than ${LIMITS.maxAdopted} files: name fewer`);
@@ -5758,7 +5764,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Stop treating files as a teammate's: from here on they count as this branch's own changes. */
   const dropAdopted = async (paths: string[], all: boolean): Promise<{ dropped: string[] }> => {
     await rescan();
-    const dropped = stack.drop(own.branch, all ? 'all' : paths.map((path) => path.trim().replace(/^\.\//, '')));
+    const dropped = stack.drop(own.branch, all ? 'all' : paths.map((path) => path.replace(/^\.\//, '')));
     if (dropped.length > 0) {
       log(`stack: ${own.branch} no longer builds on a teammate's version of ${dropped.join(', ')}`);
       lastPublished = '';

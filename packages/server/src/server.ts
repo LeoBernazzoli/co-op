@@ -7,6 +7,7 @@ import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import {
   LIMITS,
   PROTOCOL_VERSION,
+  pathText,
   sanitizeCodeReply,
   sanitizeCodeRequest,
   sanitizeDecisionFields,
@@ -667,7 +668,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         }
         case 'overlap': {
           const peer = rooms.get(member.room)?.get(String(msg.peerClientId));
-          const path = typeof msg.path === 'string' ? msg.path.slice(0, LIMITS.maxPathLength) : '';
+          const path = pathText(msg.path);
           if (peer && path) send(peer.ws, { t: 'overlap', path, user: member.user, clientId: member.clientId, at: Date.now() });
           break;
         }
