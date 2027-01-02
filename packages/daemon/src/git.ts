@@ -232,6 +232,18 @@ export function rebasedBranch(gitDir: string): string | null {
   return null;
 }
 
+/** The files changed by the commits that a rebase under way has still to make: until then what is on disk is not what the branch has of them. shortcut: not known of `git rebase --apply`. */
+export async function stillToCome(root: string, gitDir: string): Promise<string[]> {
+  let todo: string;
+  try {
+    todo = readFileSync(join(gitDir, 'rebase-merge', 'git-rebase-todo'), 'utf8');
+  } catch {
+    return [];
+  }
+  const commits = [...todo.matchAll(/^(?:p|pick|r|reword|e|edit|s|squash|f|fixup)(?: -[cC])? ([0-9a-f]+)/gm)].map(([, commit]) => commit as string);
+  return commits.length ? splitNul(await tryGit(root, ['show', '--format=', '--name-only', '--no-renames', '-z', ...commits])) : [];
+}
+
 /** What git said of HEAD in a repository in the reftable format, and the state of its references then. */
 let headAsked = { at: '', name: '' };
 
@@ -332,8 +344,9 @@ export function statOf(path: string) {
 /** Not a link to a folder, such as `node_modules` in a worktree, nor another checkout inside this one: git lists each as one new name. */
 const isFile = (root: string) => (path: string): boolean => !statOf(join(root, path))?.isDirectory();
 
-export async function treeStatus(root: string): Promise<TreeStatus> {
-  const out = await lookAt(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
+/** `calm`: nobody waits for it. On macOS git's threads wait for each other at the disk: done sooner, at almost three times the processor time. */
+export async function treeStatus(root: string, calm = false): Promise<TreeStatus> {
+  const out = await lookAt(root, [...(calm && process.platform === 'darwin' ? ['-c', 'core.preloadIndex=false'] : []), '-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
   const untracked: string[] = [];
   const tracked: string[] = [];
   let head: string | null = null;
@@ -456,12 +469,12 @@ export interface Project {
   remote: string;
 }
 
-/** `board` in a `.coop.json` whose `forks` list the repository `origin`; else null. */
-function boardFor(origin: string, json: string | null): string | null {
+/** `board` in a `.coop.json` whose `forks` list the repository `origin`, or any when that is null; else null. */
+function boardFor(origin: string | null, json: string | null): string | null {
   try {
     const { board, forks } = JSON.parse((json ?? '{}').replace(/^\uFEFF/, '')) as { board?: unknown; forks?: unknown };
     if (typeof board !== 'string' || !Array.isArray(forks)) return null;
-    return forks.some((fork) => typeof fork === 'string' && writtenAddress(fork.trim()) === origin) ? writtenAddress(board.trim()) : null;
+    return !origin || forks.some((fork) => typeof fork === 'string' && writtenAddress(fork.trim()) === origin) ? writtenAddress(board.trim()) : null;
   } catch {
     return null;
   }
@@ -553,7 +566,11 @@ export async function forkNote(root: string, key: string | null): Promise<string
     }
     return `on its own board, not on that of ${upstream} (remote upstream). To share that one, .coop.json on the project's main must have "board": "${upstream}" and "forks": ["${origin}"]; then git fetch upstream and start a new session`;
   }
-  return listed && listed !== origin && listed !== key ? "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git remote add upstream <the project's address>, git fetch upstream, and start a new session" : null;
+  if (listed && listed !== origin && listed !== key) return "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git remote add upstream <the project's address>, git fetch upstream, and start a new session";
+  const theirs = boardFor(null, here);
+  return theirs && theirs !== origin && theirs !== key
+    ? `the .coop.json here lists the forks of a project, and not this one. To be on the project's board: have "${origin}" added to "forks" on the project's main, then git remote add upstream <the project's address>, git fetch upstream, and start a new session. If this is the project itself, "board" there must be "${origin}"`
+    : null;
 }
 
 /** What identifies "the same repository" across machines: the project a fork belongs to, else the origin URL, else the root commit. */
@@ -595,6 +612,22 @@ export function merging(root: string): string[] {
   } catch {
     return [];
   }
+}
+
+/** What HEAD's reflog says of a commit that was made here, and not of one that a clone, a checkout, a reset or a fast-forward brought. */
+const MADE = /^(?:commit|cherry-pick|revert|am)\b|\((?:pick|reword|edit|squash|fixup|continue)\): |: Merge made by /;
+
+/**
+ * Where the work in a shallow clone without main began, as CI makes it: under the oldest commit that was made here (#1144). HEAD itself when there is none, or in any other clone.
+ * Not where its history was cut: that can be an old commit of main, and what others merged since would pass for work of this checkout.
+ * shortcut: in a clone that is kept from job to job, a commit of an older job counts also when main has it by now, give that clone its whole history if that is met.
+ */
+async function startedFrom(root: string, head: string): Promise<string> {
+  if ((await tryGit(root, ['rev-parse', '--is-shallow-repository']))?.trim() !== 'true') return head;
+  const [log, history] = await Promise.all([headLog(root, 500), tryGit(root, ['rev-list', '--first-parent', '-n', '500', head])]);
+  const made = new Set(log.map((line) => line.split('\t')).filter(([, , what = '']) => MADE.test(what)).map(([commit]) => commit));
+  const commits = (history ?? '').split('\n').filter(Boolean);
+  return commits[commits.findLastIndex((commit) => made.has(commit)) + 1] ?? head;
 }
 
 /**
@@ -641,7 +674,7 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
   };
 
   const mains = [defaultRef, ...mainRefs].filter((ref) => tips.has(ref));
-  // No main branch to compare with: only uncommitted work counts.
+  // No main branch to compare with: only uncommitted work counts, and in a shallow clone what was committed in it.
   let trunk: Trunk = { ref: mains[0] ?? null, tip: null, base: '' };
   for (const ref of mains) {
     const base = await mergeBase(tips.get(ref) as string);
@@ -678,7 +711,7 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
     break;
   }
   // Not remembered: in a shallow clone a fetch can bring the common commit without moving any branch.
-  if (!trunk.base) return { ...trunk, base: head };
+  if (!trunk.base) return { ...trunk, base: await startedFrom(root, head) };
   // A fix for a release goes there: what only that branch has is not this checkout's change, and a teammate on main is not to take it along.
   const onto = trunk.tip;
   const first = onto && trunk.base !== head && [...tips.keys()].some(isRelease) ? (await tryGit(root, ['rev-list', '--first-parent', `${onto}..${head}`]))?.trim().split('\n').pop() : '';
@@ -1269,9 +1302,10 @@ export async function fileHunks(root: string, base: string, files: string[]): Pr
   return { hunks, complete };
 }
 
-/** How many commits on this branch touched `path` after `commit`; null when that commit is not known here. */
-export async function commitsSince(root: string, commit: string, path: string): Promise<number | null> {
-  const count = (await tryGit(root, ['rev-list', '--count', `${commit}..HEAD`, '--', path]))?.trim();
+/** How many commits on this branch touched `path` after `commit`, or since `at` when that commit is not known here, as after a squash; null when git cannot tell. */
+export async function commitsSince(root: string, commit: string, at: number, path: string): Promise<number | null> {
+  const since = (range: string[]) => tryGit(root, ['rev-list', '--count', ...range, '--', path]);
+  const count = ((commit && (await since([`${commit}..HEAD`]))) || (await since([`--max-age=${Math.floor(at / 1000)}`, 'HEAD'])))?.trim();
   return count && /^\d+$/.test(count) ? Number(count) : null;
 }
 

@@ -168,6 +168,73 @@ test('a branch that is being rebased is still built on a teammate, and adopt and
   assert.deepEqual(await w.stack(bob), { alice: [HELP] });
 });
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Alice has three commits, the third in the file of the first, and bob is built on all of them. Her rebase stops at the second. */
+const rebaseStops = async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const hers = FILES[LIST].replace('first,', 'firstOfAll,');
+  for (const [file, content] of [[LIST, hers], [HELP, 'export const help = 2\n'], [LIST, hers.replace('fifth,', 'fifthOfAll,')]]) {
+    await w.write(alice, file, content);
+    await w.commit(alice);
+  }
+  await w.adopt(bob, '--all', '--from', 'alice');
+  writeFileSync(join(w.seed, HELP), 'export const help = 3\n');
+  await git(w.seed, 'commit', '-qam', 'main moves');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  return {
+    ...w,
+    stop: async () => {
+      await git(alice.clone, 'fetch', '-q');
+      assert.notEqual((await run('git', ['rebase', 'origin/main'], { cwd: alice.clone })).code, 0);
+      assert.equal(w.read(alice, LIST), hers);
+      await alice.who();
+      await waitFor(async () => (await bob.who()).peers.some((p) => p.branch.startsWith('detached@')), { what: 'her rebase on his board' });
+    },
+    end: async () => {
+      writeFileSync(join(alice.clone, HELP), 'export const help = 4\n');
+      await git(alice.clone, 'add', HELP);
+      await git(alice.clone, '-c', 'core.editor=true', 'rebase', '--continue');
+      await alice.who();
+      await waitFor(async () => (await bob.who()).peers.some((p) => p.branch === 'feat/alice'), { what: 'the end of it on his board' });
+    },
+  };
+};
+
+test('a rebase that stops before the commit that a teammate built on: what it has still to bring is not taken for taken out', async (t) => {
+  const w = await rebaseStops(t);
+  const { alice, bob } = w;
+  await w.write(bob, LIST, w.read(bob, LIST).replace('fifthOfAll,', 'fifthOfAll(),'));
+  await w.commit(bob);
+  await w.stop();
+  const waits = /alice is in the middle of a rebase, and a part of that file is not there yet/;
+  assert.match((await bob.coop('merge-check', LIST)).stdout, waits);
+  assert.match((await alice.coop('merge-check', LIST)).stdout, /not all there yet: first finish the rebase/);
+  assert.match((await bob.coop('adopt', LIST, '--from', 'alice')).stderr, waits);
+  assert.notEqual((await bob.hook('Stop')).json?.decision, 'block');
+  for (const dev of [alice, bob]) assert.doesNotMatch(await said(dev), /would not merge|no longer merges/, dev.name);
+  const edit = { old_string: '  third,', new_string: '  thirdOfAll,' };
+  assert.doesNotMatch((await alice.hook('PreToolUse', { tool: 'Edit', file: LIST, toolInput: edit })).stdout, /does not merge|would not merge/);
+  await w.end();
+  await waitFor(async () => / merges cleanly/.test((await bob.coop('merge-check', LIST)).stdout), { what: 'her whole version' });
+});
+
+test('a conflict that she made during a rebase is told once it ends, also when the last commit changes nothing any more', async (t) => {
+  const w = await rebaseStops(t);
+  const { alice, bob } = w;
+  await w.write(bob, LIST, w.read(bob, LIST).replace('  second,', '  second(),'));
+  await w.commit(bob);
+  await w.stop();
+  writeFileSync(join(alice.clone, LIST), w.read(alice, LIST).replace('fifth,', 'fifthOfAll,').replace('  second,', '  secondOfAll,'));
+  await git(alice.clone, 'add', LIST);
+  await said(alice); // seen now: when the rebase ends, the file stays as it is
+  await sleep(1_000);
+  await w.end();
+  let told = '';
+  await waitFor(async () => /src\/list\.ts as you have it now would not merge with bob's/.test((told += await said(alice))), { what: 'word of the conflict' });
+});
+
 test('a teammate on another branch for a moment: the work is not called gone, and a conflict is not told again', async (t) => {
   const w = await setup(t);
   const { alice, bob } = w;

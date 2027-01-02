@@ -10,8 +10,8 @@ import { HELP, setup } from './three.mjs';
 const [FORMAT, MOVED, COMMANDS] = ['src/format.ts', 'src/ui/format.ts', 'src/commands.ts'];
 const lines = (name, changed = {}) => Array.from({ length: 12 }, (_, i) => `export const ${name}${i + 1} = ${changed[i + 1] ?? i + 1}\n`).join('');
 
-/** bob takes alice's format.ts and changes it; `next` is how she gets to the branch where she then moves that file, and changes a line of commands.ts that bob changed too. */
-async function story(t, next) {
+/** bob takes alice's format.ts and changes it; `next` is how she gets to the branch where she then moves that file, and changes a line of commands.ts that bob changed too; `also`: what else she puts then. */
+async function story(t, next, also = {}) {
   const { alice, bob, sees } = await team(t, { [FORMAT]: lines('f'), [COMMANDS]: lines('c') });
   const g = (...args) => git(alice.clone, ...args);
   await alice.put({ [FORMAT]: lines('f', { 3: 30 }) });
@@ -36,9 +36,10 @@ async function story(t, next) {
   await next({ alice, g, land });
   mkdirSync(join(alice.clone, 'src/ui'), { recursive: true });
   await g('mv', FORMAT, MOVED);
-  await alice.put({ [COMMANDS]: lines('c', { 5: 55 }) });
+  await alice.put({ [COMMANDS]: lines('c', { 5: 55 }), ...also });
   await sees(bob, COMMANDS);
-  const byAlice = await alice.heard(/you deleted src\/format\.ts/);
+  // The end of a turn waits for what git makes of the move as well.
+  const byAlice = (await alice.heard(/commands\.ts as you have it now would not merge/)) + (await alice.said('Stop'));
   // Of the two files, in whatever order.
   const byBob = await bob.heard(/(?=[^]*commands\.ts as you have it now would not merge)(?=[^]*src\/format\.ts(, which you| is built on))/);
   const stack = (await bob.coop('stack')).stdout;
@@ -73,7 +74,8 @@ for (const [how, next] of Object.entries({
     t.after(() => delete process.env.GIT_DEFAULT_REF_FORMAT);
     const { alice, bob, byAlice, byBob, stack, hers, held } = await story(t, next);
     for (const told of [byAlice, byBob, stack, hers, held]) assert.doesNotMatch(told, FIRST);
-    assert.match(byAlice, /you deleted src\/format\.ts, which bob is changing: that is a conflict at merge time/);
+    // Only what she reworked is in his way: else git carries his change to where she moved the file.
+    assert[how.startsWith('reworked') ? 'match' : 'doesNotMatch'](byAlice, /you deleted src\/format\.ts, which bob is changing: that is a conflict at merge time/);
     assert.match(byBob, /alice is on another branch now than the one your src\/format\.ts is built on.*then coop restack/);
     // Nor that her deletion conflicts, not even before the rest: once main is in his branch, git carries his change to where the file is.
     assert.doesNotMatch(byBob, /To take the deletion too|src\/format\.ts, which you are changing/);
@@ -104,7 +106,8 @@ for (const [how, next] of Object.entries({
   },
 })) {
   test(`a branch that was built on ${how}: it comes first, as before`, async (t) => {
-    const { byAlice, byBob, stack, held } = await story(t, next);
+    // With his line changed where she moved the file, or git carries his change there.
+    const { byAlice, byBob, stack, held } = await story(t, next, { [MOVED]: lines('f', { 3: 30, 4: 44 }) });
     assert.match(byAlice, /you deleted src\/format\.ts, which bob is changing\. Their branch is built on yours, so yours is merged first/);
     assert.match(byBob, /alice deleted src\/format\.ts, which you/);
     assert.match(stack, /\nTheir branch is merged first\. Once it is on main/);
