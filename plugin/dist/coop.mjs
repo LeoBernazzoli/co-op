@@ -1496,7 +1496,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+b4bcf287a2" : "dev";
+var BUILD = true ? "2.0.9+a874e65470" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2946,7 +2946,7 @@ var LocalGraph = class _LocalGraph {
       if (!inherited.has(name)) inherited.set(name, bases.flatMap(({ type, files }) => this.follow(files, type, [name]) ?? []).flatMap((at) => this.graph.symbol(nodeId(at.path, at.name)) ?? []));
       return inherited.get(name);
     };
-    for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
+    for (const { name, calls, bare, heir, steps, beside } of info?.uses ?? []) {
       const [first = "", ...rest] = name.split(".");
       const imported = [info.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join(".");
       const root = rootSymbol(imported);
@@ -2964,11 +2964,11 @@ var LocalGraph = class _LocalGraph {
       const isMember = steps || dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split(".").at(-1) !== imported.slice(dot + 1);
       if (isMember) {
         const at = this.follow(files, steps ? imported : imported.slice(0, dot), steps ?? [imported.slice(dot + 1)]);
-        if (at && at.path !== path) result.set(at.path, [...result.get(at.path) ?? [], { local: first, imported: at.name, from: "", spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ""], calls, via: at.via, ...at.through && { through: at.through } }]);
+        if (at && at.path !== path) result.set(at.path, [...result.get(at.path) ?? [], { local: first, imported: at.name, from: "", spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ""], calls, via: at.via, ...at.through && { through: at.through }, ...beside && { beside } }]);
         if (steps) continue;
       }
       const lost = files.length ? [] : before.filter((file) => this.graph.file(file)?.symbols.some((symbol) => spaces.includes(symbol.namespace ?? "")) ?? true);
-      for (const source of files.length ? files : lost) result.set(source, [...result.get(source) ?? [], { local: first, imported, from: "", spaces, calls, heir }]);
+      for (const source of files.length ? files : lost) result.set(source, [...result.get(source) ?? [], { local: first, imported, from: "", spaces, calls, heir, ...beside && { beside } }]);
     }
     return result;
   }
@@ -3291,7 +3291,7 @@ var LocalGraph = class _LocalGraph {
     const isInterface = (one, type) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "interface");
     const inherits = (one, type, lent = java || isInterface(one, type), depth = 0) => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
     const lends = (base, member, lent, depth = 0) => {
-      const from = depth < 8 ? versions(base) : [];
+      const from = depth < 8 && !declares(info, base) ? versions(base) : [];
       if (from.length) return from.some((other) => (lent || !isInterface(other, base)) && declares(other, `${base}.${member}`) || (other.bases?.[base] ?? []).some((next) => lends(next, member, lent, depth + 1)));
       if (Object.hasOwn(GIVEN, base)) return GIVEN[base].split(" ").includes(member);
       return lent || ENUMERABLE.test(base) || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(base);
@@ -3301,7 +3301,7 @@ var LocalGraph = class _LocalGraph {
     const held = asks && maker ? owner : name;
     const holding = versions(held).filter((one) => declares(one, held, spaces));
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
-    const heirs = uses.flatMap((item) => item.heir ?? []);
+    const heirs = uses.flatMap((item) => item.calls ? [] : item.heir ?? []);
     if (asks?.has(name) && heirs.length) {
       const parts = asks.get(name).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ""), java))));
       asks.set(name, parts);
@@ -3309,7 +3309,7 @@ var LocalGraph = class _LocalGraph {
     }
     if (others.flatMap(versionsOf).some((one) => one?.extensions?.includes(last))) return false;
     if (!owner) return true;
-    if (uses.every((item) => [...item.through ? [item.through] : [], ...item.heir?.bases ?? []].some((base) => lends(base, last, java)))) return false;
+    if (uses.every((item) => [...item.through ? [item.through] : [], ...item.heir?.bases ?? [], ...item.beside ?? []].some((base) => lends(base, last, java)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
     if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(splitNodeId(id).path)?.extensions?.includes(last))) return false;
     const bare = uses.some((item) => item.calls?.includes(0));
