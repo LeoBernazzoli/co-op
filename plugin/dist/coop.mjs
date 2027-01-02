@@ -1420,7 +1420,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+551a582f19" : "dev";
+var BUILD = true ? "2.0.9+3583284355" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2020,21 +2020,21 @@ function mergeTexts(mine, base, theirs, flags = []) {
   });
 }
 async function trialMerge(mine, base, theirs, driver = "") {
-  if ([mine, base, theirs].some((text2) => text2?.includes("\r\n"))) {
-    [mine, base, theirs] = [mine, base, theirs].map((text2) => text2?.replace(/\r\n/g, "\n") ?? null);
-  }
+  const plain2 = (text2) => text2.replace(/\r\n/g, "\n");
+  const asStored = base?.includes("\r\n") ? (text2) => text2 : plain2;
+  [mine, base, theirs] = [mine, base, theirs].map((text2) => text2 === null ? null : asStored(text2));
   if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
   if (mine === null) return { conflicts: [], whole: "deleted-here" };
   if (theirs === null) return { conflicts: [], whole: "deleted-there" };
   if (driver === "unset" || driver === "binary") {
-    const [ours2, other] = [mine, theirs].map((text2) => text2.replace(/\n$/, "").split("\n"));
-    return { conflicts: [{ lines: [1, ours2.length], ours: ours2, theirs: other }] };
+    const [ours2, other2] = [mine, theirs].map((text2) => text2.replace(/\n$/, "").split("\n"));
+    return { conflicts: [{ lines: [1, ours2.length], ours: ours2, theirs: other2 }] };
   }
   const { conflicts: count2, merged } = await mergeTexts(mine, base ?? "", theirs, driver === "union" ? ["--union"] : []);
-  if (count2 === 0) return { conflicts: [], merged };
-  const conflicts = parseMerged(merged, mine);
+  if (count2 === 0) return { conflicts: [], merged: plain2(merged) };
+  const conflicts = parseMerged(plain2(merged), plain2(mine));
   const notMine = async (text2) => {
-    const before = text2.replace(/\r\n/g, "\n");
+    const before = asStored(text2);
     if (before === base) return [];
     const [{ merged: kept2 }, { conflicts: between }] = await Promise.all([mergeTexts(before, base ?? "", theirs, ["--theirs"]), trialMerge(before, base, theirs)]);
     const hers = (await trialMerge(mine, before, kept2)).conflicts;
@@ -2068,7 +2068,9 @@ ${theirs}`.split("\n"));
     return { conflicts: sure ? (await trialMerge(next, below, theirs)).conflicts : [], base: below, theirs };
   };
   const places2 = async () => (await mergeTexts(mine, base ?? "", theirs, ["--diff3"])).conflicts;
-  return { conflicts, notMine, beside, alike: alike2, places: places2 };
+  const [turned, other] = [mine, theirs].map((text2) => lineEnds(text2) === "lf");
+  const ends = lineEnds(base ?? "") === "crlf" && turned !== other && !(await mergeTexts(plain2(mine), plain2(base ?? ""), plain2(theirs))).conflicts ? turned ? "mine" : "theirs" : void 0;
+  return { conflicts, notMine, beside, alike: alike2, places: places2, ends };
 }
 function keeps(side, base) {
   let at = 0;
@@ -3955,6 +3957,11 @@ If it still has to go as it is, retry it: it will go through and they will be no
         overlapWith: []
       };
     }
+    if (measured.length && measured.every((hit) => forecast(hit)?.ends)) {
+      const why = measured.map((hit, i) => noteEnds(at, fromName(hit.peer), forecast(hit)?.ends, i ? "" : `coop: stop before editing ${at}. With this edit `)).join("\n");
+      return { deny: `${why}
+If this edit is still needed as it is, retry it: it will go through and they will be notified.${also(measured)}`, overlapWith: [] };
+    }
     const who3 = measured.map((hit) => {
       const { before, after, count: count2, theirs } = forecast(hit);
       const added = after - before;
@@ -4452,9 +4459,10 @@ function notePushed(path, main2, { name, spec, author, at, conflicts }, others) 
   const where = conflicts.slice(0, 4).map(({ lines }) => lines ? `your ${linesOf2(lines)}` : "a place that could not be told");
   return `coop: git would not merge ${safeName(path)} as you have it now with ${remote}${name}, a pushed branch that is not on ${main2} yet (last commit: ${author}, ${ago(Date.now() - at)} ago): ${where.join(", ")}${conflicts.length > where.length ? `, and ${conflicts.length - where.length} more` : ""}${others.length ? `; also with ${others.map((other) => `${remote}${other.name} (${other.author})`).join(", ")}` : ""}. Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as ${main2} has them; if not, say in your final answer which branch they conflict with. ${others.length ? "The first one's" : "Its"} change: git diff ${shellName(`${main2}...${spec}`)} -- ${shellPath(`:/:${path}`)}`;
 }
+var noteEnds = (path, user, ends, start = "coop: ") => `${start}${path} does not merge with ${user}'s unmerged version, and only its line ends are why: git has CRLF there, and ` + (ends === "mine" ? "yours has LF, so to git you change every line. Edit the lines you need instead of writing the whole file, or give it its CRLF back: then it merges." : "theirs has LF, so to git they changed every line. That is theirs to put right: go on with your change, and say so in your final answer.");
 var noteBehind = (path, user, merge) => `coop: a part of your branch is on main already, and ${user} changed ${path} there since. Commit, then ${merge}, before their branch is merged: once it is on main too, git conflicts in that part.`;
 var noteMainMoved = (path, there, user, more2, merge) => `coop: main moved ${safeName(path)} to ${safeName(there)}, where ${user} has unmerged changes to it${more2 ? `; the same goes for ${more2} more of the files you changed` : ""}. To git that is one file, and co-op does not try the two versions. Commit, then ${merge}, before you go on with it.`;
-function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests: manifests2 = [], once: once2, between, main: main2 = false } = {}) {
+function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests: manifests2 = [], once: once2, between, main: main2 = false, ends } = {}) {
   const count2 = trialCount(report);
   const { path } = report;
   const user = fromName(report);
@@ -4488,6 +4496,7 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   if (between !== void 0) {
     return `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work${main2 ? `. It is ${user}'s to solve, when they merge main. ` : ", and say in your final answer that the two conflict there. "}Both sides of each conflict: coop merge-check ${shellPath(path)}`;
   }
+  if (ends) return noteEnds(path, user, ends);
   return `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. ${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. Both sides of each conflict: coop merge-check ${shellPath(path)}` + // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
   (adopt2 === "first" || adopt2 === "theirs" ? `
 If no placement can merge (they rewrote or re-indented the lines yours goes into), ` + (adopt2 === "first" ? "build on their version" : `one of you builds on the other's version. You are both at work now, and that is for ${user} to do: leave your change as it is and go on. Only if it still conflicts when the rest of your task is done, do it yourself`) + `: undo your change to those lines, run \`${adoptAll(user)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.` : "");
@@ -7724,7 +7733,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const base = fork ?? "";
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request2.path) : null;
     if (emptied && (before !== null || basename2(request2.path) !== "__init__.py")) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
-    const converted = disk.text !== null && lineEnds(disk.text) === "crlf" && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ["config", "core.autocrlf"])).stdout.trim()) : lineEnds(before) !== "crlf");
+    const converted = disk.text !== null && lineEnds(disk.text) === "crlf" && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ["config", "core.autocrlf"])).stdout.trim()) : !before.includes("\r\n"));
     const sent = converted ? toLf(disk.text) : disk.text;
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";
     const whole = async (text2, under = []) => {
@@ -8365,7 +8374,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const after = report.whole !== void 0 && await follows(peer);
       const undone = !peers.get(peer.clientId)?.lights.some((l) => l.kind === "edit" && l.path === path);
       if (undone && !stopped) return void triedAt.delete(key3);
-      const how = { between, main: main2, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit").map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
+      const how = { between, main: main2, ends: trial.ends, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit").map((other) => other.path)).filter((other) => !unsafeToWrite(other) && !takenElsewhere(peer, other)) };
       const note = count2 === 0 && last && endsUntold(key3) ? void 0 : noteTrial(report, before, { ...how, once: onceOf(trial), adopt: restructure || onTop ? "first" : "no" });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: "again" }) : note;
       const goOn = onTop && !report.whole && clientId > peer.clientId && config?.shareCode && !stack.adopted(on).length ? noteTrial(report, before, { ...how, adopt: "theirs" }) : void 0;
@@ -8853,6 +8862,7 @@ ${toLf(theirs.text)}
             // One of main's is not told from hers once git has made one of both.
             mains: mainsIn(beside.length ? before : after),
             once: onceOf(after),
+            ends: after.ends,
             ...rewrite ? { rewrite } : {},
             ...unsure2 ? { unsure: unsure2 } : {},
             theirs: shown.flatMap((conflict, i) => i > 0 && conflict.theirs.length ? ["...", ...conflict.theirs] : conflict.theirs),
@@ -8930,7 +8940,7 @@ ${toLf(theirs.text)}
         if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: "it is not known yet whether git carries the change over to where that code is now", conflicts: [], first: await fetchFirst(path, [peer]) };
         if (trial.at === null && !trial.conflicts.length) return { path, user: fromName(peer), error: `${!trial.behind ? "you both" : mine.text === null ? "you" : "they"} deleted or moved it, and it is not known whether git can merge that`, conflicts: [], first: await fetchFirst(path, [peer]) };
         await markTaken(path, peer, trial);
-        return { path, user: fromName(peer), ...trial.whole ? { whole: trial.whole } : {}, ...trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}, conflicts: located(path, trial.conflicts).map((one) => ({ ...one, ours: cut(one.ours), theirs: cut(one.theirs) })), once: onceOf(trial), first: conflictCount(trial) ? await fetchFirst(path, [peer]) : void 0 };
+        return { path, user: fromName(peer), ...trial.whole ? { whole: trial.whole } : {}, ...trial.split ? { split: trial.split, way: waySplit(peer, trial.split, canAdoptFrom(peer, path), await follows(peer)) } : {}, conflicts: located(path, trial.conflicts).map((one) => ({ ...one, ours: cut(one.ours), theirs: cut(one.theirs) })), once: onceOf(trial), first: trial.ends ? noteEnds(path, fromName(peer), trial.ends) : conflictCount(trial) ? await fetchFirst(path, [peer]) : void 0 };
       };
       files.push(...await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check)));
     }

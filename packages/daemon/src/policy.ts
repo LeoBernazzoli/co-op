@@ -272,6 +272,8 @@ export interface EditForecast {
   twice?: string[];
   /** What has to be done before git merges it as cleanly: see `Trial.behind`. */
   once?: string | undefined;
+  /** When only line ends make it conflict: whose. */
+  ends?: Trial['ends'];
 }
 
 const MAX_CODE_LINES = 14;
@@ -440,6 +442,10 @@ export function gateEdit(
           also([kept]),
         overlapWith: [],
       };
+    }
+    if (measured.length && measured.every((hit) => forecast(hit)?.ends)) {
+      const why = measured.map((hit, i) => noteEnds(at, fromName(hit.peer), forecast(hit)?.ends, i ? '' : `coop: stop before editing ${at}. With this edit `)).join('\n');
+      return { deny: `${why}\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.${also(measured)}`, overlapWith: [] };
     }
     const who = measured
       .map((hit) => {
@@ -1278,6 +1284,13 @@ export function notePushed(path: string, main: string, { name, spec, author, at,
   );
 }
 
+/** What is said of a file that conflicts only because one side has LF where git has CRLF (#1056). */
+export const noteEnds = (path: string, user: string, ends: Trial['ends'], start = 'coop: '): string =>
+  `${start}${path} does not merge with ${user}'s unmerged version, and only its line ends are why: git has CRLF there, and ` +
+  (ends === 'mine'
+    ? 'yours has LF, so to git you change every line. Edit the lines you need instead of writing the whole file, or give it its CRLF back: then it merges.'
+    : 'theirs has LF, so to git they changed every line. That is theirs to put right: go on with your change, and say so in your final answer.');
+
 /** To whoever went on on a branch that is on main in part already, squashed, once a teammate changed that part (#531). `merge`: the command that brings main in. */
 export const noteBehind = (path: string, user: string, merge: string): string =>
   `coop: a part of your branch is on main already, and ${user} changed ${path} there since. Commit, then ${merge}, before their branch is merged: once it is on main too, git conflicts in that part.`;
@@ -1301,8 +1314,9 @@ export function noteTrial(
    * `manifests`, for a lock file: what they changed of the files it is written from.
    * `once`: what has to be done before git merges it as cleanly.
    * `between`: whose version this file is built on, when the conflict is between that one and theirs; with `main`, main's.
+   * `ends`: whose line ends are all that makes it conflict.
    */
-  { movedTo = null, adopt = 'no', after = false, manifests = [], once, between, main = false }: { once?: string; between?: string; main?: boolean; movedTo?: string | null; adopt?: 'no' | 'first' | 'again' | 'theirs'; after?: boolean; manifests?: string[] } = {},
+  { movedTo = null, adopt = 'no', after = false, manifests = [], once, between, main = false, ends }: { once?: string; ends?: Trial['ends']; between?: string; main?: boolean; movedTo?: string | null; adopt?: 'no' | 'first' | 'again' | 'theirs'; after?: boolean; manifests?: string[] } = {},
 ): string | undefined {
   const count = trialCount(report);
   const { path } = report;
@@ -1346,6 +1360,7 @@ export function noteTrial(
       `Both sides of each conflict: coop merge-check ${shellPath(path)}`
     );
   }
+  if (ends) return noteEnds(path, user, ends);
   return (
     `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
     `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. ` +

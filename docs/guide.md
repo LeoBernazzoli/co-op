@@ -670,7 +670,8 @@ The files both sides changed are tried once more when an agent is about to finis
 
 - **A file checked out with CRLF** is given to teammates with LF when git stores it so.
 - **A new file that gets its line ends only from `.gitattributes`**, without `core.autocrlf`, is given as it is on disk.
-- **A branch changes the line ends of a whole file as git stores it**, from LF to CRLF or back. Trials compare the text without its line ends. So a trial can say that it merges where `git merge` conflicts.
+- **One of you has LF in a file that git stores with CRLF**, for example because an agent wrote the whole file anew. To git every line of it has changed, so it conflicts with any other change to the file. co-op says so, and whose line ends are the reason.
+- **Two cases are not seen**, and there a trial can say that it merges where `git merge` conflicts: a branch that commits CRLF into a file that git stores with LF, and a file that git stores with CRLF although `.gitattributes` has `text` or `eol` for it.
 
 **What is asked for, and how often**
 
