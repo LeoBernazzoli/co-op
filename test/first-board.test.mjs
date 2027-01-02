@@ -87,7 +87,7 @@ test('the edit that starts the daemon is told that a teammate changes what it us
   await usesIt(both);
   for (let i = 0; i < 3; i++) {
     const { stdout } = await both.alice.hook('PreToolUse', { ...USES, session: `s${i}` });
-    assert.match(stdout, /uses `a` in src\/a\.ts, which bob/, `start ${i}`);
+    assert.match(stdout, /uses `a` in src\/a\.ts \(bob\), which/, `start ${i}`);
     await both.alice.stop();
   }
   await undo(both);

@@ -260,8 +260,8 @@ test('a related change is one line, once per changed declaration', () => {
   ];
   const s = newSessionState();
   const note = noteNear(s, 'src/shared.ts', near, NOW);
-  assert.match(note, /`Toolbar`, which you are editing, uses `Button` in src\/Button\.tsx, which alice \(branch feat\/export, edited 1 min ago\) is changing/);
-  assert.match(note, /`Toolbar`, which you are editing, is used by `App` in src\/App\.tsx/);
+  assert.match(note, /^coop: `Toolbar` uses `Button` in src\/Button\.tsx \(alice\), which they are changing: your copy is from before that\.$/m);
+  assert.match(note, /^coop: `Toolbar` is used by `App` in src\/App\.tsx \(alice\), which they are changing without your version: keep how `Toolbar` is used compatible, or tell your user\.$/m);
   assert.equal(note.split('\n').length, 2);
   assert.equal(noteNear(s, 'src/shared.ts', near, NOW), undefined);
   assert.equal(noteNear(newSessionState(), 'src/shared.ts', [], NOW), undefined);
@@ -274,15 +274,24 @@ test('many callers a teammate is changing are one line, once; of more than three
   const callers = Array.from({ length: 15 }, (_, i) => near('tests/loans.ts', `test${i}`));
   const note = noteNear(s, 'src/shared.ts', callers, NOW);
   assert.equal(note.split('\n').length, 1);
-  assert.match(note, /is used by `test0`, `test1`, .*`test7` and 7 more in tests\/loans\.ts, which alice .* is changing\. Their copy will not have your change: keep how `makeLoan` is used compatible/);
+  assert.match(note, /is used by `test0`, `test1`, .*`test7` and 7 more in tests\/loans\.ts \(alice\), which they are changing without your version: keep how `makeLoan` is used compatible/);
   assert.equal(noteNear(s, 'src/shared.ts', callers, NOW), undefined, 'and nothing at the next edits');
-  assert.match(noteNear(s, 'src/shared.ts', [near('src/a.ts', 'one', 'uses'), near('src/a.ts', 'two', 'uses')], NOW), /uses `one`, `two` in src\/a\.ts, .* Your copy has them as they were before their change\.$/);
+  assert.match(noteNear(s, 'src/shared.ts', [near('src/a.ts', 'one', 'uses'), near('src/a.ts', 'two', 'uses')], NOW), /uses `one`, `two` in src\/a\.ts \(alice\), which they are changing: your copy is from before that\.$/);
 
   const files = ['b', 'c', 'd', 'e', 'f'].map((name) => near(`src/${name}.ts`, 'run'));
-  const first = noteNear(s, 'src/shared.ts', files, NOW).split('\n');
-  assert.equal(first.length, 4);
-  assert.equal(first[3], 'coop: more related changes exist; see them with: coop graph src/shared.ts');
-  assert.match(noteNear(s, 'src/shared.ts', files, NOW), /src\/e\.ts.*\n.*src\/f\.ts/, 'what was left out comes at the next edit');
+  assert.match(noteNear(s, 'src/shared.ts', files, NOW), /^coop: `makeLoan` is used by `run` in src\/b\.ts \(alice\), `run` in src\/c\.ts \(alice\), `run` in src\/d\.ts \(alice\), which they .* More: coop graph src\/shared\.ts$/, 'one line');
+  assert.match(noteNear(s, 'src/shared.ts', files, NOW), /^coop: `makeLoan` is used by `run` in src\/e\.ts \(alice\), `run` in src\/f\.ts \(alice\), which they .* or tell your user\.$/, 'what was left out comes at the next edit');
+});
+
+test('teammates who change what one edit uses, or what uses it, are one line for each direction, with who is away or changed it long ago', () => {
+  const at = (who, path, theirs, relation, minutes = 1) => ({ peer: who, light: { ...who.lights[0], path, touchedAt: NOW - minutes * 60_000 }, mine: 'total', theirs, relation });
+  const person = (name, overrides) => peer(['x'], { clientId: `client-${name}`, user: name, ...overrides });
+  const [alice, bob, carol] = [person('alice'), person('bob', { as: 'bob:feat/pay' }), person('carol', { online: false })];
+  assert.equal(
+    noteNear(newSessionState(), 'src/cart.ts', [at(alice, 'src/types.ts', 'Order', 'uses'), at(bob, 'src/types.ts', 'Order', 'uses'), at(carol, 'src/pay.ts', 'charge', 'usedBy', 180)], NOW),
+    'coop: `total` uses `Order` in src/types.ts (alice; bob:feat/pay), which they are changing: your copy is from before that.\n' +
+      'coop: `total` is used by `charge` in src/pay.ts (carol, edited 3 h ago, offline now), which they are changing without your version: keep how `total` is used compatible, or tell your user.',
+  );
 });
 
 test('symbols survive the wire, clamped like every other text from a peer', () => {
@@ -4359,4 +4368,37 @@ test('TypeScript: a renamed key of a constant object is told, as a member of an 
   // Another ROUTES, another key, and what every object has.
   for (const code of ['export const link = (ROUTES: any) => ROUTES.cart;', 'export function link() { const ROUTES = load(); return ROUTES.cart; }', 'export const link = ROUTES.home;']) assert.deepEqual(await use(plain, undefined, code), [], code);
   assert.deepEqual(await use('export const ROUTES = { toString: () => 1 };', 'export const ROUTES = { text: () => 1 };', 'ROUTES.toString();'), [], 'toString');
+});
+
+test('Java: a method that a class has from its base class is told when it is called', async (t) => {
+  const [root, base] = ['shop/Root.java', 'shop/Base.java'];
+  const files = {
+    [root]: 'package shop;\npublic class Root { protected void open(int a) { } }\n',
+    [base]: 'package shop;\npublic class Base<T> extends Root { protected void check(int a) { } }\n',
+    'shop/Other.java': 'package shop;\npublic class Other { protected void check(int a) { } }\n',
+    'shop/Checks.java': 'package shop;\npublic interface Checks { default void check(int a) { } }\n',
+    'shop/Tools.java': 'package shop;\npublic class Tools { public static void check(int a) { } }\n',
+  };
+  const use = (body, his, head = 'class Report extends Base', imports = '') => told(t, files, his, 'shop/Report.java', `package shop;\n${imports}${head} { ${body} }\n`);
+  const renamed = { [base]: files[base].replace('check', 'validate') };
+  for (const body of ['void f() { check(1); }', 'void f() { this.check(1); }', 'void f() { super.check(1); }', 'void f() { run(() -> check(1)); }', 'void check(int a) { super.check(a); }']) {
+    assert.deepEqual(await use(body, renamed), ['Base.check'], body);
+  }
+  assert.deepEqual(await use('void f() { check(1); }', renamed, 'class Report extends Base<String>'), ['Base.check']);
+  assert.deepEqual(await use('void f() { open(1); }', { [root]: files[root].replace('open', 'start') }), ['Root.open'], 'from the base of the base');
+  assert.deepEqual(await use('void f() { check(1); }', { [base]: files[base].replace('int a', 'int a, int b') }), ['Base.check without b'], 'it asks for more');
+
+  // It is still there, further up.
+  const moved = { [base]: files[base].replace('protected void check(int a) { }', ''), [root]: files[root].replace('{ protected', '{ protected void check(int a) { } protected') };
+  assert.deepEqual(await use('void f() { check(1); }', moved), []);
+  // It may be another one.
+  for (const [body, head, imports] of [
+    ['void check(String a) { } void f() { check(1); }'],
+    ['void check(int a) { } void f() { this.check(1); }'],
+    ['void f() { new Other() { void g() { check(1); } }; }'],
+    ['class Inner extends Other { void f() { check(1); } }'],
+    ['void f() { check(1); }', 'class Report extends Base implements Checks'],
+    ['void f() { check(1); }', 'class Report'],
+    ['void f() { check(1); }', undefined, 'import static shop.Tools.check;\n'],
+  ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
 });

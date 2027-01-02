@@ -326,6 +326,11 @@ const MID_CHANGE = `they are still mid-change: run it once more after your own l
 /** What git needs for two changes to merge: said wherever an agent is about to write next to someone. */
 export const MERGE_RULE = 'Two changes to a file merge only when they are identical or at least one unchanged line apart.';
 
+/** The part of `noteTrial` that is the same for every file: an agent is told it once (#1070). */
+export const TRIAL_RULE = `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. `;
+/** The opposite, of a conflict that is not with what was changed here: after this, the rule is said again. */
+export const LEAVE_LINES = 'leave those lines as you took them';
+
 /**
  * The agent is about to modify `path`; `targets` are the declarations the edit
  * touches, when the code graph can tell.
@@ -571,7 +576,7 @@ export interface NearHit {
   relation: 'uses' | 'usedBy';
 }
 
-const MAX_NEAR_LINES = 3;
+const MAX_NEAR_PLACES = 3;
 
 /** Names that the file at `path` here and a teammate's unmerged `source` (the same file, or one of its package) both add. */
 export interface Clash {
@@ -911,8 +916,8 @@ export function holdAdded(session: SessionState, added: Added[], said: string): 
 /**
  * Changes one step away in the code graph: not the same code, so never a stop,
  * but the place where two branches that merge cleanly still break each other.
- * One line for all of a teammate's declarations in a file that stand in the same relation to
- * the one being edited; each declaration once per session.
+ * One line for all that use the one being edited, whoever is changing them, and one for all it uses;
+ * each of theirs once per session.
  */
 export function noteNear(session: SessionState, path: string, hits: NearHit[], now: number): string | undefined {
   const groups = new Map<string, NearHit[]>();
@@ -922,7 +927,7 @@ export function noteNear(session: SessionState, path: string, hits: NearHit[], n
     if (session.seen.has(seen)) continue;
     const key = `${hit.mine}|${hit.relation}|${hit.light.path}|${hit.peer.clientId}`;
     const group = groups.get(key);
-    if (!group && groups.size >= MAX_NEAR_LINES) {
+    if (!group && groups.size >= MAX_NEAR_PLACES) {
       cut = true;
       continue;
     }
@@ -930,17 +935,26 @@ export function noteNear(session: SessionState, path: string, hits: NearHit[], n
     if (group) group.push(hit);
     else groups.set(key, [hit]);
   }
-  const lines = [...groups.values()].map((group) => {
+  // For each declaration edited, and each direction: where the other end is, and who is changing it there.
+  const lines = new Map<string, { mine: string; uses: boolean; places: Map<string, string[]> }>();
+  for (const group of groups.values()) {
     const { mine, relation, peer, light } = group[0] as NearHit;
     const names = group.map((hit) => hit.theirs).filter(Boolean);
-    const their = names.length ? `${nameList(names)} in ${safeName(light.path)}` : safeName(light.path);
-    const by = who(peer, light, now);
-    return relation === 'uses'
-      ? `coop: \`${mine}\`, which you are editing, uses ${their}, which ${by} is changing. Your copy has ${names.length > 1 ? 'them as they were' : 'it as it was'} before their change.`
-      : `coop: \`${mine}\`, which you are editing, is used by ${their}, which ${by} is changing. Their copy will not have your change: keep how \`${mine}\` is used compatible, or tell your user.`;
+    const there = names.length ? `${nameList(names)} in ${safeName(light.path)}` : safeName(light.path);
+    const since = light.touchedAt > 0 ? now - lastChange(light) : 0;
+    const by = `${fromName(peer)}${since < ACTIVE_WINDOW_MS ? '' : `, edited ${ago(since)} ago`}${peer.online ? '' : ', offline now'}`;
+    const line = lines.get(`${mine}|${relation}`) ?? { mine, uses: relation === 'uses', places: new Map<string, string[]>() };
+    lines.set(`${mine}|${relation}`, line);
+    line.places.set(there, [...(line.places.get(there) ?? []), by]);
+  }
+  if (!lines.size) return undefined;
+  const said = [...lines.values()].map(({ mine, uses, places }) => {
+    const where = [...places].map(([there, by]) => `${there} (${by.join('; ')})`).join(', ');
+    return uses
+      ? `coop: \`${mine}\` uses ${where}, which they are changing: your copy is from before that.`
+      : `coop: \`${mine}\` is used by ${where}, which they are changing without your version: keep how \`${mine}\` is used compatible, or tell your user.`;
   });
-  if (cut) lines.push(`coop: more related changes exist; see them with: coop graph ${shellPath(path)}`);
-  return lines.length ? lines.join('\n') : undefined;
+  return said.join('\n') + (cut ? ` More: coop graph ${shellPath(path)}` : '');
 }
 
 /**
@@ -1342,13 +1356,13 @@ export function noteTrial(
   if (between !== undefined) {
     return (
       `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
-      `That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work${main ? `. It is ${user}'s to solve, when they merge main. ` : ', and say in your final answer that the two conflict there. '}` +
+      `That is between those two versions, not your change: ${LEAVE_LINES}, since copying ${user}'s would undo that work${main ? `. It is ${user}'s to solve, when they merge main. ` : ', and say in your final answer that the two conflict there. '}` +
       `Both sides of each conflict: coop merge-check ${shellPath(path)}`
     );
   }
   return (
     `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
-    `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. ` +
+    TRIAL_RULE +
     `Both sides of each conflict: coop merge-check ${shellPath(path)}` +
     // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
     (adopt === 'first' || adopt === 'theirs'
