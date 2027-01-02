@@ -32,7 +32,7 @@ import {
   untrackedFiles,
 } from './git.ts';
 import { joinTouching, mergeBranches, mergeFile } from './merge.ts';
-import { nameList, restackLanded, safeName, shellName } from './policy.ts';
+import { mainName, nameList, restackLanded, safeName, shellName } from './policy.ts';
 import { stateDir, type Repo } from './repo.ts';
 import {
   GONE,
@@ -66,7 +66,7 @@ const commitFirst = (paths: string[]): string => `commit your work first: ${name
 export const needsGit = (version: [number, number] | null): string => `coop restack, the last step for a branch built on a teammate's work, needs git 2.40 or newer, and co-op found ${version ? `git ${version.join('.')}` : 'none'}: install a newer one, then start a new session`;
 /** But of main, once the shared work is on it, `coop restack` makes that merge without the conflicts git stopped at: solved by hand, they were solved for nothing. */
 const restackInstead = (doing: 'merge' | 'rebase'): string =>
-  `. If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work`;
+  `. If you began it yourself because a teammate's work you share is now on ${mainName}, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings ${mainName} in without the conflicts over that work`;
 
 export interface RestackResult {
   ok: boolean;
@@ -271,7 +271,7 @@ export async function restack(checkout: Checkout, onto: string, force: boolean, 
     // Said to have landed, it may have, in another shape.
     const waitsFor = force ? '' : [...new Set(taken.map((item) => item.user))].join(', ');
     const fetch = await fetchMain(repo.root);
-    return refuse(waitsFor ? `the work this branch shares with ${waitsFor} is not on ${name} yet, as far as this checkout knows: ${fetch} first if it is merged` : `this branch already contains ${name} as this checkout knows it: ${fetch} first if main has moved`, { onto: name, status: 'waiting' });
+    return refuse(waitsFor ? `the work this branch shares with ${waitsFor} is not on ${name} yet, as far as this checkout knows: ${fetch} first if it is merged` : `this branch already contains ${name} as this checkout knows it: ${fetch} first if ${mainName} has moved`, { onto: name, status: 'waiting' });
   }
   const untracked = new Set(await untrackedFiles(repo.root));
   const loose = stack.adopted(branch).filter((item) => untracked.has(item.path)).map((item) => item.path);

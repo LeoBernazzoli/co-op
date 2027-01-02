@@ -33,6 +33,12 @@ export const personName = (name: string): string => (PERSON.test(name) ? name : 
 /** A teammate's branch, which goes into co-op's own sentences and commands: only letters, digits and signs that mean nothing in a sentence or to a shell; the rest becomes a dash. */
 export const branchName = (branch: string): string => branch.replace(/[^\p{L}\p{M}\p{N}_./@+#-]+/gu, '-');
 
+/** What the branch this checkout's work goes to is called, for every sentence about it: a team that merges into develop would wait for main until its release. */
+export let mainName = 'main';
+export const nameMain = (ref: string | null): void => {
+  mainName = branchName(ref?.replace(/^refs\/(?:remotes\/[^/]+|heads)\//, '') || 'main');
+};
+
 /** A light counts as "someone is on it right now" when it was modified this recently by an online peer. */
 export const ACTIVE_WINDOW_MS = 15 * 60_000;
 
@@ -552,7 +558,7 @@ export function gateEdit(
   const once = [...new Set(tried.flatMap((f) => f.once ?? []))].join(' and ');
   const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ` A trial merge says this edit, as written, merges with their version${once && ` once ${once}`}.` : '';
   const still = tried.filter((f) => f.after > 0 && !f.unsure);
-  const left = tried.some((f) => f.unsure && !f.gone) ? ` The file does not merge with their version already, and it is not known yet whether this edit adds a conflict: once it is made, coop merge-check ${shellPath(path)} tells.` : still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
+  const left = tried.some((f) => f.unsure && !f.gone) ? ` The file does not merge with their version already, and it is not known yet whether this edit adds a conflict: once it is made, coop merge-check ${shellPath(path)} tells.` : still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? `. That is between ${mainName} and them, and theirs to solve when they merge ${mainName}: leave those lines as ${mainName} has them.` : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
@@ -1242,7 +1248,7 @@ function noteLock(path: string, user: string, manifests: string[], adopt: boolea
 export function noteUntried(path: string, user: string, why: string): string {
   const said = `coop: you and ${user} both changed ${path}`;
   if (!isLockFile(path)) return `${said}, and the two versions were not compared: ${why}. git may find a conflict there at the merge: say so in your final answer.`;
-  const out = "Do not merge it by hand: whoever merges second takes main's version of it and runs the package manager's install again, which adds their own dependencies. Say so in your final answer.";
+  const out = `Do not merge it by hand: whoever merges second takes ${mainName}'s version of it and runs the package manager's install again, which adds their own dependencies. Say so in your final answer.`;
   return isBinary(why) ? `${said}, a binary file: git cannot merge it, so it will conflict. ${out}` : `${said}, and the two versions were not compared: ${why}. It may conflict at the merge. ${out}`;
 }
 
@@ -1294,11 +1300,11 @@ export function notePushed(path: string, main: string, { name, spec, author, at,
 
 /** To whoever went on on a branch that is on main in part already, squashed, once a teammate changed that part (#531). `merge`: the command that brings main in. */
 export const noteBehind = (path: string, user: string, merge: string): string =>
-  `coop: a part of your branch is on main already, and ${user} changed ${path} there since. Commit, then ${merge}, before their branch is merged: once it is on main too, git conflicts in that part.`;
+  `coop: a part of your branch is on ${mainName} already, and ${user} changed ${path} there since. Commit, then ${merge}, before their branch is merged: once it is on ${mainName} too, git conflicts in that part.`;
 
 /** To whoever changes a file that main has under another name by now, where a teammate changes it (#622). `more`: how many other files of theirs that is so of. */
 export const noteMainMoved = (path: string, there: string, user: string, more: number, merge: string): string =>
-  `coop: main moved ${safeName(path)} to ${safeName(there)}, where ${user} has unmerged changes to it${more ? `; the same goes for ${more} more of the files you changed` : ''}. To git that is one file, and co-op does not try the two versions. Commit, then ${merge}, before you go on with it.`;
+  `coop: ${mainName} moved ${safeName(path)} to ${safeName(there)}, where ${user} has unmerged changes to it${more ? `; the same goes for ${more} more of the files you changed` : ''}. To git that is one file, and co-op does not try the two versions. Commit, then ${merge}, before you go on with it.`;
 
 /**
  * Said when a file starts to conflict with someone's version, when it conflicts
@@ -1349,14 +1355,14 @@ export function noteTrial(
     const lines = conflict.lines ? linesOf(conflict.lines) : '';
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : '';
     // Beside one of what was changed here: what is said below of the lines is for that one.
-    const whose = between !== undefined || !(conflict.main || conflict.taken) ? '' : `${conflict.main ? "main's" : `you took it from ${conflict.taken}`}: leave it as it is`;
+    const whose = between !== undefined || !(conflict.main || conflict.taken) ? '' : `${conflict.main ? `${mainName}'s` : `you took it from ${conflict.taken}`}: leave it as it is`;
     return names && lines ? `${names} (your ${lines}${whose && `; ${whose}`})` : names || (lines ? `your ${lines}${whose && ` (${whose})`}` : 'a place that could not be told');
   });
   const more = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : '';
   if (between !== undefined) {
     return (
       `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
-      `That is between those two versions, not your change: ${LEAVE_LINES}, since copying ${user}'s would undo that work${main ? `. It is ${user}'s to solve, when they merge main. ` : ', and say in your final answer that the two conflict there. '}` +
+      `That is between those two versions, not your change: ${LEAVE_LINES}, since copying ${user}'s would undo that work${main ? `. It is ${user}'s to solve, when they merge ${mainName}. ` : ', and say in your final answer that the two conflict there. '}` +
       `Both sides of each conflict: coop merge-check ${shellPath(path)}`
     );
   }

@@ -95,6 +95,7 @@ import {
   trackedAs,
   treeDiff,
   treeStatus,
+  startsElsewhere,
   trunkOf,
   untrackedFiles,
   withFilter,
@@ -125,8 +126,10 @@ import {
   isLockFile,
   LEAVE_LINES,
   leftBranch,
+  mainName,
   manifestsOf,
   mergeOrder,
+  nameMain,
   noteBehind,
   noteMainMoved,
   noteClashes,
@@ -855,12 +858,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let ownFork: string | null = null;
   /** The ref of main, as of the last scan. */
   let ownMain: string | null = null;
+  /** `Trunk.cutFrom`, as of then. */
+  let cutFrom: string | undefined;
   /** The branch's own commits, as of the last scan, and the range they were read from. */
   let ownCommits: Awaited<ReturnType<typeof branchCommits>> & { range: string } = { range: '', commits: [], last: new Map() };
   /** What `commitsMade` found, and the branch and the commit it was asked for. */
   let made: { at: string; commits: Map<string, string> } = { at: '', commits: new Map() };
   /** The last commits of main this branch has, and the one it left main at, which they were read from. */
   let mainCommits: { fork: string | null; commits: Set<string> } = { fork: null, commits: new Set() };
+  /** What `startsElsewhere` said of the commits teammates' branches started at, with the branches of this clone as they were then. */
+  let startedAtOf = { refs: '', known: new Map<string, Promise<boolean>>() };
+  /** Teammates whose branch has what this one's is not to get: they are not to be built on here. */
+  const notToBuildOn = new Set<string>();
   /** What commits made of a file, by range and path: see `sharedBase`. */
   const fileStepsOf = new Map<string, ReturnType<typeof fileSteps>>();
   /** Commits seen in a teammate's version of a file: still theirs when they rewrite those lines later. */
@@ -1311,6 +1320,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ownBase = base;
       ownFork = fork;
       ownMain = trunk?.ref ?? null;
+      cutFrom = trunk?.cutFrom;
+      nameMain(ownMain);
       // Beside the differences: the lights wait for both (#503). Until then nobody handles a failure, which would end the daemon.
       const reading = readCommits(fork, at, look);
       reading.catch(() => {});
@@ -2933,7 +2944,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
       // Of a file with a git filter that 2.0.2 or earlier took, only the deletion goes on, not the text below it (#489).
       const under = item && !filtered ? stack.versions(item.under, item.baseHash) : [];
-      if (!under) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
+      if (!under) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on ${mainName}` });
       const asker = peers.get(from);
       const taking = asker?.taking === clientId;
       if (taking && !takers.has(from)) takers.set(from, { branch: asker.branch, before: gaveAt.get(from) ?? 0 });
@@ -3350,7 +3361,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const peer of those) {
       const base = theirVersions.get(`${peer.clientId}|${path}`)?.reply.base;
       // One that is here was found by the trial, and kept.
-      if (base && sharedSnapshot(path, peer) === undefined && !(await commonBase(repo.root, ownFork, base))) return `coop: first run \`${await fetchMain(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
+      if (base && sharedSnapshot(path, peer) === undefined && !(await commonBase(repo.root, ownFork, base))) return `coop: first run \`${await fetchMain(repo.root)}\`: a teammate's branch starts from a commit of ${mainName} that this clone does not have, and your change may be on it already.`;
     }
   };
 
@@ -3577,7 +3588,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     tryInTurn((mine?.length ?? 0) + theirs.text.length, () => tryNow(path, mine, theirs, peer, start, deadline));
   const tryInTurn = byTurns();
   const tryNow = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start: ReturnType<typeof startOf>, deadline?: Promise<void>): Promise<Trial> => {
-    const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
+    const [sides, driver, elsewhere] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path), isElsewhere(theirs.base)]);
+    if (elsewhere) notToBuildOn.add(peer.clientId);
+    else notToBuildOn.delete(peer.clientId);
     let trial = await trialMerge(mine, sides.base, sides.theirs, driver);
     // From the commit replaced here too, and only to count fewer: what was taken back here is no conflict to git, whatever they made of it since.
     const old = conflictCount(trial) ? await replaced(path, peer) : undefined;
@@ -3650,9 +3663,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (theirs.ok && theirs.status === 'deleted' && !('error' in mine) && mine.text !== null) await tryMerge(path, `${mine.text}\n`, theirs, peer);
   };
 
+  /** `startsElsewhere` for a teammate's branch, asked once while no branch moves. */
+  const isElsewhere = async (base: string): Promise<boolean> => {
+    if (base === ownFork) return false;
+    if (startedAtOf.refs !== pushed.refs) startedAtOf = { refs: pushed.refs, known: new Map() };
+    return once(startedAtOf.known, `${ownMain}|${base}`, () => startsElsewhere(repo.root, { ref: ownMain, cutFrom }, base, pushed.refs));
+  };
+
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
   /** What has to be done before a trial that is clean is so for git too. */
-  const onceOf = ({ behind }: Trial): string | undefined => behind && (behind === 'theirs' ? 'they have merged main' : `you have ${behind === 'unfetched' ? 'fetched and ' : ''}merged main (${mergeMain()})`);
+  const onceOf = ({ behind }: Trial): string | undefined => behind && (behind === 'theirs' ? `they have merged ${mainName}` : `you have ${behind === 'unfetched' ? 'fetched and ' : ''}merged ${mainName} (${mergeMain()})`);
   const mergeMain = (): string => `git merge ${shellPath((ownMain ?? 'main').replace('refs/remotes/', ''))}`;
   /** How many of its conflicts are only between main and their version. */
   const mainsIn = ({ conflicts }: Trial): number => conflicts.filter(({ main }) => main).length;
@@ -4522,7 +4542,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** Why `path` cannot be taken from that teammate because it is here from another one, or from another branch of theirs; null when it can. `apart`: of a newer answer than the last. */
   const takenElsewhere = (peer: Presence, path: string, apart?: string[]): string | null => {
-    const again = (what: string, files: string) => `once that work is on main and you ran coop restack, take ${what} again. If they gave it up, or that branch was merged without it, run coop adopt --drop ${files} first`;
+    const again = (what: string, files: string) => `once that work is on ${mainName} and you ran coop restack, take ${what} again. If they gave it up, or that branch was merged without it, run coop adopt --drop ${files} first`;
     // `hasLeft` does not know it of a lock file, which says nothing true without its manifest.
     const manifest = isLockFile(path) && manifestsOf(path, peer.lights.map((light) => light.path)).find((one) => hasLeft(peer, one));
     if (manifest) return `goes with ${safeName(manifest)}, which is here from another branch of theirs: ${again('both', `${shellPath(manifest)} ${shellPath(path)}`)}`;
@@ -4537,7 +4557,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (theirs?.hash === here.hash) return null;
     return theirs
       ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(fromName(peers.get(here.from) ?? here))})`
-      : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
+      : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on ${mainName} and you ran coop restack, take it again`;
   };
 
   /** The tool that keeps HEAD off the user's own branches here, if any: what is taken is remembered by the branch HEAD is on, and coop restack merges there. */
@@ -4551,6 +4571,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     peer.code === true &&
     !pathTo(peer.clientId, clientId) &&
     !takenElsewhere(peer, path) &&
+    !notToBuildOn.has(peer.clientId) &&
     !unsafeToWrite(path) &&
     // `coop adopt` leaves out a file that is another one on this disk.
     !(foldsCase && [...own.lights, ...peer.lights].some((light) => onlyCase(light.path, path)));
@@ -4981,6 +5002,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const peerFork = got.values().next().value?.reply.base;
       if (!fork || !peerFork) return fail('cannot determine where both branches started: nothing was taken', who);
       if ([...got.values()].some(({ reply }) => reply.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who);
+      if (await isElsewhere(peerFork)) return fail(`${peer.user}'s branch did not start from ${mainName}, which yours goes to, and would bring its work there: nothing was taken. Make your change without theirs, and say in your final answer where the two conflict`, who);
       const common = await commonBase(repo.root, fork, peerFork);
       if (!common) return noCommonBase();
 
@@ -5141,7 +5163,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       if (writes.length || late.length < conflicts.length) {
         for (const { path, unfetched } of late) {
-          skipped.push({ path, why: `does not fit main yet: ${unfetched ? `${await fetchMain(repo.root)} and run this again, or ` : ''}${peer.user} has to merge main first, and until then the build here may fail for lack of it` });
+          skipped.push({ path, why: `does not fit ${mainName} yet: ${unfetched ? `${await fetchMain(repo.root)} and run this again, or ` : ''}${peer.user} has to merge ${mainName} first, and until then the build here may fail for lack of it` });
         }
         conflicts = conflicts.filter((conflict) => !late.includes(conflict));
       }
@@ -5188,7 +5210,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const below = buildsOn(theirPresence);
       const several = others.size > 0 || below.length > 0 || [...peers.keys()].some((id) => id !== peer.clientId && pathTo(id, clientId, true));
       if (several && [...got.values()].some(({ reply }) => !reply.stack)) {
-        return fail(`this would build on more than one branch, and ${peer.user}'s co-op or the relay is too old for that: update them, or wait until one branch is on main`, who);
+        return fail(`this would build on more than one branch, and ${peer.user}'s co-op or the relay is too old for that: update them, or wait until one branch is on ${mainName}`, who);
       }
       try {
         stack.adopt(branch, peer.clientId, peer.user, fork, writes, isDetached(theirPresence.branch) ? '' : theirPresence.branch, mark);
