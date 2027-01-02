@@ -2504,6 +2504,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
     const added = [...forecasts].flatMap(([id, { before, after }]) => (after > before ? (peers.get(id) ?? []) : []));
     const first = await Promise.race([fetchFirst(path, added), deadline.then(() => undefined)]);
+    const disk = added.length && !first ? readOwn(path) : { text: null };
+    const newer = 'error' in disk ? undefined : await Promise.race([mainFirst(path, afterEdit(tool, call, disk.text), added), deadline.then(() => undefined)]);
     return () => {
       s.unheard?.delete(path);
       const hits = hitsOf(path, now, s);
@@ -2520,7 +2522,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const said = !forecast.unsure || decision.deny.includes('This edit conflicts at merge time');
           if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? (forecast.count ?? forecast.after) : 0, at: Date.now(), from: forecast.from, to: forecast.to });
         }
-        return { path, deny: [first, decision.deny].filter(Boolean).join('\n'), notes: [], overlapWith: [] };
+        // Only main's when nobody else is behind the stop, such as one whose code cannot be tried.
+        const mains = newer?.sure && hits.every(({ peer }) => forecasts.has(peer.clientId));
+        return { path, deny: mains ? newer.text : [first ?? (newer?.sure ? undefined : newer?.text), decision.deny].filter(Boolean).join('\n'), notes: [], overlapWith: [] };
       }
       return {
         path,
@@ -3382,6 +3386,29 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // One that is here was found by the trial, and kept.
       if (base && sharedSnapshot(path, peer) === undefined && !(await commonBase(repo.root, ownFork, base))) return `coop: first run \`${await fetchStart(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
     }
+  };
+
+  /**
+   * For an edit that makes `next` of a file this branch has no commit of, and collides with all of `those`: the lines can be those of the newer main their branches start from, which is no
+   * teammate's unmerged work. `sure`: they are, and no line of theirs collides. Not on top of a teammate's work: with that in this branch, merging main can put lines in twice.
+   */
+  const mainFirst = async (path: string, next: string | null | undefined, those: Presence[]): Promise<{ text: string; sure?: true } | undefined> => {
+    if (!those.length || next == null || ownCommits.last.has(path) || stack.adopted(own.branch).length) return;
+    const trunk = ownMain ?? 'main';
+    // Asked now: main may have been merged since the last scan.
+    const fork = await commonBase(repo.root, 'HEAD', trunk);
+    for (const peer of those) {
+      const reply = theirVersions.get(`${peer.clientId}|${path}`)?.reply;
+      if (!fork || !reply?.base || typeof reply.text !== 'string' || sharedSnapshot(path, peer) !== undefined) return;
+      const met = await commonBase(repo.root, fork, reply.base);
+      if (!met) return { text: `coop: first run \`${await fetchMain(repo.root)}\`, then \`${mergeMain()}\` (commit first if git asks for it), and make this edit on what that gives: a teammate's branch starts from a commit of main that this clone does not have, and the lines it collides with may be main's.` };
+      if (met !== fork || reply.base === fork || (await commonBase(repo.root, reply.base, trunk)) !== reply.base) return;
+      const [was, now, driver] = await Promise.all([checkedOutAt(repo.root, fork, path), checkedOutAt(repo.root, reply.base, path), mergeAttribute(repo.root, path)]);
+      if (was === null || now === null) return;
+      const [mains, theirs] = await Promise.all([now, reply.text].map(async (text) => (await trialMerge(next, was, text, driver)).conflicts.map((one) => one.theirs.join('\n'))));
+      if (!theirs!.length || !theirs!.every((lines) => mains!.includes(lines))) return;
+    }
+    return { sure: true, text: `coop: stop before editing ${safeName(path)}. This edit, as written, would not merge with main: main has changed the same lines since this branch left it. Run \`${mergeMain()}\` first (commit first if git asks for it), then make the edit on what that gives. If it is still needed as it is, retry it: it will go through, and the conflict stays for merge time.` };
   };
 
   /** The text of `path` that both this checkout's version and a teammate's come from; null when there was no such file. */
