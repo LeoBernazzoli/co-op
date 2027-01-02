@@ -1421,7 +1421,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+7ad6cc2602" : "dev";
+var BUILD = true ? "2.0.9+b5dba15495" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6247,7 +6247,9 @@ async function runDaemon(repo, origin) {
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
         sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
-        conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200)
+        conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200),
+        // The relay may not know yet that these were read, and would send them again as new.
+        notes: [...noteIds].filter((id) => !inbox.some((note) => note.id === id)).slice(-200)
       };
       writeFileSync5(memoryPath, JSON.stringify(saved), { mode: 384 });
     } catch (error) {
@@ -6256,9 +6258,10 @@ async function runDaemon(repo, origin) {
   };
   const recall = () => {
     try {
-      if (Date.now() - statSync5(memoryPath).mtimeMs > REMEMBER_MS) return;
       const saved = JSON.parse(readFileSync8(memoryPath, "utf8"));
       if (saved.root !== place || !saved.shared) return;
+      for (const id of saved.notes ?? []) noteIds.add(id);
+      if (Date.now() - statSync5(memoryPath).mtimeMs > REMEMBER_MS) return;
       if (saved.plan && saved.shared !== 2) saved.plan = { tasks: saved.plan.tasks, at: saved.plan.at, sessionId: saved.plan.sessionId };
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
@@ -7302,6 +7305,7 @@ ${state2}`;
         if (kept) kept.shown = true;
       }
       inbox = [];
+      remember();
     }
     return lines;
   };

@@ -936,6 +936,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
         sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
         conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200),
+        // The relay may not know yet that these were read, and would send them again as new.
+        notes: [...noteIds].filter((id) => !inbox.some((note) => note.id === id)).slice(-200),
       };
       writeFileSync(memoryPath, JSON.stringify(saved), { mode: 0o600 });
     } catch (error) {
@@ -944,10 +946,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
   const recall = (): void => {
     try {
-      if (Date.now() - statSync(memoryPath).mtimeMs > REMEMBER_MS) return;
-      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { root?: unknown; shared?: unknown; plan?: Record<string, unknown> | null; tasks?: [string, [string, PlanTask][]][]; sessions?: Record<string, unknown>[]; conflicts?: [string, { count: number; branch: string; on: string; text: string }][] };
+      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { root?: unknown; shared?: unknown; notes?: string[]; plan?: Record<string, unknown> | null; tasks?: [string, [string, PlanTask][]][]; sessions?: Record<string, unknown>[]; conflicts?: [string, { count: number; branch: string; on: string; text: string }][] };
       // Copied along with the folder: the plan and the tasks are another checkout's. Without `shared`, 1.4.1 or earlier wrote it, by other rules.
       if (saved.root !== place || !saved.shared) return;
+      // Older than the rest may be: a note waits for a week.
+      for (const id of saved.notes ?? []) noteIds.add(id);
+      if (Date.now() - statSync(memoryPath).mtimeMs > REMEMBER_MS) return;
       // Without the 2, 2.0.2 or earlier wrote it, also from a plan file with a git filter: of the plan only the tasks are told again (#489).
       if (saved.plan && saved.shared !== 2) saved.plan = { tasks: saved.plan.tasks, at: saved.plan.at, sessionId: saved.plan.sessionId };
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
@@ -2295,6 +2299,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (kept) kept.shown = true;
       }
       inbox = [];
+      remember();
     }
     return lines;
   };

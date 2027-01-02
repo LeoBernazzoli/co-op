@@ -1,5 +1,6 @@
 // What is said about a note and a decision is so, and each is there once, also when the relay or the network is slow or goes away in the middle (#1061).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -81,4 +82,19 @@ test('a note and a decision whose answer was lost are there once when the comman
   // Said again later, it is another note.
   assert.equal((await alice.coop('msg', 'send', 'bob', 'leave a.txt to me')).code, 0);
   await waitFor(async () => (await heard(bob)).includes('leave a.txt to me'), { what: 'the second note' });
+});
+
+test('a note that was read without a connection is not told again by the next daemon', async () => {
+  assert.equal((await alice.coop('msg', 'send', 'bob', 'the build is red')).code, 0);
+  await waitFor(async () => (await bob.who()).notes.some((note) => note.text === 'the build is red'), { what: 'the note' });
+  await relay.stop();
+  await waitFor(async () => !(await bob.who()).connected, { what: 'bob to lose the relay' });
+  assert.match(await heard(bob, 'on-a-train'), /the build is red/);
+  await bob.stop();
+  assert.doesNotMatch(readFileSync(join(bob.clone, '.git', 'coop', 'memory.json'), 'utf8'), /the build is red/, 'its id is kept, not its text');
+
+  relay = await startRelay(world.dir, TOKEN, { port: relay.port });
+  await bob.hook('SessionStart', { session: 'at-the-office' });
+  await connected(bob);
+  assert.doesNotMatch(await heard(bob, 'at-the-office'), /the build is red/);
 });
