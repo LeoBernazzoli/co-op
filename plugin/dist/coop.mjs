@@ -1422,7 +1422,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+7b5160cb79" : "dev";
+var BUILD = true ? "2.0.9+d57d110dda" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3340,6 +3340,10 @@ var LocalGraph = class _LocalGraph {
     }
     return false;
   }
+  /** Whether a file with this text gives names that it does not write: `export * from './a'`. */
+  isOpen(path, text2) {
+    return this.inspect(path, text2, "exports")?.namedExports?.has("*") === true;
+  }
   /** The file that an index has names `from` in the merge: of one that is gone another may have the place (`ui.ts`, now `ui/index.ts`). */
   async leadsTo(path, from, versions, among) {
     const next = this.graph.resolve(path, from, among, true);
@@ -3380,7 +3384,7 @@ var LocalGraph = class _LocalGraph {
     for (const { imported, fields = [], members = [], reads = [], literals = [], indirect, index, spaces } of imports) {
       if (imported === "default" || !before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
-        if (!isOpen && (!indirect || index)) missing.add(imported);
+        if ((!isOpen || /\.[cm]?[jt]sx?$/.test(path)) && (!indirect || index)) missing.add(imported);
       } else if (!/\.[cm]?jsx?$/.test(path)) {
         const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
         for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) {
@@ -8530,7 +8534,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const missing = [];
     for (const name of graph2.removed(source, was, now, uses)) {
       const found = uses.filter((item) => item.imported === name);
-      const behind = found.every((item) => item.indirect) ? found.flatMap((item) => item.index ?? []) : [];
+      const behind = found.every((item) => item.indirect) ? found.flatMap((item) => item.index ?? []) : graph2.isOpen(source, now) ? [{ path: source, name }] : [];
       if (behind.length && peer && await crossed(peer, deadline)) continue;
       const given = await Promise.all(behind.map((index) => graph2.gives(index, versions, peer?.lights.map((light) => light.path) ?? [])));
       if (!behind.length || given.includes(false)) missing.push(name);

@@ -290,8 +290,9 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
 function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, unclear: Set<string>, repoGlob: boolean, globs: string[][]): void {
   const found = new Map<string, ImportInfo>();
   const heirs: ImportInfo[] = [];
-  /** Declared here: no import, whatever its name. Nor is one that `unclear` says is two. */
-  const own = new Set([...unclear, ...info.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf('.') + 1))]);
+  /** Declared here: no import, whatever its name. Nor is one that `unclear` says is two. A member hides no name, `enum Shape { Circle(Circle) }`, unless a `use Shape::*` brings it. */
+  const starred = globs.some((path) => path.some(capital));
+  const own = new Set([...unclear, ...info.symbols.flatMap(({ name }) => (starred || !name.includes('.') ? [name.slice(name.lastIndexOf('.') + 1)] : []))]);
   for (const node of root.descendantsOfType(['type_parameter', 'const_parameter'])) own.add(node?.childForFieldName('name')?.text ?? '');
   /** The module that a name without a path can only come from, by the one `use module::*`. With two of them, or the variants of an enum, it may be another's. */
   const glob = globs.length === 1 && !/^(std|core|alloc)$/.test(globs[0]![0] ?? '') && !globs[0]!.some(capital) ? globs[0] : undefined;
