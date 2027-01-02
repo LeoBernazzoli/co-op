@@ -2307,6 +2307,16 @@ test('Rust: a type that became an alias, a crate or a macro that moved, and a `u
   assert.deepEqual(await told(t, app, asks, 'src/desk.rs', 'fn f() { use crate::fake::open; open(1); }\nfn g() { use crate::store::open; open(1, 2); }\n'), []);
 });
 
+test('Rust: a field, a variant, a method or an associated type does not hide what the file brings by that name', async (t) => {
+  const app = { 'src/lib.rs': 'pub mod desk;\npub mod level;\n', 'src/desk.rs': '\n', 'src/level.rs': 'pub enum Level { Low, High }\npub fn load(a: u32) {}\n' };
+  const his = { 'src/level.rs': 'pub enum Level { Low, Top }\npub fn load(a: u32, b: u32) {}\n' };
+  const uses = 'fn f() { g(Level::High); level::load(1); }\n';
+  const desk = (own, more = '') => told(t, app, his, 'src/desk.rs', `use crate::level::{self, Level};\n${more}${own}\n${uses}`);
+  for (const own of ['enum Shelf { Level(Level) }', 'struct Shelf { level: Level }', 'impl Shelf { fn level(&self) {} }', 'impl Rack for Shelf { type Level = Level; }']) assert.deepEqual(await desk(own), ['Level.High', 'load without b'], own);
+  assert.deepEqual(await desk('enum Shelf { Level(Level) }', 'use Shelf::*;\n'), ['load without b'], 'here the variant is a name of the file');
+  assert.deepEqual(await told(t, app, his, 'src/desk.rs', 'enum Level { High }\nfn f() { g(Level::High); }\n'), []);
+});
+
 test('Java, C#: what a record or a class gives by itself beside what is written, and an extension block, are no break', async (t) => {
   const java = (type) => ({ 'shed/Level.java': `package shed;\n\npublic ${type}\n` });
   const total = 'package shed;\n\nclass Desk { int f(Level l) { return l.total(); } }\n';
@@ -4481,4 +4491,22 @@ test('Java: a method that a class has from its base class is told when it is cal
     ['void f() { check(1); }', 'class Report'],
     ['void f() { check(1); }', undefined, 'import static shop.Tools.check;\n'],
   ]) assert.deepEqual(await use(body, renamed, head, imports), [], `${head ?? ''} ${body}`);
+});
+
+test('Python: Annotated[Order, ...], tuple[Order, ...] and quotes inside an annotation say the type of a value', async (t) => {
+  const order = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Order:\n    total: int\n    note: str = ""\n';
+  const use = (body) => told(t, { 'shop/__init__.py': '', 'shop/order.py': order }, { 'shop/order.py': order.replace('total', 'amount') }, 'shop/routes.py', `import typing\nfrom typing import Annotated, Literal, Optional, Tuple\n\nfrom .order import Order\n\n\n${body}\n`);
+  const one = (type) => use(`def pay(order: ${type}):\n    return order.total`);
+  const many = (type) => use(`def pay(orders: ${type}):\n    return [order.total for order in orders]`);
+  // As today.
+  for (const type of ['Order', '"Order"', 'Order | None', '"Order | None"', 'Optional[Order]']) assert.deepEqual(await one(type), ['Order.total'], type);
+  for (const type of ['list[Order]', 'list[Order] | None']) assert.deepEqual(await many(type), ['Order.total'], type);
+
+  for (const type of ['Annotated[Order, Depends(load)]', 'typing.Annotated[Order, Depends(load), "a, b"]', 'Annotated["Order", Depends(load)]', '"Annotated[Order, Depends(load)]"', 'Annotated[Order | None, Body(embed=True)]', 'Annotated[Optional[Order], Body()]', 'Optional["Order"]', 'Annotated[\n    Order,\n    Depends(load),\n]']) assert.deepEqual(await one(type), ['Order.total'], type);
+  for (const type of ['tuple[Order, ...]', 'Tuple[Order, ...]', 'tuple["Order", ...]', 'list["Order"]', 'Annotated[list[Order], Body()]']) assert.deepEqual(await many(type), ['Order.total'], type);
+  assert.deepEqual(await use('order: Annotated[Order, 1] = load()\nprint(order.total)'), ['Order.total'], 'a variable');
+
+  for (const type of ['Annotated[str, Order]', 'Annotated[dict[str, Order], 1]', 'Annotated[list[Order], 1]', 'tuple[Order, ...]', 'type[Order]', 'Literal["Order"]']) assert.deepEqual(await one(type), [], type);
+  for (const type of ['tuple[Order, str]', 'tuple[str, Order]', 'dict[str, Order]', 'Annotated[Order, 1]', 'list[tuple[Order, ...]]']) assert.deepEqual(await many(type), [], `${type}: its elements`);
+  assert.deepEqual(await use('def pay(order: Annotated[Order, 1]):\n    return order.note'), [], 'another field');
 });
