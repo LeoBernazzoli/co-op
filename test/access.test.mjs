@@ -1100,3 +1100,27 @@ test('a relay started by hand says what to do when --host is no address of this 
   assert.equal(database.code, 1);
   assert.equal(database.stderr.replace(TIME, ''), 'coop-server: EACCES: permission denied, open kept.db\n');
 });
+
+test('a whole git clone command, or curly quotes, is not taken for the address of a repository', async (t) => {
+  const { command } = folder(t);
+  assert.equal((await command('invite', 'maya', '--repo', SHOP, '--address', ADDRESS)).code, 0);
+  const before = (await command('people')).stdout;
+  for (const repo of ['git clone https://bitbucket.org/acme/shop.git', 'git clone git@bitbucket.org:acme/shop.git', '\u201chttps://github.com/acme/shop\u201d']) {
+    for (const cmd of [['invite', 'bob', '--repo', repo, '--address', ADDRESS], ['allow', 'maya', '--repo', repo]]) {
+      const refused = await command(...cmd);
+      assert.equal(refused.code, 1, `${cmd[0]}: ${repo}`);
+      assert.match(refused.stderr, /--repo is not the address of a repository/, repo);
+    }
+  }
+  assert.equal((await command('people')).stdout, before, 'nobody was added, and maya has no more repositories');
+  // These are addresses of repositories, and still work.
+  for (const [name, repo, board] of [
+    ['ana', 'https://dev.azure.com/acme/My Shop/_git/web', 'dev.azure.com/acme/my shop/web'],
+    ['ben', '/srv/git/my shop.git', '/srv/git/my shop'],
+    ['cy', ' https://bitbucket.org/acme/shop.git ', 'bitbucket.org/acme/shop'],
+  ]) {
+    const ok = await command('invite', name, '--repo', repo, '--address', ADDRESS);
+    assert.equal(ok.code, 0, `${repo}: ${ok.stderr}`);
+    assert.ok(ok.stderr.includes(`  ${board}\n`), `${repo}: ${ok.stderr}`);
+  }
+});
