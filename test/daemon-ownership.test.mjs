@@ -169,19 +169,6 @@ test('a daemon killed right after its start is replaced at once: nobody waits fo
   assert.ok(alive(stateIn(own).pid));
 });
 
-test('a command that starts the daemon waits as long as COOP_DAEMON_START_MS says', async (t) => {
-  const { world, dev } = await start(t, ['alice']);
-  const slow = join(world.dir, 'slow.cjs');
-  writeFileSync(slow, `if (process.argv[2] === 'daemon') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500);`);
-  const env = { NODE_OPTIONS: `--require=${slow}` };
-  const impatient = dev('alice', undefined, undefined, { ...env, COOP_DAEMON_START_MS: '200' });
-  const first = await impatient.coop('who');
-  assert.match(first.stderr, /could not start the coop daemon for this checkout: try again in a few seconds/);
-  const patient = dev('alice', undefined, undefined, { ...env, COOP_DAEMON_START_MS: '5000' });
-  await waitFor(async () => (await patient.who()).connected, { timeoutMs: 15_000, what: 'the slow daemon' });
-  await patient.stop();
-});
-
 test('a command that starts the daemon has the board, over a slow link too; without a relay it does not wait', async (t) => {
   const { relay, dev } = await start(t);
   const bob = dev('bob');

@@ -1428,7 +1428,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+dc3d8757fa" : "dev";
+var BUILD = true ? "2.0.9+01ac885932" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -10739,7 +10739,6 @@ Used by the plugin (not by hand):
   coop daemon --root <dir>
 `;
 var HOOK_DAEMON_START_MS = Number(process.env.COOP_DAEMON_START_MS) || 2500;
-var COMMAND_DAEMON_START_MS = Number(process.env.COOP_DAEMON_START_MS) || 1e4;
 var HOOK_REQUEST_MS = 2 * TRIAL_WAIT_MS + 100;
 var STOP_REQUEST_MS = 6e3;
 var MAX_FILES_SHOWN = 20;
@@ -10947,7 +10946,7 @@ async function daemonHere() {
     older = running2.build;
     return true;
   };
-  const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: COMMAND_DAEMON_START_MS, origin: "command", spares }).catch((error) => {
+  const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 1e4, origin: "command", spares }).catch((error) => {
     if (!sandboxed && !antigravity) throw error;
     return null;
   });

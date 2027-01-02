@@ -111,8 +111,6 @@ Used by the plugin (not by hand):
 
 /** A hook has a few seconds at most and must never block the agent: bound every wait. */
 const HOOK_DAEMON_START_MS = Number(process.env.COOP_DAEMON_START_MS) || 2_500;
-/** A command has more time: on a busy machine a daemon that starts slowly still answers it. */
-const COMMAND_DAEMON_START_MS = Number(process.env.COOP_DAEMON_START_MS) || 10_000;
 /** The daemon may wait twice within one tool call. */
 const HOOK_REQUEST_MS = 2 * TRIAL_WAIT_MS + 100;
 /** The end of a turn is the one moment worth a longer wait: teammates' versions are tried once more. */
@@ -380,7 +378,7 @@ async function daemonHere() {
     return true;
   };
   // Long enough for a slow or busy machine: it waits only until the daemon answers.
-  const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: COMMAND_DAEMON_START_MS, origin: 'command', spares }).catch((error) => {
+  const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 10_000, origin: 'command', spares }).catch((error) => {
     if (!sandboxed && !antigravity) throw error;
     return null;
   });
