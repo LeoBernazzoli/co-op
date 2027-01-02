@@ -948,7 +948,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         shared: 2,
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
-        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
+        // Of one that was killed, no end is ever heard.
+        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt && Date.now() - s.lastSeen < REMEMBER_MS).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
         conflicts: [...toldTrial].filter(([, told]) => told.text).slice(-200),
         // The relay may not know yet that these were read, and would send them again as new.
         notes: [...noteIds].filter((id) => !inbox.some((note) => note.id === id)).slice(-200),
@@ -968,7 +969,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (Date.now() - statSync(memoryPath).mtimeMs > REMEMBER_MS) return;
       // Without the 2, 2.0.2 or earlier wrote it, also from a plan file with a git filter: of the plan only the tasks are told again (#489).
       if (saved.plan && saved.shared !== 2) saved.plan = { tasks: saved.plan.tasks, at: saved.plan.at, sessionId: saved.plan.sessionId };
-      for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
+      for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(-50) : []) {
         if (typeof item.id !== 'string' || typeof item.prompt !== 'string') continue;
         sessions.set(item.id, { ...newSessionState(), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0, calledAt: Date.now() });
         // Where 2.0.0 had them.
@@ -2163,14 +2164,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (key === null) return n.at >= Date.now() - NOTICE_TTL_MS;
     const changedIn = (lights: Light[] = []) => lights.some((l) => l.kind === 'edit' && key.endsWith(`|${l.path}`));
     const [told, peer] = [toldTrial.get(key), peers.get(key.slice(0, key.indexOf('|')))];
+    // Kept for when they are back. Asked at every hook, and those of worktrees long gone add up: no file is read for them.
+    if (!peer) return false;
     const on = branchOnDisk(repo.gitDir);
     // Without their version nothing can be tried again, and on another branch nothing was yet (#338): what was found holds for the file as it was then.
-    if (told?.text && (!(peer?.online && peer.code) || told.on !== on)) {
+    if (told?.text && (!(peer.online && peer.code) || told.on !== on)) {
       if (textOf(readOwn(key.slice(key.indexOf('|') + 1))) !== told.text) return false;
       told.on = on;
     }
     // The edit it is about can be newer than the last look at the working tree.
-    return told !== undefined && changedIn(peer?.lights) && (n.at >= scannedAt || changedIn(own.lights));
+    return told !== undefined && changedIn(peer.lights) && (n.at >= scannedAt || changedIn(own.lights));
   };
 
   /** Whether the teammate's branch that took this is still built on it. On another branch now, their board says nothing of that one: then it is. */
