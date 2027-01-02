@@ -579,10 +579,11 @@ export class LocalGraph {
     };
     const others = new Set(also);
     const objects = new Set<string>();
+    const types = new Map<string, ReturnType<LocalGraph['typeAt']>>();
     const items = [...(this.inspect(path, text, 'imports')?.imports ?? [])];
     for (const item of items) {
       // Of a default import only what its signature asks is compared: nobody is asked about one that is not called or drawn.
-      if (item.imported === '*' || (item.imported === 'default' && !item.jsx && !item.calls) || (!item.local && !passed)) continue;
+      if (item.imported === '*' || (item.imported === 'default' && !item.jsx && !item.calls && !item.literals) || (!item.local && !passed)) continue;
       const source = item.index ? this.graph.origin(item.index.path, rootSymbol(item.index.name)).path : this.graph.resolveImport(path, item);
       // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
       const module = `${item.from}/${item.imported}`;
@@ -605,9 +606,13 @@ export class LocalGraph {
       for (const { path: at, symbol } of behind) {
         if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...(stars[0] && { index: item.index ?? { path: source, name: item.imported } }) });
       }
-      for (const { at, gives } of item.literals ?? []) {
-        const type = at.length ? this.typeAt(origin, at) : null;
-        if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
+      // JavaScript is free to give what nobody asks for.
+      for (const { at, gives, part } of /\.[cm]?jsx?$/.test(path) ? [] : (item.literals ?? [])) {
+        const key = `${origin.path}#${origin.symbol} ${at.join(' ')}`;
+        if (at.length && !types.has(key)) types.set(key, this.typeAt(origin, at));
+        const type = at.length ? types.get(key) : null;
+        if (!type?.symbol || type.path === path) continue;
+        add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, via: type.via, ...(part ? { fields: gives as string[] } : { literals: [{ at: [], gives }] }) });
       }
     }
     return result;
@@ -625,8 +630,9 @@ export class LocalGraph {
   }
 
   /** TypeScript: the type of what is inside a value of the type `at`, by what the types on the way are declared with here. */
-  private typeAt(at: { path: string; symbol: string }, steps: string[]): { path: string; symbol: string } | null {
+  private typeAt(at: { path: string; symbol: string }, steps: string[]): { path: string; symbol: string; via: NonNullable<ImportInfo['via']> } | null {
     let many = false;
+    const via: NonNullable<ImportInfo['via']> = [];
     for (const step of steps) {
       if (step === '[]') {
         if (!many) return null;
@@ -635,14 +641,26 @@ export class LocalGraph {
       }
       if (many || !at.symbol || !existsSync(join(this.repo.root, at.path))) return null;
       const info = this.inspect(at.path, readFileSync(join(this.repo.root, at.path), 'utf8'), 'exports');
-      const [, name = '', array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? '') ?? [];
+      const text = info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? '';
+      via.push({ path: at.path, name: `${at.symbol} ${step}`, result: text });
+      const [, name = '', array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(text.replace(/^Promise<(.*)>$/s, '$1').replace(/\s*\|\s*(null|undefined)\b/g, '')) ?? [];
       const from = info?.imports.find((item) => item.local === name);
       const file = from ? this.graph.resolve(at.path, from.from) : at.path;
       if (!name || !file || (!from && !info?.symbols.some((symbol) => symbol.name === name))) return null;
       at = from ? this.graph.origin(file, from.imported) : { path: file, symbol: name };
       many = array !== undefined;
     }
-    return many ? null : at;
+    return many ? null : { ...at, via };
+  }
+
+  /** TypeScript: whether the types on the way to a value are written in every one of `versions` as they are here. */
+  async leads({ via = [] }: ImportInfo, versions: (path: string) => Promise<string[] | null>): Promise<boolean> {
+    for (const { path, name, result } of via) {
+      const [symbol = '', step = ''] = name.split(' ');
+      const texts = await versions(path);
+      if (!texts?.length || texts.some((text) => this.inspect(path, text, 'exports')?.signatures?.get(symbol)?.shape?.types?.get(step) !== result)) return false;
+    }
+    return true;
   }
 
   /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */

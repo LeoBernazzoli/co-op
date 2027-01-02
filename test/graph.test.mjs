@@ -472,9 +472,11 @@ test('what a function requires of its callers, and what each use of an import gi
     export const Loose = (props: Props & { x: number }) => null;
     export const Wrapped = memo((props: Props) => null);
   `, 'exports').signatures;
-  assert.deepEqual(api.get('Toolbar'), { params: ['argument 1'], max: 1, props: new Set(['title', 'onExport']) });
-  assert.deepEqual(api.get('Row'), { params: ['argument 1', 'key'], max: Infinity, props: new Set(['title']) });
-  assert.deepEqual(api.get('Loose'), { params: ['props'], max: 1, props: null });
+  const asks = ({ shape, ...rest }) => rest;
+  assert.deepEqual(api.get('Toolbar').shape.types, new Map([['(0)', 'Props'], ['()', '']]));
+  assert.deepEqual(asks(api.get('Toolbar')), { params: ['argument 1'], max: 1, props: new Set(['title', 'onExport']) });
+  assert.deepEqual(asks(api.get('Row')), { params: ['argument 1', 'key'], max: Infinity, props: new Set(['title']) });
+  assert.deepEqual(asks(api.get('Loose')), { params: ['props'], max: 1, props: null });
   assert(!api.has('hidden') && !api.has('Wrapped') && api.get('Props').shape && !api.get('Props').props);
   // The type of the constant, or the overloads, say what a call has to give (#217).
   const typed = extract('parse.ts', `type Parse = (source: string, name?: string) => string[];
@@ -496,7 +498,7 @@ test('what a function requires of its callers, and what each use of an import gi
     export const Parse: Parse = (source) => [];
   `, 'exports').signatures;
   for (const name of ['Card', 'Typed', 'Short', 'Long', 'Qualified', 'Inline']) {
-    assert.deepEqual(components.get(name), { params: ['argument 1'], max: 1, props: new Set(['title']) }, name);
+    assert.deepEqual(asks(components.get(name)), { params: ['argument 1'], max: 1, props: new Set(['title']) }, name);
   }
   assert(!components.has('Parse'), 'another type on a constant is still skipped');
   const uses = extract('use.tsx', `import { Toolbar, format, Other } from './Toolbar';
@@ -2661,6 +2663,59 @@ test('TypeScript: a method of an interface or an object type is a member like it
   // A type with a method leads to those inside it.
   const lines = { 'quote.ts': "import type { Line } from './line';\nexport interface Quote { lines: Line[]; total(): number }\n", 'line.ts': 'export interface Line { sku: string; count: number }\n' };
   assert.deepEqual(await told(t, lines, { 'line.ts': lines['line.ts'].replace('count', 'quantity') }, 'use.ts', "import type { Quote } from './quote';\nconst quote: Quote = { lines: [{ sku: 'a', count: 1 }], total: () => 1 };\n"), ['Line.count', 'Line without quantity']);
+});
+
+test('TypeScript: what an imported function takes and gives is followed by the types it is declared with, and never where the text does not name them', async (t) => {
+  const files = {
+    'doc.ts': 'export interface Doc { title: string; size: number }\nexport interface Ask { page: number; sort?: string }\nexport interface Query { title: string; filter(by: string): Page }\n',
+    'load.ts': [
+      "import type { Ask, Doc, Query } from './doc';",
+      'export function query(): Query { return find(); }',
+      'export function load(id: string, ask?: Ask): Doc { return find(id); }',
+      'export const later = async (ask: Ask): Promise<Doc | null> => null;',
+      'export function all(this: Doc, asks: Ask[]): Doc[] { return []; }',
+      'export class Store { constructor(private readonly ask: Ask) {} }',
+      'export function guess(ask) { return find(ask); }',
+      'export function pick<T>(ask: T): T { return ask; }',
+      'export function either(ask: Ask | string): Doc | string { return ask; }',
+      'export function twice(ask: Ask): Doc;',
+      'export function twice(ask: string): string;',
+      'export function twice(ask: any): any { return ask; }',
+      'export class Many { constructor(ask: Ask); constructor(ask: string); constructor(ask: any) {} }',
+      '',
+    ].join('\n'),
+  };
+  const his = { 'doc.ts': files['doc.ts'].replaceAll('title', 'name').replace('page', 'from') };
+  const use = (code, path = 'use.ts') => told(t, files, his, path, `import { Many, Store, all, either, guess, later, load, pick, query, twice } from './load';\n${code}\n`);
+  const given = ['Ask.page', 'Ask without from'];
+  for (const code of ["load('a', { page: 1 });", 'new Store({ page: 1 });', 'later({ page: 1 });', 'all([{ page: 1 }]);', 'all([{ page: 1, sort }]);']) assert.deepEqual(await use(code), given, code);
+  for (const code of [
+    "const doc = load('a');\ndoc.title;",
+    "load('a').title;",
+    "const { title } = load('a');",
+    'const f = async () => { const doc = await later(ask); return doc?.title; };',
+    'for (const doc of all(asks)) doc.title;',
+    'all(asks).filter((doc) => doc.size).map((doc) => doc.title);',
+  ]) assert.deepEqual(await use(code), ['Doc.title'], code);
+  for (const code of [
+    "const doc = load('a');\ndoc.size;",
+    "load('a', { ...ask, sort });",
+    "load('a', { from: 1 });",
+    "load({ page: 1 }, 'a');",
+    "load(...['a'], { page: 1 });",
+    'guess({ page: 1 }).title;',
+    'pick({ page: 1 }).title;',
+    'either({ page: 1 }).title;',
+    'twice({ page: 1 }).title;',
+    'new Many({ page: 1 });',
+    'all(asks).title;',
+    "query().filter('a').title;",
+    "const f = (load: any) => load('a', { page: 1 }).title;",
+    "const doc = load('a');\nconst f = (doc: any) => doc.title;",
+    "const doc = load('a');\nif (isOld(doc)) doc.title;",
+  ]) assert.deepEqual(await use(code), [], code);
+  assert.deepEqual(await use('query().title;'), ['Query.title']);
+  assert.deepEqual(await use("load('a', { page: 1 }).title;", 'use.js'), [], 'JavaScript may give and read anything');
 });
 
 test('TypeScript: a member read on a field of the class that the code is in is told, and never where `this` or the field may be another (#946)', async (t) => {

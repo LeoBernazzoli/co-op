@@ -984,6 +984,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - Keys of an object that such a file declares as a constant, with or without `as const` or `satisfies`: `ROUTES.cart` of `export const ROUTES = { home: '/', cart: '/cart' } as const`.
 - Members of a class imported from such a file: its fields, methods and getters on a value typed with it (`cart.total()` where `cart: Cart`) or made by it (`const cart = new Cart()`), and its static ones on the class itself (`Cart.of()`).
 - Fields given or left out by an object written by hand, when the file names its type and imports it from such a file. The type is on the variable (`const line: Line = { sku, total }`), on the parameter that the object is the default of, or is what the function returns.
+- Both of these through a function that the file imports, when its declaration names the type: what it gives (`const doc = load()`, `await load()`, where `load(): Promise<DocumentItem>`), and an object written by hand that it takes (`save({ sku, total })`), also by the constructor of an imported class.
 - The same for an object in an array or inside another object (`quote: { lines: [{ ... }] }`), as far as the declarations name the types.
 - Components used without a prop that has become required. co-op reads a typed function's required parameters and the required fields of its props, against each `<Name ... />` and call.
 
@@ -1043,7 +1044,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **TypeScript, JavaScript and Python**
 
-- A name that reaches the code through an inferred type (`const doc = load()`).
+- A name that reaches the code through an inferred type: `const doc = load()` where `load` does not say what it returns, and `const doc = store.load()`.
 - A name that an index passes on by name (`export { size } from './format'`), when he removed it from `format.ts` and left that line: his own branch does not build then.
 - A member of a class, except those of TypeScript and Python above.
 - A name that is gone from a teammate's Python file that has an `import *` itself, or a `__getattr__` of the module: it may come from there. What is in a class, an enum or a type that the file itself declares is compared all the same.

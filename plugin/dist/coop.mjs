@@ -1428,7 +1428,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.9+c2a231f90e" : "dev";
+var BUILD = true ? "2.0.9+66d3d57655" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2748,9 +2748,10 @@ var LocalGraph = class _LocalGraph {
     };
     const others = new Set(also);
     const objects = /* @__PURE__ */ new Set();
+    const types = /* @__PURE__ */ new Map();
     const items = [...this.inspect(path, text2, "imports")?.imports ?? []];
     for (const item of items) {
-      if (item.imported === "*" || item.imported === "default" && !item.jsx && !item.calls || !item.local && !passed) continue;
+      if (item.imported === "*" || item.imported === "default" && !item.jsx && !item.calls && !item.literals || !item.local && !passed) continue;
       const source = item.index ? this.graph.origin(item.index.path, rootSymbol(item.index.name)).path : this.graph.resolveImport(path, item);
       const module = `${item.from}/${item.imported}`;
       if (path.endsWith(".py") && this.graph.resolve(path, module)) {
@@ -2768,9 +2769,12 @@ var LocalGraph = class _LocalGraph {
       for (const { path: at, symbol } of behind) {
         if (at !== source && at !== path) add(at, { ...item, imported: symbol, indirect: true, ...stars[0] && { index: item.index ?? { path: source, name: item.imported } } });
       }
-      for (const { at, gives } of item.literals ?? []) {
-        const type = at.length ? this.typeAt(origin, at) : null;
-        if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
+      for (const { at, gives, part } of /\.[cm]?jsx?$/.test(path) ? [] : item.literals ?? []) {
+        const key2 = `${origin.path}#${origin.symbol} ${at.join(" ")}`;
+        if (at.length && !types.has(key2)) types.set(key2, this.typeAt(origin, at));
+        const type = at.length ? types.get(key2) : null;
+        if (!type?.symbol || type.path === path) continue;
+        add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, via: type.via, ...part ? { fields: gives } : { literals: [{ at: [], gives }] } });
       }
     }
     return result;
@@ -2788,6 +2792,7 @@ var LocalGraph = class _LocalGraph {
   /** TypeScript: the type of what is inside a value of the type `at`, by what the types on the way are declared with here. */
   typeAt(at, steps) {
     let many = false;
+    const via = [];
     for (const step of steps) {
       if (step === "[]") {
         if (!many) return null;
@@ -2796,14 +2801,25 @@ var LocalGraph = class _LocalGraph {
       }
       if (many || !at.symbol || !existsSync4(join5(this.repo.root, at.path))) return null;
       const info = this.inspect(at.path, readFileSync6(join5(this.repo.root, at.path), "utf8"), "exports");
-      const [, name = "", array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? "") ?? [];
+      const text2 = info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? "";
+      via.push({ path: at.path, name: `${at.symbol} ${step}`, result: text2 });
+      const [, name = "", array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(text2.replace(/^Promise<(.*)>$/s, "$1").replace(/\s*\|\s*(null|undefined)\b/g, "")) ?? [];
       const from = info?.imports.find((item) => item.local === name);
       const file = from ? this.graph.resolve(at.path, from.from) : at.path;
       if (!name || !file || !from && !info?.symbols.some((symbol) => symbol.name === name)) return null;
       at = from ? this.graph.origin(file, from.imported) : { path: file, symbol: name };
       many = array !== void 0;
     }
-    return many ? null : at;
+    return many ? null : { ...at, via };
+  }
+  /** TypeScript: whether the types on the way to a value are written in every one of `versions` as they are here. */
+  async leads({ via = [] }, versions) {
+    for (const { path, name, result } of via) {
+      const [symbol = "", step = ""] = name.split(" ");
+      const texts = await versions(path);
+      if (!texts?.length || texts.some((text2) => this.inspect(path, text2, "exports")?.signatures?.get(symbol)?.shape?.types?.get(step) !== result)) return false;
+    }
+    return true;
   }
   /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
   rustImports(path, text2, also) {
@@ -8626,6 +8642,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if ("error" in here || !light && here.text === null) return null;
       return [here.text, reply2?.status === "deleted" ? null : reply2?.text].filter((text2) => typeof text2 === "string");
     };
+    if (/\.[cm]?tsx?$/.test(source)) {
+      const holds2 = await Promise.all(uses.map((item) => graph2.leads(item, versions)));
+      uses = uses.filter((_, i) => holds2[i]);
+    }
     const missing = [];
     for (const name of graph2.removed(source, was, now, uses)) {
       const found = uses.filter((item) => item.imported === name);

@@ -91,8 +91,10 @@ export interface ImportInfo {
 
 /** Only for an import check: a value of an imported type written out whole, with no spread. */
 export interface Literal {
-  /** TypeScript: the fields that lead to it from a value of the type, `[]` for an element: `['quote', 'lines', '[]']`. */
+  /** TypeScript: the fields that lead to it from a value of the type, `[]` for an element: `['quote', 'lines', '[]']`. From a function or a class: `(0)` is its first argument, `()` what it gives. */
   at: string[];
+  /** These are read there: it may have others. */
+  part?: true;
   /** The fields it gives; in Go how many, when they are given without their names. */
   gives: string[] | number;
 }

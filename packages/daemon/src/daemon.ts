@@ -3936,6 +3936,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if ('error' in here || (!light && here.text === null)) return null;
       return [here.text, reply?.status === 'deleted' ? null : reply?.text].filter((text) => typeof text === 'string');
     };
+    // A function that takes or gives another type now leads to this one no more.
+    if (/\.[cm]?tsx?$/.test(source)) {
+      const holds = await Promise.all(uses.map((item) => graph.leads(item, versions)));
+      uses = uses.filter((_, i) => holds[i]);
+    }
     const missing: string[] = [];
     for (const name of graph.removed(source, was, now, uses)) {
       const found = uses.filter((item) => item.imported === name);

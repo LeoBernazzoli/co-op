@@ -260,6 +260,10 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
   const bodies = new Map<string, Node>();
   const functions: [string, Node, Node?][] = [];
   const overloaded = new Set<string>();
+  /** The constructors of each class. */
+  const classes = new Map<string, (Node | null)[]>();
+  const textOf = (type: Node | null | undefined): string => type?.firstNamedChild?.text ?? '';
+  const typesOf = (params: (Node | null)[]): Map<string, string> => new Map(params.map((param, i) => [`(${i})`, textOf(param?.childForFieldName('type'))]));
   for (const statement of root.namedChildren) {
     const value = statement?.type === 'export_statement' ? statement.childForFieldName('value') : null;
     // `export default ({ title }: Props) => ...`
@@ -274,6 +278,8 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
       if (name) overloaded.add(name);
     } else if (node.type === 'function_declaration') {
       if (name) functions.push([name, node]);
+    } else if (/^(abstract_)?class_declaration$/.test(node.type)) {
+      if (name) classes.set(name, (node.childForFieldName('body')?.namedChildren ?? []).filter((member) => member?.childForFieldName('name')?.text === 'constructor'));
     } else if (node.type === 'lexical_declaration') {
       for (const declarator of node.namedChildren) {
         const id = declarator?.childForFieldName('name');
@@ -300,7 +306,11 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
     const type = params.length ? list[0]?.childForFieldName('type')?.firstNamedChild : null;
     const ofType = (of: Node | null | undefined) => (of?.type === 'object_type' ? requiredFields(of) : of?.type === 'type_identifier' ? requiredFields(bodies.get(of.text)) : null);
     const props = declared ? ofType(declared.firstNamedChild?.childForFieldName('type_arguments')?.firstNamedChild) : ofType(type);
-    found.set(name, { params, props, max: list.some((param) => param.childForFieldName('pattern')?.type === 'rest_pattern') ? Infinity : list.length });
+    found.set(name, { params, props, max: list.some((param) => param.childForFieldName('pattern')?.type === 'rest_pattern') ? Infinity : list.length, shape: { required: new Set(), types: typesOf(list).set('()', textOf(fn.childForFieldName('return_type'))) } });
+  }
+  for (const [name, makers] of classes) {
+    const list = makers.length === 1 ? makers[0]!.childForFieldName('parameters')?.namedChildren.filter((child) => child?.type !== 'comment') : undefined;
+    if (list) found.set(name, { params: [], props: null, shape: { required: new Set(), types: typesOf(list) } });
   }
   for (const [name, body] of bodies) {
     const required = requiredFields(body);
@@ -325,7 +335,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   if (imports.length === 0 && !/\b(?:require|import)\b/.test(root.text)) return direct;
   const byName = new Map(imports.map((item) => [item.local, item]));
   /** A value of an import, or of an object type of this file, by what its fields hold. */
-  type Binding = { item?: ImportInfo; fields?: Map<string, Binding | null>; array: boolean };
+  type Binding = { item?: ImportInfo; /** As in `Literal`. */ at?: string[]; fields?: Map<string, Binding | null>; array: boolean };
   const bindings = new Map<string, Binding | null>();
   const scopes: Map<string, Binding | null>[] = [];
   /** In how many scopes under the top of the file each name is bound. */
@@ -356,9 +366,13 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   /** Reads a field: what it holds, when the type is written in this file. */
   const fieldOf = (of: Binding | null, key: Node | null): Binding | null => {
     if (!of || of.array || !/^(shorthand_)?property_identifier(_pattern)?$/.test(key?.type ?? '')) return null;
-    if (of.item) (of.item.fields ??= []).push(key!.text);
+    if (of.item && of.at) (of.item.literals ??= []).push({ at: of.at, gives: [key!.text], part: true });
+    else if (of.item) (of.item.fields ??= []).push(key!.text);
     return of.fields?.get(key!.text) ?? null;
   };
+  /** One of a list. Whether what a call gives is one is looked up where the function is. */
+  const elementOf = (list: Binding | null): Binding | null => (list?.array ? { ...list, array: false } : list?.at ? { ...list, at: [...list.at, '[]'] } : null);
+  const imported = (name: Node | null | undefined): ImportInfo | undefined => (name?.type === 'identifier' && !inner.get(name.text) ? byName.get(name.text) : undefined);
   /** What `valueOf` said since a name was last bound: of `a.b.c.d` each part is asked for all that is before it. */
   const values = new Map<number, Binding | null>();
   /** `doc`, `props.doc`, without counting it as read. */
@@ -375,9 +389,12 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
     if (node.type === 'call_expression') {
       const callee = node.childForFieldName('function');
       if (callee?.type === 'member_expression' && /^(filter|slice|sort|toSorted|reverse|toReversed)$/.test(callee.childForFieldName('property')?.text ?? '')) {
-        const list = valueOf(callee.childForFieldName('object'));
-        value = list?.array ? list : null;
+        const element = elementOf(valueOf(callee.childForFieldName('object')));
+        value = element && { ...element, array: true };
       }
+      // At the top of the file `const { f } = require('./a')` is the import itself.
+      const item = imported(callee);
+      if (item && item.imported !== '*') value = { item, at: ['()'], array: false };
     } else {
       const member = node.type === 'member_expression';
       const of = valueOf(member ? node.childForFieldName('object') : node.firstNamedChild);
@@ -555,7 +572,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
     } else if (kind === 'for_in_statement') {
       const node = cursor.currentNode;
       const list = node.childForFieldName('operator')?.text === 'of' ? valueOf(node.childForFieldName('right')) : null;
-      bind(node.childForFieldName('left'), list?.array ? { ...list, array: false } : null);
+      bind(node.childForFieldName('left'), elementOf(list));
     } else if (kind === 'member_expression') {
       const node = cursor.currentNode;
       const [object, property] = [node.childForFieldName('object'), node.childForFieldName('property')];
@@ -599,20 +616,18 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const name = cursor.currentNode.childForFieldName('name') ?? cursor.currentNode.firstNamedChild;
       if (/identifier$/.test(name?.type ?? '')) bound.add(name!.text);
     } else if (kind === 'jsx_element') filled = cursor.currentNode.namedChildCount > 2;
-    else if (kind === 'jsx_self_closing_element' || kind === 'jsx_opening_element' || kind === 'call_expression') {
+    else if (kind === 'jsx_self_closing_element' || kind === 'jsx_opening_element' || kind === 'call_expression' || kind === 'new_expression') {
       // How an imported function is used: what its signature is checked against (#85).
       const node = cursor.currentNode;
-      const callee = node.childForFieldName('name') ?? node.childForFieldName('function');
-      // At the top of the file `const { f } = require('./a')` is the import itself.
-      const item = callee?.type === 'identifier' && !inner.get(callee.text) ? byName.get(callee.text) : null;
+      const callee = node.childForFieldName('name') ?? node.childForFieldName('function') ?? node.childForFieldName('constructor');
+      const item = imported(callee);
       const args = node.childForFieldName('arguments');
       const arrow = args?.type === 'arguments' ? args.firstNamedChild : null;
       const method = callee?.childForFieldName('property')?.text ?? '';
       const slots = /^(map|filter|find|some|every|forEach|flatMap)$/.test(method) ? [0] : /^(sort|toSorted)$/.test(method) ? [0, 1] : method === 'reduce' ? [1] : null;
       if (slots && arrow?.type === 'arrow_function') {
-        const list = valueOf(callee?.childForFieldName('object'));
-        if (list?.array) {
-          const element = { ...list, array: false };
+        const element = elementOf(valueOf(callee?.childForFieldName('object')));
+        if (element) {
           const params = arrow.childForFieldName('parameters')?.namedChildren.filter((child) => child && child.type !== 'comment');
           if (params) {
             for (const index of slots) if (params[index]?.type === 'required_parameter') elements.set(params[index]!.id, element);
@@ -632,11 +647,12 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       const known = args?.namedChildren.filter(valueOf);
       const check = (callee?.childForFieldName('property') ?? callee)?.text ?? '';
       if (known?.length && check !== 'isArray' && (/^((is|has)[A-Z]|assert)/.test(check) || decides(node))) known.forEach(narrow);
-      const given = (kind === 'call_expression' ? (args?.type === 'arguments' ? args.namedChildren : null) : node.childrenForFieldName('attribute'))?.filter((child) => child?.type !== 'comment');
+      const given = (args || kind === 'call_expression' ? (args?.type === 'arguments' ? args.namedChildren : null) : node.childrenForFieldName('attribute'))?.filter((child) => child?.type !== 'comment');
       if (item && given && !given.some((child) => child?.type === 'jsx_expression' || child?.type === 'spread_element')) {
         if (kind === 'call_expression') (item.calls ??= []).push(given.length);
+        if (args) given.forEach((value, i) => written(value, item, [`(${i})`]));
         // What stands between the tags is the `children` prop.
-        else (item.jsx ??= []).push([...given.map((child) => (child?.firstNamedChild ? memberName(child.firstNamedChild) : '')), ...(filled && kind === 'jsx_opening_element' ? ['children'] : [])]);
+        else if (kind !== 'new_expression') (item.jsx ??= []).push([...given.map((child) => (child?.firstNamedChild ? memberName(child.firstNamedChild) : '')), ...(filled && kind === 'jsx_opening_element' ? ['children'] : [])]);
       }
     }
     if (cursor.gotoFirstChild()) {

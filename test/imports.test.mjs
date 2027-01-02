@@ -583,6 +583,29 @@ test('TypeScript: a field that a type now requires, or no longer has, is told of
   }
 });
 
+test('TypeScript: what goes to and comes from an imported function is told, unless the teammate gave it another type', async (t) => {
+  const files = {
+    'src/doc.ts': 'export interface Doc {\n  title: string;\n}\n\nexport interface Ask {\n  page: number;\n}\n',
+    'src/load.ts': "import type { Ask, Doc } from './doc';\n\nexport function load(ask: Ask): Doc {\n  return find(ask);\n}\n",
+  };
+  const { bob, alice, put, sees } = await goSetup(t, {}, files);
+  const told = async (session) => {
+    await alice.hook('SessionStart', { session });
+    const { json } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/a.ts', session, toolInput: { content: "import { load } from './load';\n\nexport const title = load({ page: 1 }).title;\n" } });
+    return json?.hookSpecificOutput?.additionalContext ?? '';
+  };
+  const his = { 'src/doc.ts': files['src/doc.ts'].replace('title', 'name').replace('page', 'from') };
+  await put(bob, his);
+  await sees(alice, his);
+  const said = await told('his types');
+  for (const name of [/`Doc\.title`/, /`Ask\.page`/, /`Ask` without `from`/]) assert.match(said, name);
+  // His function takes and gives another type, which still has both.
+  const more = { 'src/doc.ts': `${his['src/doc.ts']}\nexport interface OldDoc {\n  title: string;\n}\n\nexport interface OldAsk {\n  page: number;\n}\n`, 'src/load.ts': files['src/load.ts'].replace('Ask, Doc', 'OldAsk, OldDoc').replace('ask: Ask): Doc', 'ask: OldAsk): OldDoc') };
+  await put(bob, more);
+  await sees(alice, more);
+  assert.doesNotMatch(await told('another type'), /will not build/);
+});
+
 test('Go: a struct whose fields are given without their names has to get them all (#202)', async (t) => {
   const { bob, alice, put, sees } = await goSetup(t);
   const his = { 'stock/level.go': shed['stock/level.go'].replace('Reserved int\n', 'Reserved int\n\tHeld     int\n') };
