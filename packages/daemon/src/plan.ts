@@ -128,12 +128,13 @@ const expandBraces = (token: string): string[] => {
       const before = item.slice(0, m.index);
       const after = item.slice(m.index + m[0].length);
       for (const alt of (m[1] ?? '').split(',')) {
-        if (next.length >= 32) break;
+        // A long list in one word, such as JSON: read as it is written, or the last names would be lost.
+        if (next.length >= 32) return [token];
         next.push(`${before}${alt}${after}`);
       }
     }
     out = next;
-    if (!changed || out.length >= 32) break;
+    if (!changed) break;
   }
   return out;
 };

@@ -620,8 +620,9 @@ export class LocalGraph {
    * Resolve named imports in a proposed file without putting it in the checkout's graph.
    * In Go a use names a package: it is asked of the file that declares it here, and of all of `also`, which may have declared it before.
    * `passed`: with the names that it only passes on (`export { a } from './b'`).
+   * `asked`: the files that the answer is for, when it is not for all.
    */
-  imports(path: string, text: string, also: Iterable<string> = [], passed = false): Map<string, ImportInfo[]> {
+  imports(path: string, text: string, also: Iterable<string> = [], passed = false, asked: ReadonlySet<string> = new Set(also)): Map<string, ImportInfo[]> {
     if (path.endsWith('.go')) return this.goImports(path, text, also);
     if (byNamespace(path)) return this.typeImports(path, text, also);
     if (path.endsWith('.rs')) return this.rustImports(path, text, also);
@@ -633,6 +634,7 @@ export class LocalGraph {
     const others = new Set(also);
     const objects = new Set<string>();
     const types = new Map<string, ReturnType<LocalGraph['typeAt']>>();
+    const families = new Map<string, ReturnType<LocalGraph['family']>>();
     // A component is JavaScript unless its script says otherwise.
     const language = !COMPONENT.test(path) ? path : /^<script\b[^>]*\slang=["']?(ts|typescript)\b/im.test(text) ? '.ts' : '.js';
     const items = [...(this.inspect(path, text, 'imports')?.imports ?? [])];
@@ -668,8 +670,9 @@ export class LocalGraph {
         }
         // JavaScript is free to give what nobody asks for.
         for (const { at, gives, part } of /\.[cm]?jsx?$/.test(language) ? [] : (item.literals ?? [])) {
-          const key = `${origin.path}#${origin.symbol} ${at.join(' ')}`;
-          if (at.length && !types.has(key)) types.set(key, this.typeAt(origin, at));
+          const key = `${origin.path}#${origin.symbol} ${part} ${at.join(' ')}`;
+          // A page draws many components, and to read how each of them is declared takes longer than all the rest.
+          if (at.length && !types.has(key)) types.set(key, part && at[0] === '(0)' && !this.names(origin, asked) ? null : this.typeAt(origin, at));
           const type = at.length ? types.get(key) : null;
           if (!type?.symbol || type.path === path) continue;
           add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, via: type.via, ...(part ? { fields: gives as string[] } : { literals: [{ at: [], gives }] }) });
@@ -679,7 +682,9 @@ export class LocalGraph {
     for (const [source, uses] of /\.[cm]?tsx?$/.test(language) ? [...result] : []) {
       for (const [i, item] of [...uses].entries()) {
         const fields = item.kin ? [] : fieldsOf(item);
-        const kin = fields.length ? this.family({ path: source, symbol: item.imported }) : [];
+        const of = nodeId(source, item.imported);
+        if (fields.length && !families.has(of)) families.set(of, this.family({ path: source, symbol: item.imported }));
+        const kin = fields.length ? families.get(of)! : [];
         if (kin.length < 2) continue;
         uses[i] = { ...item, kin };
         for (const at of kin.slice(1)) if (at.path !== path) add(at.path, { local: item.local, imported: at.symbol, from: item.from, indirect: true, via: item.via, fields, kin });
@@ -736,6 +741,13 @@ export class LocalGraph {
       }
     }
     return result;
+  }
+
+  /** Whether a declaration is in one of `files`, or names something of them, itself or through a type. With no files, that is not asked. */
+  private names({ path, symbol }: { path: string; symbol: string }, files: ReadonlySet<string>): boolean {
+    const isOf = (id: string) => files.has(splitNodeId(id).path);
+    const isType = (id: string) => /^(interface|type)$/.test(this.graph.symbol(id)?.kind ?? '');
+    return !files.size || files.has(path) || this.graph.uses(nodeId(path, symbol)).some((id) => isOf(id) || (isType(id) && this.graph.uses(id).some(isOf)));
   }
 
   /** TypeScript: the type of what is inside a value of the type `at`, by what the types on the way are declared with here. */

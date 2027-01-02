@@ -747,4 +747,6 @@ test('a plan names each of the files that are written with braces', () => {
   assert.deepEqual(found('`src/{cart,nothing}.ts`'), ['src/cart.ts']);
   assert.deepEqual(found('`app/{id}/{cart,pay}.ts`'), ['app/{id}/cart.ts', 'app/{id}/pay.ts']);
   assert.deepEqual(found('`my app/{cart,pay}.ts`'), ['my app/cart.ts', 'my app/pay.ts']);
+  const many = Array.from({ length: 40 }, (_, n) => `src/a${10 + n}.ts`);
+  assert.deepEqual(mentionedFiles(`{"files":[${many.map((file) => `"${file}"`)}]}`, many), many, 'a long list is read as it is written');
 });

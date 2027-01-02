@@ -953,7 +953,7 @@ coop adopt --all --from bob
 
 It comes as your agent writes or edits such code, once per name and teammate. It never stops an edit and never takes a file by itself.
 
-- **His change comes after your code was written.** Your agent hears of it at its next edit.
+- **His change comes after your code was written.** Your agent hears of it at its next edit. Where your file only uses something that names his, such as a component whose props he declares, that is the next edit of that file, or the end of the turn.
 - **He is still going through his own callers.** A line that his version of that file also still has is his to update, so your agent hears nothing of it. It does once he has updated the file and your version brings an old use back, has committed the change, or has changed no file for a minute. A line of your own with the old name is told at once.
 - **Your agent ends its turn with such code still there**, and his version can be built on. It is kept from finishing, once per teammate, with the names and the same way out. It is told to finish the task in a way that merges and say so, without leaving it to its user.
 - **He removes more names after that.** Those are told at the end of the turn too, once each.
@@ -996,7 +996,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **TypeScript**
 
-- Fields and methods read on a value whose type is imported from such a file: `doc.kind` where `doc: DocumentItem`. Also on an element of a `DocumentItem[]`, in a `for...of`, in callbacks of `map`, `filter`, `find`, `some`, `every`, `forEach`, `flatMap`, `sort` or `toSorted` (both parameters) and `reduce` (the second parameter), and after `filter`, `slice`, `sort`, `toSorted`, `reverse` or `toReversed`.
+- Fields and methods read on a value whose type is imported from such a file: `doc.kind` where `doc: DocumentItem`. Also on an element of a `DocumentItem[]`, in a `for...of`, in callbacks of `map`, `filter`, `find`, `some`, `every`, `forEach`, `flatMap`, `sort` or `toSorted` (both parameters) and `reduce` (the second parameter), and after `filter`, `slice`, `sort`, `toSorted`, `reverse` or `toReversed`. Also a field named by its type: `Row['title']`.
 - The same where the value is a field of the class that the code is in (`this.cart.total()`): one with a type, one made in place (`cart = new Cart()`), or a parameter of its constructor (`constructor(private readonly cart: Cart)`).
 - The same fields where the file takes the value out of a typed object, as a component does with its props (`function Row({ doc }: { doc: DocumentItem })`), out of React state (`useState<DocumentItem>()`), or takes the field itself with a pattern (`const { kind } = doc`).
 - Members of an enum imported from such a file: `Status.Active`.
@@ -1006,6 +1006,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 - Both of these through a function that the file imports, when its declaration names the type: what it gives (`const doc = load()`, `await load()`, where `load(): Promise<DocumentItem>`), and an object written by hand that it takes (`save({ sku, total })`), also by the constructor of an imported class.
 - The same for an object in an array or inside another object (`quote: { lines: [{ ... }] }`), as far as the declarations name the types.
 - Components used without a prop that has become required. co-op reads a typed function's required parameters and the required fields of its props, against each `<Name ... />` and call.
+- A prop given to a component whose props type no longer has it: `<Card title="a" />`, where `Card({ size }: Row)`. That type is exported, by the component's file or by another that it imports.
 
 **Python**
 
@@ -1059,7 +1060,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
 - A declaring file where a teammate's change conflicts with the `main` your branch is on. That is theirs to resolve when they merge `main`, and it is compared from then on.
 - What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:
-  - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed. In Go, Java and C# all files of a package count as such, and those that name nothing of his file come after the others. Files that one of the two deleted or moved are counted apart, at most 12 of them too, so that a folder that was moved leaves room for the others.
+  - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed. In Go, Java and C# all files of a package count as such, and those that name nothing of his file come after the others. At the end of a turn, those that only use something that names his file come last. Files that one of the two deleted or moved are counted apart, at most 12 of them too, so that a folder that was moved leaves room for the others.
   - At an edit, co-op reads teammates' versions of at most three of the files that the edited file imports.
   - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first. At most 12 more, from which your files take no name that it compares (`import Page from './Page'`), are asked for only to see whether they were deleted.
   - When bob has changed more than 100 files, or you 500, no import is told of a file that one of you deleted or moved.

@@ -8,7 +8,7 @@ const SAYS_MORE = /^:\s*(asserts\s+)?this\s+is\b/;
 /** The name of a field or a method in an object type; null for what is neither, and where the type may have more than it lists. */
 function plainKey(member: Node): string | null {
   const key = member.childForFieldName('name');
-  return /^(property|method)_signature$/.test(member.type) && key?.type === 'property_identifier' && !SAYS_MORE.test(member.childForFieldName('return_type')?.text ?? '') ? memberName(key) : null;
+  return /^(property|method)_signature$/.test(member.type) && /^(property_identifier|string)$/.test(key?.type ?? '') && !SAYS_MORE.test(member.childForFieldName('return_type')?.text ?? '') ? memberName(key!) : null;
 }
 
 /** The type that another is made on, by name, null for what has none. `Omit<Cart, 'total'>` has no others than `Cart`; `Pick` has what it lists, also when `Cart` lost it. */
@@ -335,7 +335,9 @@ export function signatures(root: Node, shapes: Map<string, Kin | null>): Map<str
     const type = params.length ? list[0]?.childForFieldName('type')?.firstNamedChild : null;
     const ofType = (of: Node | null | undefined) => (of?.type === 'object_type' ? requiredFields(of) : of?.type === 'type_identifier' ? requiredFields(bodies.get(of.text)) : null);
     const props = declared ? ofType(declared.firstNamedChild?.childForFieldName('type_arguments')?.firstNamedChild) : ofType(type);
-    found.set(name, { params, props, max: list.some((param) => param.childForFieldName('pattern')?.type === 'rest_pattern') ? Infinity : list.length, shape: { required: new Set(), types: typesOf(list).set('()', textOf(fn.childForFieldName('return_type'))) } });
+    const types = typesOf(list).set('()', textOf(fn.childForFieldName('return_type')));
+    if (declared) types.set('(0)', textOf(declared.firstNamedChild?.childForFieldName('type_arguments')));
+    found.set(name, { params, props, max: list.some((param) => param.childForFieldName('pattern')?.type === 'rest_pattern') ? Infinity : list.length, shape: { required: new Set(), types } });
   }
   for (const [name, makers] of classes) {
     const list = makers.length === 1 ? makers[0]!.childForFieldName('parameters')?.namedChildren.filter((child) => child?.type !== 'comment') : undefined;
@@ -394,7 +396,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
   };
   /** Reads a field: what it holds, when the type is written in this file. */
   const fieldOf = (of: Binding | null, key: Node | null): Binding | null => {
-    if (!of || of.array || !/^(shorthand_)?property_identifier(_pattern)?$/.test(key?.type ?? '')) return null;
+    if (!of || of.array || !/^((shorthand_)?property_identifier(_pattern)?|string_fragment)$/.test(key?.type ?? '')) return null;
     if (of.item && of.at) (of.item.literals ??= []).push({ at: of.at, gives: [key!.text], part: true });
     else if (of.item) (of.item.fields ??= []).push(key!.text);
     return of.fields?.get(key!.text) ?? null;
@@ -626,6 +628,10 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
       if (property && needed() && (isImport ? (isAwaited || inType(node)) : (!maybe && object?.type === 'call_expression'))) {
         direct.set(target!.id, property.text);
       }
+    } else if (kind === 'lookup_type') {
+      // `Cart['total']`
+      const [type, key] = cursor.currentNode.namedChildren;
+      fieldOf(typeOf(type), key?.firstNamedChild?.firstNamedChild ?? null);
     } else if (kind === 'nested_type_identifier' || kind === 'nested_identifier') {
       // `api.Options`, and the `api.ui` of `api.ui.Props`.
       const node = cursor.currentNode;
@@ -681,7 +687,13 @@ export function importedFields(root: Node, imports: ImportInfo[]): Map<number, s
         if (kind === 'call_expression') (item.calls ??= []).push(given.length);
         if (args) given.forEach((value, i) => written(value, item, [`(${i})`]));
         // What stands between the tags is the `children` prop.
-        else if (kind !== 'new_expression') (item.jsx ??= []).push([...given.map((child) => (child?.firstNamedChild ? memberName(child.firstNamedChild) : '')), ...(filled && kind === 'jsx_opening_element' ? ['children'] : [])]);
+        else if (kind !== 'new_expression') {
+          const props = given.map((child) => (child?.firstNamedChild ? memberName(child.firstNamedChild) : ''));
+          (item.jsx ??= []).push([...props, ...(filled && kind === 'jsx_opening_element' ? ['children'] : [])]);
+          // Its type need not have a `key`, a `ref` or a name with a `-`.
+          const gives = props.filter((name) => !/^(key|ref|children|)$|-/.test(name));
+          if (gives.length) (item.literals ??= []).push({ at: ['(0)'], gives, part: true });
+        }
       }
     }
     if (cursor.gotoFirstChild()) {
