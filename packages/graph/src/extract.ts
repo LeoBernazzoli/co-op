@@ -247,6 +247,79 @@ function withOverloadsApart(source: string): string {
   return out + source.slice(done);
 }
 
+/** A word the TypeScript grammar's semicolon scanner takes for `in` or `instanceof`: one that starts with it and is not followed by a letter, as `in_`, `in1` or `in$`. */
+const IN_BEGINS = /^(?:in|instanceof)(?!\p{L})/u;
+/** A bare `in` or `instanceof` is the operator unless what follows it on the line is a member: `:`, `?`, `=`, `;`, a signature or a method body. */
+const IN_OPERATOR = /^(?:in|instanceof)$/u;
+const IN_MEMBER = /^(?:\s*[:?=;<]|\([^)]*\)\s*(?:[:{]|$))/u;
+/** Words that cannot end a statement or a member, so it may go on with an identifier. */
+const NO_END =
+  /^(?:abstract|as|asserts|async|await|case|catch|class|const|declare|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|infer|instanceof|interface|is|keyof|let|module|namespace|new|of|override|private|protected|public|readonly|satisfies|set|static|switch|throw|try|type|typeof|unique|var|while|with)$/u;
+/** A `)` that follows the condition of one of these ends no statement: a statement may come after it. */
+const CONTROL = /^(?:if|while|for|switch|catch|with)$/u;
+/** What stands before a `<` that opens a JSX element: an expression starts after it. */
+const STARTS_EXPRESSION = /^(?:\(|=|=>|,|\{|\[|\?|:|&&|\|\||!|return|yield|>)$/u;
+
+/**
+ * `;` before a line that starts with a word the TypeScript grammar's semicolon scanner reads as `in` or `instanceof` (`in_`, `in1`, `in$`,
+ * `instanceof_`, ...): the scanner inserts none there, and the file is not read (#1189). Only where one can stand: at the start of a line and
+ * after what can end a statement or a member, at the top of the file or inside a block, and not inside a `<...>` tag, where a line may be
+ * a JSX attribute (`<Comp\n  a={1}\n  in_={x}\n/>`). A bare `in` or `instanceof` only when a member follows it, since otherwise it is the
+ * operator. Line numbers are kept, the only positions the extractor uses.
+ */
+function withSemicolonsForIn(source: string): string {
+  if (!/(^|[^\p{L}\p{N}_$])in(?:stanceof)?(?!\p{L})/u.test(source)) return source;
+  let out = '';
+  let done = 0;
+  let prev = '';
+  let prev2 = '';
+  let control = false;
+  let inTag = false;
+  let tagBraces = 0;
+  const open: { ch: string; control: boolean }[] = [];
+  for (const { 0: token, 1: comment, index } of source.matchAll(TYPE_TOKENS)) {
+    if (comment) continue;
+    if (inTag) {
+      if (token === '{') tagBraces++;
+      else if (token === '}') tagBraces = Math.max(0, tagBraces - 1);
+      else if (token === '>' && !tagBraces) inTag = false;
+    } else if (token === '<' && STARTS_EXPRESSION.test(prev)) {
+      inTag = true;
+      tagBraces = 0;
+    } else if (IN_BEGINS.test(token) && prev && /^[ \t]*(?:\/\*[^]*?\*\/[ \t]*)*$/u.test(source.slice(source.lastIndexOf('\n', index - 1) + 1, index))) {
+      const top = open.at(-1);
+      const ends = prev !== '=>' && /[\p{L}\p{N}_$'"`>)\]}]$/u.test(prev) && !NO_END.test(prev) && !(prev === ')' && control);
+      if (ends && (!top || top.ch === '{')) {
+        const lineEnd = source.indexOf('\n', index);
+        const member = !IN_OPERATOR.test(token) || IN_MEMBER.test(source.slice(index + token.length, lineEnd < 0 ? source.length : lineEnd));
+        if (member) {
+          out += source.slice(done, index) + ';';
+          done = index;
+        }
+      }
+    }
+    if (inTag) {
+      // A JSX attribute is no statement: nothing in it counts for what comes before the next one.
+      prev2 = '';
+      prev = '';
+      continue;
+    }
+    if (token === '(' || token === '[' || token === '{') {
+      open.push({ ch: token, control: token === '(' && (CONTROL.test(prev) || (prev === 'await' && prev2 === 'for')) });
+      control = false;
+    } else if (token === ')' || token === ']' || token === '}') {
+      const pair = token === ')' ? '(' : token === ']' ? '[' : '{';
+      const from = open.at(-1)?.ch === pair ? open.pop() : undefined;
+      control = token === ')' && !!from?.control;
+    } else {
+      control = false;
+    }
+    prev2 = prev;
+    prev = token;
+  }
+  return out + source.slice(done);
+}
+
 /** What `withoutUnsupportedJava` goes over as a whole, comments and strings; an import of a module, as from Java 25; a type-use annotation just before varargs `...`, which the grammar takes for an error; and where a type begins. Not `import module.Cart;`, where `module` is a package. */
 const JAVA_TOKEN =
   /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
@@ -421,7 +494,7 @@ function readable(source: string, grammar: Grammar, parser: Parser): string {
   if (grammar === 'rust') return readableRust(source);
   if (grammar !== 'typescript' && grammar !== 'tsx') return source;
   // `<p>Terms & conditions</p>`, `href="?a=1&b=2"`: a `|` can stand wherever a lone `&` does. And `export type * from './a'`.
-  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *')))), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withSemicolonsForIn(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, '|').replace(/\bexport type \*/g, 'export      *'))))), parser);
 }
 
 /** What starts a comment, or a raw string of Rust, and what ends it. */

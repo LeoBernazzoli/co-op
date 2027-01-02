@@ -6737,6 +6737,63 @@ function withOverloadsApart(source) {
   }
   return out2 + source.slice(done);
 }
+var IN_BEGINS = new RegExp("^(?:in|instanceof)(?!\\p{L})", "u");
+var IN_OPERATOR = /^(?:in|instanceof)$/u;
+var IN_MEMBER = /^(?:\s*[:?=;<]|\([^)]*\)\s*(?:[:{]|$))/u;
+var NO_END = /^(?:abstract|as|asserts|async|await|case|catch|class|const|declare|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|infer|instanceof|interface|is|keyof|let|module|namespace|new|of|override|private|protected|public|readonly|satisfies|set|static|switch|throw|try|type|typeof|unique|var|while|with)$/u;
+var CONTROL = /^(?:if|while|for|switch|catch|with)$/u;
+var STARTS_EXPRESSION = /^(?:\(|=|=>|,|\{|\[|\?|:|&&|\|\||!|return|yield|>)$/u;
+function withSemicolonsForIn(source) {
+  if (!new RegExp("(^|[^\\p{L}\\p{N}_$])in(?:stanceof)?(?!\\p{L})", "u").test(source)) return source;
+  let out2 = "";
+  let done = 0;
+  let prev = "";
+  let prev2 = "";
+  let control = false;
+  let inTag = false;
+  let tagBraces = 0;
+  const open = [];
+  for (const { 0: token, 1: comment, index } of source.matchAll(TYPE_TOKENS)) {
+    if (comment) continue;
+    if (inTag) {
+      if (token === "{") tagBraces++;
+      else if (token === "}") tagBraces = Math.max(0, tagBraces - 1);
+      else if (token === ">" && !tagBraces) inTag = false;
+    } else if (token === "<" && STARTS_EXPRESSION.test(prev)) {
+      inTag = true;
+      tagBraces = 0;
+    } else if (IN_BEGINS.test(token) && prev && /^[ \t]*(?:\/\*[^]*?\*\/[ \t]*)*$/u.test(source.slice(source.lastIndexOf("\n", index - 1) + 1, index))) {
+      const top = open.at(-1);
+      const ends = prev !== "=>" && /[\p{L}\p{N}_$'"`>)\]}]$/u.test(prev) && !NO_END.test(prev) && !(prev === ")" && control);
+      if (ends && (!top || top.ch === "{")) {
+        const lineEnd = source.indexOf("\n", index);
+        const member = !IN_OPERATOR.test(token) || IN_MEMBER.test(source.slice(index + token.length, lineEnd < 0 ? source.length : lineEnd));
+        if (member) {
+          out2 += source.slice(done, index) + ";";
+          done = index;
+        }
+      }
+    }
+    if (inTag) {
+      prev2 = "";
+      prev = "";
+      continue;
+    }
+    if (token === "(" || token === "[" || token === "{") {
+      open.push({ ch: token, control: token === "(" && (CONTROL.test(prev) || prev === "await" && prev2 === "for") });
+      control = false;
+    } else if (token === ")" || token === "]" || token === "}") {
+      const pair = token === ")" ? "(" : token === "]" ? "[" : "{";
+      const from = open.at(-1)?.ch === pair ? open.pop() : void 0;
+      control = token === ")" && !!from?.control;
+    } else {
+      control = false;
+    }
+    prev2 = prev;
+    prev = token;
+  }
+  return out2 + source.slice(done);
+}
 var JAVA_TOKEN = /\/\/.*|\/\*[^]*?\*\/|"(?:\\.|[^"\\\n])*"|\bimport\s+module\s+[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*\s*;|@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?|\{/gu;
 var JAVA_ANNOTATION = /@(?:[\p{L}_$][\p{L}\p{N}_$]*\.)*[\p{L}_$][\p{L}\p{N}_$]*(?:\s*\([^()]*\))?/yu;
 var JAVA_SPACE = /\s*/y;
@@ -6876,7 +6933,7 @@ function readable(source, grammar, parser) {
   if (grammar === "java") return withoutUnsupportedJava(source);
   if (grammar === "rust") return readableRust(source);
   if (grammar !== "typescript" && grammar !== "tsx") return source;
-  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *")))), parser);
+  return withPlainTypeArguments(withPlainImportTypes(withPlainUsing(withSemicolonsForIn(withOverloadsApart(source.replace(/(?<!&)&(?![&=])/g, "|").replace(/\bexport type \*/g, "export      *"))))), parser);
 }
 var COMMENT = { start: /\/\*/g, end: "*/" };
 var RAW_STRING = { start: /r#+(?=")/g, end: '"#' };

@@ -3555,6 +3555,37 @@ test('TypeScript: a line that starts with <T>, after one without a semicolon, do
   assert(process.cpuUsage(before).user < 4e6, `${process.cpuUsage(before).user / 1000} ms`);
 });
 
+test('TypeScript: a member or statement that begins with in or instanceof does not hide the file (#1189)', (t) => {
+  const forms = [
+    (name, end) => `export interface Example {\n  x: number${end}\n  ${name}: number\n}\n`,
+    (name, end) => `export type Example = {\n  x: number${end}\n  ${name}: number\n}\n`,
+    (name, end) => `export interface Example {\n  x: number${end}\n  ${name}(): void\n}\n`,
+    (name, end) => `export class Example {\n  x = 1${end}\n  ${name} = 2\n}\n`,
+    (name, end) => `export function f() {\n  foo()${end}\n  ${name}()\n}\n`,
+  ];
+  for (const ext of ['ts', 'tsx']) {
+    for (const form of forms) {
+      for (const name of ['in_', 'in1', 'in$', 'instanceof_', 'in', 'instanceof']) {
+        const [without, withSemi] = ['', ';'].map((end) => form(name, end));
+        const read = extract(`a.${ext}`, without, 'imports');
+        assert(read, `${ext} ${without}`);
+        assert.deepEqual(extract(`a.${ext}`, without), extract(`a.${ext}`, withSemi), `${ext} ${without}`);
+      }
+    }
+  }
+  // An operator is left alone: `in` and `instanceof` after a line break, and an arrow that goes on with `in_`.
+  const ops = `export const has = (o: object) =>\n  'id' in o\nexport const isDate = (x: unknown) =>\n  x instanceof Date\nexport const pick = () =>\n  in_list\n`;
+  const info = extract('ops.ts', ops, 'imports');
+  assert(info, 'operators');
+  const [has, isDate, pick] = extract('ops.ts', ops).symbols;
+  assert.deepEqual([has.name, isDate.name, pick.name], ['has', 'isDate', 'pick']);
+  assert(has.refs.includes('o') && isDate.refs.includes('x') && pick.refs.includes('in_list'));
+  // A line at the top of the file is a statement, and a JSX attribute is not: a `;` before it would hide the file.
+  assert(extract('top.ts', `foo()\nin_(1)\n`, 'imports'));
+  const tsx = `export const A = <Comp\n  a={1}\n  in_={x}\n/>;\nclass C {\n  x = 1\n  in_ = 2\n}\n`;
+  assert.deepEqual(extract('attr.tsx', tsx).symbols.map((symbol) => symbol.name), ['A', 'C', 'C.x', 'C.in_']);
+});
+
 test("TypeScript: what follows import('./row').Row in a type does not hide the file (#844)", async (t) => {
   const page = (type) => `import type { Item, Key } from './row';\nimport { total } from './money';\n\nexport function page(rows: ${type}, more = total) {\n  return (await import('./list')).list[0] ?? import('./more').then((m) => m.rows[0]);\n}\nexport const last = 1;\n`;
   const types = {
